@@ -570,6 +570,81 @@ export class ErrFetchyInvalidPathArgument extends ErrFetchy {
   }
 }
 
+/**
+ * Thrown when a call's argument cannot be sent as the parameter it is bound to, such as a keyless `Query()` argument
+ * that is not a `Map`, a `URLSearchParams` or a `QueryString`. Nothing is sent. The message names the argument's
+ * type, never its value.
+ */
+export class ErrFetchyInvalidArgument extends ErrFetchy {
+  constructor(message: string) {
+    super(message, 'ERR_FETCHY_INVALID_ARGUMENT')
+    this.name = 'ErrFetchyInvalidArgument'
+  }
+}
+
+/**
+ * Builds the {@link ErrFetchyInvalidArgument} for a keyless `Query()` argument that cannot be sent as a query, naming
+ * the value's type, never the value.
+ */
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'type' | 'result',
+  value: unknown,
+): ErrFetchyInvalidArgument
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'fragment' | 'unencoded',
+): ErrFetchyInvalidArgument
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'type' | 'result' | 'fragment' | 'unencoded',
+  value?: unknown,
+): ErrFetchyInvalidArgument {
+  const message = queryMessage(
+    `Cannot build request "${method} ${path}": the Query() argument at index ${index}`,
+    problem,
+    value,
+  )
+
+  return new ErrFetchyInvalidArgument(message.reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument).build())
+}
+
+// The first line and fix for each way a keyless Query() argument cannot be sent as a query.
+function queryMessage(
+  at: string,
+  problem: 'type' | 'result' | 'fragment' | 'unencoded',
+  value: unknown,
+): ErrMessageBuilder {
+  switch (problem) {
+    case 'type':
+      return errMessage(
+        `${at} is not a Map, a URLSearchParams or an object with [kQueryString](), got ${typeName(value)}`,
+      ).solutions(
+        'Pass a plain object as new Map(Object.entries(value))',
+        'Pass the entries as a URLSearchParams',
+        'Bind a single value with Query(name)',
+      )
+    case 'result':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned ${value === null ? 'null' : typeName(value)}, not a string`,
+      ).solutions('Return the encoded query as a string, such as "page=1&tag=a"')
+    case 'fragment':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned a query holding "#", which would end the query and drop every parameter after it`,
+      ).solutions('Encode "#" as "%23"')
+    case 'unencoded':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space or a non-ASCII character`,
+      ).solutions('Percent-encode each key and value with encodeURIComponent()')
+  }
+}
+
 // Names what a form cannot be made of, and what to pass instead.
 function formMessage(problem: 'pairs' | 'form-data' | 'value' | 'fields', value: unknown): ErrMessageBuilder {
   switch (problem) {

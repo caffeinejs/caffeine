@@ -1,14 +1,36 @@
 import type { APIParameterSpec } from './api_parameter_spec.js'
 
 /**
- * Binds an argument to a query string parameter. Array values produce one `key=value` entry per
- * element. `undefined` and `null`, alone or in an array, add no entry. Entries follow any query
- * string the operation's path writes, as in `@GET('/search?type=user')`.
+ * Marks an object that writes a whole query string for a keyless `Query()`. The method returns the query already
+ * percent-encoded and without its leading `?`, such as `"filter[name]=ada&ids=1,2"`, and it is appended as written.
+ * An empty string adds nothing. A result holding `#`, or any character other than `!` through `~`, such as a space
+ * or a non-ASCII character, fails the call with `ErrFetchyInvalidArgument`.
  */
-export function Query(key: string): APIParameterSpec {
+export const kQueryString: unique symbol = Symbol('@caffeinejs/fetchy:query-string')
+
+/** An object a keyless `Query()` sends through {@link kQueryString}. */
+export interface QueryString {
+  [kQueryString](): string
+}
+
+/**
+ * Binds an argument to the query string.
+ *
+ * With a key, the argument is one parameter. Array values produce one `key=value` entry per element. `undefined` and
+ * `null`, alone or in an array, add no entry.
+ *
+ * Without a key, the argument is a whole query. A `Map`'s entries are encoded as `Query(key)` encodes a value. A
+ * `URLSearchParams` is sent as its `toString()` writes it, so a space is sent as `+` there and as `%20` everywhere
+ * else. A {@link QueryString} writes its own query. `undefined` and `null` add nothing. Any other value fails the call
+ * with `ErrFetchyInvalidArgument`.
+ *
+ * Entries follow any query string the operation's path writes, as in `@GET('/search?type=user')`, in the order of
+ * `@Params([...])`.
+ */
+export function Query(key?: string): APIParameterSpec {
   return {
     apply({ spec, index }) {
-      spec.param({ kind: 'query', key, index })
+      spec.param(key === undefined ? { kind: 'query-map', index } : { kind: 'query', key, index })
     },
   }
 }

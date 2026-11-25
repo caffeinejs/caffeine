@@ -10,6 +10,12 @@ export interface QueryParamDescriptor {
   index: number
 }
 
+// A keyless Query(): a whole query, as a Map, a URLSearchParams or a QueryString.
+export interface QueryMapParamDescriptor {
+  kind: 'query-map'
+  index: number
+}
+
 export interface QueryNameParamDescriptor {
   kind: 'query-name'
   index: number
@@ -46,6 +52,7 @@ export interface SignalParamDescriptor {
 export type ParamDescriptor =
   | PathParamDescriptor
   | QueryParamDescriptor
+  | QueryMapParamDescriptor
   | QueryNameParamDescriptor
   | HeaderParamDescriptor
   | BodyParamDescriptor

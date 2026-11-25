@@ -17,6 +17,7 @@ import {
   ErrFetchyEmptyClient,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,
+  ErrFetchyInvalidArgument,
   ErrFetchyInvalidDecoratorTarget,
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,
@@ -68,6 +69,14 @@ describe('errors', () => {
       'ErrFetchyInvalidPathArgument',
       () => new ErrFetchyInvalidPathArgument('DELETE', '/users/{id}/sessions', 'id', '..'),
       'ERR_FETCHY_INVALID_PATH_ARGUMENT',
+    ],
+    [
+      'ErrFetchyInvalidArgument',
+      () =>
+        new ErrFetchyInvalidArgument(
+          'Cannot build request "GET /search": the Query() argument at index 0 is not a Map',
+        ),
+      'ERR_FETCHY_INVALID_ARGUMENT',
     ],
     [
       'ErrFetchyTooManyAuthenticationAttempts',

@@ -17,6 +17,7 @@ export {
   ErrFetchyEmptyClient,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,
+  ErrFetchyInvalidArgument,
   ErrFetchyInvalidDecoratorTarget,
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,

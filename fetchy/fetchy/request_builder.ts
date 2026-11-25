@@ -1,5 +1,6 @@
+import { kQueryString, type QueryString } from './decorators/params/query.js'
 import type { MethodSpec } from './decorators/registrar/index.js'
-import { ErrFetchyInvalidPathArgument, ErrFetchyMissingPathArgument } from './errors.js'
+import { ErrFetchyInvalidPathArgument, ErrFetchyMissingPathArgument, invalidQueryArgument } from './errors.js'
 import { FetchyHeaders } from './headers.js'
 import { isFormData, isFormDataLike } from './internal/form_data.js'
 import type { ParamDescriptor } from './internal/param_descriptor.js'
@@ -12,6 +13,10 @@ const PLACEHOLDER = /\{(\w+)\}/g
 // parser drops a "." segment and resolves ".." against the segment before it, and many servers merge the slashes around
 // an empty one.
 const MOVING_SEGMENT = /^(?:\.|%2e){0,2}$/i
+
+// What a written query cannot hold: a "#", which would end it, and anything outside "!" to "~", which a transport
+// drops, refuses or sends as raw bytes: fetch drops a newline, undici refuses a space.
+const UNSENDABLE_QUERY = /[^\x21\x22\x24-\x7e]/
 
 // The labels `fetch` gives these bodies when nothing names a content-type. Applied here so that every transport
 // sends the same header, undici included.
@@ -26,10 +31,15 @@ interface CompiledParam {
   index: number
 }
 
+// A query key, encoded and carrying its `=`.
+function queryKey(key: string): string {
+  return `${encodeURIComponent(key)}=`
+}
+
 function compileParam(param: Exclude<ParamDescriptor, { kind: 'path' }>): CompiledParam {
   switch (param.kind) {
     case 'query':
-      return { kind: param.kind, key: `${encodeURIComponent(param.key)}=`, index: param.index }
+      return { kind: param.kind, key: queryKey(param.key), index: param.index }
     case 'header':
       return { kind: param.kind, key: param.key.toLowerCase(), index: param.index }
     case 'form-field':
@@ -129,6 +139,7 @@ export class RequestBuilder {
    * @throws {@link ErrFetchyMissingPathArgument} when a path parameter's argument is `undefined` or `null`.
    * @throws {@link ErrFetchyInvalidPathArgument} when a path parameter's argument makes its segment empty, `"."` or
    * `".."`, alone or with the text around its placeholder.
+   * @throws `ErrFetchyInvalidArgument` when a keyless Query() argument cannot be sent as a query.
    */
   toRequest(args: readonly unknown[]): FetchyRequest {
     let path = this.segments[0]
@@ -174,6 +185,9 @@ export class RequestBuilder {
       switch (param.kind) {
         case 'query':
           query = appendQueryEntry(query, param.key, value)
+          break
+        case 'query-map':
+          query = this.appendQueryArgument(query, value, param.index)
           break
         case 'query-name':
           if (value !== undefined && value !== null) {
@@ -252,6 +266,43 @@ export class RequestBuilder {
     }
 
     return new FetchyRequest(this.meta.httpMethod, this.origin, path, headers, body, signal)
+  }
+
+  // A keyless Query() argument: a whole query, appended after the entries before it.
+  private appendQueryArgument(query: string, value: unknown, index: number): string {
+    if (value === undefined || value === null) {
+      return query
+    }
+
+    let written: string
+
+    if (typeof (value as Partial<QueryString>)[kQueryString] === 'function') {
+      const result: unknown = (value as QueryString)[kQueryString]()
+
+      if (typeof result !== 'string') {
+        throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, 'result', result)
+      }
+
+      if (UNSENDABLE_QUERY.test(result)) {
+        const problem = result.includes('#') ? 'fragment' : 'unencoded'
+        throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, problem)
+      }
+
+      written = result
+    } else if (value instanceof URLSearchParams) {
+      // Form-encoded, as URLSearchParams writes it: a space as "+".
+      written = value.toString()
+    } else if (value instanceof Map) {
+      for (const [key, entry] of value) {
+        query = appendQueryEntry(query, queryKey(String(key)), entry)
+      }
+
+      return query
+    } else {
+      throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, 'type', value)
+    }
+
+    return written === '' ? query : `${query}${query === '' ? '?' : '&'}${written}`
   }
 
   // Reads the segment each suspect argument falls in, with the text the path writes around it, and refuses one that
