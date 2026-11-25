@@ -5,9 +5,9 @@ export interface RetryOptions {
   methods: string[]
   statusCodes: number[]
   /**
-   * Codes of the transport failures to retry, matched against the error's `code`, or its `cause`'s:
-   * `fetch` rejects with a `TypeError` whose `cause` carries the code, undici's own API with the
-   * coded error itself.
+   * Codes of the transport failures to retry, matched against `ErrFetchyTransport.transportCode`,
+   * the code the runtime or the transport gave the failure, or against the `code` of another error,
+   * or of its `cause`, such as one an interceptor registered after `RetryInterceptor` throws.
    */
   errorCodes: string[]
   /** The minimum wait between attempts. The configured retry header can extend it. */

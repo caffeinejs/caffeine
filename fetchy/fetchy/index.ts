@@ -12,6 +12,8 @@ export type { MethodSpec } from './decorators/registrar/index.js'
 export {
   ErrFetchy,
   ErrFetchyClientNotBuilt,
+  ErrFetchyConnectionFailed,
+  ErrFetchyConnectionLost,
   ErrFetchyEmptyClient,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,
@@ -19,11 +21,14 @@ export {
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,
   ErrFetchyInvalidPathArgument,
+  ErrFetchyInvalidResponse,
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
   ErrFetchyMissingCallbackArgument,
   ErrFetchyMissingPathArgument,
+  ErrFetchyTimeout,
   ErrFetchyTooManyAuthenticationAttempts,
+  ErrFetchyTransport,
 } from './errors.js'
 export { FetchyHeaders } from './headers.js'
 export type { Interceptor, InterceptorFunction } from './interceptor.js'

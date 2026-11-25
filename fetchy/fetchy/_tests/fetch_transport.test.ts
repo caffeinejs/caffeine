@@ -278,8 +278,8 @@ describe('FetchTransport on a multipart upload', () => {
 
     try {
       await expect(api.upload('Q3 report', new File([blob], 'removed.bin'))).rejects.toMatchObject({
-        name: 'TypeError',
-        cause: { name: 'NotReadableError' },
+        name: 'ErrFetchyTransport',
+        cause: { name: 'TypeError', cause: { name: 'NotReadableError' } },
       })
       await new Promise(resolve => setImmediate(resolve))
 

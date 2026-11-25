@@ -11,10 +11,10 @@ import { Param } from '../decorators/params/param.js'
 import { SignalParam } from '../decorators/params/signal_param.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, POST, PUT } from '../decorators/verbs.js'
-import { ErrFetchyHTTP } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyHTTP, ErrFetchyTransport } from '../errors.js'
 import { noop } from '../noop.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, fetchFailure, TestTransportFactory, undiciFailure } from '../transport.testkit.js'
 import { Retry, NoRetry, RetryInterceptor } from './index.js'
 
 interface User {
@@ -287,15 +287,6 @@ class NetworkRetryAPI {
   }
 }
 
-// How each transport reports the same failure: `fetch` wraps it in a `TypeError`, undici's own API does not.
-function fetchFailure(code: string): TypeError {
-  return new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code }) })
-}
-
-function undiciFailure(code: string): Error {
-  return Object.assign(new Error('other side closed'), { code })
-}
-
 describe('RetryInterceptor on network failures', () => {
   // A connection reset or refused on an idempotent request is the transient failure retrying exists for.
   it('retries a fetch failure whose cause carries a transient code, until it succeeds', async () => {
@@ -309,6 +300,31 @@ describe('RetryInterceptor on network failures', () => {
 
     await expect(api.getUser('1')).resolves.toEqual({ id: '1' })
     expect(transport.sendCount).toBe(3)
+  })
+
+  // An interceptor registered after this one fails below it, unwrapped: its code still names a transient failure.
+  it('retries a coded error an interceptor registered after it throws', async () => {
+    const transportFactory = new TestTransportFactory()
+    let thrown = false
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(chain => {
+        if (!thrown) {
+          thrown = true
+          throw undiciFailure('ECONNRESET')
+        }
+
+        return chain.proceed(chain.request())
+      })
+      .build()
+      .create(NetworkRetryAPI)
+    const transport = transportFactory.transports[0]
+    transport.willRespond(fakeJSONResponse(200, { id: '1' }))
+
+    await expect(api.getUser('1')).resolves.toEqual({ id: '1' })
+    expect(transport.sendCount).toBe(1)
   })
 
   it('retries an undici failure that carries the code itself', async () => {
@@ -326,9 +342,13 @@ describe('RetryInterceptor on network failures', () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(NetworkRetryAPI, transportFactory)
     const transport = transportFactory.transports[0]
-    transport.willFail(fetchFailure('ECONNRESET')).willRespond(fakeJSONResponse(200, { id: '1' }))
+    const failure = fetchFailure('ECONNRESET')
+    transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-    await expect(api.createUser({ id: '1' })).rejects.toBeInstanceOf(TypeError)
+    const error = await api.createUser({ id: '1' }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
     expect(transport.sendCount).toBe(1)
   })
 
@@ -339,7 +359,10 @@ describe('RetryInterceptor on network failures', () => {
     const last = undiciFailure('ECONNRESET')
     transport.willFail(undiciFailure('ECONNRESET')).willFail(undiciFailure('ECONNRESET')).willFail(last)
 
-    await expect(api.getUser('1')).rejects.toBe(last)
+    const error = await api.getUser('1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(last)
     expect(transport.sendCount).toBe(3)
   })
 
@@ -360,13 +383,18 @@ describe('RetryInterceptor on network failures', () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(NetworkRetryAPI, transportFactory)
     const transport = transportFactory.transports[0]
-    transport.willFail(fetchFailure('ECONNRESET')).willRespond(fakeJSONResponse(200, { id: '1' }))
+    const failure = fetchFailure('ECONNRESET')
+    transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-    await expect(api.getUserWithoutNetworkRetry('1')).rejects.toBeInstanceOf(TypeError)
+    const error = await api.getUserWithoutNetworkRetry('1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
     expect(transport.sendCount).toBe(1)
   })
 
-  // An error without a code is no transport failure, more likely a bug in an interceptor, and a retry would hide it.
+  // A failure without a code is an ErrFetchyTransport no code names transient, more likely a bug in a transport, and a
+  // retry would hide it.
   it('does not retry an error that carries no code', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(NetworkRetryAPI, transportFactory)
@@ -374,7 +402,10 @@ describe('RetryInterceptor on network failures', () => {
     const bug = new Error('interceptor bug')
     transport.willFail(bug).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-    await expect(api.getUser('1')).rejects.toBe(bug)
+    const error = await api.getUser('1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyTransport)
+    expect((error as ErrFetchyTransport).cause).toBe(bug)
     expect(transport.sendCount).toBe(1)
   })
 })
@@ -429,7 +460,10 @@ describe('RetryInterceptor on a body that can be read only once', () => {
     const failure = undiciFailure('UND_ERR_SOCKET')
     transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-    await expect(api.upload('1', body())).rejects.toBe(failure)
+    const error = await api.upload('1', body()).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
     expect(transport.sendCount).toBe(1)
   })
 

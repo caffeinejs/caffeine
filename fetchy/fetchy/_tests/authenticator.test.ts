@@ -11,15 +11,15 @@ import { Param } from '../decorators/params/param.js'
 import { SignalParam } from '../decorators/params/signal_param.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, POST, PUT } from '../decorators/verbs.js'
-import { ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
 import type { Interceptor, InterceptorFunction } from '../interceptor.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
 import type { Transport } from '../transport.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string
@@ -411,16 +411,19 @@ describe('Authenticator', () => {
     expect(transport.sendCount).toBe(4)
   })
 
-  // A follow-up that cannot be sent fails the call as the transport reported it, so a retry above can still recognize a
-  // transient failure.
-  it('fails the call with the error the follow-up fails with', async () => {
+  // A follow-up that cannot be sent fails the call as a transport failure, so a retry above can still recognize its
+  // code.
+  it("fails the call with an ErrFetchyConnectionLost whose cause is the follow-up's failure", async () => {
     const failure = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
     const transportFactory = new TestTransportFactory()
     const api = buildClient(transportFactory, answerOnce())
     const transport = transportFactory.transports[0]
     transport.willRespond(unauthorized()).willFail(failure)
 
-    await expect(api.getUser('1')).rejects.toBe(failure)
+    const error = await api.getUser('1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
     expect(transport.sendCount).toBe(2)
   })
 })

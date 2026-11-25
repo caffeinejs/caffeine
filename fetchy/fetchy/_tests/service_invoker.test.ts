@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import type { MethodSpec } from '../decorators/registrar/index.js'
-import { ErrFetchyInvalidRoute } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyInvalidRoute } from '../errors.js'
 import { JSONResponseConverter, RawResponseConverter } from '../response_converter.js'
 import { buildInvoker } from '../service_invoker.js'
-import { fakeJSONResponse, TestTransport } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, TestTransport } from '../transport.testkit.js'
 
 function methodSpec(overrides: Partial<MethodSpec> = {}): MethodSpec {
   return {
@@ -199,5 +199,65 @@ describe('buildInvoker', () => {
         'UsersAPI.op',
       ),
     ).toThrow(new ErrFetchyInvalidRoute('UsersAPI.op', 'its call adapter did not return a function'))
+  })
+
+  // A body the transport cannot finish reading fails after the interceptor chain returned, with the transport's own
+  // error. The caller sees it as the transport failure it is.
+  describe('when the response body cannot be read', () => {
+    function invokerAnswering(response: Response): () => Promise<unknown> {
+      const transport = new TestTransport()
+      transport.willRespond(response)
+
+      const invoke = buildInvoker(
+        {
+          baseURL: 'http://example.test',
+          transport,
+          interceptors: [],
+          responseConverter: JSONResponseConverter,
+          callAdapterFactories: [],
+        },
+        methodSpec({ httpMethod: 'GET', path: '/users' }),
+      )
+
+      return () => invoke([]) as Promise<unknown>
+    }
+
+    function jsonStreamFailingWith(failure: Error): Response {
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(failure)
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+
+    it('wraps a transport failure while the body is read', async () => {
+      const raw = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
+      const call = invokerAnswering(jsonStreamFailingWith(raw))
+
+      const error = await call().catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+      expect((error as ErrFetchyConnectionLost).transportCode).toBe('UND_ERR_SOCKET')
+    })
+
+    // The body arrived whole and is wrong: no transport failed, so the caller keeps the parser's own error.
+    it('leaves a body that is not JSON as a SyntaxError', async () => {
+      const call = invokerAnswering(
+        new Response('not json', { status: 200, headers: { 'content-type': 'application/json' } }),
+      )
+
+      await expect(call()).rejects.toBeInstanceOf(SyntaxError)
+    })
+
+    // Deno and browsers report no code, so nothing says the body failed for the transport's reason.
+    it("leaves a body-read failure that carries no code as the runtime reported it, as Deno's", async () => {
+      const raw = new TypeError('error reading a body from connection')
+      const call = invokerAnswering(jsonStreamFailingWith(raw))
+
+      await expect(call()).rejects.toBe(raw)
+    })
   })
 })

@@ -55,3 +55,13 @@ export function fakeJSONResponse(status: number, body: unknown, statusText = 'OK
     headers: { 'content-type': 'application/json' },
   })
 }
+
+// How the same failure reaches a client: Node's fetch rejects with a `TypeError` whose cause carries the code, undici's
+// own API with the coded error itself.
+export function fetchFailure(code: string): TypeError {
+  return new TypeError('fetch failed', { cause: Object.assign(new Error(`connect ${code}`), { code }) })
+}
+
+export function undiciFailure(code: string): Error {
+  return Object.assign(new Error('other side closed'), { code })
+}

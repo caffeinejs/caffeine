@@ -19,7 +19,7 @@ import {
   RawRequestBodyConverter,
   type RequestBodyConverter,
 } from '../request_body_converter.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 import { OtherFormData } from './other_form_data.js'
 
 /**

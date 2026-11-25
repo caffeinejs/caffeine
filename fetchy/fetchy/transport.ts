@@ -1,3 +1,4 @@
+import { toTransportError } from './errors.js'
 import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 
@@ -7,6 +8,10 @@ import type { FetchyResponse } from './response.js'
  * `FetchTransport`, and the transport `UndiciTransportFactory` provides, follow redirects as `fetch` does, up to 20 and
  * to any origin, so a call returns the same whichever of them sends it. A `UndiciTransport` built over a dispatcher of
  * your own follows what that dispatcher does, and a transport of your own decides for itself.
+ *
+ * A failure of `send()`, thrown or rejected, reaches interceptors and callers as an `ErrFetchyTransport` whose `cause`
+ * is that failure. An `ErrFetchy`, or any failure once the request's signal is aborted, passes through unchanged. A
+ * transport throws its own errors and maps none.
  */
 export interface Transport {
   send(request: FetchyRequest): Promise<FetchyResponse>
@@ -19,4 +24,24 @@ export interface Transport {
 
 export interface TransportFactory {
   provide(baseURL: string): Transport
+}
+
+// What a client sends through: `transport`, failing with what toTransportError makes of any failure, thrown or
+// rejected.
+export function checkedTransport(transport: Transport): Transport {
+  return {
+    send(request) {
+      let sent: Promise<FetchyResponse>
+
+      try {
+        sent = transport.send(request)
+      } catch (error) {
+        return Promise.reject(toTransportError(error, request))
+      }
+
+      return sent.then(undefined, (error: unknown) => {
+        throw toTransportError(error, request)
+      })
+    },
+  }
 }

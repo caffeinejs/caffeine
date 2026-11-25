@@ -15,7 +15,7 @@ import {
 } from '../decorators/index.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
-import { TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { TestTransportFactory } from '../transport.testkit.js'
 import { ErrFetchyInvalidRetryOptions, Retry, NoRetry, RetryInterceptor } from './index.js'
 import type { RetryOptions } from './options.js'
 

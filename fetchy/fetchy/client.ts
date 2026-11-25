@@ -10,7 +10,7 @@ import { MultipartRequestBodyConverter } from './request_body_converter.js'
 import { JSONResponseConverter } from './response_converter.js'
 import type { ResponseConverter } from './response_converter.js'
 import { buildInvoker, type Invoker } from './service_invoker.js'
-import type { Transport, TransportFactory } from './transport.js'
+import { checkedTransport, type Transport, type TransportFactory } from './transport.js'
 
 type AnyCtor = new (...args: any[]) => any
 
@@ -219,10 +219,9 @@ export class FetchyClient {
 
   constructor(private readonly options: FetchyClientOptions) {
     this.transport = options.transportFactory.provide(options.baseURL)
+    const sender = checkedTransport(this.transport)
     this.sender =
-      options.authenticator === undefined
-        ? this.transport
-        : new AuthenticatingTransport(this.transport, options.authenticator)
+      options.authenticator === undefined ? sender : new AuthenticatingTransport(sender, options.authenticator)
   }
 
   /**

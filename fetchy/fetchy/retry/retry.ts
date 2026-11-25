@@ -1,6 +1,7 @@
 import { Millisecond } from '@caffeinejs/std/duration'
 
 import type { Chain } from '../chain.js'
+import { ErrFetchyTransport, transportCodeOf } from '../errors.js'
 import type { Interceptor } from '../interceptor.js'
 import { discard } from '../internal/discard.js'
 import { isReplayable } from '../internal/replayable.js'
@@ -13,22 +14,15 @@ import type { RetryOptions } from './options.js'
 // The largest delay `setTimeout` honours; above it, runtimes fire after 1 ms instead.
 const MAX_TIMER_DELAY = 2_147_483_647 * Millisecond
 
-// `fetch` rejects with a `TypeError` whose `cause` is the network error; undici's own API rejects with that error.
-function errorCode(error: unknown): string | undefined {
-  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null | undefined
-  const code = failure?.code ?? failure?.cause?.code
-
-  return typeof code === 'string' ? code : undefined
-}
-
 /**
  * Retries a request when the response is a non-ok status included in the effective
- * `RetryOptions.statusCodes`, or when the transport fails with an error whose code is in
- * `RetryOptions.errorCodes`, for a request method included in `RetryOptions.methods` — driven
+ * `RetryOptions.statusCodes`, or when sending fails with an `ErrFetchyTransport` whose `transportCode`, or another
+ * error whose code, is in `RetryOptions.errorCodes`, for a request method included in `RetryOptions.methods` — driven
  * entirely by `@Retry()`/`@NoRetry()` decorator metadata (`chain.meta()`), read fresh on every
  * call. A method with neither decorator is a pure passthrough (single attempt). A request whose
  * signal is aborted is never retried. Neither is one whose body can be read only once, such as a
- * stream: every attempt sends the same body, and the first may have read it.
+ * stream: every attempt sends the same body, and the first may have read it. A failure while the
+ * converter reads the response body comes after this interceptor returned, and is not retried.
  *
  * A valid value in `retryAfterHeader` (default `retry-after`) extends the configured delay.
  * A server wait above `maxRetryAfter` ends retries and leaves the response body available to the caller.
@@ -104,7 +98,7 @@ export class RetryInterceptor implements Interceptor {
       return false
     }
 
-    const code = errorCode(error)
+    const code = error instanceof ErrFetchyTransport ? error.transportCode : transportCodeOf(error)
 
     return code !== undefined && options.errorCodes.includes(code)
   }

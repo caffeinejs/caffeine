@@ -1,7 +1,7 @@
 import type { CallAdapterFactory } from './call_adapter.js'
 import { ChainExecutor } from './chain.js'
 import type { MethodSpec } from './decorators/registrar/index.js'
-import { ErrFetchyInvalidRoute } from './errors.js'
+import { ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
 import type { Interceptor } from './interceptor.js'
 import type { FetchyRequest } from './request.js'
 import { RequestBuilder } from './request_builder.js'
@@ -41,7 +41,6 @@ export type Invoker = (args: readonly unknown[]) => unknown
 export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = meta.name): Invoker {
   const requestBuilder = new RequestBuilder(context.baseURL, meta)
   const responseHandler = meta.responseHandler ?? new DefaultResponseHandler(context.responseConverter)
-  // The default handler passes an ok response through untouched, so awaiting it would only cost a promise and a tick.
   const handlesOk = meta.responseHandler !== undefined
   const interceptors = [...context.interceptors, terminalInterceptor(context.transport)]
   const send: (request: FetchyRequest) => Promise<FetchyResponse> =
@@ -51,11 +50,16 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
 
   const invoke = async (args: readonly unknown[]): Promise<unknown> => {
     const request = requestBuilder.toRequest(args)
-    const response = await send(request)
-    const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
-    // Awaited, not returned: an async function resolving its promise with another promise costs an extra job.
-    const value = await context.responseConverter.convert(handled)
-    return value
+
+    try {
+      const response = await send(request)
+      const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
+      const value = await context.responseConverter.convert(handled)
+
+      return value
+    } catch (error) {
+      throw toBodyReadError(error, request)
+    }
   }
 
   for (const factory of context.callAdapterFactories) {

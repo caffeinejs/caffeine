@@ -16,7 +16,7 @@ import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import type { ResponseConverter } from '../response_converter.js'
 import { Retry } from '../retry/index.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 import { captureMetadata } from './capture_metadata.js'
 
 interface User {

@@ -7,7 +7,7 @@ import { Param } from '../decorators/params/param.js'
 import { GET } from '../decorators/verbs.js'
 import type { Interceptor, InterceptorFunction } from '../interceptor.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string

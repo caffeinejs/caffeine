@@ -22,6 +22,7 @@ ignores:
   - '.local/**'
   - 'graphify-out/**'
   - 'docs/.ai/**'
+  - 'graphify-out/**'
   - 'test/**/*.md'
 
 noProgress: true
