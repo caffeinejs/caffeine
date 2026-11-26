@@ -1,3 +1,5 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { ParamDescriptor } from '../../internal/param_descriptor.js'
 import type { RequestBodyConverter } from '../../request_body_converter.js'
 import type { ResponseConverter } from '../../response_converter.js'
@@ -13,6 +15,7 @@ export interface ClassSpec {
   requestBodyConverter: RequestBodyConverter | undefined
   responseHandler: ResponseHandler | undefined
   retry: RetryOptions | undefined
+  timeout: Duration | undefined
 }
 
 /**
@@ -35,4 +38,9 @@ export interface MethodSpec {
   readonly callback: boolean
   readonly retry: RetryOptions | undefined
   readonly noRetry: boolean
+  /**
+   * The timeout a call of the operation runs under: its `@Timeout()`, else its client's, else 10 seconds. Read through
+   * `chain.meta()` it is always set.
+   */
+  readonly timeout: Duration | undefined
 }

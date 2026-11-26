@@ -2,6 +2,8 @@ import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 import type { Transport, TransportFactory } from './transport.js'
 
+const HANG = Symbol('hang')
+
 /**
  * Fake {@link Transport} that records the last request it received and returns pre-programmed
  * responses or failures, so tests can exercise the full pipeline without a real network.
@@ -9,7 +11,7 @@ import type { Transport, TransportFactory } from './transport.js'
 export class TestTransport implements Transport {
   lastRequest: FetchyRequest | null = null
   sendCount = 0
-  private readonly outcomes: (Response | Error)[] = []
+  private readonly outcomes: (Response | Error | typeof HANG)[] = []
 
   willRespond(response: Response): this {
     this.outcomes.push(response)
@@ -21,6 +23,14 @@ export class TestTransport implements Transport {
     return this
   }
 
+  /**
+   * The next send answers nothing, and rejects with the request's abort reason once its signal aborts.
+   */
+  willHang(): this {
+    this.outcomes.push(HANG)
+    return this
+  }
+
   send(request: FetchyRequest): Promise<FetchyResponse> {
     this.lastRequest = request
     this.sendCount++
@@ -28,6 +38,23 @@ export class TestTransport implements Transport {
 
     if (!outcome) {
       throw new Error('TestTransport has no more programmed responses')
+    }
+
+    if (outcome === HANG) {
+      const { signal } = request
+
+      return new Promise((_, reject) => {
+        if (signal === undefined) {
+          return
+        }
+
+        if (signal.aborted) {
+          reject(signal.reason)
+          return
+        }
+
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
     }
 
     return outcome instanceof Error ? Promise.reject(outcome) : Promise.resolve(outcome)

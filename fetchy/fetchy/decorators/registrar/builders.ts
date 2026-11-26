@@ -1,3 +1,5 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { ParamDescriptor } from '../../internal/param_descriptor.js'
 import { normalizePath } from '../../internal/path_util.js'
 import type { RequestBodyConverter } from '../../request_body_converter.js'
@@ -16,6 +18,7 @@ export class ClassBuilder {
   #requestBodyConverter?: RequestBodyConverter
   #responseHandler?: ResponseHandler
   #retry?: RetryOptions
+  #timeout?: Duration
 
   api(): this {
     this.#api = true
@@ -67,6 +70,11 @@ export class ClassBuilder {
     return this
   }
 
+  timeout(timeout: Duration): this {
+    this.#timeout = timeout
+    return this
+  }
+
   toClassSpec(): ClassSpec {
     return {
       // Unset stays undefined, so a subclass that sets no path keeps its base class's, while `''` clears it.
@@ -78,6 +86,7 @@ export class ClassBuilder {
       requestBodyConverter: this.#requestBodyConverter,
       responseHandler: this.#responseHandler,
       retry: this.#retry,
+      timeout: this.#timeout,
     }
   }
 }
@@ -100,6 +109,7 @@ export class MethodBuilder {
   #callback = false
   #retry?: RetryOptions
   #noRetry = false
+  #timeout?: Duration
 
   constructor(name: string | symbol) {
     this.name = name
@@ -123,6 +133,11 @@ export class MethodBuilder {
 
   noRetry(value: boolean): this {
     this.#noRetry = value
+    return this
+  }
+
+  timeout(timeout: Duration): this {
+    this.#timeout = timeout
     return this
   }
 
@@ -182,6 +197,7 @@ export class MethodBuilder {
       callback: this.#callback,
       retry: this.#retry,
       noRetry: this.#noRetry,
+      timeout: this.#timeout,
     }
   }
 }

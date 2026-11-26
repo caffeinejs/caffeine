@@ -1,13 +1,17 @@
 import { type Duration, Microsecond, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ChainExecutor } from '../chain.js'
 import { newClient } from '../client_builder.js'
 import { API, Body, GET, Params, POST, PUT, RawResponse, Signal, UseRequestBodyConverter } from '../decorators/index.js'
+import type { MethodSpec } from '../decorators/registrar/index.js'
+import type { Interceptor } from '../interceptor.js'
+import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
-import { TestTransportFactory } from '../transport.testkit.js'
+import { TestTransport, TestTransportFactory } from '../transport.testkit.js'
 import { ErrFetchyInvalidRetryOptions, Retry, NoRetry, RetryInterceptor } from './index.js'
-import type { RetryOptions } from './options.js'
+import { DEFAULT_RETRY_OPTIONS, type RetryOptions } from './options.js'
 
 function client(options: Partial<RetryOptions> = {}, withInterceptor = true) {
   @API('/items')
@@ -317,11 +321,62 @@ describe('Retry-After', () => {
     await expectRetryAfter('2', 2 * Second, { maxRetryAfter: 2 * Second })
   })
 
+  // Waiting would only end the call with a TimeoutError, the response already released: the caller gets it instead.
+  it("returns the response when the server wait outlasts the call's timeout and no cap is set", async () => {
+    const { api, transport } = client()
+    const response = responseAfter('30')
+    transport.willRespond(response)
+
+    await expect(api.get()).resolves.toBe(response)
+    expect(transport.sendCount).toBe(1)
+    await expect(response.text()).resolves.toBe('busy')
+  })
+
+  it("lets a configured cap accept a server wait past the call's timeout, which then ends the call", async () => {
+    const { api, transport } = client({ maxRetryAfter: 60 * Second })
+    transport.willRespond(responseAfter('30')).willRespond(new Response('ok'))
+    const rejected = expect(api.get()).rejects.toMatchObject({ name: 'TimeoutError' })
+
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    await rejected
+    expect(transport.sendCount).toBe(1)
+  })
+
   it('accepts the largest safe timer delay without wrapping to an early retry', async () => {
     vi.setSystemTime(new Date('2026-10-23T12:00:00.353Z'))
     const delay = 2_147_483_647 * Millisecond
     const header = new Date(Date.now() + delay).toUTCString()
-    await expectRetryAfter(header, delay)
+    // A client's call cannot wait this long: its timeout is capped at the same delay. The interceptor runs as a
+    // client's chain runs it, in front of the transport.
+    const transport = new TestTransport()
+    const success = new Response('ok')
+    transport.willRespond(responseAfter(header)).willRespond(success)
+    const meta: MethodSpec = {
+      name: 'get',
+      httpMethod: 'GET',
+      path: '/items/',
+      headers: new Headers(),
+      params: [],
+      formURLEncoded: false,
+      multipart: false,
+      responseConverter: undefined,
+      requestBodyConverter: undefined,
+      responseHandler: undefined,
+      callback: false,
+      retry: { ...DEFAULT_RETRY_OPTIONS, delay: Second },
+      noRetry: false,
+      timeout: undefined,
+    }
+    const terminal: Interceptor = { intercept: chain => transport.send(chain.request()) }
+    const request = new FetchyRequest('GET', 'http://example.test', '/items/')
+    const call = ChainExecutor.first([RetryInterceptor.INSTANCE, terminal], request, meta).proceed(request)
+
+    await vi.advanceTimersByTimeAsync(delay - Millisecond)
+    expect(transport.sendCount).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(Millisecond)
+    await expect(call).resolves.toBe(success)
+    expect(transport.sendCount).toBe(2)
   })
 
   it('honors the header on a status explicitly enabled by the caller', async () => {
@@ -354,7 +409,7 @@ describe('Retry-After', () => {
   it('releases the discarded body before waiting and cancels the wait on abort', async () => {
     const { api, transport } = client()
     const cancel = vi.fn()
-    const response = new Response(new ReadableStream({ cancel }), { status: 503, headers: { 'retry-after': '60' } })
+    const response = new Response(new ReadableStream({ cancel }), { status: 503, headers: { 'retry-after': '5' } })
     transport.willRespond(response)
     const controller = new AbortController()
     const reason = new Error('caller stopped waiting')
@@ -363,7 +418,8 @@ describe('Retry-After', () => {
 
     await vi.advanceTimersByTimeAsync(0)
     expect(cancel).toHaveBeenCalledOnce()
-    expect(vi.getTimerCount()).toBe(1)
+    // The retry wait and the call's timeout.
+    expect(vi.getTimerCount()).toBe(2)
     controller.abort(reason)
     await rejected
     expect(vi.getTimerCount()).toBe(0)

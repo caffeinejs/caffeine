@@ -14,6 +14,7 @@ import type { Transport } from './transport.js'
  * follow-up goes straight to the transport. Interceptors see one request per call and the response that ends it, and
  * do not run for the follow-up: compute again here what one computes per request, such as a signature or a timestamp.
  * Build the follow-up with `request.clone()`, which keeps what the interceptors set, the origin and the call's signal.
+ * Each follow-up is sent under the call's signal, and under its own too when it has one: either ends that follow-up.
  *
  * `attempt` is the attempt the 401 answers: 1 for the request as first sent, 2 for the first follow-up. Return `null`
  * once it is past the rounds your scheme needs: 2 covers the token held, then a refreshed one, and a Digest nonce gone
@@ -26,7 +27,8 @@ import type { Transport } from './transport.js'
  * follow-up to another origin, or one whose body is a stream or an iterator the first send may have read, fails the
  * call with {@link ErrFetchyFollowUpNotSent}; `authenticate` was still asked, so credentials it refreshed serve the
  * calls that follow. A call whose signal aborts rejects with the abort reason once `authenticate` returns, and one
- * aborted before its 401 is not authenticated.
+ * aborted before its 401 is not authenticated. The call's timeout aborts that signal too, so honour `request.signal` in
+ * a refresh that may take long.
  *
  * The 401's body is the authenticator's to read until it returns: release or cancel any reader first, since a body
  * still locked to one cannot be cancelled and keeps its connection. What is left unread is cancelled before the
@@ -57,22 +59,28 @@ export class AuthenticatingTransport implements Transport {
     // A callback, not an async method: on the path every call takes, it costs one promise and no async frame.
     return this.transport
       .send(request)
-      .then(response => (response.status === 401 ? this.answer(request, response, 1) : response))
+      .then(response => (response.status === 401 ? this.answer(request, response, 1, request.signal) : response))
   }
 
-  // Answers the 401 that `request` received on its `attempt`, and in turn any 401 its follow-up receives.
-  private async answer(request: FetchyRequest, response: FetchyResponse, attempt: number): Promise<FetchyResponse> {
+  // Answers the 401 that `request` received on its `attempt`, and in turn any 401 its follow-up receives. `signal` is the
+  // call's, which every follow-up is sent under.
+  private async answer(
+    request: FetchyRequest,
+    response: FetchyResponse,
+    attempt: number,
+    signal: AbortSignal | undefined,
+  ): Promise<FetchyResponse> {
     let next: FetchyRequest | null | undefined
 
     try {
-      request.signal?.throwIfAborted()
+      signal?.throwIfAborted()
 
       if (attempt > MAX_FOLLOW_UPS) {
         throw new ErrFetchyTooManyAuthenticationAttempts(request, MAX_FOLLOW_UPS)
       }
 
       next = await this.authenticator.authenticate(request, response, attempt)
-      request.signal?.throwIfAborted()
+      signal?.throwIfAborted()
 
       if (next === null || next === undefined) {
         return response
@@ -92,8 +100,22 @@ export class AuthenticatingTransport implements Transport {
 
     await discard(response)
 
-    const reply = await this.transport.send(next)
+    const followUp = underCallSignal(next, signal)
+    const reply = await this.transport.send(followUp)
 
-    return reply.status === 401 ? this.answer(next, reply, attempt + 1) : reply
+    return reply.status === 401 ? this.answer(followUp, reply, attempt + 1, signal) : reply
   }
+}
+
+// The follow-up as it is sent: under the call's signal, and its own too when it brings one, so either ends it. A copy
+// whenever that changes its signal, so the request the authenticator returned is left as it was.
+function underCallSignal(followUp: FetchyRequest, signal: AbortSignal | undefined): FetchyRequest {
+  if (signal === undefined || followUp.signal === signal) {
+    return followUp
+  }
+
+  const sent = followUp.clone()
+  sent.signal = followUp.signal === undefined ? signal : AbortSignal.any([signal, followUp.signal])
+
+  return sent
 }

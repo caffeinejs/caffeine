@@ -12,6 +12,9 @@ import type { FetchyResponse } from './response.js'
  * A failure of `send()`, thrown or rejected, reaches interceptors and callers as an `ErrFetchyTransport` whose `cause`
  * is that failure. An `ErrFetchy`, or any failure once the request's signal is aborted, passes through unchanged. A
  * transport throws its own errors and maps none.
+ *
+ * `send()`, and the body of the response it returns, must reject with `request.signal.reason` once the signal aborts:
+ * the call's timeout and a `Signal()` argument end the call only through it.
  */
 export interface Transport {
   send(request: FetchyRequest): Promise<FetchyResponse>

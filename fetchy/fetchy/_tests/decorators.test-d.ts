@@ -1,3 +1,5 @@
+import { Second } from '@caffeinejs/std/duration'
+
 import type { CallAdapter } from '../call_adapter.js'
 import { CallbackCallAdapter } from '../callback/index.js'
 import { Accept } from '../decorators/accept.js'
@@ -12,6 +14,7 @@ import { Part } from '../decorators/params/part.js'
 import { RawResponse } from '../decorators/raw_response.js'
 import { POST } from '../decorators/verbs.js'
 import { Retry } from '../retry/index.js'
+import { Timeout } from '../timeout/index.js'
 
 /**
  * An operation may be declared as a field as well as a method, and every decorator that accepts a member has
@@ -24,6 +27,7 @@ import { Retry } from '../retry/index.js'
 class FieldDeclaredAPI {
   @POST('/')
   @FormURLEncoded()
+  @Timeout(1 * Second)
   @Params([Field('grant_type')])
   token!: (grantType: string) => Promise<unknown>
 
@@ -58,6 +62,7 @@ class FieldDeclaredAPI {
 class MethodDeclaredAPI {
   @POST('/')
   @FormURLEncoded()
+  @Timeout(1 * Second)
   @Params([Field('grant_type')])
   token(_grantType: string): Promise<unknown> {
     return Promise.resolve()
@@ -76,6 +81,7 @@ class MethodDeclaredAPI {
 @ContentType('application/json')
 @FormURLEncoded()
 @Accept('application/json')
+@Timeout(1 * Second)
 class ClassDeclaredAPI {}
 
 // @Multipart() takes the same three positions as @FormURLEncoded().

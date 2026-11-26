@@ -19,6 +19,7 @@ function methodMeta(overrides: Partial<MethodSpec> = {}): MethodSpec {
     callback: false,
     retry: undefined,
     noRetry: false,
+    timeout: undefined,
     ...overrides,
   }
 }

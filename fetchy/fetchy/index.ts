@@ -31,6 +31,7 @@ export {
   ErrFetchyTooManyAuthenticationAttempts,
   ErrFetchyTransport,
 } from './errors.js'
+export { ErrFetchyInvalidTimeout } from './timeout/index.js'
 export { FetchyHeaders } from './headers.js'
 export type { Interceptor, InterceptorFunction } from './interceptor.js'
 export { toInterceptor } from './interceptor.js'

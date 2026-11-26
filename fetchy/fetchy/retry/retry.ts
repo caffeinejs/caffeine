@@ -1,5 +1,3 @@
-import { Millisecond } from '@caffeinejs/std/duration'
-
 import type { Chain } from '../chain.js'
 import { ErrFetchyTransport, transportCodeOf } from '../errors.js'
 import type { Interceptor } from '../interceptor.js'
@@ -7,12 +5,10 @@ import { discard } from '../internal/discard.js'
 import { isReplayable } from '../internal/replayable.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
+import { MAX_TIMER_DELAY } from '../timeout/timeout.js'
 import { retryAfter } from './_retry_after.js'
 import { sleep } from './_sleep.js'
 import type { RetryOptions } from './options.js'
-
-// The largest delay `setTimeout` honours; above it, runtimes fire after 1 ms instead.
-const MAX_TIMER_DELAY = 2_147_483_647 * Millisecond
 
 /**
  * Retries a request when the response is a non-ok status included in the effective
@@ -66,10 +62,12 @@ export class RetryInterceptor implements Interceptor {
     }
 
     const serverDelay = retryAfter(response.headers.get(options.retryAfterHeader), Date.now())
+    // Unset, the cap is the call's timeout: a longer wait would only end the call with its TimeoutError.
+    const maxRetryAfter = options.maxRetryAfter ?? chain.meta().timeout
 
     if (
       serverDelay !== undefined &&
-      (serverDelay > MAX_TIMER_DELAY || (options.maxRetryAfter !== undefined && serverDelay > options.maxRetryAfter))
+      (serverDelay > MAX_TIMER_DELAY || (maxRetryAfter !== undefined && serverDelay > maxRetryAfter))
     ) {
       if (pristine.signal?.aborted) {
         await discard(response)

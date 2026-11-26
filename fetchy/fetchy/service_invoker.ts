@@ -8,6 +8,7 @@ import { RequestBuilder } from './request_builder.js'
 import type { FetchyResponse } from './response.js'
 import type { ResponseConverter } from './response_converter.js'
 import { DefaultResponseHandler } from './response_handler.js'
+import { DEFAULT_TIMEOUT, startTimeout } from './timeout/timeout.js'
 import type { Transport } from './transport.js'
 
 export interface InvokerContext {
@@ -42,6 +43,7 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
   const requestBuilder = new RequestBuilder(context.baseURL, meta)
   const responseHandler = meta.responseHandler ?? new DefaultResponseHandler(context.responseConverter)
   const handlesOk = meta.responseHandler !== undefined
+  const timeout = meta.timeout ?? DEFAULT_TIMEOUT
   const interceptors = [...context.interceptors, terminalInterceptor(context.transport)]
   const send: (request: FetchyRequest) => Promise<FetchyResponse> =
     context.interceptors.length === 0
@@ -50,6 +52,8 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
 
   const invoke = async (args: readonly unknown[]): Promise<unknown> => {
     const request = requestBuilder.toRequest(args)
+    const timer = startTimeout(timeout, request.signal, label)
+    request.signal = timer.signal
 
     try {
       const response = await send(request)
@@ -59,6 +63,8 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
       return value
     } catch (error) {
       throw toBodyReadError(error, request)
+    } finally {
+      timer.clear()
     }
   }
 

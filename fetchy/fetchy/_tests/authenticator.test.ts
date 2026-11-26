@@ -14,12 +14,12 @@ import { GET, POST, PUT } from '../decorators/verbs.js'
 import { ErrFetchyConnectionLost, ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
 import type { Interceptor, InterceptorFunction } from '../interceptor.js'
 import { noop } from '../noop.js'
-import type { FetchyRequest } from '../request.js'
+import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
 import type { Transport } from '../transport.js'
-import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
+import { fakeJSONResponse, type TestTransport, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string
@@ -68,6 +68,20 @@ function withToken(request: FetchyRequest, token: string): FetchyRequest {
   const followUp = request.clone()
   followUp.headers.set('authorization', `Bearer ${token}`)
   return followUp
+}
+
+// Resolves once the transport is handed its `count`th request.
+function sent(transport: TestTransport, count: number): Promise<void> {
+  const reached = Promise.withResolvers<void>()
+  const send = transport.send.bind(transport)
+  transport.send = request => {
+    const reply = send(request)
+    if (transport.sendCount === count) {
+      reached.resolve()
+    }
+    return reply
+  }
+  return reached.promise
 }
 
 // What an authenticator with fixed credentials does: it answers the first 401, and gives up once those are refused.
@@ -337,6 +351,77 @@ describe('Authenticator', () => {
 
     await expect(api.getUserWithSignal('1', AbortSignal.abort(reason))).rejects.toBe(reason)
     expect(attempts).toEqual([])
+  })
+
+  // A follow-up built anew, rather than with clone(), carries no signal of its own: the call's still ends it, so neither
+  // the caller nor the call's timeout waits on a server that never answers.
+  it("aborts a follow-up the authenticator built without the call's signal", async () => {
+    const controller = new AbortController()
+    const reason = new Error('caller gave up')
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(transportFactory, {
+      authenticate: request =>
+        Promise.resolve(new FetchyRequest(request.method, request.origin, request.path, request.headers)),
+    })
+    const transport = transportFactory.transports[0]
+    transport.willRespond(unauthorized()).willHang()
+    const followUpSent = sent(transport, 2)
+    const call = api.getUserWithSignal('1', controller.signal)
+    const rejected = expect(call).rejects.toBe(reason)
+
+    await followUpSent
+    controller.abort(reason)
+
+    await rejected
+  })
+
+  // A follow-up with a signal of its own is sent under both: either one ends it.
+  it("aborts a follow-up that carries its own signal when the call's signal aborts", async () => {
+    const controller = new AbortController()
+    const reason = new Error('caller gave up')
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(transportFactory, {
+      authenticate: request => {
+        const followUp = request.clone()
+        followUp.signal = new AbortController().signal
+        return Promise.resolve(followUp)
+      },
+    })
+    const transport = transportFactory.transports[0]
+    transport.willRespond(unauthorized()).willHang()
+    const followUpSent = sent(transport, 2)
+    const call = api.getUserWithSignal('1', controller.signal)
+    const rejected = expect(call).rejects.toBe(reason)
+
+    await followUpSent
+    controller.abort(reason)
+
+    await rejected
+  })
+
+  // Each follow-up's own signal bounds that follow-up alone: one that aborts once its attempt is over does not end the
+  // attempts after it.
+  it("does not end a later follow-up when an earlier follow-up's own signal aborts", async () => {
+    const first = new AbortController()
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(transportFactory, {
+      authenticate: (request, _response, attempt) => {
+        const followUp = request.clone()
+        if (attempt === 1) {
+          followUp.signal = first.signal
+        } else {
+          first.abort(new Error('first attempt is over'))
+        }
+        return Promise.resolve(followUp)
+      },
+    })
+    transportFactory.transports[0]
+      .willRespond(unauthorized())
+      .willRespond(unauthorized())
+      .willRespond(fakeJSONResponse(200, { id: '1' }))
+
+    await expect(api.getUser('1')).resolves.toEqual({ id: '1' })
+    expect(transportFactory.transports[0].sendCount).toBe(3)
   })
 
   // A body held in memory is sent whole again, so an authenticated write is answered like any other call.

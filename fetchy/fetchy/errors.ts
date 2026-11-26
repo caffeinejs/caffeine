@@ -352,8 +352,9 @@ export class ErrFetchyConnectionLost extends ErrFetchyTransport {
 
 /**
  * Thrown when the server did not send the response headers, or the next part of the body, within the transport's own
- * timeout. The server received the request. A call given up with `AbortSignal.timeout()` rejects with that signal's
- * `TimeoutError` instead.
+ * timeout. The server received the request. A call that runs past its own timeout, set with `@Timeout()` or
+ * `FetchyBuilder.timeout()`, rejects with a `DOMException` named `TimeoutError` instead. So does a call whose `Signal()`
+ * argument times out, such as one from `AbortSignal.timeout()`.
  */
 export class ErrFetchyTimeout extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {

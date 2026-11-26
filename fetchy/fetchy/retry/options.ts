@@ -19,8 +19,9 @@ export interface RetryOptions {
   retryAfterHeader: string
   /**
    * The largest server-requested wait from `retryAfterHeader` to accept. A larger value ends retries with
-   * the current response, without consuming its body. Unset, only a wait longer than a timer can hold
-   * (about 24.8 days) ends retries. This does not cap `delay` or the total time spent retrying.
+   * the current response, without consuming its body. Unset, it is the call's timeout. This does not cap `delay`.
+   * A wait the cap accepts but the time left in the call does not, or one under a cap set above the timeout, ends the
+   * call with its `TimeoutError`, the response already released.
    */
   maxRetryAfter?: Duration
 }

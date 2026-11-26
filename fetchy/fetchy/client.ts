@@ -1,3 +1,5 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import { AuthenticatingTransport, type Authenticator } from './authenticator.js'
 import type { CallAdapterFactory } from './call_adapter.js'
 import type { ClassSpec, MethodSpec } from './decorators/registrar/index.js'
@@ -10,6 +12,7 @@ import { MultipartRequestBodyConverter } from './request_body_converter.js'
 import { JSONResponseConverter } from './response_converter.js'
 import type { ResponseConverter } from './response_converter.js'
 import { buildInvoker, type Invoker } from './service_invoker.js'
+import { checkTimeout, DEFAULT_TIMEOUT } from './timeout/timeout.js'
 import { checkedTransport, type Transport, type TransportFactory } from './transport.js'
 
 type AnyCtor = new (...args: any[]) => any
@@ -21,6 +24,8 @@ export interface FetchyClientOptions {
   callAdapterFactories: readonly CallAdapterFactory[]
   responseConverter?: ResponseConverter
   authenticator?: Authenticator
+  /** Unset, a call with no `@Timeout()` gets 10 seconds. */
+  timeout?: Duration
 }
 
 // An operation as every client of one class serves it: the key a client holds its invoker under, the name errors
@@ -87,6 +92,7 @@ function mergeClassSpecs(chain: readonly DeclaringClass[]): ClassSpec {
     requestBodyConverter: undefined,
     responseHandler: undefined,
     retry: undefined,
+    timeout: undefined,
   }
 
   for (const { classBuilder } of chain) {
@@ -103,6 +109,7 @@ function mergeClassSpecs(chain: readonly DeclaringClass[]): ClassSpec {
     merged.requestBodyConverter = spec.requestBodyConverter ?? merged.requestBodyConverter
     merged.responseHandler = spec.responseHandler ?? merged.responseHandler
     merged.retry = spec.retry ?? merged.retry
+    merged.timeout = spec.timeout ?? merged.timeout
 
     for (const [name, value] of spec.headers) {
       merged.headers.set(name, value)
@@ -123,6 +130,7 @@ function mergeClassIntoMethod(defaults: ClassSpec, spec: MethodSpec): MethodSpec
     formURLEncoded: spec.formURLEncoded || defaults.formURLEncoded,
     multipart: spec.multipart || defaults.multipart,
     retry: spec.retry ?? defaults.retry,
+    timeout: spec.timeout ?? defaults.timeout,
   }
 }
 
@@ -215,9 +223,12 @@ export class FetchyClient {
   private readonly transport: Transport
   // What every operation sends through: the transport, behind the authenticator when the client has one.
   private readonly sender: Transport
+  private readonly timeout: Duration
   private closing: Promise<void> | undefined
 
   constructor(private readonly options: FetchyClientOptions) {
+    this.timeout =
+      options.timeout === undefined ? DEFAULT_TIMEOUT : checkTimeout('FetchyBuilder.timeout', options.timeout)
     this.transport = options.transportFactory.provide(options.baseURL)
     const sender = checkedTransport(this.transport)
     this.sender =
@@ -268,6 +279,8 @@ export class FetchyClient {
 
     for (const { label, spec } of operations) {
       const responseConverter = spec.responseConverter ?? this.options.responseConverter ?? JSONResponseConverter
+      // The timeout the client's calls run under, so an interceptor reads it through `chain.meta()`.
+      const meta: MethodSpec = { ...spec, timeout: spec.timeout ?? this.timeout }
 
       invokers.push(
         buildInvoker(
@@ -278,7 +291,7 @@ export class FetchyClient {
             responseConverter,
             callAdapterFactories: this.options.callAdapterFactories,
           },
-          spec,
+          meta,
           label,
         ),
       )

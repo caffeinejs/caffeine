@@ -575,13 +575,13 @@ describe('the request an operation builds', () => {
   })
 
   // An optional argument left out is not sent, rather than sent as the text "null".
-  it('leaves out a header, a form field or a signal given as null', async () => {
+  it('leaves out a header or a form field given as null, and a null signal does not break the call', async () => {
     const { api, transport } = clientOf(SearchAPI)
 
     await api.export(null, null)
 
     expect(transport.lastRequest!.headers.has('x-trace')).toBe(false)
-    expect(transport.lastRequest!.signal).toBeUndefined()
+    expect(transport.lastRequest!.signal!.aborted).toBe(false)
 
     await api.subscribe('Ada', null)
 
