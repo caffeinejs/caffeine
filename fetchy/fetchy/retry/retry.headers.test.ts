@@ -2,17 +2,7 @@ import { type Duration, Microsecond, Millisecond, Second } from '@caffeinejs/std
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { newClient } from '../client_builder.js'
-import {
-  API,
-  Body,
-  GET,
-  Params,
-  POST,
-  PUT,
-  RawResponse,
-  SignalParam,
-  UseRequestBodyConverter,
-} from '../decorators/index.js'
+import { API, Body, GET, Params, POST, PUT, RawResponse, Signal, UseRequestBodyConverter } from '../decorators/index.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
 import { TestTransportFactory } from '../transport.testkit.js'
@@ -25,7 +15,7 @@ function client(options: Partial<RetryOptions> = {}, withInterceptor = true) {
   class ItemsAPI {
     @GET('/')
     @RawResponse()
-    @Params([SignalParam()])
+    @Params([Signal()])
     get!: (signal?: AbortSignal) => Promise<FetchyResponse>
 
     @GET('/')

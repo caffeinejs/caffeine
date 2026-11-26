@@ -8,7 +8,7 @@ import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Body } from '../decorators/params/body.js'
 import { Param } from '../decorators/params/param.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, POST, PUT } from '../decorators/verbs.js'
 import { ErrFetchyConnectionLost, ErrFetchyHTTP, ErrFetchyTransport } from '../errors.js'
@@ -59,7 +59,7 @@ class RetryAPI {
 
   @GET('/{id}')
   @Retry({ delay: 200 * Millisecond })
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   getUserSlow(_id: string, _signal: AbortSignal): Promise<User> {
     return noop()
   }
@@ -161,7 +161,7 @@ describe('@Retry() / @NoRetry() / RetryInterceptor', () => {
     class PatientAPI {
       @GET('/{id}')
       @Retry({ delay: 60 * Second })
-      @Params([Param('id'), SignalParam()])
+      @Params([Param('id'), Signal()])
       getUser(_id: string, _signal: AbortSignal): Promise<User> {
         return noop()
       }
@@ -267,7 +267,7 @@ class NetworkRetryAPI {
 
   @GET('/{id}')
   @Retry({ delay: 1 * Millisecond })
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   getUserWithSignal(_id: string, _signal: AbortSignal): Promise<User> {
     return noop()
   }

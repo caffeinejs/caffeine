@@ -7,7 +7,7 @@ import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
 import { Query } from '../decorators/params/query.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { GET } from '../decorators/verbs.js'
 import {
   ErrFetchy,
@@ -311,7 +311,7 @@ describe('errors', () => {
 @API('/users')
 class FailingAPI {
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   get!: (id: string, signal?: AbortSignal) => Promise<unknown>
 
   @GET('/{id}')

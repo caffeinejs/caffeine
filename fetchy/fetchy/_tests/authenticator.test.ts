@@ -8,7 +8,7 @@ import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Body } from '../decorators/params/body.js'
 import { Param } from '../decorators/params/param.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, POST, PUT } from '../decorators/verbs.js'
 import { ErrFetchyConnectionLost, ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
@@ -54,7 +54,7 @@ class UsersAPI {
   }
 
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   getUserWithSignal(_id: string, _signal: AbortSignal): Promise<User> {
     return noop()
   }

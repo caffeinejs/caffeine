@@ -8,7 +8,7 @@ import { Param } from '../decorators/params/param.js'
 import { Part } from '../decorators/params/part.js'
 import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { getMethodBuilders } from '../decorators/registrar/registrar.js'
 import { GET, POST } from '../decorators/verbs.js'
 import { captureMetadata } from './capture_metadata.js'
@@ -20,7 +20,7 @@ describe('@Params', () => {
     @capture
     class API {
       @GET('/users/{id}')
-      @Params([Param('id'), Query('active'), QueryName(), Header('x-trace'), SignalParam()])
+      @Params([Param('id'), Query('active'), QueryName(), Header('x-trace'), Signal()])
       get!: (_id: string, _active: boolean, _flag: unknown, _trace: string, _signal: AbortSignal) => Promise<unknown>
     }
 

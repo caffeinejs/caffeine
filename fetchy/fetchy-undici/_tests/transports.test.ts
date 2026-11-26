@@ -40,7 +40,7 @@ import {
   Query,
   RawRequestBodyConverter,
   RawResponse,
-  SignalParam,
+  Signal,
   TextResponseConverter,
   type TransportFactory,
   UseRequestBodyConverter,
@@ -241,7 +241,7 @@ async function expectReportParts(request: Received): Promise<void> {
 @API('/items')
 class ItemsAPI {
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   get!: (id: string, signal?: AbortSignal) => Promise<Echo>
 
   @GET('/{id}')

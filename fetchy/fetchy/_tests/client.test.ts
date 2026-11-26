@@ -14,7 +14,7 @@ import { Param } from '../decorators/params/param.js'
 import { Part } from '../decorators/params/part.js'
 import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { UseResponseConverter } from '../decorators/response_converter.js'
 import { DELETE, GET, HEAD, HTTP, OPTIONS, PATCH, POST, PUT } from '../decorators/verbs.js'
@@ -534,7 +534,7 @@ describe('the request an operation builds', () => {
 
     @GET('/export')
     @Accept('text/csv')
-    @Params([Header('x-trace'), SignalParam()])
+    @Params([Header('x-trace'), Signal()])
     export(_trace: string | null, _signal: AbortSignal | null): Promise<unknown> {
       return noop()
     }

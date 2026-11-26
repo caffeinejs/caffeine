@@ -24,7 +24,7 @@ import {
   POST,
   PUT,
   RawRequestBodyConverter,
-  SignalParam,
+  Signal,
   UseRequestBodyConverter,
 } from '../index.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
@@ -95,7 +95,7 @@ function sha256(bytes: ArrayBuffer | Uint8Array): string {
 @API('/documents')
 class DocumentsAPI {
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   get(_id: string, _signal?: AbortSignal): Promise<{ id: string }> {
     return noop()
   }

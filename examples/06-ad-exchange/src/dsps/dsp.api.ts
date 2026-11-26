@@ -1,4 +1,4 @@
-import { API, Body, Params, POST, SignalParam } from '@caffeinejs/fetchy'
+import { API, Body, Params, POST, Signal } from '@caffeinejs/fetchy'
 
 import type { BidRequest, BidResponse, WinNotice } from './dsp.schemas.js'
 
@@ -11,10 +11,10 @@ import type { BidRequest, BidResponse, WinNotice } from './dsp.schemas.js'
 @API()
 export class DSPAPI {
   @POST('/bid')
-  @Params([Body(), SignalParam()])
+  @Params([Body(), Signal()])
   bid!: (request: BidRequest, signal?: AbortSignal) => Promise<BidResponse | undefined>
 
   @POST('/win')
-  @Params([Body(), SignalParam()])
+  @Params([Body(), Signal()])
   win!: (notice: WinNotice, signal?: AbortSignal) => Promise<void>
 }
