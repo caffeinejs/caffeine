@@ -1,5 +1,7 @@
 export const port = Number.parseInt(process.env.PORT ?? '', 10) || 3100
-export const concurrency = Number.parseInt(process.env.CONCURRENCY ?? '', 10) || 100
+// Bun's fetch keeps at most 64 idle connections, shared by every host. Above that, every round opens new ones, the
+// fetch-based rows measure connection setup, and a run uses up the local ports.
+export const concurrency = Number.parseInt(process.env.CONCURRENCY ?? '', 10) || 64
 export const warmupRounds = Number.parseInt(process.env.WARMUP ?? '', 10) || 200
 
 export const baseURL = `http://localhost:${port}`

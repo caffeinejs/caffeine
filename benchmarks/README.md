@@ -27,6 +27,7 @@ Close everything else on the machine before a timing run, and do not run two ben
 | `fastify`                      | The server alone against its fetch-style routing plugin                             |
 | `fetchy`                       | One JSON `POST` through fetchy and through other HTTP clients                       |
 | `fetchy:overhead`              | fetchy's own cost per call, over a transport that answers from memory               |
+| `fetchy:bun`                   | `fetchy` with the clients on Bun                                                    |
 | `startup`                      | Process start to listening, and bootstrap alone, for one six-module app             |
 | `memory`                       | Heap held by that app once built, over an empty process                             |
 | `testing`                      | Building an app, serving one request in-process, and closing it                     |
@@ -97,14 +98,25 @@ These use mitata and run with `--expose-gc`.
 ## HTTP clients
 
 `fetchy` sends one `POST /{id}?filter=...` with a JSON body through fetchy on its default `fetch` transport and on
-undici, and through `fetch`, `undici`, `axios`, `got` and the clients Hey API and Orval generate. The server runs
-in its own process. The clients share one process and run through mitata, `CONCURRENCY` requests at a time.
+undici, and through `fetch`, `undici`, `axios`, `got`, `ky`, `ofetch` and the clients Hey API and Orval generate.
+The server runs in its own process. The clients share one process and run through mitata, `CONCURRENCY` requests at
+a time.
+
+`fetchy:bun` runs the same clients under Bun, with the server still on Node, so only the client runtime differs.
+fetchy runs on its default transport, which on Bun is Bun's native `fetch`. `undici` and `fetchy (undici)` are left
+out, because Bun replaces the `undici` package with a built-in module of its own.
 
 | Variable      | Default | Meaning                                                |
 | ------------- | ------- | ------------------------------------------------------ |
 | `PORT`        | `3100`  | Port of the benchmark server                           |
-| `CONCURRENCY` | `100`   | Requests in flight per iteration                       |
+| `CONCURRENCY` | `64`    | Requests in flight per iteration                       |
 | `WARMUP`      | `200`   | Unmeasured rounds of `CONCURRENCY` requests per client |
+
+Bun's `fetch` keeps at most 64 idle connections, shared by every host, and no setting raises it. Above 64, every
+round on Bun opens new connections, so the `fetch`-based rows measure connection setup and the run uses up the local
+ports. Both runs default to 64 so their rows stay comparable.
+
+A port already in use fails the benchmark: the run would otherwise measure whatever holds it.
 
 A fresh process keeps getting faster for roughly its first 15,000 requests, whichever client sends them, so every
 client is warmed before any is measured. Without it, the client that runs first reads several milliseconds slower

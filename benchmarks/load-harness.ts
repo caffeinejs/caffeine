@@ -1,11 +1,11 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { access } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import os from 'node:os'
 
 import autocannon from 'autocannon'
 
+import { assertPortFree, stopServer } from './bench-server.js'
 import { printMachineInfo, printVersions } from './machine-info.js'
 
 export interface ServerConfig {
@@ -113,20 +113,6 @@ function shutdown(): void {
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 
-function assertPortFree(port: number): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', (err: NodeJS.ErrnoException) => {
-      reject(
-        err.code === 'EADDRINUSE'
-          ? new Error(`Cannot start the benchmark: port ${port} is in use. Stop the process holding it and run again`)
-          : err,
-      )
-    })
-    probe.listen(port, '0.0.0.0', () => probe.close(() => resolve()))
-  })
-}
-
 interface Running {
   child: ChildProcess
   failure: () => Error | null
@@ -167,21 +153,6 @@ async function waitForReady(running: Running, url: string, method: 'GET' | 'POST
     await new Promise(r => setTimeout(r, 100))
   }
   throw new Error(`Server at ${url} did not become ready within ${READY_TIMEOUT}ms`)
-}
-
-function stop(child: ChildProcess): Promise<void> {
-  return new Promise(resolve => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      resolve()
-      return
-    }
-    const forceKill = setTimeout(() => child.kill('SIGKILL'), 2000)
-    child.once('exit', () => {
-      clearTimeout(forceKill)
-      resolve()
-    })
-    child.kill('SIGTERM')
-  })
 }
 
 async function measure(server: ServerConfig, benchmark: LoadBenchmark): Promise<Sample> {
@@ -239,7 +210,7 @@ async function measure(server: ServerConfig, benchmark: LoadBenchmark): Promise<
       totalRequests: result.requests.sent,
     }
   } finally {
-    await stop(running.child)
+    await stopServer(running.child)
     activeChild = null
     await new Promise(r => setTimeout(r, 500))
   }
