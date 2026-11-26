@@ -14,9 +14,14 @@ const PLACEHOLDER = /\{(\w+)\}/g
 // an empty one.
 const MOVING_SEGMENT = /^(?:\.|%2e){0,2}$/i
 
-// What a written query cannot hold: a "#", which would end it, and anything outside "!" to "~", which a transport
-// drops, refuses or sends as raw bytes: fetch drops a newline, undici refuses a space.
-const UNSENDABLE_QUERY = /[^\x21\x22\x24-\x7e]/
+// What a written query cannot hold: a "#", which would end it; anything outside "!" to "~", which a transport drops,
+// refuses or sends as raw bytes: fetch drops a newline, undici refuses a space; and `"`, `'`, `<` and `>`, which fetch
+// percent-encodes and undici sends raw.
+const UNSENDABLE_QUERY = /[^\x21\x24-\x26\x28-\x3b\x3d\x3f-\x7e]/
+
+// The characters `encodeURIComponent` leaves alone that RFC 3986 does not count as unreserved. Of these, fetch's URL
+// parser encodes `'` in a query and undici sends it raw.
+const RESERVED_IN_QUERY = /[!'()*]/g
 
 // The labels `fetch` gives these bodies when nothing names a content-type. Applied here so that every transport
 // sends the same header, undici included.
@@ -31,9 +36,14 @@ interface CompiledParam {
   index: number
 }
 
+// A query key or value, percent-encoded so that only RFC 3986's unreserved characters stay as they are.
+function encodeQuery(text: string): string {
+  return encodeURIComponent(text).replace(RESERVED_IN_QUERY, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
 // A query key, encoded and carrying its `=`.
 function queryKey(key: string): string {
-  return `${encodeURIComponent(key)}=`
+  return `${encodeQuery(key)}=`
 }
 
 function compileParam(param: Exclude<ParamDescriptor, { kind: 'path' }>): CompiledParam {
@@ -58,13 +68,13 @@ function appendQueryEntry(query: string, key: string, value: unknown): string {
   if (Array.isArray(value)) {
     for (const element of value) {
       if (element !== undefined && element !== null) {
-        query += `${query === '' ? '?' : '&'}${key}${encodeURIComponent(String(element))}`
+        query += `${query === '' ? '?' : '&'}${key}${encodeQuery(String(element))}`
       }
     }
     return query
   }
 
-  return `${query}${query === '' ? '?' : '&'}${key}${encodeURIComponent(String(value))}`
+  return `${query}${query === '' ? '?' : '&'}${key}${encodeQuery(String(value))}`
 }
 
 /**
@@ -74,10 +84,11 @@ function appendQueryEntry(query: string, key: string, value: unknown): string {
  */
 export class RequestBuilder {
   // The path split around its placeholders: `segments[i]` precedes the argument at `slots[i]`, whose placeholder is
-  // `slotKeys[i]`, and the last segment closes the path.
+  // `slotKeys[i]` and sits in the query the path writes when `slotInQuery[i]`, and the last segment closes the path.
   private readonly segments: string[] = []
   private readonly slots: number[] = []
   private readonly slotKeys: string[] = []
+  private readonly slotInQuery: boolean[] = []
   private readonly params: CompiledParam[] = []
   private readonly headers: Record<string, string> = {}
   private readonly bodyConverter: RequestBodyConverter
@@ -100,6 +111,10 @@ export class RequestBuilder {
       segment = url.pathname === '/' ? '' : url.pathname
     }
 
+    // A query the path writes ends at its fragment, if it has one.
+    const written = meta.path.split('#', 1)[0]
+    const queryStart = written.indexOf('?')
+
     for (const match of meta.path.matchAll(PLACEHOLDER)) {
       // The client refuses a route with a placeholder no `@Param` fills before it builds any request.
       const param = meta.params.find(p => p.kind === 'path' && p.key === match[1])!
@@ -107,6 +122,7 @@ export class RequestBuilder {
       this.segments.push(segment + meta.path.slice(last, match.index))
       this.slots.push(param.index)
       this.slotKeys.push(match[1])
+      this.slotInQuery.push(queryStart !== -1 && match.index > queryStart && match.index < written.length)
       segment = ''
       last = match.index + match[0].length
     }
@@ -118,9 +134,7 @@ export class RequestBuilder {
       this.segments[0] = '/'
     }
 
-    // A query the path writes ends at its fragment, if it has one.
-    const written = meta.path.split('#', 1)[0]
-    this.querySeparator = !written.includes('?') ? '?' : /[?&]$/.test(written) ? '' : '&'
+    this.querySeparator = queryStart === -1 ? '?' : /[?&]$/.test(written) ? '' : '&'
 
     for (const param of meta.params) {
       if (param.kind !== 'path') {
@@ -153,7 +167,7 @@ export class RequestBuilder {
         throw new ErrFetchyMissingPathArgument(this.meta.httpMethod, this.meta.path, this.slotKeys[i], value)
       }
 
-      const encoded = encodeURIComponent(String(value))
+      const encoded = this.slotInQuery[i] ? encodeQuery(String(value)) : encodeURIComponent(String(value))
 
       // `encodeURIComponent` leaves a dot alone and encodes `%`, so only these arguments can make such a segment.
       if (encoded.length < 3 && (encoded === '' || encoded === '.' || encoded === '..')) {
@@ -191,7 +205,7 @@ export class RequestBuilder {
           break
         case 'query-name':
           if (value !== undefined && value !== null) {
-            query += `${query === '' ? '?' : '&'}${encodeURIComponent(String(value))}`
+            query += `${query === '' ? '?' : '&'}${encodeQuery(String(value))}`
           }
           break
         case 'header':
@@ -274,8 +288,6 @@ export class RequestBuilder {
       return query
     }
 
-    let written: string
-
     if (typeof (value as Partial<QueryString>)[kQueryString] === 'function') {
       const result: unknown = (value as QueryString)[kQueryString]()
 
@@ -288,21 +300,18 @@ export class RequestBuilder {
         throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, problem)
       }
 
-      written = result
-    } else if (value instanceof URLSearchParams) {
-      // Form-encoded, as URLSearchParams writes it: a space as "+".
-      written = value.toString()
-    } else if (value instanceof Map) {
+      return result === '' ? query : `${query}${query === '' ? '?' : '&'}${result}`
+    }
+
+    if (value instanceof Map || value instanceof URLSearchParams) {
       for (const [key, entry] of value) {
         query = appendQueryEntry(query, queryKey(String(key)), entry)
       }
 
       return query
-    } else {
-      throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, 'type', value)
     }
 
-    return written === '' ? query : `${query}${query === '' ? '?' : '&'}${written}`
+    throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, index, 'type', value)
   }
 
   // Reads the segment each suspect argument falls in, with the text the path writes around it, and refuses one that

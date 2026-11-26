@@ -640,8 +640,8 @@ function queryMessage(
       ).solutions('Encode "#" as "%23"')
     case 'unencoded':
       return errMessage(
-        `${at} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space or a non-ASCII character`,
-      ).solutions('Percent-encode each key and value with encodeURIComponent()')
+        `${at} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space, a quote, "<", ">" or a non-ASCII character`,
+      ).solutions(`Percent-encode each key and value with encodeURIComponent(), then "'" as "%27"`)
   }
 }
 

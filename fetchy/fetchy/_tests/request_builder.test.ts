@@ -110,6 +110,37 @@ describe('RequestBuilder', () => {
     expect(request.url).toBe('http://example.test/users')
   })
 
+  it("percent-encodes query characters outside RFC 3986's unreserved set, so every transport sends one form", () => {
+    const meta = methodMeta({
+      httpMethod: 'GET',
+      path: '/users',
+      params: [
+        { kind: 'query', key: "a'b", index: 0 },
+        { kind: 'query-name', index: 1 },
+      ],
+    })
+
+    const request = new RequestBuilder('http://example.test', meta).toRequest(["!'()* ~", '(x)'])
+
+    expect(request.url).toBe('http://example.test/users?a%27b=%21%27%28%29%2A%20~&%28x%29')
+  })
+
+  it('encodes a placeholder in the query the path writes as a query value, elsewhere with encodeURIComponent', () => {
+    const meta = methodMeta({
+      httpMethod: 'GET',
+      path: '/items/{id}?q={q}#{f}',
+      params: [
+        { kind: 'path', key: 'id', index: 0 },
+        { kind: 'path', key: 'q', index: 1 },
+        { kind: 'path', key: 'f', index: 2 },
+      ],
+    })
+
+    const request = new RequestBuilder('http://example.test', meta).toRequest(["it's", "it's", "it's"])
+
+    expect(request.url).toBe("http://example.test/items/it's?q=it%27s#it's")
+  })
+
   it('appends header parameters on top of default headers', () => {
     const meta = methodMeta({
       httpMethod: 'GET',

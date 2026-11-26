@@ -95,11 +95,13 @@ describe('Query()', () => {
         ['q', 'c+d'],
         ['p', '(x)'],
         ['empty', ''],
+        ['s', "!'~"],
+        ['a b&c', '1'],
       ]),
-      'http://example.test/search?q=a+b&q=c%2Bd&p=%28x%29&empty=',
+      'http://example.test/search?q=a%20b&q=c%2Bd&p=%28x%29&empty=&s=%21%27~&a%20b%26c=1',
     ],
     ['no entries', new URLSearchParams(), 'http://example.test/search'],
-  ])('sends a URLSearchParams as its toString() writes it, a space as +: %s', async (_label, params, url) => {
+  ])("encodes a URLSearchParams's entries as Query(key) does, a space as %20: %s", async (_label, params, url) => {
     const { error, transport } = await callSearch(api => api.search(params))
 
     expect(error).toBeUndefined()
@@ -164,7 +166,7 @@ describe('Query()', () => {
     await expectRefusal(filter, firstLine)
   })
 
-  const UNENCODED = `${AT} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space or a non-ASCII character`
+  const UNENCODED = `${AT} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space, a quote, "<", ">" or a non-ASCII character`
 
   it.each([
     [
@@ -175,9 +177,20 @@ describe('Query()', () => {
     ['a space', new Filter('token=s3cret a'), UNENCODED],
     ['a newline', new Filter('token=s3cret\nb'), UNENCODED],
     ['a non-ASCII character', new Filter('token=s3crét'), UNENCODED],
+    // fetch's URL parser encodes these in a query and undici sends them raw.
+    ['"\'"', new Filter("token=s3cret'b"), UNENCODED],
+    ["'\"'", new Filter('token=s3cret"b'), UNENCODED],
+    ['"<"', new Filter('token=s3cret<b'), UNENCODED],
+    ['">"', new Filter('token=s3cret>b'), UNENCODED],
   ])('refuses a [kQueryString]() result holding %s, without printing it', async (_label, filter, firstLine) => {
     const error = await expectRefusal(filter, firstLine)
 
     expect(error.message).not.toContain('s3cret')
+  })
+
+  it('tells the caller to encode "\'" too, which encodeURIComponent() leaves alone', async () => {
+    const error = await expectRefusal(new Filter("name=O'Brien"), UNENCODED)
+
+    expect(error.message).toContain(`Percent-encode each key and value with encodeURIComponent(), then "'" as "%27"`)
   })
 })
