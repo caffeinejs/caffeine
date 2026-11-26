@@ -182,6 +182,14 @@ test-kafka: kafka-up ## run the kafka integration tests against a real broker
 # General purpose tasks
 # .
 
+.PHONY: sonar
+sonar: ## run SonarQube locally on the working tree (SONAR_SCOPE=changed|all, SONAR_PATH=<dir>)
+	@node tools/sonar.mjs
+
+.PHONY: sonar-down
+sonar-down: ## stop the local SonarQube server
+	@docker compose -f tools/sonar/docker-compose.yml down
+
 .PHONY: status
 status: ## print GitHub CI status for the current branch
 	@command -v gh >/dev/null 2>&1 || { echo "Cannot find gh: install GitHub CLI (https://cli.github.com)"; exit 1; }
