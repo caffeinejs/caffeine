@@ -11,6 +11,7 @@ import { Header } from '../decorators/params/header.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { POST } from '../decorators/verbs.js'
 import { ErrFetchyInvalidFormBody } from '../errors.js'
+import { OtherFormData } from '../formdata.testkit.js'
 import { MediaTypes } from '../media_types.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
@@ -20,7 +21,6 @@ import {
   type RequestBodyConverter,
 } from '../request_body_converter.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
-import { OtherFormData } from './other_form_data.js'
 
 /**
  * A body that was JSON-stringified has to say so. Without a `content-type`, `fetch` labels a string body

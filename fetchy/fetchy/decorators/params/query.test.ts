@@ -146,6 +146,13 @@ describe('Query()', () => {
     expect(transport.lastRequest!.url).toBe('http://example.test/search?type=user&q=ada&page=1')
   })
 
+  it('joins a [kQueryString]() result to the keyed entries before it with "&"', async () => {
+    const { error, transport } = await callSearch(api => api.users('ada', new Filter('page=1')))
+
+    expect(error).toBeUndefined()
+    expect(transport.lastRequest!.url).toBe('http://example.test/search?type=user&q=ada&page=1')
+  })
+
   const NOT_A_QUERY = `${AT} is not a Map, a URLSearchParams or an object with [kQueryString](), got`
 
   it.each([

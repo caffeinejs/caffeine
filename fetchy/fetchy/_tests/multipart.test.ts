@@ -13,6 +13,7 @@ import { Part } from '../decorators/params/part.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { POST, PUT } from '../decorators/verbs.js'
 import { ErrFetchyInvalidMultipartBody } from '../errors.js'
+import { OtherFile } from '../formdata.testkit.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import {
@@ -22,7 +23,6 @@ import {
 } from '../request_body_converter.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
-import { OtherFile } from './other_form_data.js'
 
 /**
  * A multipart body is only as good as what a server parses back out of it, so these tests read each request as `fetch`

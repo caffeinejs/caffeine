@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { OtherFile, OtherFormData } from '../formdata.testkit.js'
 import {
   API,
   type Authenticator,
@@ -28,7 +29,6 @@ import {
   UseRequestBodyConverter,
 } from '../index.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
-import { OtherFile, OtherFormData } from './other_form_data.js'
 
 /**
  * The default transport, `fetch`, against a server that records every request it reads. Each request is read whole

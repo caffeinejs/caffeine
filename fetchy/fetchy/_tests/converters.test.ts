@@ -11,6 +11,7 @@ import { UseResponseConverter } from '../decorators/response_converter.js'
 import { UseResponseHandler } from '../decorators/response_handler.js'
 import { GET, HEAD, POST } from '../decorators/verbs.js'
 import { ErrFetchyHTTP, ErrFetchyInvalidFormBody } from '../errors.js'
+import { OtherFormData } from '../formdata.testkit.js'
 import { noop } from '../noop.js'
 import {
   FormRequestBodyConverter,
@@ -21,7 +22,6 @@ import {
 import { JSONResponseConverter, TextResponseConverter } from '../response_converter.js'
 import { DefaultResponseHandler, NoopResponseHandler } from '../response_handler.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
-import { OtherFormData } from './other_form_data.js'
 
 @API('/users')
 class ConverterAPI {

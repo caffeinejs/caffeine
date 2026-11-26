@@ -17,6 +17,20 @@ export class OtherFile {
   }
 }
 
+/** A Blob of another implementation, as formdata-node's is: no instance of the global Blob, with the tag of a Blob. */
+export class OtherBlob {
+  readonly type = 'application/pdf'
+  readonly size = 8
+
+  get [Symbol.toStringTag](): string {
+    return 'Blob'
+  }
+
+  arrayBuffer(): Promise<ArrayBuffer> {
+    return Promise.resolve(new TextEncoder().encode('%PDF-1.7').buffer)
+  }
+}
+
 /**
  * A FormData of another implementation, as undici's is to Node's global one: no instance of the global class, with the
  * tag, the methods and the entries of a FormData. An entry is kept as it was given, whatever it is.
