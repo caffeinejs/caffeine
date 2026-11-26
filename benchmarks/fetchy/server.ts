@@ -1,10 +1,59 @@
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage } from 'node:http'
 
-import { benchBody, port } from './config.js'
+import { authorization, benchBody, benchFilter, benchItemPath, benchLimit, benchRequestID, port } from './config.js'
 
 const payload = Buffer.from(JSON.stringify(benchBody))
+const limitParam = String(benchLimit)
 
-const srv = createServer((_req, res) => {
+// Why the request is not the benchmark call, or `undefined` when it is. Every client must send the same call, so a
+// client that drops a header or a parameter cannot look faster for it.
+function refusal(req: IncomingMessage): string | undefined {
+  if (req.method !== 'POST') {
+    return `method "${req.method}" is not "POST"`
+  }
+
+  const [path, query = ''] = (req.url ?? '').split('?', 2)
+
+  if (path !== benchItemPath) {
+    return `path "${path}" is not "${benchItemPath}"`
+  }
+
+  // Decoding takes both `+` and `%20` for a space: libraries differ, and both are valid.
+  const params = new URLSearchParams(query)
+  const filter = params.get('filter')
+  const limit = params.get('limit')
+
+  if (filter !== benchFilter) {
+    return `query "filter" is "${filter}", not "${benchFilter}"`
+  }
+
+  if (limit !== limitParam) {
+    return `query "limit" is "${limit}", not "${limitParam}"`
+  }
+
+  const requestID = req.headers['x-request-id']
+
+  if (requestID !== benchRequestID) {
+    return `header "x-request-id" is "${requestID}", not "${benchRequestID}"`
+  }
+
+  if (req.headers.authorization !== authorization) {
+    return 'header "authorization" is missing or wrong'
+  }
+
+  return undefined
+}
+
+const srv = createServer((req, res) => {
+  const reason = refusal(req)
+
+  if (reason !== undefined) {
+    console.error(`Cannot accept "${req.method} ${req.url}": ${reason}`)
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: reason }))
+    return
+  }
+
   res.writeHead(200, { 'content-type': 'application/json' })
   res.end(payload)
 })

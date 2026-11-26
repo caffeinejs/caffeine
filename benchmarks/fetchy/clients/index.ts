@@ -3,7 +3,6 @@ import type { BenchClient } from './bench_client.js'
 import { fetchClient } from './fetch.js'
 import { fetchyClient, fetchyMethodClient } from './fetchy.js'
 import { gotClient } from './got.js'
-import { heyapiClient } from './heyapi.js'
 import { kyClient } from './ky.js'
 import { ofetchClient } from './ofetch.js'
 import { orvalClient } from './orval.js'
@@ -28,6 +27,5 @@ export const clients: BenchClient[] = [
   kyClient,
   ofetchClient,
   ...undiciClients,
-  heyapiClient,
   orvalClient,
 ]
