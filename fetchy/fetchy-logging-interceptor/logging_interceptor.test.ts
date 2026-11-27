@@ -36,6 +36,25 @@ async function failWith(body: unknown): Promise<string[]> {
   return logger.lines.slice(start, took)
 }
 
+// A GET of a URL whose query carries a credential, logged at Level.BASIC. Returns what was logged.
+async function call(
+  init: { queryString?: boolean },
+  respond: (request: FetchyRequest) => Promise<Response>,
+): Promise<string[]> {
+  const logger = new SpyLogger()
+  const interceptor = new LoggingInterceptor({ level: Level.BASIC, logger, ...init })
+  const request = new FetchyRequest('GET', 'http://example.test', '/token?code=secret&state=xyz')
+
+  await interceptor.intercept(fakeChain(request, () => respond(request))).catch(() => undefined)
+
+  return logger.lines
+}
+
+const ok = (): Promise<Response> => Promise.resolve(new Response(null, { status: 200, statusText: 'OK' }))
+
+const badRequest = (request: FetchyRequest): Promise<Response> =>
+  Promise.reject(new ErrFetchyHTTP(request, new Response(null, { status: 400, statusText: 'Bad Request' }), null))
+
 describe('LoggingInterceptor on a failed call at Level.BODY', () => {
   // A converter that reads text hands the body on as a string. Written as JSON, it would print in quotes and escapes.
   it('logs a string body as the server wrote it', async () => {
@@ -52,5 +71,35 @@ describe('LoggingInterceptor on a failed call at Level.BODY', () => {
     const lines = await failWith(body)
 
     expect(lines).toEqual([STATUS_LINE, '<-- END HTTP'])
+  })
+})
+
+describe('LoggingInterceptor and the query string', () => {
+  it('leaves the query, which may carry a credential, off the request and response lines by default', async () => {
+    const lines = await call({}, ok)
+
+    expect(lines).toContain('--> GET http://example.test/token')
+    expect(lines).toContain('<-- 200 OK http://example.test/token')
+    expect(lines.some(line => line.includes('code=secret'))).toBe(false)
+  })
+
+  it('leaves the query off the status line of an ErrFetchyHTTP by default', async () => {
+    const lines = await call({}, badRequest)
+
+    expect(lines).toContain(STATUS_LINE)
+    expect(lines.some(line => line.includes('code=secret'))).toBe(false)
+  })
+
+  it('logs the full URL, query included, when queryString opts in', async () => {
+    const lines = await call({ queryString: true }, ok)
+
+    expect(lines).toContain('--> GET http://example.test/token?code=secret&state=xyz')
+    expect(lines).toContain('<-- 200 OK http://example.test/token?code=secret&state=xyz')
+  })
+
+  it('logs the full URL, query included, on the status line of an ErrFetchyHTTP when queryString opts in', async () => {
+    const lines = await call({ queryString: true }, badRequest)
+
+    expect(lines).toContain('<-- 400 Bad Request http://example.test/token?code=secret&state=xyz')
   })
 })

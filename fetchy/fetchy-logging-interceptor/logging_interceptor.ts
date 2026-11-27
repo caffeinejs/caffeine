@@ -16,6 +16,11 @@ export interface LoggingInterceptorInit {
   level?: Level
   headersToRedact?: Set<string>
   /**
+   * Logs the query string on the request line and the status lines. The query is left out by default, since it often
+   * carries a credential, such as an API key or a signature.
+   */
+  queryString?: boolean
+  /**
    * Where the lines go: a {@link ConsoleLogger} unless given. `PinoLogger`, from
    * `@caffeinejs/fetchy-logging-interceptor/pino`, writes them through pino.
    */
@@ -60,10 +65,12 @@ export class LoggingInterceptor implements Interceptor {
   level: Level
   readonly logger: Logger
   private readonly headersToRedact: Set<string>
+  private readonly queryString: boolean
 
   constructor(init: LoggingInterceptorInit = {}) {
     this.level = init.level ?? Level.BASIC
     this.headersToRedact = init.headersToRedact ?? new Set()
+    this.queryString = init.queryString ?? false
     this.logger = init.logger ?? new ConsoleLogger()
   }
 
@@ -93,7 +100,7 @@ export class LoggingInterceptor implements Interceptor {
 
     // A retried attempt carries its number, so it reads apart from a second call to the same URL.
     this.logger.info(
-      `--> ${request.method} ${request.url}${request.attempt > 1 ? ` (attempt ${request.attempt})` : ''}`,
+      `--> ${request.method} ${this.loggedURL(request)}${request.attempt > 1 ? ` (attempt ${request.attempt})` : ''}`,
     )
 
     if (logHeaders) {
@@ -112,7 +119,9 @@ export class LoggingInterceptor implements Interceptor {
       const response = await chain.proceed(request)
       const took = performance.now() - start
 
-      this.logger.info(`<-- ${response.status}${response.statusText ? ` ${response.statusText}` : ''} ${request.url}`)
+      this.logger.info(
+        `<-- ${response.status}${response.statusText ? ` ${response.statusText}` : ''} ${this.loggedURL(request)}`,
+      )
 
       if (logHeaders) {
         for (const [name, value] of response.headers) {
@@ -138,7 +147,7 @@ export class LoggingInterceptor implements Interceptor {
       const took = performance.now() - start
 
       if (err instanceof ErrFetchyHTTP) {
-        this.logger.error(`<-- ${err.status}${err.statusText ? ` ${err.statusText}` : ''} ${request.url}`)
+        this.logger.error(`<-- ${err.status}${err.statusText ? ` ${err.statusText}` : ''} ${this.loggedURL(request)}`)
 
         if (logHeaders) {
           for (const [name, value] of err.headers) {
@@ -248,5 +257,16 @@ export class LoggingInterceptor implements Interceptor {
     } else {
       this.logger.info(line)
     }
+  }
+
+  // Drops the query the way requestLabel in @caffeinejs/fetchy does, so a log line and an error name a request alike.
+  private loggedURL(request: FetchyRequest): string {
+    if (this.queryString) {
+      return request.url
+    }
+
+    const query = request.path.indexOf('?')
+
+    return request.origin + (query === -1 ? request.path : request.path.slice(0, query))
   }
 }
