@@ -1,0 +1,405 @@
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { gzipSync } from 'node:zlib'
+
+import { Second } from '@caffeinejs/std/duration'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+
+import { newClient } from '../client_builder.js'
+import { API, Body, GET, Param, Params, POST, RawResponse, Signal } from '../decorators/index.js'
+import { ErrFetchyConnectionLost } from '../errors.js'
+import { Timeout } from '../timeout/index.js'
+import { Retry, RetryInterceptor } from './index.js'
+
+type Handler = (req: IncomingMessage, res: ServerResponse) => void
+
+const BODY = '{"id":"12345"}'
+const ETAG = '"v1"'
+
+let server: Server
+let baseURL: string
+let handlers: Handler[]
+let requests: IncomingHttpHeaders[]
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    requests.push(req.headers)
+    const handler = handlers.shift()
+
+    if (handler === undefined) {
+      res.writeHead(500).end()
+      return
+    }
+
+    req.resume()
+    req.on('end', () => handler(req, res))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+
+afterAll(async () => {
+  server.closeAllConnections()
+  await new Promise(resolve => server.close(resolve))
+})
+
+beforeEach(() => {
+  handlers = []
+  requests = []
+})
+
+// Answers 200 with the whole length announced, sends the first `bytes` of the body, then drops the connection.
+function cutAfter(
+  bytes: number,
+  headers: Record<string, string> = { etag: ETAG },
+  body: Buffer | string = BODY,
+): Handler {
+  return (_req, res) => {
+    const payload = Buffer.from(body)
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'accept-ranges': 'bytes',
+      'content-length': payload.length,
+      ...headers,
+    })
+    res.write(payload.subarray(0, bytes), () => setImmediate(() => res.socket?.destroy()))
+  }
+}
+
+// Answers a range request with the rest of the body from `from`.
+function rest(from: number, headers: Record<string, string> = {}): Handler {
+  return (_req, res) => {
+    const payload = Buffer.from(BODY).subarray(from)
+    res.writeHead(206, {
+      'content-type': 'application/json',
+      'content-range': `bytes ${from}-${BODY.length - 1}/${BODY.length}`,
+      'content-length': payload.length,
+      etag: ETAG,
+      ...headers,
+    })
+    res.end(payload)
+  }
+}
+
+function status(code: number): Handler {
+  return (_req, res) => {
+    res.writeHead(code, { 'content-type': 'application/json' }).end(BODY)
+  }
+}
+
+@API('/items')
+class ItemsAPI {
+  @GET('/{id}')
+  @Retry({ backoff: 0, resumeBody: true })
+  @Params([Param('id')])
+  get!: (id: string) => Promise<unknown>
+
+  @GET('/{id}')
+  @Retry({ backoff: 0 })
+  @Params([Param('id')])
+  getWithoutResume!: (id: string) => Promise<unknown>
+
+  @GET('/{id}')
+  @RawResponse()
+  @Retry({ backoff: 0, resumeBody: true })
+  @Params([Param('id')])
+  raw!: (id: string) => Promise<Response>
+
+  @POST('/')
+  @Retry({ backoff: 0, resumeBody: true })
+  @Params([Body()])
+  search!: (query: unknown) => Promise<unknown>
+
+  @GET('/{id}')
+  @Retry({ backoff: 0, resumeBody: true, errorCodes: ['EPIPE'] })
+  @Params([Param('id')])
+  getOnEPIPE!: (id: string) => Promise<unknown>
+
+  @GET('/{id}')
+  @RawResponse()
+  @Retry({ backoff: 0, resumeBody: true })
+  @Params([Param('id'), Signal()])
+  rawUntil!: (id: string, signal: AbortSignal) => Promise<Response>
+
+  @GET('/{id}')
+  @Retry({ backoff: 3 * Second, resumeBody: true })
+  @Timeout(2 * Second)
+  @Params([Param('id')])
+  getShortly!: (id: string) => Promise<unknown>
+}
+
+function api(): ItemsAPI {
+  return newClient().baseURL(baseURL).addInterceptor(RetryInterceptor.INSTANCE).build().create(ItemsAPI)
+}
+
+describe('RetryInterceptor resuming a body', () => {
+  // A large download cut near its end would otherwise fail outright, or start over from the first byte.
+  it('fetches only the missing bytes of the same entity and returns the whole body', async () => {
+    handlers.push(cutAfter(5), rest(5))
+
+    await expect(api().get('1')).resolves.toEqual({ id: '12345' })
+    expect(requests).toHaveLength(2)
+    expect(requests[1].range).toBe('bytes=5-')
+    expect(requests[1]['if-match']).toBe(ETAG)
+  })
+
+  it.each([
+    ['a 412, the entity changed', status(412)],
+    ['a 200, the range ignored', status(200)],
+    ['a 206 from another byte', rest(3)],
+    ['a 206 of another entity', rest(5, { etag: '"v2"' })],
+    [
+      'a 206 that ends short of the body',
+      ((_req, res) => {
+        res.writeHead(206, {
+          'content-type': 'application/json',
+          'content-range': `bytes 5-9/${BODY.length}`,
+          'content-length': 5,
+          etag: ETAG,
+        })
+        res.end(Buffer.from(BODY).subarray(5, 10))
+      }) as Handler,
+    ],
+  ])('fails the body with the read error on %s', async (_case, reply) => {
+    handlers.push(cutAfter(5), reply)
+
+    await expect(api().get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(2)
+  })
+
+  it.each([
+    ['a weak entity tag', () => api().get('1'), cutAfter(5, { etag: `W/${ETAG}` })],
+    ['a response without byte ranges', () => api().get('1'), cutAfter(5, { etag: ETAG, 'accept-ranges': 'none' })],
+    ['a response without an entity tag', () => api().get('1'), cutAfter(5, {})],
+    [
+      'a compressed body',
+      () => api().get('1'),
+      cutAfter(5, { etag: ETAG, 'content-encoding': 'gzip' }, gzipSync(BODY)),
+    ],
+    ['a POST', () => api().search({ q: 'x' }), cutAfter(5)],
+    ['resumeBody unset', () => api().getWithoutResume('1'), cutAfter(5)],
+  ])('does not resume %s', async (_case, call, handler) => {
+    handlers.push(handler, rest(5))
+
+    await expect(call()).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(1)
+  })
+
+  // A continuation that ends cleanly before the last byte still leaves the body short: it must not read as whole.
+  it('fails the body when the resumed part ends before the last byte', async () => {
+    handlers.push(cutAfter(5), (_req, res) => {
+      res.writeHead(206, {
+        'content-type': 'application/json',
+        'content-range': `bytes 5-${BODY.length - 1}/${BODY.length}`,
+        etag: ETAG,
+      })
+      res.end(Buffer.from(BODY).subarray(5, 8))
+    })
+
+    await expect(api().get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(2)
+  })
+
+  it('stops resuming after maxAttempts requests', async () => {
+    // Answers the range asked for exactly, then drops the connection after one byte, so only maxAttempts can stop it.
+    const cutEveryTime: Handler = (req, res) => {
+      const from = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? '')?.[1])
+      res.writeHead(206, {
+        'content-type': 'application/json',
+        'content-range': `bytes ${from}-${BODY.length - 1}/${BODY.length}`,
+        'content-length': BODY.length - from,
+        etag: ETAG,
+      })
+      res.write(Buffer.from(BODY).subarray(from, from + 1), () => setImmediate(() => res.socket?.destroy()))
+    }
+    handlers.push(cutAfter(5), cutEveryTime, cutEveryTime, cutEveryTime, cutEveryTime)
+
+    await expect(api().get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(3)
+  })
+
+  // A caller that stops reading must free the connection of a resend that answers just as it cancels, too.
+  it('cancels the body of a resend that answers in the moment the body is cancelled', async () => {
+    const bytes = new TextEncoder().encode(BODY)
+    let cancelBody!: () => Promise<void>
+    let resendCancelled!: () => void
+    const cancelled = new Promise<void>(resolve => (resendCancelled = resolve))
+    let sends = 0
+    const send = (): Promise<Response> => {
+      sends++
+
+      if (sends === 1) {
+        let pulled = false
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (pulled) {
+              controller.error(Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }))
+              return
+            }
+            pulled = true
+            controller.enqueue(bytes.subarray(0, 5))
+          },
+        })
+        return Promise.resolve(
+          new Response(body, {
+            status: 200,
+            headers: { 'accept-ranges': 'bytes', etag: ETAG, 'content-length': String(bytes.length) },
+          }),
+        )
+      }
+
+      // The caller cancels while this answer is already on its way back.
+      void cancelBody()
+      return Promise.resolve(
+        new Response(new ReadableStream<Uint8Array>({ cancel: () => resendCancelled() }), {
+          status: 206,
+          headers: {
+            'content-range': `bytes 5-${bytes.length - 1}/${bytes.length}`,
+            'content-length': String(bytes.length - 5),
+            etag: ETAG,
+          },
+        }),
+      )
+    }
+    const client = newClient()
+      .baseURL('http://example.test')
+      .transportFactory({ provide: () => ({ send }) })
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .build()
+      .create(ItemsAPI)
+
+    const response = await client.raw('1')
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    cancelBody = () => reader.cancel()
+    await expect(reader.read()).resolves.toMatchObject({ done: false })
+    await expect(reader.read()).resolves.toEqual({ done: true, value: undefined })
+
+    await cancelled
+    expect(sends).toBe(2)
+  })
+
+  it('aborts a resend still waiting for its answer when the body is cancelled', async () => {
+    let resendArrived!: () => void
+    const arrived = new Promise<void>(resolve => (resendArrived = resolve))
+    let resendClosed!: () => void
+    const closed = new Promise<void>(resolve => (resendClosed = resolve))
+    handlers.push(cutAfter(5), (_req, res) => {
+      res.on('close', () => resendClosed())
+      resendArrived()
+    })
+
+    const response = await api().raw('1')
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    await expect(reader.read()).resolves.toMatchObject({ done: false })
+    const pending = reader.read()
+
+    await arrived
+    await expect(reader.cancel()).resolves.toBeUndefined()
+    await expect(pending).resolves.toEqual({ done: true, value: undefined })
+
+    await closed
+    expect(requests).toHaveLength(2)
+  })
+
+  // A resume is a retry: an outage spending the budget stops resumes too.
+  it('sends a resend again when it fails on a retryable code', async () => {
+    handlers.push(cutAfter(5), (_req, res) => res.socket?.destroy(), rest(5))
+
+    await expect(api().get('1')).resolves.toEqual({ id: '12345' })
+    expect(requests).toHaveLength(3)
+    expect(requests[2].range).toBe('bytes=5-')
+  })
+
+  it('does not resume a body whose read fails on a code outside errorCodes', async () => {
+    handlers.push(cutAfter(5), rest(5))
+
+    await expect(api().getOnEPIPE('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(1)
+  })
+
+  // A caller that aborts mid-body asked for no more bytes: a range request would fetch what nobody reads.
+  it('does not resume the body of a call aborted while it is read', async () => {
+    const reason = new Error('navigated away')
+    handlers.push((_req, res) => {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'accept-ranges': 'bytes',
+        'content-length': BODY.length,
+        etag: ETAG,
+      })
+      res.write(BODY.slice(0, 5))
+    }, rest(5))
+    const controller = new AbortController()
+
+    const response = await api().rawUntil('1', controller.signal)
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    await expect(reader.read()).resolves.toMatchObject({ done: false })
+    controller.abort(reason)
+
+    await expect(reader.read()).rejects.toBe(reason)
+    expect(requests).toHaveLength(1)
+  })
+
+  it('fails the body with the read error when it is cancelled during the resume wait', async () => {
+    let waiting!: () => void
+    const backoffAsked = new Promise<void>(resolve => (waiting = resolve))
+
+    @API('/items')
+    class PatientAPI {
+      @GET('/{id}')
+      @RawResponse()
+      @Retry({
+        resumeBody: true,
+        backoff: () => {
+          waiting()
+          return 5 * Second
+        },
+      })
+      @Params([Param('id')])
+      raw!: (id: string) => Promise<Response>
+    }
+
+    handlers.push(cutAfter(5), rest(5))
+    const response = await newClient()
+      .baseURL(baseURL)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .build()
+      .create(PatientAPI)
+      .raw('1')
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+    await expect(reader.read()).resolves.toMatchObject({ done: false })
+    const pending = reader.read()
+
+    await backoffAsked
+    await expect(reader.cancel()).resolves.toBeUndefined()
+    await expect(pending).resolves.toEqual({ done: true, value: undefined })
+    expect(requests).toHaveLength(1)
+  })
+
+  it('takes a token from the interceptor budget for each resume', async () => {
+    handlers.push(cutAfter(5), rest(5))
+    const client = newClient()
+      .baseURL(baseURL)
+      .addInterceptor(new RetryInterceptor({ budget: { maxTokens: 2, tokenRatio: 1 } }))
+      .build()
+      .create(ItemsAPI)
+
+    // Tokens 2 → 1 on the cut: no more than half remain, so the body is not resumed.
+    await expect(client.get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(1)
+  })
+
+  // A resume that the call has no time left for would only end it with a TimeoutError hiding the cut.
+  it('does not start a resume wait past the call deadline', async () => {
+    handlers.push(cutAfter(5), rest(5))
+
+    await expect(api().getShortly('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(1)
+  })
+})

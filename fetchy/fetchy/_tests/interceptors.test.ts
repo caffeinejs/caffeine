@@ -1,3 +1,4 @@
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { newClient } from '../client_builder.js'
@@ -18,14 +19,17 @@ class UsersAPI {
   @GET('/{id}')
   @Params([Param('id')])
   get!: (id: string) => Promise<User>
+}
 
+@API('/users')
+class RetryUsersAPI {
   @GET('/{id}')
-  @Retry({ delay: 1 })
+  @Retry({ backoff: 1 * Millisecond })
   @Params([Param('id')])
   getWithRetry!: (id: string) => Promise<User>
 }
 
-function clientWith(...interceptors: (Interceptor | InterceptorFunction)[]) {
+function clientWith<T extends object>(TargetAPI: new () => T, ...interceptors: (Interceptor | InterceptorFunction)[]) {
   const transportFactory = new TestTransportFactory()
   const builder = newClient().baseURL('http://example.test').transportFactory(transportFactory)
 
@@ -33,7 +37,7 @@ function clientWith(...interceptors: (Interceptor | InterceptorFunction)[]) {
     builder.addInterceptor(interceptor)
   }
 
-  return { api: builder.build().create(UsersAPI), transport: transportFactory.transports[0] }
+  return { api: builder.build().create(TargetAPI), transport: transportFactory.transports[0] }
 }
 
 describe('interceptors', () => {
@@ -49,7 +53,7 @@ describe('interceptors', () => {
         order.push(`< ${name}`)
         return response
       }
-    const { api, transport } = clientWith(tracing('first'), tracing('second'))
+    const { api, transport } = clientWith(UsersAPI, tracing('first'), tracing('second'))
     transport.willRespond(fakeJSONResponse(200, { id: '1' }))
 
     await api.get('1')
@@ -59,7 +63,7 @@ describe('interceptors', () => {
 
   // A cache or a stub answers from memory, and the request never reaches the network.
   it('can answer a call without the transport', async () => {
-    const { api, transport } = clientWith(() => Promise.resolve(fakeJSONResponse(200, { id: 'cached' })))
+    const { api, transport } = clientWith(UsersAPI, () => Promise.resolve(fakeJSONResponse(200, { id: 'cached' })))
 
     await expect(api.get('1')).resolves.toEqual({ id: 'cached' })
     expect(transport.sendCount).toBe(0)
@@ -67,7 +71,7 @@ describe('interceptors', () => {
 
   // An interceptor may hand on a request of its own, such as a signed copy: that one is sent.
   it('send the request an interceptor hands on, not the one it was given', async () => {
-    const { api, transport } = clientWith(chain => {
+    const { api, transport } = clientWith(UsersAPI, chain => {
       const signed = chain.request().clone()
       signed.headers.set('x-signature', 'sig-1')
       signed.path = `${signed.path}?signed=1`
@@ -99,7 +103,7 @@ describe('interceptors', () => {
     ],
   ])('fail the call with the error an interceptor %s, and send nothing', async (_how, refusing) => {
     const refusal = new Error('circuit open')
-    const { api, transport } = clientWith(refusing(refusal))
+    const { api, transport } = clientWith(UsersAPI, refusing(refusal))
 
     await expect(api.get('1')).rejects.toBe(refusal)
     expect(transport.sendCount).toBe(0)
@@ -117,7 +121,7 @@ describe('interceptors', () => {
         seen.push(response.status)
         return response
       }
-    const { api, transport } = clientWith(statuses(before), RetryInterceptor.INSTANCE, statuses(after))
+    const { api, transport } = clientWith(RetryUsersAPI, statuses(before), RetryInterceptor.INSTANCE, statuses(after))
     transport.willRespond(fakeJSONResponse(503, {})).willRespond(fakeJSONResponse(200, { id: '1' }))
 
     await expect(api.getWithRetry('1')).resolves.toEqual({ id: '1' })

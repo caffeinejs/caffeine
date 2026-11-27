@@ -47,7 +47,7 @@ class FieldDeclaredAPI {
   headers!: (name: string) => Promise<unknown>
 
   @POST('/retry')
-  @Retry({ limit: 2 })
+  @Retry({ maxAttempts: 2 })
   @Params([Field('name')])
   retries!: (name: string) => Promise<unknown>
 

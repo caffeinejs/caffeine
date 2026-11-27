@@ -6,6 +6,12 @@ import { FetchyHeaders } from './headers.js'
  * It is mutable: an interceptor changes it in place or passes a {@link FetchyRequest.clone} to `proceed`.
  */
 export class FetchyRequest {
+  /** 1 for the first send; `RetryInterceptor` numbers each attempt it sends. */
+  attempt = 1
+
+  /** When the call's timeout ends it, on the `performance.now()` clock. Unset outside a client's call. */
+  deadline: number | undefined = undefined
+
   constructor(
     public method: string,
     /** Scheme, host and port, e.g. `https://api.test`. */
@@ -25,7 +31,7 @@ export class FetchyRequest {
    * Copies the request with its own headers. The body is shared, so a stream body can still be read only once.
    */
   clone(): FetchyRequest {
-    return new FetchyRequest(
+    const copy = new FetchyRequest(
       this.method,
       this.origin,
       this.path,
@@ -33,5 +39,9 @@ export class FetchyRequest {
       this.body,
       this.signal,
     )
+    copy.attempt = this.attempt
+    copy.deadline = this.deadline
+
+    return copy
   }
 }

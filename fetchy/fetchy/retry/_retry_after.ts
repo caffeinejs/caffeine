@@ -67,3 +67,19 @@ export function retryAfter(value: string | null, now: number): Duration | undefi
   const timestamp = date.getTime() + (second === 60 ? Second : 0)
   return Math.max(0, timestamp - now)
 }
+
+// A rate-limit reset written as Unix seconds, such as `x-ratelimit-reset`, as the wait until then. A reset already
+// past waits nothing; anything but digits is no value.
+export function rateLimitReset(value: string | null, now: number): Duration | undefined {
+  if (value === null) {
+    return undefined
+  }
+
+  const text = value.trim()
+
+  if (!/^\d+$/.test(text)) {
+    return undefined
+  }
+
+  return Math.max(0, Number(text) * Second - now)
+}

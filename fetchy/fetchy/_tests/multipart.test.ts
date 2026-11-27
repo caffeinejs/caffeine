@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream'
 
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { newClient } from '../client_builder.js'
@@ -189,7 +190,7 @@ class FieldDeclaredAPI {
 @API('/documents')
 class RetriedAPI {
   @PUT('/')
-  @Retry({ delay: 1 })
+  @Retry({ backoff: 1 * Millisecond })
   @Multipart()
   @Params([Part('title'), Part('file')])
   replace(_title: string, _file: File): Promise<unknown> {

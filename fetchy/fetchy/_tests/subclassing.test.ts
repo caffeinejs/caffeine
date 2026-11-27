@@ -1,3 +1,4 @@
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { newClient } from '../client_builder.js'
@@ -12,10 +13,11 @@ import { getMethodBuilders } from '../decorators/registrar/registrar.js'
 import { UseResponseConverter } from '../decorators/response_converter.js'
 import { GET, POST } from '../decorators/verbs.js'
 import { ErrFetchyInvalidRoute } from '../errors.js'
+import type { Interceptor } from '../interceptor.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import type { ResponseConverter } from '../response_converter.js'
-import { Retry } from '../retry/index.js'
+import { DEFAULT_RETRY_OPTIONS, Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 import { captureMetadata } from './capture_metadata.js'
 
@@ -25,12 +27,16 @@ interface User {
 
 // Builds a client of `TargetAPI` whose transport answers `responses` in order and records what each call sent, along
 // with the operation configuration every call reached the interceptors with.
-function clientOf<T extends object>(TargetAPI: new () => T, responses = 1) {
+function clientOf<T extends object>(TargetAPI: new () => T, responses = 1, ...interceptors: Interceptor[]) {
   const transportFactory = new TestTransportFactory()
   const metas: MethodSpec[] = []
-  const api = newClient()
-    .baseURL('http://example.test')
-    .transportFactory(transportFactory)
+  const builder = newClient().baseURL('http://example.test').transportFactory(transportFactory)
+
+  for (const interceptor of interceptors) {
+    builder.addInterceptor(interceptor)
+  }
+
+  const api = builder
     .addInterceptor(chain => {
       metas.push(chain.meta())
       return chain.proceed(chain.request())
@@ -352,7 +358,7 @@ describe('subclassing through create()', () => {
 
     @API('/users')
     @UseResponseConverter(tagged('base'))
-    @Retry({ limit: 5, delay: 50 })
+    @Retry({ maxAttempts: 5, backoff: 50 * Millisecond })
     class Base {
       @GET('/a')
       a(): Promise<unknown> {
@@ -362,14 +368,14 @@ describe('subclassing through create()', () => {
 
     @API()
     @UseResponseConverter(tagged('child'))
-    @Retry({ limit: 2 })
+    @Retry({ maxAttempts: 2 })
     class Child extends Base {}
 
-    const { api, metas } = clientOf(Child)
+    const { api, metas } = clientOf(Child, 1, RetryInterceptor.INSTANCE)
 
     await expect(api.a()).resolves.toEqual({ tag: 'child', body: { id: '0' } })
-    expect(metas[0].retry?.limit).toBe(2)
-    expect(metas[0].retry?.delay).toBe(500)
+    expect(metas[0].retry?.maxAttempts).toBe(2)
+    expect(metas[0].retry?.backoff).toBe(DEFAULT_RETRY_OPTIONS.backoff)
   })
 
   it("applies a base class's @FormURLEncoded() to a subclass's form operation", async () => {

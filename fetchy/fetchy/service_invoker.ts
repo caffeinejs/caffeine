@@ -54,6 +54,7 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
     const request = requestBuilder.toRequest(args)
     const timer = startTimeout(timeout, request.signal, label)
     request.signal = timer.signal
+    request.deadline = performance.now() + timeout
 
     try {
       const response = await send(request)

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CallbackCallAdapterFactory } from '../callback/index.js'
 import { type FetchyBuilder, newClient } from '../client_builder.js'
 import { API, Callback, GET, Param, Params, RawResponse, Signal } from '../decorators/index.js'
-import { ErrFetchyInvalidDecoratorTarget } from '../errors.js'
+import { ErrFetchyHTTP, ErrFetchyInvalidDecoratorTarget } from '../errors.js'
 import type { FetchyResponse } from '../response.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
@@ -60,7 +60,8 @@ const INVALID_TIMEOUTS = [0, -1, NaN, Infinity, 2_147_483_648 * Millisecond]
 
 describe('timeout', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // `performance` too: a retry compares it with the call's deadline.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
   })
 
   afterEach(async () => {
@@ -163,11 +164,12 @@ describe('timeout', () => {
     await expectTimeoutAt(api.get('1', null), 10 * Second)
   })
 
-  it('bounds the whole call, retries and their waits included', async () => {
+  // A wait the call has no time left for would only end it with TimeoutError, hiding what the server answered.
+  it('stops before a retry wait that would outlast the call and rejects with the last 503', async () => {
     @API('/items')
     class RetryingAPI {
       @GET('/{id}')
-      @Retry({ limit: 5, delay: 1 * Second })
+      @Retry({ maxAttempts: 5, backoff: 1 * Second })
       @Timeout(2_500 * Millisecond)
       @Params([Param('id')])
       get!: (id: string) => Promise<unknown>
@@ -179,8 +181,33 @@ describe('timeout', () => {
       transport.willRespond(new Response('busy', { status: 503 }))
     }
 
-    await expectTimeoutAt(api.get('1'), 2_500 * Millisecond)
+    const state = track(api.get('1'))
+
+    await vi.advanceTimersByTimeAsync(2 * Second - Millisecond)
+    expect(state.settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(Millisecond)
+    expect(state.settled).toBe(true)
+    expect(state.error).toBeInstanceOf(ErrFetchyHTTP)
+    expect((state.error as ErrFetchyHTTP).status).toBe(503)
     expect(transport.sendCount).toBe(3)
+  })
+
+  it('bounds the whole call, a retry that hangs included', async () => {
+    @API('/items')
+    class RetryingAPI {
+      @GET('/{id}')
+      @Retry({ maxAttempts: 5, backoff: 1 * Second })
+      @Timeout(2_500 * Millisecond)
+      @Params([Param('id')])
+      get!: (id: string) => Promise<unknown>
+    }
+
+    const { api, transport } = client(RetryingAPI, b => b.addInterceptor(RetryInterceptor.INSTANCE))
+    transport.willRespond(new Response('busy', { status: 503 })).willHang()
+
+    await expectTimeoutAt(api.get('1'), 2_500 * Millisecond)
+    expect(transport.sendCount).toBe(2)
   })
 
   it('bounds reading and converting the response body', async () => {

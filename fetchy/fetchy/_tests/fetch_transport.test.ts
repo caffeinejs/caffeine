@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { Millisecond } from '@caffeinejs/std/duration'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { OtherFile, OtherFormData } from '../formdata.testkit.js'
@@ -106,9 +107,12 @@ class DocumentsAPI {
   upload(_title: string, _file: Blob): Promise<unknown> {
     return noop()
   }
+}
 
+@API('/documents')
+class RetryDocumentsAPI {
   @PUT('/{id}')
-  @Retry({ delay: 1 })
+  @Retry({ backoff: 1 * Millisecond })
   @Multipart()
   @Params([Param('id'), Part('title'), Part('file')])
   replace(_id: string, _title: string, _file: Blob): Promise<unknown> {
@@ -303,7 +307,7 @@ describe('FetchTransport on a multipart upload', () => {
   it('resends every part on a retried PUT', async () => {
     const bytes = randomBytes(256 * 1024)
     replies.push({ status: 503 }, OK)
-    const api = newClient().baseURL(baseURL).addInterceptor(RetryInterceptor.INSTANCE).build().create(DocumentsAPI)
+    const api = newClient().baseURL(baseURL).addInterceptor(RetryInterceptor.INSTANCE).build().create(RetryDocumentsAPI)
 
     await api.replace('1', 'Q3 report', new File([bytes], 'report.bin'))
 

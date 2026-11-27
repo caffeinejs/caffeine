@@ -4,7 +4,7 @@ import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 
 // Names a request in a message without its query string, which often carries credentials.
-function requestLabel(request: FetchyRequest): string {
+export function requestLabel(request: FetchyRequest): string {
   const query = request.path.indexOf('?')
   const path = query === -1 ? request.path : request.path.slice(0, query)
 

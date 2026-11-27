@@ -91,7 +91,10 @@ export class LoggingInterceptor implements Interceptor {
     const logHeaders = this.level === Level.HEADERS || this.level === Level.BODY
     const logBody = this.level === Level.BODY
 
-    this.logger.info(`--> ${request.method} ${request.url}`)
+    // A retried attempt carries its number, so it reads apart from a second call to the same URL.
+    this.logger.info(
+      `--> ${request.method} ${request.url}${request.attempt > 1 ? ` (attempt ${request.attempt})` : ''}`,
+    )
 
     if (logHeaders) {
       this.logRequestHeaders(request)

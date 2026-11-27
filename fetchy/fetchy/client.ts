@@ -11,6 +11,7 @@ import { joinPaths } from './internal/path_util.js'
 import { MultipartRequestBodyConverter } from './request_body_converter.js'
 import { JSONResponseConverter } from './response_converter.js'
 import type { ResponseConverter } from './response_converter.js'
+import { checkRetry } from './retry/retry.js'
 import { buildInvoker, type Invoker } from './service_invoker.js'
 import { checkTimeout, DEFAULT_TIMEOUT } from './timeout/timeout.js'
 import { checkedTransport, type Transport, type TransportFactory } from './transport.js'
@@ -272,6 +273,10 @@ export class FetchyClient {
    * @throws {@link ErrFetchyMissingAPIDecorator} when neither the class nor a base class carries `@API()`.
    * @throws {@link ErrFetchyEmptyClient} when neither the class nor its base classes declare an operation.
    * @throws {@link ErrFetchyInvalidRoute} when an operation's configuration is invalid.
+   * @throws `ErrFetchyRetryNotInstalled` when an operation carries `@Retry()` and the client has no
+   * `RetryInterceptor`.
+   * @throws `ErrFetchyInvalidRetryOptions` when an operation's `attemptTimeout` is not shorter than its timeout, or its
+   * `idempotencyKeyHeader` has a fixed value, such as one from `@HeaderMap()`.
    */
   create<T extends AnyCtor>(TargetAPI: T, ...args: ConstructorParameters<T>): InstanceType<T> {
     const operations = operationsOf(TargetAPI)
@@ -281,6 +286,8 @@ export class FetchyClient {
       const responseConverter = spec.responseConverter ?? this.options.responseConverter ?? JSONResponseConverter
       // The timeout the client's calls run under, so an interceptor reads it through `chain.meta()`.
       const meta: MethodSpec = { ...spec, timeout: spec.timeout ?? this.timeout }
+
+      checkRetry(label, meta, this.options.interceptors)
 
       invokers.push(
         buildInvoker(

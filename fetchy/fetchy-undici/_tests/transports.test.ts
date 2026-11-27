@@ -48,6 +48,7 @@ import {
 } from '@caffeinejs/fetchy'
 import { FetchTransportFactory } from '@caffeinejs/fetchy/fetch'
 import { Retry, RetryInterceptor } from '@caffeinejs/fetchy/retry'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { Client, FormData as UndiciFormData } from 'undici'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -244,11 +245,6 @@ class ItemsAPI {
   @Params([Param('id'), Signal()])
   get!: (id: string, signal?: AbortSignal) => Promise<Echo>
 
-  @GET('/{id}')
-  @Retry({ delay: 1 })
-  @Params([Param('id')])
-  getWithRetry!: (id: string) => Promise<Echo>
-
   @GET('')
   @Params([Query('tag'), Query('page'), Query('draft'), Query('q'), Query('x')])
   search!: (tags: unknown[], page: number, draft: boolean, q: string, x?: string) => Promise<Echo>
@@ -291,6 +287,14 @@ class ItemsAPI {
   raw!: (id: string) => Promise<FetchyResponse>
 }
 
+@API('/items')
+class RetryItemsAPI {
+  @GET('/{id}')
+  @Retry({ backoff: 1 * Millisecond })
+  @Params([Param('id')])
+  getWithRetry!: (id: string) => Promise<Echo>
+}
+
 @API('/')
 class RootAPI {
   @GET('/users')
@@ -301,7 +305,15 @@ class RootAPI {
 @API('/documents')
 class DocumentsAPI {
   @PUT('/{id}')
-  @Retry({ delay: 1 })
+  @UseRequestBodyConverter(RawRequestBodyConverter)
+  @Params([Param('id'), Body()])
+  replace!: (id: string, form: unknown) => Promise<unknown>
+}
+
+@API('/documents')
+class RetryDocumentsAPI {
+  @PUT('/{id}')
+  @Retry({ backoff: 1 * Millisecond })
   @UseRequestBodyConverter(RawRequestBodyConverter)
   @Params([Param('id'), Body()])
   replace!: (id: string, form: unknown) => Promise<unknown>
@@ -676,7 +688,9 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
 
     it('retries a GET whose connection dropped', async () => {
       replies.push({ drop: true })
-      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(ItemsAPI)
+      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(
+        RetryItemsAPI,
+      )
 
       await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
       expect(received).toHaveLength(2)
@@ -719,7 +733,9 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
     // The retry goes out with the same request once the 503's body is let go.
     it('retries a 503 and resolves with the answer to the retry', async () => {
       replies.push({ status: 503, headers: { 'content-type': 'application/json' }, body: '{"error":"busy"}' })
-      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(ItemsAPI)
+      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(
+        RetryItemsAPI,
+      )
 
       await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
       expect(received.map(request => request.url)).toEqual(['/items/1', '/items/1'])
@@ -915,7 +931,7 @@ describe('a call over UndiciTransport', () => {
     })
     const api = clientOver(new UndiciTransportFactory({ connections: 1 }), builder =>
       builder.addInterceptor(RetryInterceptor.INSTANCE),
-    ).create(ItemsAPI)
+    ).create(RetryItemsAPI)
 
     await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
     expect(received).toHaveLength(2)
@@ -927,7 +943,7 @@ describe('a call over UndiciTransport', () => {
     replies.push({ status: 503, headers: { 'content-type': 'application/json' }, body: '{"error":"busy"}' })
     const api = clientOver(new UndiciTransportFactory(), builder =>
       builder.addInterceptor(RetryInterceptor.INSTANCE),
-    ).create(DocumentsAPI)
+    ).create(RetryDocumentsAPI)
 
     await expect(api.replace('1', reportForm())).resolves.toEqual({ method: 'PUT', url: '/documents/1' })
     expect(received).toHaveLength(2)
