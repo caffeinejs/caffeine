@@ -9,7 +9,6 @@ import { Params } from '../decorators/params.js'
 import { Field } from '../decorators/params/field.js'
 import { Param } from '../decorators/params/param.js'
 import type { MethodSpec } from '../decorators/registrar/index.js'
-import { getMethodBuilders } from '../decorators/registrar/registrar.js'
 import { UseResponseConverter } from '../decorators/response_converter.js'
 import { GET, POST } from '../decorators/verbs.js'
 import { ErrFetchyInvalidRoute } from '../errors.js'
@@ -19,18 +18,27 @@ import type { FetchyRequest } from '../request.js'
 import type { ResponseConverter } from '../response_converter.js'
 import { DEFAULT_RETRY_OPTIONS, Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
-import { captureMetadata } from './capture_metadata.js'
 
 interface User {
   id: string
 }
 
 // Builds a client of `TargetAPI` whose transport answers `responses` in order and records what each call sent, along
-// with the operation configuration every call reached the interceptors with.
+// with the operation configuration every call reached the interceptors with, and the name of every operation the
+// client was built with, in the order it offered them to a call-adapter factory, which declines each.
 function clientOf<T extends object>(TargetAPI: new () => T, responses = 1, ...interceptors: Interceptor[]) {
   const transportFactory = new TestTransportFactory()
   const metas: MethodSpec[] = []
-  const builder = newClient().baseURL('http://example.test').transportFactory(transportFactory)
+  const offered: string[] = []
+  const builder = newClient()
+    .baseURL('http://example.test')
+    .transportFactory(transportFactory)
+    .addCallAdapterFactory({
+      provide(spec) {
+        offered.push(spec.name)
+        return null
+      },
+    })
 
   for (const interceptor of interceptors) {
     builder.addInterceptor(interceptor)
@@ -50,15 +58,14 @@ function clientOf<T extends object>(TargetAPI: new () => T, responses = 1, ...in
 
   const sent = (): FetchyRequest | null => transportFactory.transports[0].lastRequest
 
-  return { api, sent, metas }
+  return { api, sent, metas, offered }
 }
 
-describe('subclassing', () => {
-  it("keeps each class's registry to the members the class itself declares", () => {
-    const base = captureMetadata()
-    const child = captureMetadata()
-
-    @base.capture
+describe('subclassing through create()', () => {
+  // Each class contributes the members it declares itself: a client of the subclass serves them with the inherited
+  // ones, and a client of the parent never serves the subclass's.
+  it("serves a subclass's own and inherited operations, and leaves its parent's client unchanged", async () => {
+    @API()
     class Base {
       @GET('/base')
       base(): Promise<unknown> {
@@ -66,52 +73,37 @@ describe('subclassing', () => {
       }
     }
 
-    @child.capture
     class Child extends Base {
       @GET('/child')
       child(): Promise<unknown> {
         return noop()
       }
-    }
 
-    const baseMethods = getMethodBuilders(base.metadata())
-    const childMethods = getMethodBuilders(child.metadata())
-
-    expect(baseMethods.has('base')).toBe(true)
-    expect(childMethods.has('child')).toBe(true)
-    expect(childMethods.has('base')).toBe(false)
-  })
-
-  it("never lets a subclass's members leak into or change its parent's registry", () => {
-    const base = captureMetadata()
-    const child = captureMetadata()
-
-    @base.capture
-    class Base {
-      @GET('/base')
-      base(): Promise<unknown> {
-        return noop()
-      }
-    }
-
-    @child.capture
-    class Child extends Base {
       @GET('/base/override')
       base2(): Promise<unknown> {
         return noop()
       }
     }
 
-    const baseMethods = getMethodBuilders(base.metadata())
-    const childMethods = getMethodBuilders(child.metadata())
+    const child = clientOf(Child, 3)
+    const base = clientOf(Base)
 
-    expect(baseMethods.get('base')?.toMethodSpec().path).toBe('/base')
-    expect(baseMethods.has('base2')).toBe(false)
-    expect(childMethods.get('base2')?.toMethodSpec().path).toBe('/base/override')
+    await child.api.base()
+    expect(child.sent()?.url).toBe('http://example.test/base')
+
+    await child.api.child()
+    expect(child.sent()?.url).toBe('http://example.test/child')
+
+    await child.api.base2()
+    expect(child.sent()?.url).toBe('http://example.test/base/override')
+
+    await base.api.base()
+    expect(base.sent()?.url).toBe('http://example.test/base')
+
+    expect(child.offered).toEqual(['base', 'child', 'base2'])
+    expect(base.offered).toEqual(['base'])
   })
-})
 
-describe('subclassing through create()', () => {
   // A subclass that only adds behavior must still be a client: ordinary class inheritance, with no decorator of its own.
   it('serves an inherited operation on a subclass that has no decorators', async () => {
     @API('/users')
@@ -183,13 +175,14 @@ describe('subclassing through create()', () => {
       }
     }
 
-    const { api, sent } = clientOf(Child, 2)
+    const { api, sent, offered } = clientOf(Child, 2)
 
     await api.get('1')
     expect(sent()?.url).toBe('http://example.test/users/1/full')
 
     await api.parentGet('1')
     expect(sent()?.url).toBe('http://example.test/users/1')
+    expect(offered).toEqual(['get', 'get'])
   })
 
   // An override that declares no operation is an ordinary override. It runs in place of the inherited operation and
@@ -443,18 +436,19 @@ describe('subclassing through create()', () => {
       }
     }
 
-    const { api, sent } = clientOf(Leaf, 2)
+    const { api, sent, offered } = clientOf(Leaf, 2)
 
     await api.a()
     expect(sent()?.url).toBe('http://example.test/users/a')
 
     await api.b()
     expect(sent()?.url).toBe('http://example.test/users/b')
+    expect(offered).toEqual(['a', 'b'])
   })
 
   // A class decorator makes SWC link the subclass's metadata to its parent's, as tsc always does. Read through that
   // link, the parent's operation would be served twice.
-  it("serves each operation once when the subclass's metadata links to its parent's", () => {
+  it("serves each operation once when the subclass's metadata links to its parent's", async () => {
     @API('/users')
     class Base {
       @GET('/a')
@@ -471,9 +465,15 @@ describe('subclassing through create()', () => {
       }
     }
 
-    const { api } = clientOf(Child)
+    const { api, sent, offered } = clientOf(Child, 2)
 
-    expect(Object.getOwnPropertySymbols(api)).toHaveLength(2)
+    expect(offered).toEqual(['a', 'b'])
+
+    await api.a()
+    expect(sent()?.url).toBe('http://example.test/users/a')
+
+    await api.b()
+    expect(sent()?.url).toBe('http://example.test/users/b')
   })
 
   // The merge builds a new configuration for each class it resolves, so a subclass never changes what its parent sends.

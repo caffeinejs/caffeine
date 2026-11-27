@@ -1,47 +1,39 @@
 import { describe, expect, it } from 'vitest'
 
+import { newClient } from '../client_builder.js'
 import { Accept } from '../decorators/accept.js'
+import { API } from '../decorators/api.js'
 import { ContentType } from '../decorators/content_type.js'
 import { FormURLEncoded } from '../decorators/form_url_encoded.js'
 import { HeaderMap } from '../decorators/header_map.js'
-import { Multipart } from '../decorators/multipart.js'
-import { getClassBuilder, getMethodBuilders } from '../decorators/registrar/registrar.js'
+import { Params } from '../decorators/params.js'
+import { Field } from '../decorators/params/field.js'
 import { GET, POST } from '../decorators/verbs.js'
 import { FetchyHeaders } from '../headers.js'
 import { noop } from '../noop.js'
-import { MultipartRequestBodyConverter } from '../request_body_converter.js'
-import { captureMetadata } from './capture_metadata.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
+
+// A client of `TargetAPI` whose transport answers `responses` calls, and records the request each one sent.
+function clientOf<T extends object>(TargetAPI: new () => T, responses = 1) {
+  const transportFactory = new TestTransportFactory()
+  const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(TargetAPI)
+  const transport = transportFactory.transports[0]
+
+  for (let i = 0; i < responses; i++) {
+    transport.willRespond(fakeJSONResponse(200, {}))
+  }
+
+  return { api, transport }
+}
 
 describe('header/form decorators', () => {
-  it('@HeaderMap/@ContentType/@Accept at class level write into the class registrar entry', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  it('@HeaderMap/@ContentType/@Accept at class level send their headers with every operation', async () => {
+    @API()
     @HeaderMap({ 'x-api-key': 'secret' })
     @ContentType('application/json')
     @Accept('application/json')
-    class API {
+    class UsersAPI {
       @GET('/x')
-      get(): Promise<unknown> {
-        return noop()
-      }
-    }
-
-    const spec = getClassBuilder(metadata())?.toClassSpec()
-
-    expect(spec?.headers.get('x-api-key')).toBe('secret')
-    expect(spec?.headers.get('content-type')).toBe('application/json')
-    expect(spec?.headers.get('accept')).toBe('application/json')
-  })
-
-  it("@HeaderMap/@ContentType/@Accept at method level write into that method's registrar entry only", () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
-      @GET('/x')
-      @HeaderMap({ 'x-trace': '1' })
-      @ContentType('text/plain')
       one(): Promise<unknown> {
         return noop()
       }
@@ -52,105 +44,85 @@ describe('header/form decorators', () => {
       }
     }
 
-    const methods = getMethodBuilders(metadata())
+    const { api, transport } = clientOf(UsersAPI, 2)
+    const classHeaders = {
+      'x-api-key': 'secret',
+      'content-type': 'application/json',
+      accept: 'application/json',
+    }
 
-    expect(methods.get('one')?.toMethodSpec().headers.get('x-trace')).toBe('1')
-    expect(methods.get('one')?.toMethodSpec().headers.get('content-type')).toBe('text/plain')
-    expect(methods.get('two')?.toMethodSpec().headers.has('x-trace')).toBe(false)
+    await api.one()
+    expect(transport.lastRequest?.headers.record).toEqual(classHeaders)
+
+    await api.two()
+    expect(transport.lastRequest?.headers.record).toEqual(classHeaders)
   })
 
-  it('@FormURLEncoded sets formURLEncoded and the content-type header at method level', () => {
-    const { capture, metadata } = captureMetadata()
+  it("@HeaderMap/@ContentType/@Accept at method level send their headers with that method's calls only", async () => {
+    @API()
+    class UsersAPI {
+      @GET('/x')
+      @HeaderMap({ 'x-trace': '1' })
+      @ContentType('text/plain')
+      @Accept('text/csv')
+      one(): Promise<unknown> {
+        return noop()
+      }
 
-    @capture
-    class API {
-      @POST('/form')
-      @FormURLEncoded()
-      submit(): Promise<unknown> {
+      @GET('/y')
+      two(): Promise<unknown> {
         return noop()
       }
     }
 
-    const spec = getMethodBuilders(metadata()).get('submit')?.toMethodSpec()
+    const { api, transport } = clientOf(UsersAPI, 2)
 
-    expect(spec?.formURLEncoded).toBe(true)
-    expect(spec?.headers.get('content-type')).toBe('application/x-www-form-urlencoded')
+    await api.one()
+    expect(transport.lastRequest?.headers.record).toEqual({
+      'x-trace': '1',
+      'content-type': 'text/plain',
+      accept: 'text/csv',
+    })
+
+    await api.two()
+    expect(transport.lastRequest?.headers.record).toEqual({})
   })
 
-  it('@FormURLEncoded at class level sets formURLEncoded and the content-type header on the class', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  it('@FormURLEncoded at class level sends the fields as a form body under the form content-type', async () => {
+    @API()
     @FormURLEncoded()
-    class API {
+    class FormAPI {
       @POST('/form')
-      submit(): Promise<unknown> {
+      @Params([Field('name')])
+      submit(_name: string): Promise<unknown> {
         return noop()
       }
     }
 
-    const spec = getClassBuilder(metadata())?.toClassSpec()
+    const { api, transport } = clientOf(FormAPI)
+    await api.submit('Ada')
 
-    expect(spec?.formURLEncoded).toBe(true)
-    expect(spec?.headers.get('content-type')).toBe('application/x-www-form-urlencoded')
+    expect(transport.lastRequest?.body).toBe('name=Ada')
+    expect(transport.lastRequest?.headers.get('content-type')).toBe('application/x-www-form-urlencoded')
   })
 
-  // The boundary changes with every request, so @Multipart() declares no content-type: the transport writes it.
-  it('@Multipart sets multipart and the multipart converter, with no content-type, at method level', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
-      @POST('/upload')
-      @Multipart()
-      upload(): Promise<unknown> {
-        return noop()
-      }
-    }
-
-    const spec = getMethodBuilders(metadata()).get('upload')?.toMethodSpec()
-
-    expect(spec?.multipart).toBe(true)
-    expect(spec?.requestBodyConverter).toBe(MultipartRequestBodyConverter)
-    expect(spec?.headers.has('content-type')).toBe(false)
-  })
-
-  it('@Multipart at class level sets multipart and the multipart converter on the class, with no content-type', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    @Multipart()
-    class API {
-      @POST('/upload')
-      upload(): Promise<unknown> {
-        return noop()
-      }
-    }
-
-    const spec = getClassBuilder(metadata())?.toClassSpec()
-
-    expect(spec?.multipart).toBe(true)
-    expect(spec?.requestBodyConverter).toBe(MultipartRequestBodyConverter)
-    expect(spec?.headers.has('content-type')).toBe(false)
-  })
-
-  it('two same-level decorators setting the same header override rather than concatenate', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
+  it('two same-level decorators setting the same header override rather than concatenate', async () => {
+    @API()
+    class FormAPI {
       @POST('/form')
       @ContentType('application/json')
       @FormURLEncoded()
-      submit(): Promise<unknown> {
+      @Params([Field('name')])
+      submit(_name: string): Promise<unknown> {
         return noop()
       }
     }
 
-    const headers = getMethodBuilders(metadata()).get('submit')?.toMethodSpec().headers
+    const { api, transport } = clientOf(FormAPI)
+    await api.submit('Ada')
 
     // Applied bottom-up: @FormURLEncoded sets content-type first, @ContentType overrides it second.
-    expect(headers?.get('content-type')).toBe('application/json')
+    expect(transport.lastRequest?.headers.get('content-type')).toBe('application/json')
   })
 })
 
@@ -183,8 +155,14 @@ describe('FetchyHeaders', () => {
   it('does not report prototype members as headers', () => {
     const headers = new FetchyHeaders()
 
+    expect(headers.has('constructor')).toBe(false)
     expect(headers.get('constructor')).toBeNull()
     expect(headers.has('toString')).toBe(false)
+
+    headers.set('constructor', 'declared')
+
+    expect(headers.has('constructor')).toBe(true)
+    expect(headers.get('constructor')).toBe('declared')
   })
 
   it('forgets a deleted header', () => {

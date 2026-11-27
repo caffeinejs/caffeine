@@ -1,62 +1,45 @@
 import { describe, expect, it } from 'vitest'
 
-import type { MethodSpec } from '../decorators/registrar/index.js'
+import type { CallAdapterFactory } from '../call_adapter.js'
+import { newClient } from '../client_builder.js'
+import { API } from '../decorators/api.js'
+import { Params } from '../decorators/params.js'
+import { Param } from '../decorators/params/param.js'
+import { UseResponseHandler } from '../decorators/response_handler.js'
+import { GET } from '../decorators/verbs.js'
 import { ErrFetchyConnectionLost, ErrFetchyInvalidRoute } from '../errors.js'
-import { JSONResponseConverter, RawResponseConverter } from '../response_converter.js'
-import { buildInvoker } from '../service_invoker.js'
-import { fakeJSONResponse, TestTransport } from '../transport.testkit.js'
+import { noop } from '../noop.js'
+import { RawResponseConverter } from '../response_converter.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
-function methodSpec(overrides: Partial<MethodSpec> = {}): MethodSpec {
-  return {
-    name: 'op',
-    httpMethod: '',
-    path: '',
-    headers: new Headers(),
-    params: [],
-    formURLEncoded: false,
-    multipart: false,
-    responseConverter: undefined,
-    requestBodyConverter: undefined,
-    responseHandler: undefined,
-    callback: false,
-    retry: undefined,
-    noRetry: false,
-    timeout: undefined,
-    ...overrides,
-  }
-}
-
-describe('buildInvoker', () => {
+describe('the invoker a client builds for an operation', () => {
   it('runs the request through the interceptor chain and converts the JSON response', async () => {
-    const meta = methodSpec({
-      httpMethod: 'GET',
-      path: '/users/{id}',
-      params: [{ kind: 'path', key: 'id', index: 0 }],
-    })
+    @API()
+    class UsersAPI {
+      @GET('/users/{id}')
+      @Params([Param('id')])
+      getUser(_id: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    const transport = new TestTransport()
+    const transportFactory = new TestTransportFactory()
+    const seen: string[] = []
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addInterceptor({
+        intercept(chain) {
+          seen.push(chain.request().url)
+          return chain.proceed(chain.request())
+        },
+      })
+      .build()
+      .create(UsersAPI)
+    const transport = transportFactory.transports[0]
     transport.willRespond(fakeJSONResponse(200, { id: '1', name: 'Ada' }))
 
-    const seen: string[] = []
-    const invoke = buildInvoker(
-      {
-        baseURL: 'http://example.test',
-        transport,
-        interceptors: [
-          {
-            intercept(chain) {
-              seen.push(chain.request().url)
-              return chain.proceed(chain.request())
-            },
-          },
-        ],
-        responseConverter: JSONResponseConverter,
-        callAdapterFactories: [],
-      },
-      meta,
-    )
-
-    const result = await invoke(['1'])
+    const result = await api.getUser('1')
 
     expect(result).toEqual({ id: '1', name: 'Ada' })
     expect(seen).toEqual(['http://example.test/users/1'])
@@ -64,27 +47,20 @@ describe('buildInvoker', () => {
   })
 
   it('throws ErrFetchyHTTP on a non-ok response, with the parsed error body', async () => {
-    const meta = methodSpec({
-      httpMethod: 'GET',
-      path: '/users/{id}',
-      params: [{ kind: 'path', key: 'id', index: 0 }],
-    })
+    @API()
+    class UsersAPI {
+      @GET('/users/{id}')
+      @Params([Param('id')])
+      getUser(_id: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    const transport = new TestTransport()
-    transport.willRespond(fakeJSONResponse(404, { message: 'not found' }, 'Not Found'))
+    const transportFactory = new TestTransportFactory()
+    const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(UsersAPI)
+    transportFactory.transports[0].willRespond(fakeJSONResponse(404, { message: 'not found' }, 'Not Found'))
 
-    const invoke = buildInvoker(
-      {
-        baseURL: 'http://example.test',
-        transport,
-        interceptors: [],
-        responseConverter: JSONResponseConverter,
-        callAdapterFactories: [],
-      },
-      meta,
-    )
-
-    await expect(invoke(['404'])).rejects.toMatchObject({
+    await expect(api.getUser('404')).rejects.toMatchObject({
       name: 'ErrFetchyHTTP',
       status: 404,
       body: { message: 'not found' },
@@ -92,24 +68,25 @@ describe('buildInvoker', () => {
   })
 
   it('supports a raw response converter that skips JSON parsing', async () => {
-    const meta = methodSpec({ httpMethod: 'GET', path: '/raw' })
+    @API()
+    class RawAPI {
+      @GET('/raw')
+      raw(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    const transport = new TestTransport()
+    const transportFactory = new TestTransportFactory()
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .responseConverter(RawResponseConverter)
+      .build()
+      .create(RawAPI)
     const response = fakeJSONResponse(200, { ignored: true })
-    transport.willRespond(response)
+    transportFactory.transports[0].willRespond(response)
 
-    const invoke = buildInvoker(
-      {
-        baseURL: 'http://example.test',
-        transport,
-        interceptors: [],
-        responseConverter: RawResponseConverter,
-        callAdapterFactories: [],
-      },
-      meta,
-    )
-
-    const result = await invoke([])
+    const result = await api.raw()
 
     expect(result).toBe(response)
   })
@@ -117,110 +94,106 @@ describe('buildInvoker', () => {
   // The invoker skips the default handler for an ok response, which it would hand back untouched. A handler the
   // operation names may replace an ok response, so it always runs.
   it('runs a custom response handler for an ok response too', async () => {
-    const transport = new TestTransport()
-    transport.willRespond(fakeJSONResponse(200, { original: true }))
-
     const statuses: number[] = []
-    const meta = methodSpec({
-      httpMethod: 'GET',
-      path: '/x',
-      responseHandler: {
+
+    @API()
+    class UsersAPI {
+      @GET('/x')
+      @UseResponseHandler({
         handle(_request, response) {
           statuses.push(response.status)
           return Promise.resolve(fakeJSONResponse(200, { replaced: true }))
         },
-      },
-    })
+      })
+      get(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    const invoke = buildInvoker(
-      {
-        baseURL: 'http://example.test',
-        transport,
-        interceptors: [],
-        responseConverter: JSONResponseConverter,
-        callAdapterFactories: [],
-      },
-      meta,
-    )
+    const transportFactory = new TestTransportFactory()
+    const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(UsersAPI)
+    transportFactory.transports[0].willRespond(fakeJSONResponse(200, { original: true }))
 
-    await expect(invoke([])).resolves.toEqual({ replaced: true })
+    await expect(api.get()).resolves.toEqual({ replaced: true })
     expect(statuses).toEqual([200])
   })
 
   // A client stores one array-taking invoker per operation, while an adapter is written against a function that takes
   // the call's arguments one by one. The bridge has to hand both sides the arguments as the caller passed them.
   it('bridges a call adapter: it receives the arguments one by one and its function is what the call runs', async () => {
-    const meta = methodSpec({ httpMethod: 'GET', path: '/users/{id}', params: [{ kind: 'path', key: 'id', index: 0 }] })
-
-    const transport = new TestTransport()
-    transport.willRespond(fakeJSONResponse(200, { id: '7' }))
+    @API()
+    class UsersAPI {
+      @GET('/users/{id}')
+      @Params([Param('id')])
+      getUser(_id: string, _extra: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
     const received: unknown[][] = []
-    const invoke = buildInvoker(
-      {
-        baseURL: 'http://example.test',
-        transport,
-        interceptors: [],
-        responseConverter: JSONResponseConverter,
-        callAdapterFactories: [
-          {
-            provide: () => ({
-              adapt:
-                invoker =>
-                (...args: unknown[]) => {
-                  received.push(args)
-                  return invoker(...args).then(user => ({ adapted: user }))
-                },
-            }),
+    const adapterFactory: CallAdapterFactory = {
+      provide: () => ({
+        adapt:
+          invoker =>
+          (...args: unknown[]) => {
+            received.push(args)
+            return invoker(...args).then(user => ({ adapted: user }))
           },
-        ],
-      },
-      meta,
-    )
+      }),
+    }
+    const transportFactory = new TestTransportFactory()
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addCallAdapterFactory(adapterFactory)
+      .build()
+      .create(UsersAPI)
+    const transport = transportFactory.transports[0]
+    transport.willRespond(fakeJSONResponse(200, { id: '7' }))
 
-    await expect(invoke(['7', 'extra'])).resolves.toEqual({ adapted: { id: '7' } })
+    await expect(api.getUser('7', 'extra')).resolves.toEqual({ adapted: { id: '7' } })
     expect(received).toEqual([['7', 'extra']])
     expect(transport.lastRequest?.url).toBe('http://example.test/users/7')
   })
 
   // An adapter that returns anything but a function would otherwise fail on the first call, far from the cause.
-  it('rejects a call adapter that does not return a function when the invoker is built', () => {
-    const meta = methodSpec({ httpMethod: 'GET', path: '/x' })
+  it('rejects a call adapter that does not return a function when the client is created', () => {
+    @API()
+    class UsersAPI {
+      @GET('/x')
+      op(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    expect(() =>
-      buildInvoker(
-        {
-          baseURL: 'http://example.test',
-          transport: new TestTransport(),
-          interceptors: [],
-          responseConverter: JSONResponseConverter,
-          callAdapterFactories: [{ provide: () => ({ adapt: () => 42 as never }) }],
-        },
-        meta,
-        'UsersAPI.op',
-      ),
-    ).toThrow(new ErrFetchyInvalidRoute('UsersAPI.op', 'its call adapter did not return a function'))
+    const client = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(new TestTransportFactory())
+      .addCallAdapterFactory({ provide: () => ({ adapt: () => 42 as never }) })
+      .build()
+
+    expect(() => client.create(UsersAPI)).toThrow(
+      new ErrFetchyInvalidRoute('UsersAPI.op', 'its call adapter did not return a function'),
+    )
   })
 
   // A body the transport cannot finish reading fails after the interceptor chain returned, with the transport's own
   // error. The caller sees it as the transport failure it is.
   describe('when the response body cannot be read', () => {
-    function invokerAnswering(response: Response): () => Promise<unknown> {
-      const transport = new TestTransport()
-      transport.willRespond(response)
+    function callAnswering(response: Response): () => Promise<unknown> {
+      @API()
+      class UsersAPI {
+        @GET('/users')
+        list(): Promise<unknown> {
+          return noop()
+        }
+      }
 
-      const invoke = buildInvoker(
-        {
-          baseURL: 'http://example.test',
-          transport,
-          interceptors: [],
-          responseConverter: JSONResponseConverter,
-          callAdapterFactories: [],
-        },
-        methodSpec({ httpMethod: 'GET', path: '/users' }),
-      )
+      const transportFactory = new TestTransportFactory()
+      const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(UsersAPI)
+      transportFactory.transports[0].willRespond(response)
 
-      return () => invoke([]) as Promise<unknown>
+      return () => api.list()
     }
 
     function jsonStreamFailingWith(failure: Error): Response {
@@ -236,7 +209,7 @@ describe('buildInvoker', () => {
 
     it('wraps a transport failure while the body is read', async () => {
       const raw = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
-      const call = invokerAnswering(jsonStreamFailingWith(raw))
+      const call = callAnswering(jsonStreamFailingWith(raw))
 
       const error = await call().catch((caught: unknown) => caught)
 
@@ -246,7 +219,7 @@ describe('buildInvoker', () => {
 
     // The body arrived whole and is wrong: no transport failed, so the caller keeps the parser's own error.
     it('leaves a body that is not JSON as a SyntaxError', async () => {
-      const call = invokerAnswering(
+      const call = callAnswering(
         new Response('not json', { status: 200, headers: { 'content-type': 'application/json' } }),
       )
 
@@ -256,7 +229,7 @@ describe('buildInvoker', () => {
     // Deno and browsers report no code, so nothing says the body failed for the transport's reason.
     it("leaves a body-read failure that carries no code as the runtime reported it, as Deno's", async () => {
       const raw = new TypeError('error reading a body from connection')
-      const call = invokerAnswering(jsonStreamFailingWith(raw))
+      const call = callAnswering(jsonStreamFailingWith(raw))
 
       await expect(call()).rejects.toBe(raw)
     })

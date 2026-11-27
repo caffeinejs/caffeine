@@ -267,26 +267,64 @@ describe('@Multipart() with Part() arguments', () => {
     const error = await api.annotate(new OtherFile('report.pdf')).catch((caught: unknown) => caught)
 
     expect(error).toBeInstanceOf(ErrFetchyInvalidMultipartBody)
-    expect((error as Error).message.split('\n')[0]).toBe(
+    const lines = (error as Error).message.split('\n')
+
+    expect(lines[0]).toBe(
       'Cannot add part "meta" to the multipart body: it is a File of another implementation, which would be sent as the text "[object File]"',
     )
-    expect((error as Error).message).toContain('new File([await part.arrayBuffer()], part.name, { type: part.type })')
+    expect(lines.slice(1, 3)).toEqual([
+      'Possible Solutions:',
+      '  - Copy it into a global File: new File([await part.arrayBuffer()], part.name, { type: part.type })',
+    ])
     expect(transport.sendCount).toBe(0)
   })
 
   // The refusal is right for each of these, but only a fix that fits the value tells the caller what to write instead.
   it.each([
-    ['bytes', new Uint8Array([1, 2]), 'Send bytes as new Blob([bytes])'],
-    ['a Buffer', Buffer.from('%PDF'), 'Send bytes as new Blob([bytes])'],
-    ['a date', new Date(0), 'Send a date as text: date.toISOString()'],
-    ['a stream', Readable.from(['%PDF']), 'await fs.openAsBlob(path)'],
-    ['a list of files that is not an array', new Set([new File(['a'], 'a.txt')]), 'Array.from(value)'],
-    ['a nested array', [['finance']], 'value.flat()'],
-    ['an object', { pages: 12 }, 'new Blob([JSON.stringify(value)]'],
-  ])('names the fix that fits %s', async (_kind, value, solution) => {
+    [
+      'bytes',
+      new Uint8Array([1, 2]),
+      ["Send bytes as new Blob([bytes]), or as new File([bytes], 'name.bin', { type }) to name them"],
+    ],
+    [
+      'a Buffer',
+      Buffer.from('%PDF'),
+      ["Send bytes as new Blob([bytes]), or as new File([bytes], 'name.bin', { type }) to name them"],
+    ],
+    ['a date', new Date(0), ['Send a date as text: date.toISOString()']],
+    [
+      'a stream',
+      Readable.from(['%PDF']),
+      [
+        'Send a file from disk as the Blob that await fs.openAsBlob(path) returns',
+        'Read any other stream into a Blob first: await new Response(stream).blob()',
+      ],
+    ],
+    [
+      'a list of files that is not an array',
+      new Set([new File(['a'], 'a.txt')]),
+      ['Pass the items as one flat array, one part each: Array.from(value) or value.flat()'],
+    ],
+    [
+      'a nested array',
+      [['finance']],
+      ['Pass the items as one flat array, one part each: Array.from(value) or value.flat()'],
+    ],
+    [
+      'an object',
+      { pages: 12 },
+      ["Send an object as JSON: new Blob([JSON.stringify(value)], { type: 'application/json' })"],
+    ],
+  ])('names the fix that fits %s', async (_kind, value, solutions) => {
     const { api } = clientOf(DocumentsAPI)
 
-    await expect(api.annotate(value)).rejects.toThrow(solution)
+    const error = await api.annotate(value).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyInvalidMultipartBody)
+    expect((error as Error).message.split('\n').slice(1, 2 + solutions.length)).toEqual([
+      'Possible Solutions:',
+      ...solutions.map(solution => `  - ${solution}`),
+    ])
   })
 })
 
@@ -443,9 +481,11 @@ describe('where @Multipart() applies', () => {
 
     await api.upload('Q3 report')
     expect(transport.lastRequest!.body).toBeInstanceOf(FormData)
+    expect(transport.lastRequest!.headers.has('content-type')).toBe(false)
 
     await api.report('Q3 report')
     expect(transport.lastRequest!.body).toBeInstanceOf(FormData)
+    expect(transport.lastRequest!.headers.has('content-type')).toBe(false)
   })
 
   it('applies to an operation declared as a field', async () => {
@@ -462,10 +502,15 @@ describe('where @Multipart() applies', () => {
 describe('a retried multipart upload', () => {
   it('resends the same parts', async () => {
     const transportFactory = new TestTransportFactory()
+    const sent: Request[] = []
     const api = newClient()
       .baseURL('http://example.test')
       .transportFactory(transportFactory)
       .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(chain => {
+        sent.push(wire(chain.request()))
+        return chain.proceed(chain.request())
+      })
       .build()
       .create(RetriedAPI)
     const transport = transportFactory.transports[0]
@@ -475,10 +520,14 @@ describe('a retried multipart upload', () => {
 
     await api.replace('Q3 report', new File(['%PDF-1.7'], 'report.pdf'))
 
-    const parts = await wire(transport.lastRequest!).formData()
-
     expect(transport.sendCount).toBe(2)
-    expect(parts.get('title')).toBe('Q3 report')
-    expect(await (parts.get('file') as File).text()).toBe('%PDF-1.7')
+    expect(sent).toHaveLength(2)
+
+    for (const request of sent) {
+      const parts = await request.formData()
+
+      expect(parts.get('title')).toBe('Q3 report')
+      expect(await (parts.get('file') as File).text()).toBe('%PDF-1.7')
+    }
   })
 })

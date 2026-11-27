@@ -141,15 +141,13 @@ describe('@Retry() / @NoRetry() / RetryInterceptor', () => {
   })
 
   it('resends an intact request body on a retried attempt', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(RetryAPI, transportFactory)
-    const transport = transportFactory.transports[0]
+    const { api, transport, sent } = retryingClient(RetryAPI)
     transport.willRespond(fakeJSONResponse(500, { error: true })).willRespond(fakeJSONResponse(200, { id: '1' }))
 
     const result = await api.putUser('1', { name: 'Ada' })
 
     expect(result).toEqual({ id: '1' })
-    expect(JSON.parse(String(transport.lastRequest?.body))).toEqual({ name: 'Ada' })
+    expect(sent.map(request => request.body)).toEqual(['{"name":"Ada"}', '{"name":"Ada"}'])
   })
 
   it('does not retry when the request method is not in the configured methods list', async () => {
@@ -234,16 +232,32 @@ describe('@Retry() / @NoRetry() / RetryInterceptor', () => {
   })
 
   it('rejects and stops retrying once the request is aborted during the delay', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(RetryAPI, transportFactory)
-    transportFactory.transports[0]
-      .willRespond(fakeJSONResponse(500, { error: true }))
-      .willRespond(fakeJSONResponse(200, {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const controller = new AbortController()
-    setTimeout(() => controller.abort(new Error('aborted')), 10)
+    try {
+      const transportFactory = new TestTransportFactory()
+      const api = buildClient(RetryAPI, transportFactory)
+      const transport = transportFactory.transports[0]
+      transport.willRespond(fakeJSONResponse(500, { error: true })).willRespond(fakeJSONResponse(200, {}))
 
-    await expect(api.getUserSlow('1', controller.signal)).rejects.toThrow()
+      const controller = new AbortController()
+      const reason = new Error('aborted')
+      const call = settled(api.getUserSlow('1', controller.signal))
+
+      await vi.advanceTimersByTimeAsync(100 * Millisecond)
+      expect(transport.sendCount).toBe(1)
+      controller.abort(reason)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(call.done).toBe(true)
+      expect(call.error).toBe(reason)
+
+      await vi.advanceTimersByTimeAsync(300 * Millisecond)
+
+      expect(transport.sendCount).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('inherits the class-level @Retry() default', async () => {
@@ -319,13 +333,6 @@ class NetworkRetryAPI {
     return noop()
   }
 
-  @POST('/')
-  @Retry({ backoff: 1 * Millisecond })
-  @Params([Body()])
-  createUser(_user: User): Promise<User> {
-    return noop()
-  }
-
   @GET('/{id}')
   @Retry({ backoff: 1 * Millisecond, errorCodes: [] })
   @Params([Param('id')])
@@ -382,21 +389,6 @@ describe('RetryInterceptor on network failures', () => {
 
     await expect(api.getUser('1')).resolves.toEqual({ id: '1' })
     expect(transport.sendCount).toBe(2)
-  })
-
-  // A POST may have reached the server before the connection dropped. Sending it again could apply it twice.
-  it('does not retry a network failure of a POST', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(NetworkRetryAPI, transportFactory)
-    const transport = transportFactory.transports[0]
-    const failure = fetchFailure('ECONNRESET')
-    transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
-
-    const error = await api.createUser({ id: '1' }).catch((caught: unknown) => caught)
-
-    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
-    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
-    expect(transport.sendCount).toBe(1)
   })
 
   it('gives up after the attempt limit, with the last failure', async () => {
@@ -548,11 +540,6 @@ class AttemptsAPI {
   @Retry({ maxAttempts: 2, backoff: 1 * Millisecond })
   @Params([Param('id')])
   getUserTwice!: (id: string) => Promise<User>
-
-  @POST('/')
-  @Retry({ backoff: 1 * Millisecond })
-  @Params([Body()])
-  createUser!: (user: unknown) => Promise<User>
 }
 
 describe('RetryInterceptor on the attempts it makes', () => {
@@ -595,17 +582,6 @@ describe('RetryInterceptor on the attempts it makes', () => {
       body: { attempt: 2 },
     })
     expect(transport.sendCount).toBe(2)
-  })
-
-  // A POST may have been applied before its 503, and sending it again could apply it twice.
-  it('does not retry a POST answered with a retryable status', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(AttemptsAPI, transportFactory)
-    const transport = transportFactory.transports[0]
-    transport.willRespond(fakeJSONResponse(503, {})).willRespond(fakeJSONResponse(201, { id: '1' }))
-
-    await expect(api.createUser({ name: 'Ada' })).rejects.toMatchObject({ name: 'ErrFetchyHTTP', status: 503 })
-    expect(transport.sendCount).toBe(1)
   })
 
   // @Retry() only declares the policy; RetryInterceptor carries it out. Without it the retry would silently not happen.
@@ -673,40 +649,71 @@ describe('RetryInterceptor on the attempts it makes', () => {
   })
 })
 
+// MAX_TIMER_DELAY and one more, as a message prints them.
+const MAX = '24d20h31m23.647s'
+const OVER = '24d20h31m23.648s'
+
 describe('@Retry() options', () => {
   // An option no retry can work with fails where it is written, not as a hot loop or a silent no-op in production.
   it.each<[string, Partial<RetryOptions>]>([
-    ['maxAttempts', { maxAttempts: 0 }],
-    ['maxAttempts', { maxAttempts: Number.NaN }],
-    ['maxAttempts', { maxAttempts: Number.POSITIVE_INFINITY }],
-    ['maxAttempts', { maxAttempts: 2.5 }],
-    ['backoff', { backoff: Number.NaN }],
-    ['backoff', { backoff: -1 }],
-    ['backoff', { backoff: MAX_TIMER_DELAY + 1 }],
-    ['backoff', { backoff: 'fast' as unknown as number }],
-    ['methods', { methods: ['GET', 'not a method'] }],
-    ['statusCodes', { statusCodes: [99] }],
-    ['statusCodes', { statusCodes: [600] }],
-    ['statusCodes', { statusCodes: [503.5] }],
-    ['statusCodes', { statusCodes: [200] }],
-    ['statusCodes', { statusCodes: [304] }],
-    ['statusCodes', { statusCodes: [101] }],
-    ['errorCodes', { errorCodes: [''] }],
-    ['rateLimitResetHeader', { rateLimitResetHeader: 'bad header' }],
-    ['idempotencyKeyHeader', { idempotencyKeyHeader: 'bad header' }],
-    ['idempotencyKeyHeader', { idempotencyKeyHeader: true as unknown as string }],
-    ['maxRetryAfter', { maxRetryAfter: Number.NaN }],
-    ['maxRetryAfter', { maxRetryAfter: -1 }],
-    ['attemptTimeout', { attemptTimeout: 0 }],
-    ['attemptTimeout', { attemptTimeout: MAX_TIMER_DELAY + 1 }],
-    ['attemptTimeout', { attemptTimeout: '5000' as unknown as number }],
-    ['maxRetryAfter', { maxRetryAfter: '2s' as unknown as number }],
-    ['shouldRetry', { shouldRetry: true as unknown as () => boolean }],
-    ['onRetry', { onRetry: 'log' as unknown as () => void }],
-    ['resumeBody', { resumeBody: 'yes' as unknown as boolean }],
-    ['methods', { methods: 'GET' as unknown as string[] }],
-    ['statusCodes', { statusCodes: 503 as unknown as number[] }],
-  ])('refuses an invalid %s where it is declared', (option, options) => {
+    ['Cannot apply @Retry: maxAttempts must be a whole number of at least 1, got "0"', { maxAttempts: 0 }],
+    ['Cannot apply @Retry: maxAttempts must be a whole number of at least 1, got "NaN"', { maxAttempts: Number.NaN }],
+    [
+      'Cannot apply @Retry: maxAttempts must be a whole number of at least 1, got "Infinity"',
+      { maxAttempts: Number.POSITIVE_INFINITY },
+    ],
+    ['Cannot apply @Retry: maxAttempts must be a whole number of at least 1, got "2.5"', { maxAttempts: 2.5 }],
+    [`Cannot apply @Retry: backoff must be between 0s and ${MAX}, got "NaN"`, { backoff: Number.NaN }],
+    [`Cannot apply @Retry: backoff must be between 0s and ${MAX}, got "-1ms"`, { backoff: -1 }],
+    [`Cannot apply @Retry: backoff must be between 0s and ${MAX}, got "${OVER}"`, { backoff: MAX_TIMER_DELAY + 1 }],
+    [
+      'Cannot apply @Retry: backoff must be a Duration or a function, got string',
+      { backoff: 'fast' as unknown as number },
+    ],
+    [
+      'Cannot apply @Retry: methods has "not a method", which is not an HTTP method',
+      { methods: ['GET', 'not a method'] },
+    ],
+    ['Cannot apply @Retry: statusCodes has "99", which is not an error status', { statusCodes: [99] }],
+    ['Cannot apply @Retry: statusCodes has "600", which is not an error status', { statusCodes: [600] }],
+    ['Cannot apply @Retry: statusCodes has "503.5", which is not an error status', { statusCodes: [503.5] }],
+    ['Cannot apply @Retry: statusCodes has "200", which is not an error status', { statusCodes: [200] }],
+    ['Cannot apply @Retry: statusCodes has "304", which is not an error status', { statusCodes: [304] }],
+    ['Cannot apply @Retry: statusCodes has "101", which is not an error status', { statusCodes: [101] }],
+    ['Cannot apply @Retry: errorCodes has "", which is not an error code', { errorCodes: [''] }],
+    [
+      'Cannot apply @Retry: rateLimitResetHeader "bad header" is not a valid header name',
+      { rateLimitResetHeader: 'bad header' },
+    ],
+    [
+      'Cannot apply @Retry: idempotencyKeyHeader "bad header" is not a valid header name',
+      { idempotencyKeyHeader: 'bad header' },
+    ],
+    [
+      'Cannot apply @Retry: idempotencyKeyHeader must be a header name or false, got "true"',
+      { idempotencyKeyHeader: true as unknown as string },
+    ],
+    ['Cannot apply @Retry: maxRetryAfter must be 0s or more, got "NaN"', { maxRetryAfter: Number.NaN }],
+    ['Cannot apply @Retry: maxRetryAfter must be 0s or more, got "-1ms"', { maxRetryAfter: -1 }],
+    [`Cannot apply @Retry: attemptTimeout must be greater than 0s and at most ${MAX}, got "0s"`, { attemptTimeout: 0 }],
+    [
+      `Cannot apply @Retry: attemptTimeout must be greater than 0s and at most ${MAX}, got "${OVER}"`,
+      { attemptTimeout: MAX_TIMER_DELAY + 1 },
+    ],
+    [
+      `Cannot apply @Retry: attemptTimeout must be greater than 0s and at most ${MAX}, got "5000"`,
+      { attemptTimeout: '5000' as unknown as number },
+    ],
+    ['Cannot apply @Retry: maxRetryAfter must be 0s or more, got "2s"', { maxRetryAfter: '2s' as unknown as number }],
+    [
+      'Cannot apply @Retry: shouldRetry must be a function, got boolean',
+      { shouldRetry: true as unknown as () => boolean },
+    ],
+    ['Cannot apply @Retry: onRetry must be a function, got string', { onRetry: 'log' as unknown as () => void }],
+    ['Cannot apply @Retry: resumeBody must be true or false, got string', { resumeBody: 'yes' as unknown as boolean }],
+    ['Cannot apply @Retry: methods must be a list, got string', { methods: 'GET' as unknown as string[] }],
+    ['Cannot apply @Retry: statusCodes must be a list, got number', { statusCodes: 503 as unknown as number[] }],
+  ])('refuses where it is declared: %s', (firstLine, options) => {
     let error: unknown
 
     try {
@@ -717,7 +724,7 @@ describe('@Retry() options', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyInvalidRetryOptions)
     expect((error as ErrFetchyInvalidRetryOptions).code).toBe('ERR_FETCHY_INVALID_RETRY_OPTIONS')
-    expect((error as Error).message.split('\n')[0]).toContain(`Cannot apply @Retry: ${option} `)
+    expect((error as Error).message.split('\n')[0]).toBe(firstLine)
   })
 
   it('accepts idempotencyKeyHeader false, the explicit opt-out', () => {
@@ -899,7 +906,14 @@ describe('RetryInterceptor policy', () => {
       .willRespond(fakeJSONResponse(200, { id: '1' }))
     const call = settled(api.get('1'))
 
-    await vi.advanceTimersByTimeAsync(3 * Second)
+    await vi.advanceTimersByTimeAsync(999 * Millisecond)
+    expect(transport.sendCount).toBe(1)
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+    expect(transport.sendCount).toBe(2)
+    await vi.advanceTimersByTimeAsync(1999 * Millisecond)
+    expect(transport.sendCount).toBe(2)
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+    expect(transport.sendCount).toBe(3)
     expect(call.value).toEqual({ id: '1' })
     expect(attempts).toEqual([1, 2])
   })
@@ -1209,11 +1223,16 @@ describe('RetryInterceptor policy', () => {
       expect(transport.sendCount).toBe(2)
     })
 
+    // A POST may have reached the server before the connection dropped. Sending it again could apply it twice.
     it('does not retry a POST whose connection was reset: the server may have acted on it', async () => {
       const { api, transport } = retryingClient(FailuresAPI)
-      transport.willFail(fetchFailure('ECONNRESET'))
+      const failure = fetchFailure('ECONNRESET')
+      transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-      await expect(api.create({ name: 'Ada' })).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+      const error = await api.create({ name: 'Ada' }).catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+      expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
       expect(transport.sendCount).toBe(1)
     })
 
@@ -1288,16 +1307,25 @@ describe('RetryInterceptor policy', () => {
       create!: (user: unknown) => Promise<User>
     }
 
-    it('makes a POST retryable with one key sent on every attempt', async () => {
+    // A server deduplicates by the key: one shared by two POSTs would answer the second with the first one's result.
+    it('gives each logical POST its own key, shared by its attempts', async () => {
       const { api, transport, sent } = retryingClient(KeyedAPI)
-      transport.willRespond(fakeJSONResponse(503, {})).willRespond(fakeJSONResponse(200, { id: '1' }))
+      transport
+        .willRespond(fakeJSONResponse(503, {}))
+        .willRespond(fakeJSONResponse(200, { id: '1' }))
+        .willRespond(fakeJSONResponse(503, {}))
+        .willRespond(fakeJSONResponse(200, { id: '2' }))
 
       await expect(api.create({ name: 'Ada' })).resolves.toEqual({ id: '1' })
+      await expect(api.create({ name: 'Grace' })).resolves.toEqual({ id: '2' })
 
-      const keys = sent.map(request => request.headers.get('idempotency-key'))
-      expect(keys).toHaveLength(2)
-      expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
-      expect(keys[1]).toBe(keys[0])
+      const [a1, a2, b1, b2] = sent.map(request => request.headers.get('idempotency-key'))
+      expect(sent).toHaveLength(4)
+      expect(a1).toMatch(/^[0-9a-f-]{36}$/)
+      expect(a2).toBe(a1)
+      expect(b1).not.toBeNull()
+      expect(b2).toBe(b1)
+      expect(b1).not.toBe(a1)
     })
 
     // A server that deduplicates by the key makes even a connection lost mid-request safe to send again.
@@ -1328,16 +1356,20 @@ describe('RetryInterceptor policy', () => {
       expect(sent[0].headers.has('idempotency-key')).toBe(false)
     })
 
-    // A server that ignores the key would act twice on a retried POST, so the key is never sent unless asked for.
+    // A POST may have been applied before its 503, and a server that ignores the key would act twice on a retry, so the
+    // key is never sent unless asked for.
     it.each([
       ['unset', UnkeyedAPI],
       ['false under a keyed class', KeyedAPI],
     ] as const)('sends no key and does not retry a POST when the option is %s', async (_case, TargetAPI) => {
       const { api, transport, sent } = retryingClient<object>(TargetAPI)
       const create = 'createUnkeyed' in api ? (api as KeyedAPI).createUnkeyed : (api as UnkeyedAPI).create
-      transport.willRespond(fakeJSONResponse(503, {}))
+      transport.willRespond(fakeJSONResponse(503, {})).willRespond(fakeJSONResponse(201, { id: '1' }))
 
-      await expect(create({ name: 'Ada' })).rejects.toMatchObject({ status: 503 })
+      const error = await create({ name: 'Ada' }).catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(ErrFetchyHTTP)
+      expect(error).toMatchObject({ status: 503 })
       expect(transport.sendCount).toBe(1)
       expect(sent[0].headers.has('idempotency-key')).toBe(false)
     })

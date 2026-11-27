@@ -215,7 +215,9 @@ describe('errors', () => {
   ])('ErrFetchyFollowUpNotSent names the type of %s it cannot send again', (_kind, body, type) => {
     const error = new ErrFetchyFollowUpNotSent(new FetchyRequest('PUT', 'https://api.test', '/files/1'), 'body', body)
 
-    expect(error.message.split('\n')[0]).toContain(`its body is a stream or an iterator (${type})`)
+    expect(error.message.split('\n')[0]).toBe(
+      `Cannot send the authentication follow-up of "PUT https://api.test/files/1": its body is a stream or an iterator (${type}), which the first send may have read`,
+    )
   })
 
   // A part may carry a token or a password, and the message ends up in log lines.
@@ -319,6 +321,10 @@ class FailingAPI {
   find!: (id: string, token: string) => Promise<unknown>
 }
 
+async function failureOf<E extends Error = ErrFetchyTransport>(call: Promise<unknown>): Promise<E> {
+  return (await call.catch((caught: unknown) => caught)) as E
+}
+
 describe('a transport failure', () => {
   function failingClient(factory: TransportFactory, ...interceptors: InterceptorFunction[]): FailingAPI {
     const builder = newClient().baseURL('http://x.test').transportFactory(factory)
@@ -328,10 +334,6 @@ describe('a transport failure', () => {
     }
 
     return builder.build().create(FailingAPI)
-  }
-
-  async function failureOf(call: Promise<unknown>): Promise<ErrFetchyTransport> {
-    return (await call.catch((caught: unknown) => caught)) as ErrFetchyTransport
   }
 
   const classes = [
@@ -351,39 +353,24 @@ describe('a transport failure', () => {
     ['fetch', fetchFailure],
   ] as const
 
-  // The caller matches the class, and reads the transport's own error off `cause`, whichever shape the transport used.
-  it.each(classes.flatMap(([code, Class]) => shapes.map(([shape, failure]) => [code, shape, Class, failure] as const)))(
-    'rejects with the class %s names when the %s transport fails with it',
-    async (code, _shape, Class, failure) => {
-      const transportFactory = new TestTransportFactory()
-      const api = failingClient(transportFactory)
-      const raw = failure(code)
-      transportFactory.transports[0].willFail(raw)
-
-      const error = await failureOf(api.get('1'))
-
-      expect(error.constructor).toBe(Class)
-      expect(error.transportCode).toBe(code)
-      expect(error.cause).toBe(raw)
-    },
-  )
-
   // Bun puts Node's code on the error itself rather than on its cause.
-  it('wraps a Bun failure, whose code is on the error itself', async () => {
+  const bunFailure = (code: string): Error =>
+    Object.assign(new TypeError(`${code}: Unable to connect. Is the computer able to access the url?`), { code })
+
+  // The caller matches the class, and reads the transport's own error off `cause`, whichever shape the transport used.
+  it.each([
+    ...classes.flatMap(([code, Class]) => shapes.map(([shape, failure]) => [code, shape, Class, failure] as const)),
+    ['ECONNREFUSED', 'bun', ErrFetchyConnectionFailed, bunFailure] as const,
+  ])('rejects with the class %s names when the %s transport fails with it', async (code, _shape, Class, failure) => {
     const transportFactory = new TestTransportFactory()
     const api = failingClient(transportFactory)
-    const raw = Object.assign(
-      new TypeError('ECONNREFUSED: Unable to connect. Is the computer able to access the url?'),
-      {
-        code: 'ECONNREFUSED',
-      },
-    )
+    const raw = failure(code)
     transportFactory.transports[0].willFail(raw)
 
     const error = await failureOf(api.get('1'))
 
-    expect(error.constructor).toBe(ErrFetchyConnectionFailed)
-    expect(error.transportCode).toBe('ECONNREFUSED')
+    expect(error.constructor).toBe(Class)
+    expect(error.transportCode).toBe(code)
     expect(error.cause).toBe(raw)
   })
 
@@ -455,16 +442,6 @@ describe('a transport failure', () => {
     await expect(api.get('1', controller.signal)).rejects.toBe(raw)
   })
 
-  // An interceptor's own error names no transport failure: a bug in it must reach the caller as it is.
-  it('leaves an error an interceptor throws without a transport code as it is', async () => {
-    const thrown = new Error('interceptor bug')
-    const api = failingClient(new TestTransportFactory(), (): never => {
-      throw thrown
-    })
-
-    await expect(api.get('1')).rejects.toBe(thrown)
-  })
-
   // A logging interceptor reads the body before the converter does: the same dropped connection must reach the caller
   // as the same error, whichever of them read it.
   it('wraps a transport failure while an interceptor reads the body', async () => {
@@ -518,5 +495,39 @@ describe('a transport failure', () => {
     })
 
     await expect(api.get('1')).rejects.toBe(thrown)
+  })
+})
+
+describe('an HTTP failure after an interceptor replaced the request', () => {
+  it('identifies the request the operation built and carries the final response', async () => {
+    const transportFactory = new TestTransportFactory()
+    const api = newClient()
+      .baseURL('http://x.test')
+      .transportFactory(transportFactory)
+      .addInterceptor(chain => {
+        const replaced = chain.request().clone()
+        replaced.path = '/replaced/1'
+
+        return chain.proceed(replaced)
+      })
+      .build()
+      .create(FailingAPI)
+    const transport = transportFactory.transports[0]
+    transport.willRespond(
+      new Response(JSON.stringify({ message: 'slow down' }), {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { 'content-type': 'application/json', 'x-quota-reset': 'in 42 seconds' },
+      }),
+    )
+
+    const error = await failureOf<ErrFetchyHTTP>(api.get('1'))
+
+    expect(error).toBeInstanceOf(ErrFetchyHTTP)
+    expect(transport.lastRequest!.path).toBe('/replaced/1')
+    expect(error.request.path).toBe('/users/1')
+    expect(error.status).toBe(429)
+    expect(error.headers.get('x-quota-reset')).toBe('in 42 seconds')
+    expect(error.body).toEqual({ message: 'slow down' })
   })
 })

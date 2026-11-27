@@ -5,6 +5,10 @@ import { MAX_TIMER_DELAY } from '../timeout/timeout.js'
 import { exponential, type ExponentialOptions } from './backoff.js'
 import { ErrFetchyInvalidRetryOptions } from './errors.js'
 
+// MAX_TIMER_DELAY and one more, as a message prints them.
+const MAX = '24d20h31m23.647s'
+const OVER = '24d20h31m23.648s'
+
 afterEach(() => {
   vi.restoreAllMocks()
 })
@@ -79,20 +83,35 @@ describe('exponential()', () => {
   })
 
   it.each<[string, ExponentialOptions]>([
-    ['initialDelay', { initialDelay: -1 }],
-    ['initialDelay', { initialDelay: Number.NaN }],
-    ['initialDelay', { initialDelay: Number.POSITIVE_INFINITY }],
-    ['multiplier', { multiplier: 0.5 }],
-    ['multiplier', { multiplier: Number.NaN }],
-    ['maxDelay', { maxDelay: -1 }],
-    ['maxDelay', { maxDelay: Number.NaN }],
-    ['jitter', { jitter: -0.1 }],
-    ['jitter', { jitter: 1 }],
-    ['jitter', { jitter: Number.NaN }],
-    ['initialDelay', { initialDelay: MAX_TIMER_DELAY + 1 }],
-    ['maxDelay', { maxDelay: Number.POSITIVE_INFINITY }],
-    ['maxDelay', { maxDelay: MAX_TIMER_DELAY + 1 }],
-  ])('refuses an out-of-range %s', (option, options) => {
+    [`Cannot apply exponential(): initialDelay must be between 0s and ${MAX}, got "-1ms"`, { initialDelay: -1 }],
+    [`Cannot apply exponential(): initialDelay must be between 0s and ${MAX}, got "NaN"`, { initialDelay: Number.NaN }],
+    [
+      `Cannot apply exponential(): initialDelay must be between 0s and ${MAX}, got "Infinity"`,
+      { initialDelay: Number.POSITIVE_INFINITY },
+    ],
+    ['Cannot apply exponential(): multiplier must be a finite number of at least 1, got "0.5"', { multiplier: 0.5 }],
+    [
+      'Cannot apply exponential(): multiplier must be a finite number of at least 1, got "NaN"',
+      { multiplier: Number.NaN },
+    ],
+    [`Cannot apply exponential(): maxDelay must be between 0s and ${MAX}, got "-1ms"`, { maxDelay: -1 }],
+    [`Cannot apply exponential(): maxDelay must be between 0s and ${MAX}, got "NaN"`, { maxDelay: Number.NaN }],
+    ['Cannot apply exponential(): jitter must be at least 0 and less than 1, got "-0.1"', { jitter: -0.1 }],
+    ['Cannot apply exponential(): jitter must be at least 0 and less than 1, got "1"', { jitter: 1 }],
+    ['Cannot apply exponential(): jitter must be at least 0 and less than 1, got "NaN"', { jitter: Number.NaN }],
+    [
+      `Cannot apply exponential(): initialDelay must be between 0s and ${MAX}, got "${OVER}"`,
+      { initialDelay: MAX_TIMER_DELAY + 1 },
+    ],
+    [
+      `Cannot apply exponential(): maxDelay must be between 0s and ${MAX}, got "Infinity"`,
+      { maxDelay: Number.POSITIVE_INFINITY },
+    ],
+    [
+      `Cannot apply exponential(): maxDelay must be between 0s and ${MAX}, got "${OVER}"`,
+      { maxDelay: MAX_TIMER_DELAY + 1 },
+    ],
+  ])('refuses an out-of-range option: %s', (firstLine, options) => {
     let error: unknown
 
     try {
@@ -103,6 +122,6 @@ describe('exponential()', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyInvalidRetryOptions)
     expect((error as ErrFetchyInvalidRetryOptions).code).toBe('ERR_FETCHY_INVALID_RETRY_OPTIONS')
-    expect((error as Error).message.split('\n')[0]).toContain(`Cannot apply exponential(): ${option} must be`)
+    expect((error as Error).message.split('\n')[0]).toBe(firstLine)
   })
 })

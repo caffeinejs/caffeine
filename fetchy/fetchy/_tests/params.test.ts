@@ -1,106 +1,70 @@
 import { describe, expect, it } from 'vitest'
 
+import { newClient } from '../client_builder.js'
+import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
-import { Body } from '../decorators/params/body.js'
-import { Field } from '../decorators/params/field.js'
 import { Header } from '../decorators/params/header.js'
 import { Param } from '../decorators/params/param.js'
-import { Part } from '../decorators/params/part.js'
 import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
-import { Signal } from '../decorators/params/signal.js'
-import { getMethodBuilders } from '../decorators/registrar/registrar.js'
-import { GET, POST } from '../decorators/verbs.js'
-import { captureMetadata } from './capture_metadata.js'
+import { GET } from '../decorators/verbs.js'
+import { noop } from '../noop.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
+// A client of `TargetAPI` whose transport answers one call and records the request it sent.
+function clientOf<T extends object>(TargetAPI: new () => T) {
+  const transportFactory = new TestTransportFactory()
+  const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(TargetAPI)
+  const transport = transportFactory.transports[0]
+  transport.willRespond(fakeJSONResponse(200, {}))
+
+  return { api, transport }
+}
+
+// Every test calls with a different value for each argument, so a descriptor bound to the wrong position shows in the
+// request.
 describe('@Params', () => {
-  it('records every parameter descriptor in declaration order', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
+  it('binds every argument to its request part, in declaration order', async () => {
+    @API()
+    class UsersAPI {
       @GET('/users/{id}')
-      @Params([Param('id'), Query('active'), QueryName(), Header('x-trace'), Signal()])
-      get!: (_id: string, _active: boolean, _flag: unknown, _trace: string, _signal: AbortSignal) => Promise<unknown>
+      @Params([Param('id'), Query('active'), QueryName(), Header('x-trace')])
+      get!: (_id: string, _active: boolean, _flag: unknown, _trace: string) => Promise<unknown>
     }
 
-    const spec = getMethodBuilders(metadata()).get('get')?.toMethodSpec()
+    const { api, transport } = clientOf(UsersAPI)
+    await api.get('u1', true, 'verbose', 'abc')
 
-    expect(spec?.params).toEqual([
-      { kind: 'path', key: 'id', index: 0 },
-      { kind: 'query', key: 'active', index: 1 },
-      { kind: 'query-name', index: 2 },
-      { kind: 'header', key: 'x-trace', index: 3 },
-      { kind: 'signal', index: 4 },
-    ])
+    expect(transport.lastRequest?.url).toBe('http://example.test/users/u1?active=true&verbose')
+    expect(transport.lastRequest?.headers.get('x-trace')).toBe('abc')
   })
 
-  it('@Body records the body index', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
-      @POST('/users')
-      @Params([Body()])
-      create!: (_body: unknown) => Promise<unknown>
-    }
-
-    const spec = getMethodBuilders(metadata()).get('create')?.toMethodSpec()
-
-    expect(spec?.params).toEqual([{ kind: 'body', index: 0 }])
-  })
-
-  it('@Field records form-field descriptors', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
-      @POST('/form')
-      @Params([Field('name'), Field('age')])
-      submit!: (_name: string, _age: number) => Promise<unknown>
-    }
-
-    const spec = getMethodBuilders(metadata()).get('submit')?.toMethodSpec()
-
-    expect(spec?.params).toEqual([
-      { kind: 'form-field', key: 'name', index: 0 },
-      { kind: 'form-field', key: 'age', index: 1 },
-    ])
-  })
-
-  it('@Part records part descriptors', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
-    class API {
-      @POST('/upload')
-      @Params([Part('title'), Part('file')])
-      upload!: (_title: string, _file: Blob) => Promise<unknown>
-    }
-
-    const spec = getMethodBuilders(metadata()).get('upload')?.toMethodSpec()
-
-    expect(spec?.params).toEqual([
-      { kind: 'part', key: 'title', index: 0 },
-      { kind: 'part', key: 'file', index: 1 },
-    ])
-  })
-
-  it('does not affect decorator evaluation order relative to the verb decorator', () => {
-    // @Params below @GET or above should be equivalent, since both write into the same
-    // shared context.metadata-keyed registrar entry rather than composing return values.
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  // Both write into one entry the registrar keeps per member, so neither has to run first.
+  it('binds the same arguments whether @Params is listed below or above the verb decorator', async () => {
+    @API()
     class Below {
-      @GET('/x')
-      @Params([Param('id')])
-      get!: (_id: string) => Promise<unknown>
+      @GET('/x/{id}')
+      @Params([Param('id'), Query('q')])
+      get(_id: string, _q: string): Promise<unknown> {
+        return noop()
+      }
     }
 
-    const spec = getMethodBuilders(metadata()).get('get')?.toMethodSpec()
+    @API()
+    class Above {
+      @Params([Param('id'), Query('q')])
+      @GET('/x/{id}')
+      get(_id: string, _q: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    expect(spec?.httpMethod).toBe('GET')
-    expect(spec?.params).toEqual([{ kind: 'path', key: 'id', index: 0 }])
+    const below = clientOf(Below)
+    const above = clientOf(Above)
+    await below.api.get('1', 'v')
+    await above.api.get('1', 'v')
+
+    expect(below.transport.lastRequest?.url).toBe('http://example.test/x/1?q=v')
+    expect(above.transport.lastRequest?.url).toBe('http://example.test/x/1?q=v')
   })
 })

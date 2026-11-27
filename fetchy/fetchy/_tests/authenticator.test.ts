@@ -1,5 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises'
-
 import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
@@ -584,18 +582,30 @@ describe('Authenticator refreshing a token', () => {
   ])('refreshes once for every rejected call, %s', async (_case, intercepted, lateCarried) => {
     const { promise: released, resolve: release } = Promise.withResolvers<void>()
     const late: (string | null)[] = []
+    const { promise: joined, resolve: join } = Promise.withResolvers<void>()
     let refreshes = 0
+    let rejected = 0
     const authenticator = new TokenAuthenticator('token-1', async () => {
       refreshes++
-      await delay(5)
+      // Held until the three calls rejected at once have asked the authenticator, so that all three share this refresh.
+      await joined
       // The held call's 401 then lands among the jobs that complete the refresh.
       release()
       return 'token-2'
     })
+    const counting: Authenticator = {
+      authenticate(request, response, attempt) {
+        if (attempt === 1 && ++rejected === 3) {
+          join()
+        }
+
+        return authenticator.authenticate(request, response, attempt)
+      },
+    }
     const builder = newClient()
       .baseURL('http://example.test')
       .transportFactory({ provide: () => tokenServer('token-2', released, late) })
-      .authenticator(authenticator)
+      .authenticator(counting)
 
     if (intercepted) {
       builder.addInterceptor(chain => {

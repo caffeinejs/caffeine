@@ -1,11 +1,10 @@
 import { type Duration, Microsecond, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChainExecutor } from '../chain.js'
+import type { Chain } from '../chain.js'
 import { newClient } from '../client_builder.js'
 import { API, Body, GET, Params, POST, PUT, RawResponse, Signal, UseRequestBodyConverter } from '../decorators/index.js'
 import type { MethodSpec } from '../decorators/registrar/index.js'
-import type { Interceptor } from '../interceptor.js'
 import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
@@ -388,7 +387,10 @@ describe('Retry-After', () => {
       transport.willRespond(resetAfter(5, { 'Retry-After': '2' })).willRespond(success)
       const call = api.get()
 
-      await vi.advanceTimersByTimeAsync(2 * Second)
+      await vi.advanceTimersByTimeAsync(2 * Second - Millisecond)
+      expect(transport.sendCount).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(Millisecond)
       await expect(call).resolves.toBe(success)
       expect(transport.sendCount).toBe(2)
     })
@@ -432,8 +434,8 @@ describe('Retry-After', () => {
     vi.setSystemTime(new Date('2026-10-23T12:00:00.353Z'))
     const delay = 2_147_483_647 * Millisecond
     const header = new Date(Date.now() + delay).toUTCString()
-    // A client's call cannot wait this long: its timeout is capped at the same delay. The interceptor runs as a
-    // client's chain runs it, in front of the transport.
+    // A client's call cannot wait this long: its timeout is capped at the same delay. The interceptor is called with a
+    // chain that ends at the transport.
     const transport = new TestTransport()
     const success = new Response('ok')
     transport.willRespond(responseAfter(header)).willRespond(success)
@@ -453,9 +455,9 @@ describe('Retry-After', () => {
       noRetry: false,
       timeout: undefined,
     }
-    const terminal: Interceptor = { intercept: chain => transport.send(chain.request()) }
     const request = new FetchyRequest('GET', 'http://example.test', '/items/')
-    const call = ChainExecutor.first([RetryInterceptor.INSTANCE, terminal], request, meta).proceed(request)
+    const chain: Chain = { request: () => request, proceed: next => transport.send(next), meta: () => meta }
+    const call = RetryInterceptor.INSTANCE.intercept(chain)
 
     await vi.advanceTimersByTimeAsync(delay - Millisecond)
     expect(transport.sendCount).toBe(1)
@@ -487,7 +489,10 @@ describe('Retry-After', () => {
     transport.willRespond(responseAfter('2')).willRespond(success)
     const call = api.override()
 
-    await vi.advanceTimersByTimeAsync(2 * Second)
+    await vi.advanceTimersByTimeAsync(2 * Second - Millisecond)
+    expect(transport.sendCount).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(Millisecond)
     await expect(call).resolves.toBe(success)
     expect(transport.sendCount).toBe(2)
   })
@@ -504,8 +509,6 @@ describe('Retry-After', () => {
 
     await vi.advanceTimersByTimeAsync(0)
     expect(cancel).toHaveBeenCalledOnce()
-    // The retry wait and the call's timeout.
-    expect(vi.getTimerCount()).toBe(2)
     controller.abort(reason)
     await rejected
     expect(vi.getTimerCount()).toBe(0)

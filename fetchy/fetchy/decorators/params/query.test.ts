@@ -183,7 +183,7 @@ describe('Query()', () => {
     ],
     ['a space', new Filter('token=s3cret a'), UNENCODED],
     ['a newline', new Filter('token=s3cret\nb'), UNENCODED],
-    ['a non-ASCII character', new Filter('token=s3crét'), UNENCODED],
+    ['a non-ASCII character', new Filter('token=s3cretéb'), UNENCODED],
     // fetch's URL parser encodes these in a query and undici sends them raw.
     ['"\'"', new Filter("token=s3cret'b"), UNENCODED],
     ["'\"'", new Filter('token=s3cret"b'), UNENCODED],

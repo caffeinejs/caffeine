@@ -242,11 +242,8 @@ describe('timeout', () => {
   it('honours the largest timeout a timer can hold without firing early', async () => {
     const { api, transport } = client(ItemsAPI, b => b.timeout(2_147_483_647 * Millisecond))
     transport.willHang()
-    const state = track(api.get('1'))
 
-    await vi.advanceTimersByTimeAsync(1 * Second)
-
-    expect(state.settled).toBe(false)
+    await expectTimeoutAt(api.get('1'), 2_147_483_647 * Millisecond)
   })
 
   it('leaves no timer behind once a call settles', async () => {

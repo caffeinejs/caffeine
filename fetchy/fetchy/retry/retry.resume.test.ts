@@ -8,8 +8,8 @@ import {
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
-import { Second } from '@caffeinejs/std/duration'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { newClient } from '../client_builder.js'
 import { API, Body, GET, Param, Params, POST, RawResponse, Signal } from '../decorators/index.js'
@@ -154,6 +154,20 @@ describe('RetryInterceptor resuming a body', () => {
     ['a 200, the range ignored', status(200)],
     ['a 206 from another byte', rest(3)],
     ['a 206 of another entity', rest(5, { etag: '"v2"' })],
+    ['a 206 with a content coding', rest(5, { 'content-encoding': 'gzip' })],
+    [
+      'a 206 of the same entity whose total differs from the first answer',
+      ((_req, res) => {
+        const payload = Buffer.from(`${BODY.slice(5)}x`)
+        res.writeHead(206, {
+          'content-type': 'application/json',
+          'content-range': `bytes 5-${BODY.length}/${BODY.length + 1}`,
+          'content-length': payload.length,
+          etag: ETAG,
+        })
+        res.end(payload)
+      }) as Handler,
+    ],
     [
       'a 206 that ends short of the body',
       ((_req, res) => {
@@ -346,40 +360,70 @@ describe('RetryInterceptor resuming a body', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('fails the body with the read error when it is cancelled during the resume wait', async () => {
-    let waiting!: () => void
-    const backoffAsked = new Promise<void>(resolve => (waiting = resolve))
+  // The cancelled reader ends cleanly and nothing is sent once the wait would have run out.
+  it('ends a pending read and sends no range request when the body is cancelled during the resume wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    @API('/items')
-    class PatientAPI {
-      @GET('/{id}')
-      @RawResponse()
-      @Retry({
-        resumeBody: true,
-        backoff: () => {
-          waiting()
-          return 5 * Second
-        },
-      })
-      @Params([Param('id')])
-      raw!: (id: string) => Promise<Response>
+    try {
+      let waiting!: () => void
+      const backoffAsked = new Promise<void>(resolve => (waiting = resolve))
+      let sends = 0
+      const send = (): Promise<Response> => {
+        sends++
+        let pulled = false
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (pulled) {
+              controller.error(Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }))
+              return
+            }
+            pulled = true
+            controller.enqueue(new TextEncoder().encode(BODY.slice(0, 5)))
+          },
+        })
+        return Promise.resolve(
+          new Response(body, {
+            status: 200,
+            headers: { 'accept-ranges': 'bytes', etag: ETAG, 'content-length': String(BODY.length) },
+          }),
+        )
+      }
+
+      @API('/items')
+      class PatientAPI {
+        @GET('/{id}')
+        @RawResponse()
+        @Retry({
+          resumeBody: true,
+          backoff: () => {
+            waiting()
+            return 5 * Second
+          },
+        })
+        @Params([Param('id')])
+        raw!: (id: string) => Promise<Response>
+      }
+
+      const response = await newClient()
+        .baseURL('http://example.test')
+        .transportFactory({ provide: () => ({ send }) })
+        .addInterceptor(RetryInterceptor.INSTANCE)
+        .build()
+        .create(PatientAPI)
+        .raw('1')
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader()
+      await expect(reader.read()).resolves.toMatchObject({ done: false })
+      const pending = reader.read()
+
+      await backoffAsked
+      await expect(reader.cancel()).resolves.toBeUndefined()
+      await expect(pending).resolves.toEqual({ done: true, value: undefined })
+
+      await vi.advanceTimersByTimeAsync(5 * Second + Millisecond)
+      expect(sends).toBe(1)
+    } finally {
+      vi.useRealTimers()
     }
-
-    handlers.push(cutAfter(5), rest(5))
-    const response = await newClient()
-      .baseURL(baseURL)
-      .addInterceptor(RetryInterceptor.INSTANCE)
-      .build()
-      .create(PatientAPI)
-      .raw('1')
-    const reader = (response.body as ReadableStream<Uint8Array>).getReader()
-    await expect(reader.read()).resolves.toMatchObject({ done: false })
-    const pending = reader.read()
-
-    await backoffAsked
-    await expect(reader.cancel()).resolves.toBeUndefined()
-    await expect(pending).resolves.toEqual({ done: true, value: undefined })
-    expect(requests).toHaveLength(1)
   })
 
   it('takes a token from the interceptor budget for each resume', async () => {

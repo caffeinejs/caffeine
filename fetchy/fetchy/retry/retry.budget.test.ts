@@ -84,9 +84,15 @@ describe('RetryInterceptor budget', () => {
   })
 
   it.each([
-    ['maxTokens', { maxTokens: 0 }],
-    ['tokenRatio', { tokenRatio: Number.NaN }],
-  ])('refuses a %s that is not a finite number greater than 0', (option, budget) => {
+    [
+      'Cannot apply RetryInterceptor: budget.maxTokens must be a finite number greater than 0, got "0"',
+      { maxTokens: 0 },
+    ],
+    [
+      'Cannot apply RetryInterceptor: budget.tokenRatio must be a finite number greater than 0, got "NaN"',
+      { tokenRatio: Number.NaN },
+    ],
+  ])('refuses a budget that is not a finite number greater than 0: %s', (firstLine, budget) => {
     let error: unknown
 
     try {
@@ -96,6 +102,6 @@ describe('RetryInterceptor budget', () => {
     }
 
     expect(error).toBeInstanceOf(ErrFetchyInvalidRetryOptions)
-    expect((error as Error).message.split('\n')[0]).toContain(`Cannot apply RetryInterceptor: budget.${option} must be`)
+    expect((error as Error).message.split('\n')[0]).toBe(firstLine)
   })
 })
