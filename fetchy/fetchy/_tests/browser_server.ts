@@ -236,6 +236,21 @@ export default async function setup(project: TestProject): Promise<() => Promise
           return
         }
 
+        // The first attempt is dropped before any header, the second answers: the retry a network error earns.
+        if (second === 'attempt') {
+          const attempt = url.searchParams.get('attempt')
+
+          if (attempt === '1') {
+            req.socket.destroy()
+          } else if (attempt === '2') {
+            sendJSON(res, 200, { attempt: 2 })
+          } else {
+            sendEmpty(res, 400)
+          }
+
+          return
+        }
+
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(DROP_BODY_LENGTH) })
         res.write(DROP_BODY_SENT)
         await holdUntilReleased(third, res)

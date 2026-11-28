@@ -1,6 +1,6 @@
 import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 
-import { ErrFetchyTransport, requestLabel, transportCodeOf } from '../errors.js'
+import { requestLabel } from '../errors.js'
 import type { FetchyRequest } from '../request.js'
 import { MAX_TIMER_DELAY, startTimeout } from '../timeout/timeout.js'
 import { ErrFetchyInvalidRetryOptions } from './errors.js'
@@ -34,12 +34,6 @@ export function attemptRequest(base: FetchyRequest, attempt: number, options: Re
 // Whether a wait of `delay` would end after the call's timeout, which would then end the call with a TimeoutError.
 export function pastDeadline(base: FetchyRequest, delay: Duration): boolean {
   return base.deadline !== undefined && performance.now() + delay >= base.deadline
-}
-
-// The code `errorCodes` is matched against: the transport's code of an ErrFetchyTransport, the code of any other error
-// or of its cause.
-export function failureCode(error: unknown): string | undefined {
-  return error instanceof ErrFetchyTransport ? error.transportCode : transportCodeOf(error)
 }
 
 // The wait after attempt `attempt` fails, before any server wait lengthens it.

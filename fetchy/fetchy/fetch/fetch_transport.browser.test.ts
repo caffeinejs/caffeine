@@ -3,12 +3,15 @@ import { describe, expect, inject, it } from 'vitest'
 
 import {
   API,
+  Body,
+  ErrFetchyHTTP,
+  ErrFetchyNetwork,
   ErrFetchyResponseTooLarge,
-  ErrFetchyTransport,
   GET,
   newClient,
   Param,
   Params,
+  POST,
   RawResponse,
   TextResponseConverter,
   UseResponseConverter,
@@ -29,6 +32,10 @@ class FixtureAPI {
   @GET('/cookie/{id}/read')
   @Params([Param('id')])
   readCookie!: (id: string) => Promise<unknown>
+
+  @POST('/redirect/{code}/{where}')
+  @Params([Param('code'), Param('where'), Body()])
+  redirect!: (code: string, where: string, body: string) => Promise<unknown>
 
   @GET('/large')
   @UseResponseConverter(TextResponseConverter)
@@ -74,12 +81,29 @@ describe('FetchTransport options in a browser', () => {
     expect(await including.readCookie(id)).toEqual({ value: 'seen' })
   })
 
-  it.todo('applies the redirect default to a redirect response')
+  it("hands back a redirect as an opaque response under init.redirect 'manual'", async () => {
+    const error = (await clientOf(primary, { init: { redirect: 'manual' } })
+      .redirect('302', 'same', 'keep me')
+      .catch((caught: unknown) => caught)) as ErrFetchyHTTP
+
+    expect(error).toBeInstanceOf(ErrFetchyHTTP)
+    expect(error.status).toBe(0)
+  })
+
+  it("fails a redirect under init.redirect 'error' with ErrFetchyNetwork", async () => {
+    const error = (await clientOf(primary, { init: { redirect: 'error' } })
+      .redirect('302', 'same', 'keep me')
+      .catch((caught: unknown) => caught)) as ErrFetchyNetwork
+
+    expect(error.constructor).toBe(ErrFetchyNetwork)
+  })
 
   it('applies the mode default to a cross-origin request', async () => {
     const sameOrigin = clientOf(secondary, { init: { mode: 'same-origin' } })
 
-    await expect(sameOrigin.echo()).rejects.toBeInstanceOf(ErrFetchyTransport)
+    const error = (await sameOrigin.echo().catch((caught: unknown) => caught)) as ErrFetchyNetwork
+
+    expect(error.constructor).toBe(ErrFetchyNetwork)
   })
 
   it('passes the configured cache default to fetch', async () => {

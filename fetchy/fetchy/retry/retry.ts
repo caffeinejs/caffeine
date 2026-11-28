@@ -2,14 +2,14 @@ import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 
 import type { Chain } from '../chain.js'
 import type { MethodSpec } from '../decorators/registrar/index.js'
-import { ErrFetchyConnectionFailed } from '../errors.js'
+import { ErrFetchyConnectionFailed, isNetworkFailure } from '../errors.js'
 import type { Interceptor } from '../interceptor.js'
 import { discard } from '../internal/discard.js'
 import { isReplayable } from '../internal/replayable.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
 import { MAX_TIMER_DELAY } from '../timeout/timeout.js'
-import { attemptRequest, backoffDelay, failureCode, pastDeadline } from './_attempt.js'
+import { attemptRequest, backoffDelay, pastDeadline } from './_attempt.js'
 import { RetryBudget } from './_budget.js'
 import { resumable } from './_resume.js'
 import { rateLimitReset, retryAfter } from './_retry_after.js'
@@ -80,14 +80,18 @@ interface Call {
 }
 
 /**
- * Retries a request per its operation's `@Retry()`: on a response that is not ok whose status is in `statusCodes`, or
- * a transport failure whose code is in `errorCodes`, for a method in `methods`, waiting `backoff` between attempts.
- * Every `@Retry()` operation needs it: `FetchyClient.create()` throws {@link ErrFetchyRetryNotInstalled} otherwise.
- * Add it with `FetchyBuilder.addInterceptor(RetryInterceptor.INSTANCE)`, or a `new RetryInterceptor({ budget })`.
+ * Retries a request per its operation's `@Retry()`: on a response that is not ok whose status is in `statusCodes`, or a
+ * network failure (an `ErrFetchyNetwork`, or an error whose code names one), for a method in `methods`, waiting
+ * `backoff` between attempts. Every `@Retry()` operation needs it: `FetchyClient.create()` throws
+ * {@link ErrFetchyRetryNotInstalled} otherwise. Add it with `FetchyBuilder.addInterceptor(RetryInterceptor.INSTANCE)`,
+ * or a `new RetryInterceptor({ budget })`.
  *
  * - An aborted call, and a body that can be read only once, such as a stream, are never retried.
- * - A connection that never opened (`ErrFetchyConnectionFailed`) with its code in `errorCodes` is retried whatever the
- *   method: nothing reached the server. So is a request carrying the `idempotencyKeyHeader`.
+ * - A connection that never opened (`ErrFetchyConnectionFailed`) is retried whatever the method, since nothing reached
+ *   the server, as is a request carrying the `idempotencyKeyHeader`. A certificate or proxy failure is such a
+ *   connection, and fails again quickly on each attempt.
+ * - The transport's own timeout (`ErrFetchyTimeout`), an invalid response and any other error are not retried, unless
+ *   `shouldRetry` says so; an attempt that runs past `attemptTimeout` is.
  * - A 413 is retried only when the server names a wait.
  * - `retryAfterHeader` or `rateLimitResetHeader` can lengthen a wait; one above `maxRetryAfter` ends retries.
  * - A wait that would end after the call's timeout is not started: the call ends with the last response or error,
@@ -271,14 +275,8 @@ export class RetryInterceptor implements Interceptor {
       return allowed
     }
 
-    const code = failureCode(error)
-
-    if (code === undefined || !options.errorCodes.includes(code)) {
-      return false
-    }
-
     // Nothing reached the server of a connection that never opened, so any method can go again.
-    return allowed || error instanceof ErrFetchyConnectionFailed
+    return isNetworkFailure(error) && (allowed || error instanceof ErrFetchyConnectionFailed)
   }
 
   // Ends the call with the outcome of its last attempt. An aborted call rejects with its reason instead of a response,

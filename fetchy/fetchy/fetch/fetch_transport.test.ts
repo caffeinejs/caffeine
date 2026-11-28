@@ -24,11 +24,14 @@ import {
   type Authenticator,
   Body,
   ContentType,
+  ErrFetchyConnectionFailed,
   ErrFetchyHTTP,
   ErrFetchyInvalidMultipartBody,
   ErrFetchyInvalidRequest,
   ErrFetchyInvalidResponse,
+  ErrFetchyNetwork,
   ErrFetchyResponseTooLarge,
+  ErrFetchyTransport,
   FetchyRequest,
   GET,
   HEAD,
@@ -50,6 +53,7 @@ import {
 } from '../index.js'
 import type * as Fetchy from '../index.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
+import { fetchFailure } from '../transport.testkit.js'
 import {
   ErrFetchyInvalidTransportOptions,
   FetchTransport,
@@ -93,6 +97,10 @@ function answerRoute(req: IncomingMessage, res: ServerResponse): boolean {
   switch (req.url) {
     case '/redirect':
       res.writeHead(302, { location: '/' }).end()
+      return true
+
+    case '/loop':
+      res.writeHead(302, { location: '/loop' }).end()
       return true
 
     case '/sized':
@@ -276,6 +284,10 @@ class LimitsAPI {
   @UseResponseConverter(TextResponseConverter)
   redirect!: () => Promise<string>
 
+  @GET('/loop')
+  @UseResponseConverter(TextResponseConverter)
+  loop!: () => Promise<string>
+
   @GET('/sized')
   @UseResponseConverter(TextResponseConverter)
   sized!: () => Promise<string>
@@ -431,6 +443,57 @@ describe('FetchTransport options', () => {
     expect(sent[0][1].cache).toBe('no-store')
     expect(sent[0][1].signal).toBeInstanceOf(AbortSignal)
     expect(received).toHaveLength(1)
+  })
+
+  it.each([
+    ['rejects with', (failure: TypeError) => (): Promise<Response> => Promise.reject(failure)],
+    [
+      'throws',
+      (failure: TypeError) => (): Promise<Response> => {
+        throw failure
+      },
+    ],
+  ] as const)('fails a network error a custom fetch %s without a code as ErrFetchyNetwork', async (_how, fetchOf) => {
+    const failure = new TypeError('Failed to fetch')
+    const api = limitsClient({ fetch: fetchOf(failure) })
+
+    const error = (await api.sized().catch((caught: unknown) => caught)) as ErrFetchyNetwork
+
+    expect(error.constructor).toBe(ErrFetchyNetwork)
+    expect(error.cause).toBe(failure)
+    expect(error.transportCode).toBe(undefined)
+  })
+
+  it('leaves a network error with a code to the class its code names', async () => {
+    const api = limitsClient({ fetch: () => Promise.reject(fetchFailure('ECONNREFUSED')) })
+
+    const error = (await api.sized().catch((caught: unknown) => caught)) as ErrFetchyConnectionFailed
+
+    expect(error.constructor).toBe(ErrFetchyConnectionFailed)
+  })
+
+  it('leaves a failure that is not a TypeError as a transport error', async () => {
+    const api = limitsClient({ fetch: () => Promise.reject(new Error('proxy bug')) })
+
+    const error = (await api.sized().catch((caught: unknown) => caught)) as ErrFetchyTransport
+
+    expect(error.constructor).toBe(ErrFetchyTransport)
+  })
+
+  it('fails past 20 redirects with ErrFetchyNetwork', async () => {
+    const error = (await limitsClient({})
+      .loop()
+      .catch((caught: unknown) => caught)) as ErrFetchyNetwork
+
+    expect(error.constructor).toBe(ErrFetchyNetwork)
+  })
+
+  it("fails a redirect under init.redirect 'error' with ErrFetchyNetwork", async () => {
+    const error = (await limitsClient({ init: { redirect: 'error' } })
+      .redirect()
+      .catch((caught: unknown) => caught)) as ErrFetchyNetwork
+
+    expect(error.constructor).toBe(ErrFetchyNetwork)
   })
 
   it('looks the global fetch up on each send', async () => {
@@ -896,7 +959,7 @@ describe('FetchTransport on a multipart upload', () => {
 
     try {
       await expect(api.upload('Q3 report', new File([blob], 'removed.bin'))).rejects.toMatchObject({
-        name: 'ErrFetchyTransport',
+        name: 'ErrFetchyNetwork',
         cause: { name: 'TypeError', cause: { name: 'NotReadableError' } },
       })
       await new Promise(resolve => setImmediate(resolve))

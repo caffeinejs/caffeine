@@ -20,19 +20,9 @@ export interface RetryEvent extends RetryOutcome {
 export interface RetryOptions {
   /** Attempts in total, the first send included. */
   maxAttempts: number
-  /** Methods retried on a status or a transport failure; QUERY is among the defaults: it is safe and idempotent. */
+  /** Methods retried on a status or a network failure; QUERY is among the defaults: it is safe and idempotent. */
   methods: readonly string[]
   statusCodes: readonly number[]
-  /**
-   * Codes of the transport failures to retry, matched against `ErrFetchyTransport.transportCode`,
-   * the code the runtime or the transport gave the failure, or against the `code` of another error,
-   * or of its `cause`, such as one an interceptor registered after `RetryInterceptor` throws.
-   *
-   * The default is undici's list, plus `EAI_AGAIN` and `UND_ERR_CONNECT_TIMEOUT`: a name that did not resolve yet and
-   * a connection that did not open in time, after which nothing reached the server. It holds no timeout of a request
-   * the server received: `attemptTimeout` retries a server that answers too slowly.
-   */
-  errorCodes: readonly string[]
   /**
    * The wait before the next attempt, or a function of the attempt that failed, such as `exponential()`, the
    * default. A number waits exactly; spread waits with `exponential({ jitter })`, also for a constant one:
@@ -89,10 +79,12 @@ export interface RetryOptions {
    *
    * A resend that runs past `attemptTimeout` is not sent again.
    *
-   * A resume is decided by `errorCodes`, `maxAttempts` and the budget alone: `shouldRetry` and `onRetry` are not
-   * called for it. It never starts past the call's timeout, so a `@RawResponse()` body read after the call returned
-   * is resumed only while that time has not run out. A resumable response is handed over as a new `Response`, whose
-   * `url` is empty.
+   * A read resumes when it fails on the network: with an `ErrFetchyNetwork`, a code that names one, or a `TypeError`
+   * without a code, as fetch's in a browser; a range request is sent again only on an `ErrFetchyNetwork` or a code that
+   * names one. That failure, `maxAttempts` and the budget alone decide: `shouldRetry` and `onRetry` are not called for
+   * it. It never starts past the call's timeout, so a `@RawResponse()` body read after the call returned is resumed
+   * only while that time has not run out. A resumable response is handed over as a new `Response`, whose `url` is
+   * empty.
    */
   resumeBody?: boolean
 }
@@ -102,19 +94,6 @@ export const DEFAULT_RETRY_OPTIONS: Readonly<RetryOptions> = Object.freeze({
   maxAttempts: 3,
   methods: Object.freeze(['GET', 'HEAD', 'PUT', 'DELETE', 'OPTIONS', 'TRACE', 'QUERY']),
   statusCodes: Object.freeze([408, 413, 429, 500, 502, 503, 504, 521, 522, 524]),
-  errorCodes: Object.freeze([
-    'ECONNRESET',
-    'ECONNREFUSED',
-    'ENOTFOUND',
-    'ENETDOWN',
-    'ENETUNREACH',
-    'EHOSTDOWN',
-    'EHOSTUNREACH',
-    'EPIPE',
-    'UND_ERR_SOCKET',
-    'EAI_AGAIN',
-    'UND_ERR_CONNECT_TIMEOUT',
-  ]),
   backoff: exponential(),
   retryAfterHeader: 'retry-after',
 })

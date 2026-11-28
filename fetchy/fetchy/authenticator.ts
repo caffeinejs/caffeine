@@ -23,12 +23,12 @@ import type { Transport } from './transport.js'
  * may leave on another.
  *
  * Returning `null` ends the call with the 401, and an error `authenticate` throws fails the call as is, unless its
- * transport code names a connection-lost, timeout or invalid-response failure: see {@link ErrFetchyTransport}. A
- * follow-up to another origin, or one whose body is a stream or an iterator the first send may have read, fails the
- * call with {@link ErrFetchyFollowUpNotSent}; `authenticate` was still asked, so credentials it refreshed serve the
- * calls that follow. A call whose signal aborts rejects with the abort reason once `authenticate` returns, and one
- * aborted before its 401 is not authenticated. The call's timeout aborts that signal too, so honour `request.signal` in
- * a refresh that may take long.
+ * transport code names a network, timeout or invalid-response failure other than a connection that never opened: see
+ * {@link ErrFetchyTransport}. A follow-up to another origin, or one whose body is a stream or an iterator the first
+ * send may have read, fails the call with {@link ErrFetchyFollowUpNotSent}; `authenticate` was still asked, so
+ * credentials it refreshed serve the calls that follow. A call whose signal aborts rejects with the abort reason once
+ * `authenticate` returns, and one aborted before its 401 is not authenticated. The call's timeout aborts that signal
+ * too, so honour `request.signal` in a refresh that may take long.
  *
  * The 401's body is the authenticator's to read until it returns: release or cancel any reader first, since a body
  * still locked to one cannot be cancelled and keeps its connection. What is left unread is cancelled before the

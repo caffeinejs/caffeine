@@ -14,11 +14,19 @@ import { Signal } from '../decorators/params/signal.js'
 import { RawResponse } from '../decorators/raw_response.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, HTTP, POST, PUT } from '../decorators/verbs.js'
-import { ErrFetchyConnectionFailed, ErrFetchyConnectionLost, ErrFetchyHTTP, ErrFetchyTransport } from '../errors.js'
+import {
+  ErrFetchyConnectionFailed,
+  ErrFetchyConnectionLost,
+  ErrFetchyHTTP,
+  ErrFetchyNetwork,
+  ErrFetchyTransport,
+} from '../errors.js'
+import { FetchTransportFactory } from '../fetch/index.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import { MAX_TIMER_DELAY, Timeout } from '../timeout/timeout.js'
+import type { TransportFactory } from '../transport.js'
 import { fakeJSONResponse, fetchFailure, TestTransportFactory, undiciFailure } from '../transport.testkit.js'
 import {
   DEFAULT_RETRY_OPTIONS,
@@ -107,7 +115,7 @@ class RetryClassDefaultAPI {
   noRetryField!: (id: string) => Promise<User>
 }
 
-function buildClient(TargetAPI: new () => object, transportFactory: TestTransportFactory): any {
+function buildClient(TargetAPI: new () => object, transportFactory: TransportFactory): any {
   const client = newClient()
     .baseURL('http://example.test')
     .transportFactory(transportFactory)
@@ -333,10 +341,10 @@ class NetworkRetryAPI {
     return noop()
   }
 
-  @GET('/{id}')
-  @Retry({ backoff: 1 * Millisecond, errorCodes: [] })
-  @Params([Param('id')])
-  getUserWithoutNetworkRetry(_id: string): Promise<User> {
+  @POST('/')
+  @Retry({ backoff: 1 * Millisecond })
+  @Params([Body()])
+  createUser(_user: unknown): Promise<User> {
     return noop()
   }
 }
@@ -381,6 +389,28 @@ describe('RetryInterceptor on network failures', () => {
     expect(transport.sendCount).toBe(1)
   })
 
+  // Only FetchTransport's fetch promises that a TypeError is a network error: one an interceptor throws is its own bug.
+  it('does not retry a TypeError without a code an interceptor registered after it throws', async () => {
+    const transportFactory = new TestTransportFactory()
+    const bug = new TypeError('Cannot read properties of undefined')
+    let calls = 0
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(() => {
+        calls++
+        throw bug
+      })
+      .build()
+      .create(NetworkRetryAPI)
+    const transport = transportFactory.transports[0]
+
+    await expect(api.getUser('1')).rejects.toBe(bug)
+    expect(calls).toBe(1)
+    expect(transport.sendCount).toBe(0)
+  })
+
   it('retries an undici failure that carries the code itself', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(NetworkRetryAPI, transportFactory)
@@ -419,33 +449,52 @@ describe('RetryInterceptor on network failures', () => {
     expect(transport.sendCount).toBe(1)
   })
 
-  it('does not retry network failures when errorCodes is empty', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(NetworkRetryAPI, transportFactory)
-    const transport = transportFactory.transports[0]
-    const failure = fetchFailure('ECONNRESET')
-    transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
+  // fetch reports a refused connection, a bad port, a CORS refusal and too many redirects alike, with no code: nothing
+  // says whether the request reached the server, so only a method that may go again is retried.
+  it.each([
+    ['retries', 'GET', 3],
+    ['does not retry', 'POST', 1],
+  ] as const)('%s a %s that fetch fails with a network error without a code', async (_verdict, method, sends) => {
+    const failure = new TypeError('Failed to fetch')
+    const stub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() => Promise.reject(failure))
+    const api = buildClient(NetworkRetryAPI, new FetchTransportFactory({ fetch: stub }))
 
-    const error = await api.getUserWithoutNetworkRetry('1').catch((caught: unknown) => caught)
+    const error = await (method === 'GET' ? api.getUser('1') : api.createUser({ name: 'Ada' })).catch(
+      (caught: unknown) => caught,
+    )
 
-    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
-    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
-    expect(transport.sendCount).toBe(1)
+    expect((error as ErrFetchyNetwork).constructor).toBe(ErrFetchyNetwork)
+    expect((error as ErrFetchyNetwork).cause).toBe(failure)
+    expect(stub).toHaveBeenCalledTimes(sends)
   })
 
-  // A failure without a code is an ErrFetchyTransport no code names transient, more likely a bug in a transport, and a
-  // retry would hide it.
-  it('does not retry an error that carries no code', async () => {
+  it('does not retry a call aborted while fetch fails', async () => {
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    const stub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() => {
+      controller.abort(reason)
+
+      return Promise.reject(new TypeError('Failed to fetch'))
+    })
+    const api = buildClient(NetworkRetryAPI, new FetchTransportFactory({ fetch: stub }))
+
+    await expect(api.getUserWithSignal('1', controller.signal)).rejects.toBe(reason)
+    expect(stub).toHaveBeenCalledTimes(1)
+  })
+
+  // A transport of its own that fails without a code says nothing of the network: more likely a bug in it, which a
+  // retry would hide.
+  it('does not retry a failure without a code of a transport of its own', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(NetworkRetryAPI, transportFactory)
     const transport = transportFactory.transports[0]
-    const bug = new Error('interceptor bug')
-    transport.willFail(bug).willRespond(fakeJSONResponse(200, { id: '1' }))
+    const failure = new TypeError('Failed to fetch')
+    transport.willFail(failure).willRespond(fakeJSONResponse(200, { id: '1' }))
 
     const error = await api.getUser('1').catch((caught: unknown) => caught)
 
-    expect(error).toBeInstanceOf(ErrFetchyTransport)
-    expect((error as ErrFetchyTransport).cause).toBe(bug)
+    expect((error as ErrFetchyTransport).constructor).toBe(ErrFetchyTransport)
+    expect((error as ErrFetchyTransport).cause).toBe(failure)
     expect(transport.sendCount).toBe(1)
   })
 })
@@ -681,7 +730,6 @@ describe('@Retry() options', () => {
     ['Cannot apply @Retry: statusCodes has "200", which is not an error status', { statusCodes: [200] }],
     ['Cannot apply @Retry: statusCodes has "304", which is not an error status', { statusCodes: [304] }],
     ['Cannot apply @Retry: statusCodes has "101", which is not an error status', { statusCodes: [101] }],
-    ['Cannot apply @Retry: errorCodes has "", which is not an error code', { errorCodes: [''] }],
     [
       'Cannot apply @Retry: rateLimitResetHeader "bad header" is not a valid header name',
       { rateLimitResetHeader: 'bad header' },
@@ -1216,13 +1264,16 @@ describe('RetryInterceptor policy', () => {
     }
 
     // Nothing reached the server of a connection that never opened, so even a POST can go again.
-    it('retries a POST whose connection was refused', async () => {
-      const { api, transport } = retryingClient(FailuresAPI)
-      transport.willFail(fetchFailure('ECONNREFUSED')).willRespond(fakeJSONResponse(200, { id: '1' }))
+    it.each(['ECONNREFUSED', 'CERT_HAS_EXPIRED'])(
+      'retries a POST that failed with %s: no connection opened',
+      async code => {
+        const { api, transport } = retryingClient(FailuresAPI)
+        transport.willFail(fetchFailure(code)).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-      await expect(api.create({ name: 'Ada' })).resolves.toEqual({ id: '1' })
-      expect(transport.sendCount).toBe(2)
-    })
+        await expect(api.create({ name: 'Ada' })).resolves.toEqual({ id: '1' })
+        expect(transport.sendCount).toBe(2)
+      },
+    )
 
     // A POST may have reached the server before the connection dropped. Sending it again could apply it twice.
     it('does not retry a POST whose connection was reset: the server may have acted on it', async () => {
@@ -1237,18 +1288,24 @@ describe('RetryInterceptor policy', () => {
       expect(transport.sendCount).toBe(1)
     })
 
-    it.each(['ENOTFOUND', 'EHOSTUNREACH', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT'])(
-      'retries a GET that failed with %s by default',
-      async code => {
-        const { api, transport } = retryingClient(FailuresAPI)
-        transport.willFail(fetchFailure(code)).willRespond(fakeJSONResponse(200, { id: '1' }))
+    it.each([
+      'ENOTFOUND',
+      'EHOSTUNREACH',
+      'EAI_AGAIN',
+      'UND_ERR_CONNECT_TIMEOUT',
+      'ENETUNREACH',
+      'ECONNABORTED',
+      'CERT_HAS_EXPIRED',
+    ])('retries a GET that failed with %s by default', async code => {
+      const { api, transport } = retryingClient(FailuresAPI)
+      transport.willFail(fetchFailure(code)).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-        await expect(api.get('1')).resolves.toEqual({ id: '1' })
-        expect(transport.sendCount).toBe(2)
-      },
-    )
+      await expect(api.get('1')).resolves.toEqual({ id: '1' })
+      expect(transport.sendCount).toBe(2)
+    })
 
-    it.each(['ETIMEDOUT', 'UND_ERR_HEADERS_TIMEOUT'])(
+    // Bun names a redirect loop and a redirect under redirect: 'error': the next attempt would end the same way.
+    it.each(['ETIMEDOUT', 'UND_ERR_HEADERS_TIMEOUT', 'TooManyRedirects', 'UnexpectedRedirect'])(
       'does not retry a GET that failed with %s by default',
       async code => {
         const { api, transport } = retryingClient(FailuresAPI)

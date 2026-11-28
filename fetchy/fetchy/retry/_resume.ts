@@ -1,8 +1,8 @@
-import { ErrFetchyResponseTooLarge } from '../errors.js'
+import { ErrFetchyResponseTooLarge, isNetworkFailure, transportCodeOf } from '../errors.js'
 import { discard } from '../internal/discard.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
-import { attemptRequest, backoffDelay, failureCode, pastDeadline } from './_attempt.js'
+import { attemptRequest, backoffDelay, pastDeadline } from './_attempt.js'
 import type { RetryBudget } from './_budget.js'
 import { sleep } from './_sleep.js'
 import type { RetryOptions } from './options.js'
@@ -38,12 +38,12 @@ function resumeTag(response: FetchyResponse): { etag: string; body: ReadableStre
   return { etag, body: response.body }
 }
 
-// Wraps a 200 response so that a body read that fails on a transport error in `errorCodes` resumes where it stopped,
-// with a range request pinned to the response's strong entity tag. Each resend is an attempt: it counts against
-// `maxAttempts` and the budget, waits the backoff, stops at the call's deadline and runs under `attemptTimeout`.
-// Anything but the exact continuation, a 206 of the same entity from the byte reached, fails the body with the read
-// error. A response that cannot be resumed is returned as it is. The transport's maxResponseSize bounds each response,
-// the continuation included, not the body as a whole.
+// Wraps a 200 response so that a body read that fails on the network resumes where it stopped, with a range request
+// pinned to the response's strong entity tag. Each resend is an attempt: it counts against `maxAttempts` and the
+// budget, waits the backoff, stops at the call's deadline and runs under `attemptTimeout`. Anything but the exact
+// continuation, a 206 of the same entity from the byte reached, fails the body with the read error. A response that
+// cannot be resumed is returned as it is. The transport's maxResponseSize bounds each response, the continuation
+// included, not the body as a whole.
 export function resumable(response: FetchyResponse, context: ResumeContext): FetchyResponse {
   const resumeFrom = resumeTag(response)
 
@@ -66,15 +66,17 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
   const stoppable = (signal: AbortSignal | undefined): AbortSignal =>
     signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal])
 
-  // Sends the range request for what is still missing, again while a resend fails on a retryable code, and returns
+  // Sends the range request for what is still missing, again while a resend fails on the network, and returns
   // the reader of its body; throws `failure`, the read error, once no resend can continue the body.
   async function resume(failure: unknown): Promise<ReadableStreamDefaultReader<Uint8Array>> {
-    let error = failure
+    // A body read that fails with a TypeError and no code, as fetch's does in a browser, failed on the network: only
+    // its connection can cut a body short. A resend fails through the chain, where such an error is an interceptor's
+    // own.
+    let onNetwork =
+      isNetworkFailure(failure) || (failure instanceof TypeError && transportCodeOf(failure) === undefined)
 
     for (;;) {
-      const code = failureCode(error)
-
-      if (code === undefined || !options.errorCodes.includes(code) || base.signal?.aborted) {
+      if (base.signal?.aborted || !onNetwork) {
         throw failure
       }
 
@@ -91,11 +93,7 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
         throw failure
       }
 
-      try {
-        await sleep(delay, stoppable(base.signal))
-      } catch (sleepError) {
-        throw cancelled ? failure : sleepError
-      }
+      await sleep(delay, stoppable(base.signal))
 
       attempt++
 
@@ -118,7 +116,7 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
           throw sendError
         }
 
-        error = sendError
+        onNetwork = isNetworkFailure(sendError)
         continue
       } finally {
         clear()

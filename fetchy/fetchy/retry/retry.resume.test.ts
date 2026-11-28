@@ -13,9 +13,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { newClient } from '../client_builder.js'
 import { API, Body, GET, Param, Params, POST, RawResponse, Signal } from '../decorators/index.js'
-import { ErrFetchyConnectionLost, ErrFetchyResponseTooLarge } from '../errors.js'
-import { FetchTransportFactory } from '../fetch/index.js'
+import { ErrFetchyConnectionLost, ErrFetchyResponseTooLarge, ErrFetchyTimeout } from '../errors.js'
+import { FetchTransportFactory, type FetchTransportOptions } from '../fetch/index.js'
 import { Timeout } from '../timeout/index.js'
+import { fetchFailure, undiciFailure } from '../transport.testkit.js'
 import { Retry, RetryInterceptor } from './index.js'
 
 type Handler = (req: IncomingMessage, res: ServerResponse) => void
@@ -118,11 +119,6 @@ class ItemsAPI {
   search!: (query: unknown) => Promise<unknown>
 
   @GET('/{id}')
-  @Retry({ backoff: 0, resumeBody: true, errorCodes: ['EPIPE'] })
-  @Params([Param('id')])
-  getOnEPIPE!: (id: string) => Promise<unknown>
-
-  @GET('/{id}')
   @RawResponse()
   @Retry({ backoff: 0, resumeBody: true })
   @Params([Param('id'), Signal()])
@@ -139,11 +135,11 @@ function api(): ItemsAPI {
   return newClient().baseURL(baseURL).addInterceptor(RetryInterceptor.INSTANCE).build().create(ItemsAPI)
 }
 
-// A client whose transport refuses a response body past `maxResponseSize`.
-function limitedAPI(maxResponseSize: number): ItemsAPI {
+// A client over a FetchTransport built with `options`.
+function itemsAPI(options: FetchTransportOptions): ItemsAPI {
   return newClient()
     .baseURL(baseURL)
-    .transportFactory(new FetchTransportFactory({ maxResponseSize }))
+    .transportFactory(new FetchTransportFactory(options))
     .addInterceptor(RetryInterceptor.INSTANCE)
     .build()
     .create(ItemsAPI)
@@ -256,21 +252,25 @@ describe('RetryInterceptor resuming a body', () => {
   it('bounds each response of a resumed body, not the body as a whole', async () => {
     handlers.push(cutUnsized(5), restUnsized(5))
 
-    await expect(limitedAPI(BODY.length - 5).get('1')).resolves.toEqual({ id: '12345' })
+    await expect(itemsAPI({ maxResponseSize: BODY.length - 5 }).get('1')).resolves.toEqual({ id: '12345' })
     expect(requests).toHaveLength(2)
   })
 
   it('fails the body with ErrFetchyResponseTooLarge when the continuation announces a length past the limit', async () => {
     handlers.push(cutUnsized(5), rest(5))
 
-    await expect(limitedAPI(BODY.length - 6).get('1')).rejects.toBeInstanceOf(ErrFetchyResponseTooLarge)
+    await expect(itemsAPI({ maxResponseSize: BODY.length - 6 }).get('1')).rejects.toBeInstanceOf(
+      ErrFetchyResponseTooLarge,
+    )
     expect(requests).toHaveLength(2)
   })
 
   it('fails the body with ErrFetchyResponseTooLarge when the continuation grows past the limit', async () => {
     handlers.push(cutUnsized(5), restUnsized(5))
 
-    await expect(limitedAPI(BODY.length - 6).get('1')).rejects.toBeInstanceOf(ErrFetchyResponseTooLarge)
+    await expect(itemsAPI({ maxResponseSize: BODY.length - 6 }).get('1')).rejects.toBeInstanceOf(
+      ErrFetchyResponseTooLarge,
+    )
     expect(requests).toHaveLength(2)
   })
 
@@ -376,7 +376,7 @@ describe('RetryInterceptor resuming a body', () => {
   })
 
   // A resume is a retry: an outage spending the budget stops resumes too.
-  it('sends a resend again when it fails on a retryable code', async () => {
+  it('sends a resend again when it fails on the network', async () => {
     handlers.push(cutAfter(5), (_req, res) => res.socket?.destroy(), rest(5))
 
     await expect(api().get('1')).resolves.toEqual({ id: '12345' })
@@ -384,11 +384,91 @@ describe('RetryInterceptor resuming a body', () => {
     expect(requests[2].range).toBe('bytes=5-')
   })
 
-  it('does not resume a body whose read fails on a code outside errorCodes', async () => {
-    handlers.push(cutAfter(5), rest(5))
+  describe('through a custom fetch', () => {
+    // The first response announces 8 bytes, delivers `{"a"` and fails the read with `failure`.
+    function cutResponse(failure: Error): Response {
+      let sent = false
+      // An error discards what is queued, so the failure waits for the read after the first chunk.
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent) {
+            controller.error(failure)
+            return
+          }
 
-    await expect(api().getOnEPIPE('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
-    expect(requests).toHaveLength(1)
+          sent = true
+          controller.enqueue(new TextEncoder().encode('{"a"'))
+        },
+      })
+
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'accept-ranges': 'bytes', etag: '"v1"', 'content-length': '8' },
+      })
+    }
+
+    // A resend fails through the chain, where a TypeError without a code is an interceptor's own bug: sending the range
+    // request again would hide it behind the read error.
+    it('does not send a range request again after one fails with a TypeError and no code', async () => {
+      const stub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      stub.mockResolvedValueOnce(cutResponse(undiciFailure('ECONNRESET')))
+      let ranges = 0
+      const api = newClient()
+        .baseURL('http://example.test')
+        .transportFactory(new FetchTransportFactory({ fetch: stub }))
+        .addInterceptor(RetryInterceptor.INSTANCE)
+        .addInterceptor(chain => {
+          if (chain.request().headers.has('range')) {
+            ranges++
+            throw new TypeError('Cannot read properties of undefined')
+          }
+
+          return chain.proceed(chain.request())
+        })
+        .build()
+        .create(ItemsAPI)
+
+      await expect(api.get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+      expect(ranges).toBe(1)
+      expect(stub).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['undici', () => undiciFailure('UND_ERR_BODY_TIMEOUT')],
+      ['fetch', () => fetchFailure('UND_ERR_BODY_TIMEOUT')],
+    ])('does not resume a body whose read times out, as %s reports it', async (_shape, failure) => {
+      const stub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      stub.mockResolvedValueOnce(cutResponse(failure()))
+
+      const error = await itemsAPI({ fetch: stub })
+        .get('1')
+        .catch((caught: unknown) => caught)
+
+      expect((error as ErrFetchyTimeout).constructor).toBe(ErrFetchyTimeout)
+      expect(stub).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['fails on ENETUNREACH', () => undiciFailure('ENETUNREACH')],
+      [
+        "fails without a code, as fetch's does when the connection drops in a browser",
+        () => new TypeError('network error'),
+      ],
+    ])('resumes a body whose read %s', async (_name, failure) => {
+      const stub = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      stub.mockResolvedValueOnce(cutResponse(failure())).mockResolvedValueOnce(
+        new Response(':12}', {
+          status: 206,
+          headers: { 'content-type': 'application/json', 'content-range': 'bytes 4-7/8', etag: '"v1"' },
+        }),
+      )
+
+      await expect(itemsAPI({ fetch: stub }).get('1')).resolves.toEqual({ a: 12 })
+      expect(stub).toHaveBeenCalledTimes(2)
+      const headers = new Headers(stub.mock.calls[1][1].headers)
+      expect(headers.get('range')).toBe('bytes=4-')
+      expect(headers.get('if-match')).toBe('"v1"')
+    })
   })
 
   // A caller that aborts mid-body asked for no more bytes: a range request would fetch what nobody reads.

@@ -76,7 +76,7 @@ function resolveRetryOptions(options: Partial<RetryOptions>): RetryOptions {
     )
   }
 
-  for (const name of ['methods', 'statusCodes', 'errorCodes'] as const) {
+  for (const name of ['methods', 'statusCodes'] as const) {
     if (!Array.isArray(resolved[name])) {
       throw invalid(`${name} must be a list, got ${typeof resolved[name]}`, `Pass ${name} as an array`)
     }
@@ -96,15 +96,6 @@ function resolveRetryOptions(options: Partial<RetryOptions>): RetryOptions {
       throw invalid(
         `statusCodes has "${status}", which is not an error status`,
         'List statuses from 400 to 599, such as 503',
-      )
-    }
-  }
-
-  for (const code of resolved.errorCodes) {
-    if (typeof code !== 'string' || code === '') {
-      throw invalid(
-        `errorCodes has ${JSON.stringify(code)}, which is not an error code`,
-        'List codes such as "ECONNRESET"',
       )
     }
   }
@@ -161,7 +152,6 @@ function resolveRetryOptions(options: Partial<RetryOptions>): RetryOptions {
     ...resolved,
     methods: Object.freeze(resolved.methods.map(method => method.toUpperCase())),
     statusCodes: Object.freeze([...resolved.statusCodes]),
-    errorCodes: Object.freeze([...resolved.errorCodes]),
   })
 }
 

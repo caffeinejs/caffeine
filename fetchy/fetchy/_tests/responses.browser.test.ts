@@ -7,7 +7,7 @@ import {
   API,
   type Authenticator,
   ErrFetchyHTTP,
-  ErrFetchyTransport,
+  ErrFetchyNetwork,
   GET,
   newClient,
   Param,
@@ -17,7 +17,7 @@ import {
   Signal,
   Timeout,
 } from '../index.js'
-import { Retry, RetryInterceptor } from '../retry/index.js'
+import { Retry, type RetryEvent, RetryInterceptor } from '../retry/index.js'
 
 const { primary, refused } = inject('fetchyOrigins')
 
@@ -197,22 +197,22 @@ describe('responses and failures', () => {
     expect(error.body).toEqual({ field: 'email' })
   })
 
-  it('maps a connection dropped before headers to a transport error without a code', async () => {
-    const error = (await failureOf(api.dropHeaders())) as ErrFetchyTransport
+  it('maps a connection dropped before headers to a network error without a code', async () => {
+    const error = (await failureOf(api.dropHeaders())) as ErrFetchyNetwork
 
-    expect(error.constructor).toBe(ErrFetchyTransport)
-    expect(error.code).toBe('ERR_FETCHY_TRANSPORT')
+    expect(error.constructor).toBe(ErrFetchyNetwork)
+    expect(error.code).toBe('ERR_FETCHY_NETWORK')
     expect(error.transportCode).toBeUndefined()
     expect(error.request.url).toBe(`${primary}/drop/headers`)
   })
 
-  it('maps a refused connection to a transport error without a code', async () => {
+  it('maps a refused connection to a network error without a code', async () => {
     const offline = newClient().baseURL(refused).build().create(FixtureAPI)
 
-    const error = (await failureOf(offline.echo())) as ErrFetchyTransport
+    const error = (await failureOf(offline.echo())) as ErrFetchyNetwork
 
-    expect(error.constructor).toBe(ErrFetchyTransport)
-    expect(error.code).toBe('ERR_FETCHY_TRANSPORT')
+    expect(error.constructor).toBe(ErrFetchyNetwork)
+    expect(error.code).toBe('ERR_FETCHY_NETWORK')
     expect(error.transportCode).toBeUndefined()
     expect(error.request.url).toBe(`${refused}/echo`)
   })
@@ -293,5 +293,36 @@ describe('responses and failures', () => {
     expect(calls).toEqual([[1, 401, 'Bearer realm="fetchy"']])
   })
 
-  it.todo('retries an eligible network failure that has no transport code')
+  it('retries an eligible network failure that has no transport code', async () => {
+    const events: RetryEvent[] = []
+
+    @API()
+    class DropAPI {
+      @GET('/drop/attempt')
+      @Retry({
+        backoff: 0,
+        maxAttempts: 2,
+        onRetry: event => {
+          events.push(event)
+        },
+      })
+      get!: () => Promise<unknown>
+    }
+
+    const retrying = newClient()
+      .baseURL(primary)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(chain => {
+        const next = chain.request().clone()
+        next.path += `?attempt=${next.attempt}`
+
+        return chain.proceed(next)
+      })
+      .build()
+      .create(DropAPI)
+
+    expect(await retrying.get()).toEqual({ attempt: 2 })
+    expect(events).toHaveLength(1)
+    expect(events[0].error).toBeInstanceOf(ErrFetchyNetwork)
+  })
 })

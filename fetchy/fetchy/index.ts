@@ -28,6 +28,7 @@ export {
   ErrFetchyMissingAPIDecorator,
   ErrFetchyMissingCallbackArgument,
   ErrFetchyMissingPathArgument,
+  ErrFetchyNetwork,
   ErrFetchyResponseTooLarge,
   ErrFetchyTimeout,
   ErrFetchyTooManyAuthenticationAttempts,

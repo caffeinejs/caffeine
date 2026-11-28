@@ -6,7 +6,9 @@ import {
   ErrFetchyInvalidMultipartBody,
   ErrFetchyInvalidRequest,
   ErrFetchyInvalidResponse,
+  ErrFetchyNetwork,
   ErrFetchyResponseTooLarge,
+  transportCodeOf,
 } from '../errors.js'
 import { discard } from '../internal/discard.js'
 import { isFormData, isFormDataLike } from '../internal/form_data.js'
@@ -108,8 +110,10 @@ function toGlobalFormData(form: FormData): FormData {
  * `keepalive`, `referrer`, `referrerPolicy`. The request owns its method, headers, body and signal.
  *
  * `redirect: 'manual'` hands back a redirect response instead of following it: in a browser, an opaque one, with status
- * 0 and no `Location`. `redirect: 'error'` fails the call on a redirect, as a transport error. A cross-origin redirect
- * drops `authorization` and `cookie` but keeps any other header, such as `x-api-key`.
+ * 0 and no `Location`. `redirect: 'error'` fails the call on a redirect, with an `ErrFetchyNetwork` where `fetch` gives
+ * the failure no code, which `RetryInterceptor` retries as it does any network error; to stop at a redirect without a
+ * retry, use `'manual'`. A cross-origin redirect drops `authorization` and `cookie` but keeps any other header, such as
+ * `x-api-key`.
  */
 export type FetchInit = Omit<
   RequestInit,
@@ -120,8 +124,10 @@ export interface FetchTransportOptions {
   /**
    * Sends each request, called as the global `fetch` is: with the request's URL and its `RequestInit`. Defaults to the
    * global `fetch`, looked up on each send. It must reject with a `TypeError` only for a network error, as `fetch`
-   * does. Pass options `RequestInit` cannot carry here, such as `(url, init) => fetch(url, { ...init, dispatcher })`.
-   * Hand the init on whole: without its signal, the call's timeout and a `Signal()` argument no longer end the call.
+   * does: one without a code fails the call as an `ErrFetchyNetwork`, which `RetryInterceptor` retries for a method in
+   * `methods`. Pass options `RequestInit` cannot carry here, such as
+   * `(url, init) => fetch(url, { ...init, dispatcher })`. Hand the init on whole: without its signal, the call's
+   * timeout and a `Signal()` argument no longer end the call.
    */
   fetch?: (url: string, init: RequestInit) => Promise<Response>
   init?: FetchInit
@@ -231,8 +237,8 @@ export class FetchTransport implements Transport {
 
 // A fetch, called without a receiver, as a browser requires of its own, and given the URL and the init rather than a
 // Request built first, which it would build again. It rejects with a TypeError both for a request it cannot build and
-// for a network error: only then is the request built again, to tell them apart. A failure of an aborted call becomes
-// its signal's reason further up.
+// for a network error: only then is the request built again, to tell them apart. A network error without a code becomes
+// `ErrFetchyNetwork`; a coded one is classified further up, as is any failure of an aborted call.
 function sendThrough(
   send: (url: string, init: RequestInit) => Promise<Response>,
   request: FetchyRequest,
@@ -248,11 +254,15 @@ function sendThrough(
   }
 
   return sent.then(undefined, (error: unknown) => {
-    if (error instanceof TypeError && !buildsRequest(request.url, init)) {
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+
+    if (!buildsRequest(request.url, init)) {
       throw new ErrFetchyInvalidRequest(request, error)
     }
 
-    throw error
+    throw transportCodeOf(error) === undefined ? new ErrFetchyNetwork(request, error) : error
   })
 }
 

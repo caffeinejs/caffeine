@@ -28,11 +28,13 @@ import {
   ErrFetchyMissingAPIDecorator,
   ErrFetchyMissingCallbackArgument,
   ErrFetchyMissingPathArgument,
+  ErrFetchyNetwork,
   ErrFetchyResponseTooLarge,
   ErrFetchyTimeout,
   ErrFetchyTooManyAuthenticationAttempts,
   ErrFetchyTransport,
 } from '../errors.js'
+import { FetchTransportFactory } from '../fetch/index.js'
 import type { InterceptorFunction } from '../interceptor.js'
 import { FetchyRequest } from '../request.js'
 import type { TransportFactory } from '../transport.js'
@@ -107,6 +109,11 @@ describe('errors', () => {
       'ERR_FETCHY_TRANSPORT',
     ],
     [
+      'ErrFetchyNetwork',
+      () => new ErrFetchyNetwork(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
+      'ERR_FETCHY_NETWORK',
+    ],
+    [
       'ErrFetchyConnectionFailed',
       () => new ErrFetchyConnectionFailed(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
       'ERR_FETCHY_CONNECTION_FAILED',
@@ -143,6 +150,15 @@ describe('errors', () => {
     expect(error.code).toBe(code)
     // One base class lets a caller tell any fetchy failure from the rest with a single instanceof.
     expect(error).toBeInstanceOf(ErrFetchy)
+  })
+
+  it.each([
+    ['ErrFetchyConnectionFailed', ErrFetchyConnectionFailed],
+    ['ErrFetchyConnectionLost', ErrFetchyConnectionLost],
+  ] as const)('counts %s as a network failure', (_name, Class) => {
+    expect(new Class(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x'))).toBeInstanceOf(
+      ErrFetchyNetwork,
+    )
   })
 
   it('ErrFetchyHTTP carries request/response details', () => {
@@ -289,7 +305,7 @@ describe('errors', () => {
     expect(Object.keys(error)).not.toContain('cause')
   })
 
-  // A browser reports no reason for a failed request, so there is no code to name.
+  // A failure may carry no code, so there is none to name.
   it('has no transport code when the failure carries none', () => {
     const error = new ErrFetchyTransport(
       new FetchyRequest('GET', 'http://x.test', '/users/1'),
@@ -353,6 +369,10 @@ describe('a transport failure', () => {
     ['ENOTFOUND', ErrFetchyConnectionFailed],
     ['CERT_HAS_EXPIRED', ErrFetchyConnectionFailed],
     ['UND_ERR_SOCKS5_AUTH_FAILED', ErrFetchyConnectionFailed],
+    ['ENETDOWN', ErrFetchyNetwork],
+    ['ENETUNREACH', ErrFetchyNetwork],
+    ['EHOSTDOWN', ErrFetchyNetwork],
+    ['EHOSTUNREACH', ErrFetchyNetwork],
     ['ECONNRESET', ErrFetchyConnectionLost],
     ['UND_ERR_SOCKET', ErrFetchyConnectionLost],
     ['UND_ERR_HEADERS_TIMEOUT', ErrFetchyTimeout],
@@ -387,8 +407,8 @@ describe('a transport failure', () => {
     expect(error.cause).toBe(raw)
   })
 
-  // A browser tells a script nothing about why a request failed, so there is no code to name a class by.
-  it('wraps a browser failure, which carries no code, as ErrFetchyTransport', async () => {
+  // A transport of its own may fail without a code, and nothing then names a class for the failure.
+  it('wraps a failure of a transport of its own that carries no code as ErrFetchyTransport', async () => {
     const transportFactory = new TestTransportFactory()
     const api = failingClient(transportFactory)
     const raw = new TypeError('Failed to fetch')
@@ -399,7 +419,38 @@ describe('a transport failure', () => {
     expect(error.constructor).toBe(ErrFetchyTransport)
     expect(error.transportCode).toBe(undefined)
     expect(error.cause).toBe(raw)
-    expect(error.message).toContain('network panel')
+    expect(error.message.split('\n')[0]).toBe('Cannot send "GET http://x.test/users/1": the transport failed')
+    expect(error.message).not.toContain('browser')
+  })
+
+  it('names the network panel for a network failure without a code', async () => {
+    const uncoded = await failureOf(
+      failingClient(new FetchTransportFactory({ fetch: () => Promise.reject(new TypeError('Failed to fetch')) })).get(
+        '1',
+      ),
+    )
+
+    expect(uncoded.message.split('\n')[0]).toBe(
+      'Cannot complete "GET http://x.test/users/1": the request failed on the network',
+    )
+    // The cause first: where there is no network panel, it is what says why the request failed.
+    expect(uncoded.message.split('\n').slice(1, 4)).toEqual([
+      'Possible Solutions:',
+      "  - Read the error's cause: it is the error the transport failed with, unchanged",
+      '  - Read the request in the network panel of the developer tools, which shows why it failed',
+    ])
+  })
+
+  it('leaves the network panel out of a network failure with a code', async () => {
+    const transportFactory = new TestTransportFactory()
+    const coded = failingClient(transportFactory)
+    transportFactory.transports[0].willFail(undiciFailure('ENETUNREACH'))
+    const error = await failureOf(coded.get('1'))
+
+    expect(error.message.split('\n')[0]).toBe(
+      'Cannot complete "GET http://x.test/users/1": the request failed on the network (ENETUNREACH)',
+    )
+    expect(error.message).not.toContain('network panel')
   })
 
   // Deno's cause names the whole URL, query string included, and a message ends up in log lines.
@@ -507,6 +558,7 @@ describe('a transport failure', () => {
   // A coded failure an interceptor throws, such as a token fetch whose connection dropped, is reported as this call's.
   it.each([
     ['ECONNRESET', ErrFetchyConnectionLost],
+    ['ENETUNREACH', ErrFetchyNetwork],
     ['UND_ERR_HEADERS_TIMEOUT', ErrFetchyTimeout],
     ['HPE_INVALID_CONSTANT', ErrFetchyInvalidResponse],
   ] as const)('wraps a %s error an interceptor throws in the class its code names', async (code, Class) => {
