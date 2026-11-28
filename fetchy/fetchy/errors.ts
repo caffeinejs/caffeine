@@ -427,10 +427,14 @@ function classOf(code: string | undefined): TransportErrorClass | undefined {
   return CLASS_BY_CODE.get(code) ?? CLASS_BY_PREFIX.find(([prefix]) => code.startsWith(prefix))?.[1]
 }
 
-// What a failed send rejects with: an ErrFetchy, or any failure of an aborted call, unchanged; anything else as the
-// ErrFetchyTransport its code names.
+// What a failed send rejects with: the signal's reason once the call is aborted, whatever the transport failed with, as
+// not every fetch rejects with it; an ErrFetchy unchanged; anything else as the ErrFetchyTransport its code names.
 export function toTransportError(error: unknown, request: FetchyRequest): unknown {
-  if (error instanceof ErrFetchy || request.signal?.aborted) {
+  if (request.signal?.aborted) {
+    return request.signal.reason
+  }
+
+  if (error instanceof ErrFetchy) {
     return error
   }
 
@@ -440,11 +444,16 @@ export function toTransportError(error: unknown, request: FetchyRequest): unknow
 }
 
 // What a failure inside the chain or a body read rejects with: by the converter, a response handler, an interceptor or
-// an authenticator. The connection-lost, timeout or invalid-response error its code names, or the error unchanged
-// otherwise, as for a JSON SyntaxError or an interceptor's own bug. A connection-failed code is left alone: a response
-// already received rules it out, and one an interceptor could not open is its own.
+// an authenticator. The signal's reason once the call is aborted, as toTransportError gives; otherwise the
+// connection-lost, timeout or invalid-response error its code names, or the error unchanged, as for a JSON SyntaxError
+// or an interceptor's own bug. A connection-failed code is left alone: a response already received rules it out, and
+// one an interceptor could not open is its own.
 export function toBodyReadError(error: unknown, request: FetchyRequest): unknown {
-  if (error instanceof ErrFetchy || request.signal?.aborted) {
+  if (request.signal?.aborted) {
+    return request.signal.reason
+  }
+
+  if (error instanceof ErrFetchy) {
     return error
   }
 

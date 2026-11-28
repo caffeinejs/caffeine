@@ -411,10 +411,11 @@ describe('RetryInterceptor on network failures', () => {
     const api = buildClient(NetworkRetryAPI, transportFactory)
     const transport = transportFactory.transports[0]
     const controller = new AbortController()
-    controller.abort()
+    const reason = new Error('stop')
+    controller.abort(reason)
     transport.willFail(fetchFailure('ECONNRESET')).willRespond(fakeJSONResponse(200, { id: '1' }))
 
-    await expect(api.getUserWithSignal('1', controller.signal)).rejects.toBeInstanceOf(TypeError)
+    await expect(api.getUserWithSignal('1', controller.signal)).rejects.toBe(reason)
     expect(transport.sendCount).toBe(1)
   })
 

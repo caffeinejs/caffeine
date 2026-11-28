@@ -430,16 +430,37 @@ describe('a transport failure', () => {
     await expect(api.get('1')).rejects.toBe(failure)
   })
 
-  // The caller gave up on the call: what the transport rejected with, the signal's reason for a real one, is kept.
-  it("rejects with the transport's own failure once the signal is aborted", async () => {
+  // The caller gave up on the call, and a timeout or a Signal() argument is told apart only by its reason. Not every
+  // fetch rejects with the reason: WebKit's rejects with its own AbortError.
+  it('rejects with the signal reason once the signal is aborted, whatever the transport failed with', async () => {
     const transportFactory = new TestTransportFactory()
     const api = failingClient(transportFactory)
     const controller = new AbortController()
-    controller.abort()
-    const raw = fetchFailure('ECONNRESET')
-    transportFactory.transports[0].willFail(raw)
+    const reason = new Error('stop')
+    controller.abort(reason)
+    transportFactory.transports[0].willFail(new DOMException('Fetch is aborted', 'AbortError'))
 
-    await expect(api.get('1', controller.signal)).rejects.toBe(raw)
+    await expect(api.get('1', controller.signal)).rejects.toBe(reason)
+  })
+
+  it('rejects with the signal reason when the body read fails after the signal aborted', async () => {
+    const transportFactory = new TestTransportFactory()
+    const api = failingClient(transportFactory)
+    const controller = new AbortController()
+    const reason = new Error('stop')
+    transportFactory.transports[0].willRespond(
+      new Response(
+        new ReadableStream({
+          pull(stream) {
+            controller.abort(reason)
+            stream.error(new DOMException('Fetch is aborted', 'AbortError'))
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+
+    await expect(api.get('1', controller.signal)).rejects.toBe(reason)
   })
 
   // A logging interceptor reads the body before the converter does: the same dropped connection must reach the caller
