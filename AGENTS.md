@@ -2,7 +2,7 @@
 
 Rules for changing **this** monorepo. User-app and framework-usage agent files live in [`ai/`](ai/). Do not copy this file into application repos.
 
-Before any edit, read [`CONVENTIONS.md`](CONVENTIONS.md); before writing or changing a feature or a plugin, also read [`FEATURES.md`](FEATURES.md). Contributions are subject to [`AI_POLICY.md`](AI_POLICY.md).
+Before any edit, read [`CONVENTIONS.md`](CONVENTIONS.md). Contributions are subject to [`AI_POLICY.md`](AI_POLICY.md).
 
 Every rule holds unless explicitly overridden. Where a rule gives its reason, apply it to every case the reason covers, not only to the words.
 
@@ -78,7 +78,7 @@ Before the first file of a kind below that you create or edit in a task, re-read
 | --------------------------------------------------------------- | ----------------------------------------- |
 | a test, a test helper or a fixture                              | CONVENTIONS.md § Tests                    |
 | a new file or directory, an `index.ts`, a rename                | CONVENTIONS.md § Imports and modules      |
-| a feature, a plugin, a builder, an application method, a schema | FEATURES.md                               |
+| a feature, a plugin, a builder, an application method, a schema | CONVENTIONS.md § Features and plugins     |
 | an `Err*` class or an error message                             | CONVENTIONS.md § Error messages           |
 | TSDoc, a README or a doc page                                   | CONVENTIONS.md § Documentation            |
 | a span of time or a size in an API                              | CONVENTIONS.md § Durations and byte sizes |
@@ -106,7 +106,7 @@ Before the first file of a kind below that you create or edit in a task, re-read
 
 ## Agent docs
 
-- `CONVENTIONS.md`, `FEATURES.md`, this file and the skills written here change only when the maintainer explicitly asks for that change. A request to fix or build code is not one. When your work makes a rule wrong or shows one missing, stop and propose the exact wording; do not write it.
+- `CONVENTIONS.md`, this file and the skills written here change only when the maintainer explicitly asks for that change. A request to fix or build code is not one. When your work makes a rule wrong or shows one missing, stop and propose the exact wording; do not write it.
 - They hold rules: what an agent would get wrong without being told. Not design descriptions, history, or what a lint, a type or a test already enforces.
 - Agent rules live only in these files. Never add an `AGENTS.md` or a `CLAUDE.md` below the repository root: a package's rules go stale unseen. `ai/templates/` ships to applications and is exempt.
 - A rule names a pattern, never a list of files or symbols that grows with the code.
