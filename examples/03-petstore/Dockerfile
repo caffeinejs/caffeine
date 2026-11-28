@@ -1,6 +1,6 @@
 # Build context is the REPO ROOT (see docker-compose.yml) because the example depends on the
 # unpublished @caffeinejs/* workspace packages, which must be built from source.
-FROM node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1 AS base
+FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS base
 
 # openssl + ca-certificates are required by Prisma's query engine on Debian slim.
 RUN apt-get update \
@@ -22,7 +22,7 @@ RUN npm run build:static -w @caffeinejs/example-petstore
 #
 # The whole /app is carried over rather than re-copied from context because .caffeinerc.ts imports
 # '@caffeinejs/cli', which resolves through the workspace symlinks that `npm ci` created above.
-FROM oven/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS codegen
+FROM oven/bun:1@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS codegen
 WORKDIR /app
 COPY --from=base /app /app
 WORKDIR /app/examples/03-petstore
