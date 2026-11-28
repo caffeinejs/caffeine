@@ -77,8 +77,8 @@ describe('several OpenAPI documents in one application', () => {
   it('splits one server between documents with include, each describing only its own routes', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('storefront', o => o.info({ title: 'Storefront', version: '1.0.0' }).include(isStorefront)))
-      .with(openapi('back-office', o => o.info({ title: 'Back office', version: '1.0.0' }).include(isAdmin)))
+      .use(openapi('storefront', o => o.info({ title: 'Storefront', version: '1.0.0' }).include(isStorefront)))
+      .use(openapi('back-office', o => o.info({ title: 'Back office', version: '1.0.0' }).include(isAdmin)))
       .mount(catalog(), backOffice()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -99,8 +99,8 @@ describe('several OpenAPI documents in one application', () => {
   it('serves each named document at its own paths, UI included', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('storefront', o => o.include(isStorefront)))
-      .with(openapi('back-office', o => o.include(isAdmin)))
+      .use(openapi('storefront', o => o.include(isStorefront)))
+      .use(openapi('back-office', o => o.include(isAdmin)))
       .mount(catalog(), backOffice()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -119,9 +119,9 @@ describe('several OpenAPI documents in one application', () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
       .listener('internal', l =>
-        l.with(openapi('internal', o => o.info({ title: 'Internal', version: '1.0.0' }))).mount(backOffice()),
+        l.use(openapi('internal', o => o.info({ title: 'Internal', version: '1.0.0' }))).mount(backOffice()),
       )
-      .with(openapi(o => o.info({ title: 'Public', version: '1.0.0' })))
+      .use(openapi(o => o.info({ title: 'Public', version: '1.0.0' })))
       .mount(catalog()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -144,8 +144,8 @@ describe('several OpenAPI documents in one application', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.docs(false)))
-      .with(openapi('legacy', o => o.document(legacy).docs(false)))
+      .use(openapi(o => o.docs(false)))
+      .use(openapi('legacy', o => o.document(legacy).docs(false)))
       .mount(catalog()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -168,10 +168,10 @@ describe('several OpenAPI documents in one application', () => {
             ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .install(OpenAPI())
-        .with(openapi('storefront', o => o.docs(false).include(isStorefront)))
-        .with(openapi('back-office', o => o.docs(false).include(isAdmin).secure('Basic')))
+        .use(openapi('storefront', o => o.docs(false).include(isStorefront)))
+        .use(openapi('back-office', o => o.docs(false).include(isAdmin).secure('Basic')))
         .mount(
           catalog().authorize({ allowAnonymous: true }),
           backOffice().authorize({ allowAnonymous: true }),
@@ -195,7 +195,7 @@ describe('several OpenAPI documents in one application', () => {
   it('generates a document that serves nothing, for a consumer of the provider alone', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.json(false).yaml(false).docs(false)))
+      .use(openapi(o => o.json(false).yaml(false).docs(false)))
       .mount(catalog()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -208,7 +208,7 @@ describe('several OpenAPI documents in one application', () => {
   it('serves the YAML document alone when the JSON one is off', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.json(false).docs(false)))
+      .use(openapi(o => o.json(false).docs(false)))
       .mount(catalog()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -223,8 +223,8 @@ describe('several OpenAPI documents in one application', () => {
     const warnings = await warningsDuring(async () => {
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
-        .with(openapi('v31', o => o.version('3.1.1').docs(false)))
-        .with(openapi('v32', o => o.version('3.2.0').docs(false)))
+        .use(openapi('v31', o => o.version('3.1.1').docs(false)))
+        .use(openapi('v32', o => o.version('3.2.0').docs(false)))
         .mount(search()) as WebApplication<never, never, unknown, NodeAdapter>
       await app.bootstrap()
     })
@@ -243,8 +243,8 @@ describe('several OpenAPI documents in one application', () => {
     app = createWebApplication({ adapter: node() })
       .basePath('/shop')
       .install(OpenAPI())
-      .with(openapi('storefront', o => o.include(isStorefront)))
-      .with(openapi('back-office', o => o.include(isAdmin)))
+      .use(openapi('storefront', o => o.include(isStorefront)))
+      .use(openapi('back-office', o => o.include(isAdmin)))
       .mount(catalog(), backOffice()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -260,8 +260,8 @@ describe('several OpenAPI documents in one application', () => {
   it('fails start-up when two documents are given the same path', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('a', o => o.json('/openapi.json').yaml(false).docs(false)))
-      .with(openapi('b', o => o.json('/openapi.json').yaml(false).docs(false))) as WebApplication<
+      .use(openapi('a', o => o.json('/openapi.json').yaml(false).docs(false)))
+      .use(openapi('b', o => o.json('/openapi.json').yaml(false).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -279,7 +279,7 @@ describe('several OpenAPI documents in one application', () => {
   it('refuses a UI whose JSON endpoint is off', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('internal', o => o.json(false))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(openapi('internal', o => o.json(false))) as WebApplication<never, never, unknown, NodeAdapter>
 
     const failure = await app.bootstrap().catch((error: unknown) => error)
     app = undefined

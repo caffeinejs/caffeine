@@ -33,7 +33,7 @@ function text(): AnyRouter {
 
 async function serve(configure?: (c: CompressionBuilder) => CompressionBuilder, ...routers: AnyRouter[]) {
   const built = createWebApplication()
-    .with(compression(configure))
+    .use(compression(configure))
     .mount(text(), ...routers)
   apps.push(built)
   await built.bootstrap()

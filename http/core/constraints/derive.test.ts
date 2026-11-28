@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { node } from '../../platform/node.testkit.js'
-import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
 import type { RouteOptions } from '../routing/options.js'
@@ -315,9 +315,9 @@ describe('route constraints on the engine', () => {
   it('varies on the header of a constrained route a plugin mounts', async () => {
     const built = createWebApplication()
       .server(() => ({ constraints: [strategy('flavor', 'x-flavor')] }))
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register(context: HTTPSetupContext): void {
               context.server.mount(
                 new Router('/late')

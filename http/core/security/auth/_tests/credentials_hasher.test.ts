@@ -27,7 +27,7 @@ function credentialsApp(container: CaffeineIoC) {
     .install(
       Authentication(a => a.addJWTBearer(b => b.secret(JWT_SECRET).issuer('local').audience('local')).addCredentials()),
     )
-    .with(authentication())
+    .use(authentication())
 }
 
 // The application's own hasher has to win however it reaches the container. A lost one goes unnoticed at sign-in:

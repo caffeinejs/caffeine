@@ -56,7 +56,7 @@ async function withApp(
     app =>
       app
         .install(Authentication(auth => auth.addOAuth2(SCHEME, o => configure(spring(o)))))
-        .with(authentication())
+        .use(authentication())
         .mount(routes()),
     { port: PORT },
   )
@@ -112,7 +112,7 @@ describe.skipIf(!up)('OAuth 2.0 sign-in against Spring Authorization Server', ()
       app =>
         app
           .install(Authentication(auth => auth.addOAuth2(SCHEME, o => spring(o).mapClaims({ roles: 'roles' }))))
-          .with(authentication()),
+          .use(authentication()),
       { port: PORT },
     ).then(
       // Closed before failing the case, or the port stays taken for every case after this one.
@@ -230,7 +230,7 @@ describe('OAuth 2.0 sign-in with a provider whose user identifier is a number', 
               ),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { port: PORT },
     )

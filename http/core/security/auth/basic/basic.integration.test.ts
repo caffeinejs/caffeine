@@ -46,7 +46,7 @@ describe('BasicAuthenticationHandler (application)', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -69,7 +69,7 @@ describe('BasicAuthenticationHandler (application)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addBasic(b => b.realm('My App').validate(() => null))))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -90,7 +90,7 @@ describe('BasicAuthenticationHandler (application)', () => {
     void [BasicBadController]
 
     const builder = createWebApplication({ adapter: node() })
-    builder.install(Authentication(auth => auth.addBasic(b => b.validate(() => null)))).with(authentication())
+    builder.install(Authentication(auth => auth.addBasic(b => b.validate(() => null)))).use(authentication())
     const app = builder
     await app.bootstrap()
 

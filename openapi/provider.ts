@@ -17,7 +17,7 @@ export const kPublish = Symbol('caffeine.openapi.publish')
 
 /**
  * The OpenAPI documents an application generates, by name. `.install(OpenAPI())` binds it, and each
- * `.with(openapi(...))` registers one document into it.
+ * `.use(openapi(...))` registers one document into it.
  *
  * Inject it, or resolve it with its class as the key, wherever a component needs the document rather than the HTTP
  * endpoint that serves it:
@@ -83,8 +83,8 @@ export class OpenAPIProvider {
       throw new ErrOpenAPIConfiguration(
         errMessage(`Cannot register the OpenAPI document "${name}": another openapi() plugin already registered it`)
           .solutions(
-            'Give each document its own name, such as .with(openapi("admin", o => ...))',
-            'Remove the duplicate .with(openapi(...)) call',
+            'Give each document its own name, such as .use(openapi("admin", o => ...))',
+            'Remove the duplicate .use(openapi(...)) call',
           )
           .reference('@caffeinejs/openapi', ErrOpenAPIConfiguration)
           .build(),

@@ -331,7 +331,7 @@ describe('devtools', () => {
     it("serves the devtools on the server it is registered on, under that server's gate", async () => {
       app = createWebApplication({ adapter: node(), logger: false })
         .server(() => ({ listen: loopback }))
-        .with(devTools()) as WebApplication<never, never, unknown, NodeAdapter>
+        .use(devTools()) as WebApplication<never, never, unknown, NodeAdapter>
       await app.run()
       const devtools = brewer<DevToolsRoutes>(`${app.address!.origin}/devtools`)
 
@@ -345,7 +345,7 @@ describe('devtools', () => {
     it("links each tool's routes under the router it is registered on", async () => {
       app = createWebApplication({ adapter: node(), logger: false })
         .server(() => ({ listen: loopback }))
-        .mount(new Router('/ops').with(devTools())) as WebApplication<never, never, unknown, NodeAdapter>
+        .mount(new Router('/ops').use(devTools())) as WebApplication<never, never, unknown, NodeAdapter>
       await app.run()
       const devtools = brewer<DevToolsRoutes>(`${app.address!.origin}/ops/devtools`)
 
@@ -357,7 +357,7 @@ describe('devtools', () => {
     it('takes what to show and mask, as DevTools() does', async () => {
       app = createWebApplication({ adapter: node(), config: conf, logger: false })
         .server(() => ({ listen: loopback }))
-        .with(devTools(d => d.showConfigValues().redact('app.pool'))) as WebApplication<
+        .use(devTools(d => d.showConfigValues().redact('app.pool'))) as WebApplication<
         never,
         never,
         unknown,
@@ -374,7 +374,7 @@ describe('devtools', () => {
 
     it('refuses to start where NODE_ENV is production, pointing at a server of their own', async () => {
       vi.stubEnv('NODE_ENV', 'production')
-      app = createWebApplication({ adapter: node() }).with(devTools()) as WebApplication<
+      app = createWebApplication({ adapter: node() }).use(devTools()) as WebApplication<
         never,
         never,
         unknown,
@@ -388,7 +388,7 @@ describe('devtools', () => {
     })
 
     it('refuses a change sent as anything but JSON, which a cross-site form could send', async () => {
-      app = createWebApplication({ adapter: node() }).with(devTools()) as WebApplication<
+      app = createWebApplication({ adapter: node() }).use(devTools()) as WebApplication<
         never,
         never,
         unknown,

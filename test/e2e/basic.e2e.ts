@@ -39,7 +39,7 @@ describe('HTTP Basic authentication', () => {
             ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/docs').authorize().get('/', ctx => ({ sub: ctx.user.findFirst('sub')?.value }))),
     )
   })
@@ -102,7 +102,7 @@ describe('HTTP Basic authentication with a realm that needs quoting', () => {
     const running = await startApp(app =>
       app
         .install(Authentication(auth => auth.addBasic(b => b.realm(realm).validate(() => null))))
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/docs').authorize().get('/', () => ({ ok: true }))),
     )
 

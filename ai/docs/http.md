@@ -291,14 +291,14 @@ Authentication cookies:
 
 ## CSRF
 
-`.with(csrf())` refuses a request that changes state from another origin, judged by what the browser says of it:
+`.use(csrf())` refuses a request that changes state from another origin, judged by what the browser says of it:
 `Sec-Fetch-Site`, then `Origin` against the request's host. The approach of Go's `net/http`: no token, no cookie,
 and nothing for a page this application serves to do, since its own requests are `same-origin`.
 
 ```ts
 const app = createWebApplication()
-  .with(csrf((c, { config }) => c.config(config.app.csrf).trustedOrigins('https://admin.example.com')))
-  .with(authentication())
+  .use(csrf((c, { config }) => c.config(config.app.csrf).trustedOrigins('https://admin.example.com')))
+  .use(authentication())
 
 @Controller('/webhooks')
 class WebhooksController {
@@ -340,10 +340,10 @@ new Router('/hooks').config(csrfExempt()) // the programmatic form; csrfExempt(f
 - A route's own mark wins over a path: `csrfExempt(false)` keeps a route under an excluded prefix protected.
   `c.exclude('/')`, which would cover every route, is refused at start-up; so is a prefix written from the base path,
   `c.exclude('~/webhooks')`; `c.enabled(false)` turns the check off.
-- The check is a root `onRequest` hook of the server it is registered on, ahead of body parsing, in the slot
-  `.with(csrf())` was written in: ahead of `.with(authentication())`, a cross-origin request is refused before anyone
+- The check is a root `onRequest` hook of the server it is registered on, ahead of body parsing, where
+  `.use(csrf())` was written: ahead of `.use(authentication())`, a cross-origin request is refused before anyone
   is authenticated; behind it, an anonymous one meets the challenge first. A [listener](#listeners) is covered by its
-  own `.listener('admin', l => l.with(csrf()))`, a route group alone by `router.with(csrf(c => c.name('admin')))`.
+  own `.listener('admin', l => l.use(csrf()))`, a route group alone by `router.use(csrf(c => c.name('admin')))`.
 - From the environment, under whatever prefix the block has in the application's schema: `CSRF__ENABLED`,
   `CSRF__TRUSTED_ORIGINS__0`, `CSRF__EXCLUDE__0`. `c.enabled(false)` registers nothing, and says so once, at `warn`,
   as the server starts.
@@ -375,7 +375,7 @@ csrf(c =>
 - Only `true`, or a promise of it, lets the request through. A check that throws or rejects fails the request with
   its error, a 500 for a plain `Error`. Each call adds a check; they are asked in the order written, and the first
   `true` wins.
-- A check runs before the body is read and, written ahead of `.with(authentication())`, before anyone is
+- A check runs before the body is read and, written ahead of `.use(authentication())`, before anyone is
   authenticated, so `ctx.user` is not set yet. Any page can make its visitors' browsers send a request that asks it:
   keep it cheap, and cache a lookup.
 - A check is code: `c.config(...)` carries none, and a block's `trustedOrigins` stands beside it.
@@ -404,8 +404,8 @@ Limitations:
 - A proxy or an extension that strips both headers makes a browser's request look like a non-browser client's,
   which passes. The cookie scheme's `SameSite=lax` is the second layer.
 - An origin `corsPolicy()` allows is not trusted here: list it in `trustedOrigins(...)` as well.
-- A plugin registered ahead of `.with(csrf())` that answers a request from its own hook answers it unchecked, and
-  one that rewrites the request's method there decides which method is checked.
+- A middleware or a plugin written ahead of `.use(csrf())` that answers a request answers it unchecked, and one that
+  rewrites the request's method there decides which method is checked.
 - A URL no route matched is the not-found handler's, which is never checked: it must not change state.
 - A page served from this origin is this origin: HTML a user uploaded and the application serves back posts as
   `same-origin`. Serve user content from another origin.
@@ -481,12 +481,14 @@ app.mount(pets) // before app.bootstrap()
 - `.extend(ext, ...)` applies the other extensions — how a package configures a route it does not own. http ships
   `bodyAsBuffer()` and `bodyAsStream()`; openapi ships `operation(detail)` and `apiGroup(detail)`.
   Each is the same implementation as its decorator.
-- `.with(factory)` registers a plugin in front of that router's routes and the groups nested under it, taking what
-  the application's `.with(...)` takes: a factory that returns an `HTTPPlugin` ([Plugins](#plugins)). A router from
+- `.use(target)` adds a middleware or a plugin in front of that router's routes and the groups nested under it,
+  taking what the application's `.use(...)` takes ([Plugins](#plugins)), and `.useFn(factory)` what its `.useFn(...)`
+  takes. They run before the router's own `.hook(...)` hooks, which run after the guards. A router from
   `new Router(path)` mounts on either application; a handler narrows `ctx.platform` on `name === 'node'` to reach
-  Node's request and response. The same on a controller is `@Use(factory)` above `@Controller`. A router takes only plugins, never
-  features, and nothing is deduplicated: two groups wanting different settings pass two factories. The factory's context carries
-  `config` as `ConfigSnapshot<unknown>` — a router does not know which application it will be mounted into.
+  Node's request and response. The same on a controller is `@Use(target)` above `@Controller`, one target with no path
+  and no `{ hook }`. A router takes only middleware and plugins, never features, and nothing is deduplicated: two
+  groups wanting different settings use two plugins. A plugin's context carries `config` as `ConfigSnapshot<unknown>`
+  — a router does not know which application it will be mounted into.
 - A router accumulates its routes in its type: `RoutesOf<typeof app>` is every route `app.mount(...)` took, ready for
   a typed client; a listener's are those of the routers it mounts, `RoutesOf<typeof router>`. What carries them is the value `.handler()` returns, so a chain gathers them all.
 - Writing routes as separate statements leaves one such value each. `blend(...routers)` unions them into one
@@ -602,7 +604,7 @@ a listener, a router or a controller, and covers that scope's routes.
 import { compression } from '@caffeinejs/http/compress'
 import { KiB } from '@caffeinejs/std/bytes'
 
-app.with(
+app.use(
   compression(c =>
     c
       .encodings('zstd', 'br', 'gzip')
@@ -637,7 +639,7 @@ app.with(
   bytes; under it on a router, the cache stores none of the answers it coded, unless the route's key varies on
   `Accept-Encoding`.
 - A static mount's routes nest under the scope `staticFiles()` is registered in and take its route options: on a
-  router, `.config(compress(false))` reaches its files. On the server's `.with(...)`, nothing reaches them: register
+  router, `.config(compress(false))` reaches its files. On the server's `.use(...)`, nothing reaches them: register
   `compression()` on the routers that should compress to keep a mount's files identity. A variant the build wrote
   goes out as it is.
 - Compressing a secret beside input the request reflects lets an attacker who sees response sizes guess the secret
@@ -651,7 +653,7 @@ off until registered, on the application, a listener, a router or a controller, 
 ```ts
 import { decompression } from '@caffeinejs/http/compress'
 
-app.with(decompression(d => d.encodings('gzip', 'br')))
+app.use(decompression(d => d.encodings('gzip', 'br')))
 ```
 
 - A `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` or `QUERY` body sent with a `Content-Encoding` the route decodes is
@@ -667,39 +669,54 @@ app.with(decompression(d => d.encodings('gzip', 'br')))
 
 ## Plugins
 
-A `.with(...)` factory returns an `HTTPPlugin`: a class whose `register(context)` does the work, handed the same
-context the factory got. `context.server` is the server the plugin is registered on, scoped to where it is
-registered: its `name` (a listener's, `undefined` for the application's own), `basePath`, `prefix` (where the scope's
+`.use(...)` takes a middleware or a plugin. A function is always a middleware, `(ctx, next)`. An object is read by its
+members: `handle(ctx, next)` makes it a middleware, `register(context)` a plugin, and an object with both is both. A
+class or a container key is resolved by the container and read the same way. A package's plugin comes from a
+camelCase function that returns the plugin object: `authentication()`, `csrf()`, `staticFiles(...)`.
+
+A plugin's `register(context)` runs at start-up, once per place it is used at, handed the setup context.
+`context.server` is the server the plugin is used on, scoped to where it is used: its `name` (a listener's, `undefined` for the application's own), `basePath`, `prefix` (where the scope's
 routes start), `matcher` and `address` once it listens, and what the plugin may do there: `mount(...routers)`,
 `use(...)`, `useFn(...)` and `hook(name, fn)`, taking what `app.mount`, `app.use`, `app.useFn` and `app.hook` take.
 
 ```ts
-import { HTTPPlugin, Router, type HTTPPluginFactory, type HTTPSetupContext } from '@caffeinejs/http'
+import { Router, type HTTPPlugin } from '@caffeinejs/http'
 
-class Metrics extends HTTPPlugin {
-  register({ server, container }: HTTPSetupContext): void {
-    const registry = container.get(MetricsRegistry)
-    server.mount(new Router('/metrics').get('/', () => registry.render()))
-    server.use(countRequests)
+export function metrics(): HTTPPlugin {
+  return {
+    register({ server, container }) {
+      const registry = container.get(MetricsRegistry)
+      server.mount(new Router('/metrics').get('/', () => registry.render()))
+      server.use(countRequests)
+    },
   }
 }
 
-export function metrics(): HTTPPluginFactory {
-  return () => new Metrics()
-}
-
-app.with(metrics()) // the application's own server
-app.listener('admin', l => l.with(metrics())) // that listener alone
-new Router('/api').with(metrics()) // that router alone: /api/metrics
+app.use(metrics()) // the application's own server
+app.listener('admin', l => l.use(metrics())) // that listener alone
+new Router('/api').use(metrics()) // that router alone: /api/metrics
 ```
 
-Where it is registered decides what `context.server` reaches. Each place is a scope of its own: its hooks and
-middleware cover its routes and the scopes nested in it, never a sibling's.
+`.useFn(factory)` builds a middleware or a plugin from the setup context where it is written inline,
+`app.useFn(({ config }) => rateLimit(config.app.limits))`: the factory runs once per place at start-up and returns a
+middleware, a plugin or nothing.
 
-- **On a server** (`.with(...)`, `l.with(...)`): the server serves what it mounts. Its middleware joins that
-  server's pipeline after the application's own `.use(...)` entries, and a path is the server's own.
-- **On a router** (`router.with(...)`): it registers on each server the router is mounted on, once per place it is
-  mounted at, after that server's own plugins; `context.server.prefix` is the router's path there. What it mounts nests
+A path or `{ hook }` applies to a middleware's `handle`. A plugin takes neither, and `app.use('/public', corsPolicy())`
+does not compile: use the plugin on a router mounted at that path, `app.mount(new Router('/public').use(corsPolicy(c => c.origins('https://app.example'))))`.
+An object with both takes them for its `handle`, while its `register` covers the whole place.
+
+Within one place, everything `.use(...)`, `.useFn(...)` and `.hook(...)` add runs in the order written, middleware and
+plugins alike, at each hook point, and what a plugin adds with `context.server` runs at that plugin's position. There
+are no stages and nothing is sorted by kind: what must run first is written first. A router's own `router.hook(...)`
+is the exception: it runs after the router's `use(...)` entries and its guards, wherever it is written.
+
+Where it is used decides what `context.server` reaches. Each place is a scope of its own: its hooks and middleware
+cover its routes and the scopes nested in it, never a sibling's.
+
+- **On a server** (`.use(...)`, `l.use(...)`): the server serves what it mounts. What it adds runs at its position
+  among that server's own entries, and a path is the server's own.
+- **On a router** (`router.use(...)`): it registers on each server the router is mounted on, once per place it is
+  mounted at, after that server's own entries; `context.server.prefix` is the router's path there. What it mounts nests
   under the router, starting from its path, guards and plugins. Its middleware runs in front of the router's routes
   alone, nested groups included, and a middleware path is a literal prefix on whole segments: `use('/jobs', mw)` on a
   router at `/admin` covers `/admin/jobs` and below. A parameter, `*`, a regex, `?` or `#` is refused; use the literal
@@ -713,24 +730,23 @@ middleware cover its routes and the scopes nested in it, never a sibling's.
 
 Register a plugin once, where it covers the routes it should, and tune a route through its options (`compress(...)`,
 `cors(...)`, `.config({ html: ... })`): two copies over one route both run, each as it registered: no check refuses a
-second plugin of one name; two `authentication()` gates under one label over one route are refused, as which one
-authenticates would be ambiguous. `context.server.hasPlugin(name)` answers for the plugin's own scope and the ones
-around it: the routers or controller it is nested in, then the server. `corsPolicy()` answers a preflight from the
+second copy of a plugin; two `authentication()` gates under one label over one route are refused, as which one
+authenticates would be ambiguous. `corsPolicy()` answers a preflight from the
 settings of the route it lands on, and on a server one no `OPTIONS` route takes from its own; a `cors(...)` sets a
 preflight only where it covers that `OPTIONS` route; on a router or a controller it serves `OPTIONS /` and `OPTIONS /*`
 under that path, so an `OPTIONS` route of the application's at either path, or a second policy on a router at the same
 path, fails start-up with `ErrRouteConflict`.
 
 - Mounted routes compile as `app.mount(...)` compiles them: guards, authorization and the fallback policy, CSRF
-  marks, routers' own `.with(...)` and the start-up checks. Mark a group the application does not own
+  marks, routers' own `.use(...)` and the start-up checks. Mark a group the application does not own
   `detail('http', { internal: true })` so the OpenAPI document leaves it out. The groups stay out of
   `app.routeGroups`, and a router mounted twice in one place, or one the application already serves on that server,
   is served once.
 - An `HTTPPlugin` mounts `new Router(...)` routers and runs on both applications; a handler it mounts narrows
   `ctx.platform` on `name` to reach Node's request.
 - A plugin that depends on a feature asks `context.hasFeature(name)` and throws `ErrFeatureNotInstalled`.
-- `context.server`'s operations are open only while the plugin registers. A middleware factory, a server callback
-  and a context kept past its registration are refused. `.server(...)`, `.basePath(...)`, a listener's callback and
+- `context.server`'s operations are open only while the plugin's `register` or a `useFn` factory runs. A server
+  callback and a context kept past its registration are refused. `.server(...)`, `.basePath(...)`, a listener's callback and
   a route-option configurer run before any server exists, and their context has no `server`.
 
 Hooks:
@@ -740,10 +756,10 @@ Hooks:
   frozen once `onRoute` returns, and `ctx.options` reads them on each request. The names are `onRequest`,
   `preHandler`, `onSend`, `onResponse`, `onError`, `onRoute`, `onReady` and `onClose`. A request hook has no path and
   no `next`: it answers with `ctx.body(...)` and fails by throwing.
-- Plugin hooks run in the order the plugins are installed, and all of them run before the middleware chain. Headers
-  that must reach a 401 the gate answers go in an `onRequest` hook of a plugin installed before `authentication()`:
-  `examples/04-spa-dashboard/api/spa/security.ts` writes `helmet`'s headers that way: it checks that
-  `ctx.platform.name` is `'node'`, then reads `{ incoming, outgoing }` as a `NodeContextPlatform`.
+- Middleware, plugins and hooks run in the order written. Headers that must reach a 401 the gate answers come from
+  something written before `authentication()`: `examples/04-spa-dashboard/api/spa/security.ts` is a middleware, used
+  first, that writes `helmet`'s headers: it checks that `ctx.platform.name` is `'node'`, then reads
+  `{ incoming, outgoing }` as a `NodeContextPlatform`.
 
 ## Authorization declarations
 
@@ -773,7 +789,7 @@ declarations **add up**: none replaces another, on one route or across the level
 
 ## Health
 
-`.with(healthProbes())` mounts `/livez`, `/readyz` and `/startupz`. The probes answer from `ApplicationHealth`
+`.use(healthProbes())` mounts `/livez`, `/readyz` and `/startupz`. The probes answer from `ApplicationHealth`
 (`@caffeinejs/application/health`), which every application has — headless ones too — so any other caller, such as a
 readiness check a host polls, a custom route or a test, reads the same instance as `app.health`, or injects it, and
 shares one evaluation with the routes. The evaluation budgets are the `Health()` feature's:
@@ -782,7 +798,7 @@ shares one evaluation with the routes. The evaluation budgets are the `Health()`
 ```ts
 const app = createWebApplication({ adapter: node() })
   .install(Health(h => h.cacheTTL(2 * Second)))
-  .with(healthProbes())
+  .use(healthProbes())
 await app.run()
 
 const readiness = await app.health.readiness() // { ok, checks, outcomes }
@@ -799,8 +815,8 @@ const readiness = await app.health.readiness() // { ok, checks, outcomes }
   sees a 401 or 403 from them. Root hooks and middleware still run for them: a middleware that refuses requests
   without a credential must let the probe paths through.
 - To serve the probes on a [listener](#listeners), register the plugin there:
-  `.listener('admin', l => l.with(healthProbes()))`. They skip access control there too, and the application's own
-  server serves them only if its `.with(...)` registers them too.
+  `.listener('admin', l => l.use(healthProbes()))`. They skip access control there too, and the application's own
+  server serves them only if its `.use(...)` registers them too.
 
 ## Listeners
 
@@ -822,12 +838,12 @@ const app = createWebApplication({ config, adapter: node() })
   .listener('admin', (l, { config }) =>
     l
       .server(() => ({ listen: config.app.admin }))
-      .with(authentication())
-      .with(healthProbes())
+      .use(authentication())
+      .use(healthProbes())
       .use(AuditLog)
       .mount(jobsRouter),
   )
-  .with(authentication())
+  .use(authentication())
 
 @BindTo('admin')
 @Controller('/metrics')
@@ -838,7 +854,7 @@ app.listeners.get('admin')?.address // { host, port, path, origin }
 ```
 
 - **Adding one.** `.listener(name, configure)` takes the name at once and refuses one already added. `configure`
-  runs at start-up with the builder and the context a plugin factory gets (`config`, `logger`, `container`), so the
+  runs at start-up with the builder and the setup context (`config`, `logger`, `container`), so the
   example above reads `config.app.admin` there.
 - **From a feature.** A feature adds a listener from its configure step with `listenersOf(kit).add(name, configure)`,
   which takes the same arguments; `listenersOf` refuses an application that is not a web application. A feature does
@@ -848,7 +864,7 @@ app.listeners.get('admin')?.address // { host, port, path, origin }
   ```ts
   protected configure(kit: FeatureConfigureKit<C>): void {
     listenersOf<C, NodeServerSettings>(kit).add('metrics', l =>
-      l.server(() => ({ listen: { port: this.#port } })).with(metrics()),
+      l.server(() => ({ listen: { port: this.#port } })).use(metrics()),
     )
   }
   ```
@@ -858,11 +874,11 @@ app.listeners.get('admin')?.address // { host, port, path, origin }
   `group.boundTo` on `app.routeGroups` names the server.
 - **What it gets.** A listener is built through the same path as the application's own server: the same request
   context, error handlers, not-found problem, cookies, global guards and start-up checks. What a router asks for
-  itself follows it: `router.with(...)` or `@Use(...)`, and `router.guards(...)` or `@UseGuards(...)`.
-- **Plugins and middleware are per server.** `l.with(...)`, `l.use(...)` and `l.useFn(...)` take what the
-  application's `.with(...)`, `.use(...)` and `.useFn(...)` take, and install on that server alone, after the same
+  itself follows it: `router.use(...)` or `@Use(...)`, and `router.guards(...)` or `@UseGuards(...)`.
+- **Plugins and middleware are per server.** `l.use(...)` and `l.useFn(...)` take what the application's
+  `.use(...)` and `.useFn(...)` take, and install on that server alone, after the same
   head slots. Nothing registered on the application reaches a listener, an authentication gate included, and
-  `.basePath(...)` and `.serverCallback(...)` never do. What a plugin registered with `l.with(...)` mounts or adds
+  `.basePath(...)` and `.serverCallback(...)` never do. What a plugin registered with `l.use(...)` mounts or adds
   through `context.server` lands on that server alone.
 - **Settings.** `l.server(...)` takes what the application's `.server(...)` takes: `NodeServerSettings` under
   `node()`, `BunServerSettings` under `bun()`, `ServerSettings` under none. TLS and HTTP/2 are switched by configuration there too.
@@ -870,7 +886,7 @@ app.listeners.get('admin')?.address // { host, port, path, origin }
   declares, `router.authorize(...)` or `@Authorize(...)`, and an undeclared one answers to the application's fallback policy, exactly as on the application's own server. Health
   probes stay exempt.
 
-  Authenticating on a listener takes a gate registered there, `l.with(authentication())`: the application's gate
+  Authenticating on a listener takes a gate registered there, `l.use(authentication())`: the application's gate
   does not cover it, and start-up refuses a protected route no gate covers. The OIDC login routes go to the first
   gate to install. The application's own server is built first, so its gate takes them when it has one;
   `authentication(g => g.oidcRoutes(false))` keeps them off a listener's gate.
@@ -884,7 +900,7 @@ app.listeners.get('admin')?.address // { host, port, path, origin }
   Each listener is an `IServer`, as the application is for its own server.
 - **OpenAPI.** `@caffeinejs/openapi` documents the server it is registered on, so routes a listener serves are
   left out of the main document. A listener gets one of its own with a named plugin,
-  `.listener('admin', l => l.with(openapi('admin')))`, served at `/openapi/admin.json` and read from code with
+  `.listener('admin', l => l.use(openapi('admin')))`, served at `/openapi/admin.json` and read from code with
   `container.get(OpenAPIProvider).docs('admin')`. Both need `.install(OpenAPI())` on the application.
 
 ## Typed client — `@caffeinejs/brewer`
@@ -1010,4 +1026,4 @@ await client.pets.post({ body: { name: 'Rex' } })
   optional only when the segment starts with its parameter and has no constraint (`:id?`, `:lat-:lng?`), and the
   parameters of such a segment are given together or not at all. A route whose path ends in `/` is reached with
   `$request`.
-- Static: `.with(staticFiles(s => s.serve(root, { prefix: '/static' })))`, after `buildStatic({ root })` from `@caffeinejs/static/build` in the build. That serves the files the build listed. It is not SPA history fallback — for a single-page application see [spa.md](spa.md), which is routing the application writes. A miss under a directory of the mount is a 404, not `index.html`.
+- Static: `.use(staticFiles(s => s.serve(root, { prefix: '/static' })))`, after `buildStatic({ root })` from `@caffeinejs/static/build` in the build. That serves the files the build listed. It is not SPA history fallback — for a single-page application see [spa.md](spa.md), which is routing the application writes. A miss under a directory of the mount is a 404, not `index.html`.

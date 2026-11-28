@@ -44,7 +44,7 @@ class PetsController {
   }
 }
 
-const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
 await app.run()
 ```
 
@@ -235,7 +235,7 @@ class CacheConfig {
   }
 }
 
-app.with(HTTPCaching(b => b.store(kHTTPCacheStore)))
+app.use(HTTPCaching(b => b.store(kHTTPCacheStore)))
 
 @Injectable([kHTTPCacheStore])
 class PetsConsumer {
@@ -293,7 +293,7 @@ forbid it.
 context, with the `container` and the application `logger`.
 
 ```ts
-.with(
+.use(
   HTTPCaching((b, { logger }) =>
     b
       .store(new MemoryHTTPCacheStore({ max: 1_000, maxSize: 64 * MiB }))
@@ -321,13 +321,13 @@ context, with the `container` and the application `logger`.
 `store`, `etagGenerator` and `observer` each take the value or a container token. A token bound to nothing fails
 at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the container for you.
 
-It installs on the whole application, or on one route group with `router.with(HTTPCaching(...))` or
+It installs on the whole application, or on one route group with `router.use(HTTPCaching(...))` or
 `@Use(HTTPCaching(...))`, each install with its own store and settings. A group that declares caching and
 installs nothing, under an application that installs nothing, fails at `app.bootstrap()`.
 
 Order matters in two places:
 
-- Install it after the authentication gate, `.with(authentication())`. Guards run before the cache, on a hit as
+- Install it after the authentication gate, `.use(authentication())`. Guards run before the cache, on a hit as
   well as on a miss, so a cached response never skips authorization.
 - Install it before `compression()`, in the same slot or an outer one, so the store holds identity bytes and each
   answer is compressed for the client asking, hit or miss. Installed after it, it stores none of the answers
@@ -420,7 +420,7 @@ class CacheConfig {
   }
 }
 
-app.with(HTTPCaching(b => b.store(kHTTPCacheStore)))
+app.use(HTTPCaching(b => b.store(kHTTPCacheStore)))
 ```
 
 `Cache` here is cache-manager's, not the `Cache` contract `@caffeinejs/caching` exports.

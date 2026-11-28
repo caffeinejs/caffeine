@@ -35,7 +35,7 @@ describe('a route that declares hooks of its own', () => {
       .handler(() => ({ ok: true }))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store: new MemoryHTTPCacheStore(),
           etagGenerator: undefined,

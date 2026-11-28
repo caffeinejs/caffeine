@@ -30,17 +30,18 @@ Plugins and builders, not Nest modules:
 
 ```ts
 createWebApplication({ container })
-  .with(staticFiles(s => s.serve(dir, { prefix: '/static' })))
+  .use(staticFiles(s => s.serve(dir, { prefix: '/static' })))
   .install(Kafka(k => k.brokers('localhost:9092').groupId('svc')))
 ```
 
 `.install(Feature(configure))` takes features — PascalCase factories, container binders, deduplicated and
-order-free. `.with(factory)` takes server plugins — camelCase factories, registered in written order, HTTP only.
-A router takes `.with(factory)` too, for its own routes; route settings go through `.config(...)` on a router
-or a route, and `.extend(...)` takes the other extensions, such as `bodyAsBuffer()`. A factory
-returns an `HTTPPlugin`, written against Caffeine alone, which mounts routers and adds middleware and hooks where it
-was registered with `context.server`, the server scoped to that place.
-The authentication gate is a plugin: `.install(Authentication(a => …))` binds the schemes, `.with(authentication())`
+order-free. `.use(...)` takes middleware and server plugins, HTTP only, all run in the order written; a package's
+plugin comes from a camelCase function, `.use(authentication())`. A router takes `.use(...)` too, for its own
+routes; route settings go through `.config(...)` on a router or a route, and `.extend(...)` takes the other
+extensions, such as `bodyAsBuffer()`. A function given to `.use(...)` is always a middleware; a plugin is an object
+whose `register(context)`, written against Caffeine alone, mounts routers and adds middleware and hooks where it was
+used with `context.server`, the server scoped to that place.
+The authentication gate is a plugin: `.install(Authentication(a => …))` binds the schemes, `.use(authentication())`
 gates requests where it is written.
 
 `createApplication()` is headless. HTTP is `createWebApplication`. Side-effect-import controller / `@KafkaHandler` modules before `bootstrap()` so they register: the container reads the decorators when it compiles.
@@ -81,7 +82,7 @@ import { KiB, MiB } from '@caffeinejs/std/bytes'
 @Controller('/uploads')
 class UploadsController {}
 
-app.with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore({ maxSize: 64 * MiB })).maxEntrySize(512 * KiB)))
+app.use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore({ maxSize: 64 * MiB })).maxEntrySize(512 * KiB)))
 ```
 
 Every unit is binary: `'1kb'` and `1 * KiB` are both 1024. There is no `KB` constant. Options that took text before (`@BodyLimit('10mb')`, `maxEntrySize('1MB')`, `maxSize: '64MB'`) take a count; wrap text that must stay text in `bytes(...)`.

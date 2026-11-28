@@ -8,8 +8,8 @@ import {
 } from './feature.js'
 
 /**
- * The callback an application writes to configure a feature, handed the builder and one context argument, as a
- * plugin factory is: the configuration, the store it came from, and a container still open to binding.
+ * The callback an application writes to configure a feature, handed the builder and one context argument: the
+ * configuration, the store it came from, and a container still open to binding.
  *
  * `config` is a snapshot: `b.port(config.app.server.port)` and `b.config(config.app.server)` both hand over the
  * values the application started with, and a reload reaches neither. A feature that has to act on a change

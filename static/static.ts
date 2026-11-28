@@ -6,11 +6,10 @@ import {
   ErrConfiguration,
   ErrHTTPNotFound,
   ErrRouteConflict,
-  HTTPPlugin,
   literalPrefix,
   normalizeRoutePath,
   Router,
-  type HTTPPluginFactory,
+  type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
   type IContext,
@@ -90,7 +89,7 @@ const COMPUTED = new Set([
 ])
 
 /**
- * Serves static files from a manifest, as a plugin: `.with(staticFiles(s => s.serve(root)))`.
+ * Serves static files from a manifest, as a plugin: `.use(staticFiles(s => s.serve(root)))`.
  *
  * Each mount reads `static.manifest.json`, which `buildStatic()` from `@caffeinejs/static/build` writes, and serves
  * the files it lists and nothing else, every header computed at start-up: a request reads no file system metadata.
@@ -106,25 +105,27 @@ const COMPUTED = new Set([
  * one's path. It asks a matcher built with the server's own factory how its routes rank, so it serves under any
  * matcher. One `staticFiles(...)` takes several `.serve(...)` calls.
  */
-export function staticFiles<C = unknown>(configure?: StaticConfigurer<C>): HTTPPluginFactory<C> {
-  return async context => {
-    const builder = new StaticBuilder()
-    configure?.(builder, context)
-    const { mounts, allowProduction } = builder[kBuild]()
-    const prepared = await Promise.all(mounts.map(mount => prepareMount(mount, allowProduction)))
+export function staticFiles<C = unknown>(configure?: StaticConfigurer<C>): HTTPPlugin<C> {
+  return {
+    async register(context) {
+      const builder = new StaticBuilder()
+      configure?.(builder, context)
+      const { mounts, allowProduction } = builder[kBuild]()
+      const prepared = await Promise.all(mounts.map(mount => prepareMount(mount, allowProduction)))
 
-    for (const mount of prepared) {
-      if (mount.mode === 'scan') {
-        context.logger.warn(
-          { root: mount.root },
-          allowProduction && isProduction()
-            ? 'Static files are served in scan mode in production'
-            : 'Static files are served in scan mode: a snapshot taken at start-up, without compressed variants',
-        )
+      for (const mount of prepared) {
+        if (mount.mode === 'scan') {
+          context.logger.warn(
+            { root: mount.root },
+            allowProduction && isProduction()
+              ? 'Static files are served in scan mode in production'
+              : 'Static files are served in scan mode: a snapshot taken at start-up, without compressed variants',
+          )
+        }
       }
-    }
 
-    return new StaticFiles(prepared, context.logger)
+      return new StaticFiles(prepared, context.logger).register(context)
+    },
   }
 }
 
@@ -341,13 +342,11 @@ interface Claim {
 /** The router as the plugin models it, to ask which route answers a URL. */
 type StaticMatcher = RouteMatcher<RouteTarget>
 
-class StaticFiles extends HTTPPlugin {
-  override readonly name = '@caffeinejs/static'
+class StaticFiles implements HTTPPlugin {
   readonly #mounts: readonly PreparedMount[]
   readonly #log: StaticLog
 
   constructor(mounts: readonly PreparedMount[], log: StaticLog) {
-    super()
     this.#mounts = mounts
     this.#log = log
   }

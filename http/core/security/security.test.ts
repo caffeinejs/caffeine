@@ -92,7 +92,7 @@ describe('authentication() on the engine', () => {
   })
 
   it('refuses a gate without Authentication installed', async () => {
-    const built = createWebApplication().with(authentication())
+    const built = createWebApplication().use(authentication())
     app = built
 
     await expect(built.bootstrap()).rejects.toThrow(ErrFeatureNotInstalled)
@@ -100,7 +100,7 @@ describe('authentication() on the engine', () => {
 
   it('challenges a caller with no credential and lets one with a credential through', async () => {
     const { app } = gated()
-    app.with(authentication()).mount(guarded('/p'))
+    app.use(authentication()).mount(guarded('/p'))
     await app.bootstrap()
 
     const refused = await app.request('/p')
@@ -114,14 +114,14 @@ describe('authentication() on the engine', () => {
 
   it('covers the routes of the router it is on, and only those', async () => {
     const inside = gated()
-    inside.app.mount(guarded('/p').with(authentication()))
+    inside.app.mount(guarded('/p').use(authentication()))
     await inside.app.bootstrap()
 
     expect((await inside.app.request('/p', { headers: { 'x-a': 'alice' } })).status).toBe(200)
     await inside.app.close()
 
     const outside = gated()
-    outside.app.mount(guarded('/p').with(authentication()), guarded('/q'))
+    outside.app.mount(guarded('/p').use(authentication()), guarded('/q'))
 
     await expect(outside.app.bootstrap()).rejects.toThrow('"GET|HEAD /q"')
   })
@@ -129,7 +129,7 @@ describe('authentication() on the engine', () => {
   // Several gates never authenticate a route twice: the innermost owns it, with its own default scheme.
   it("authenticates a route by the innermost gate alone, with that gate's default scheme", async () => {
     const { app, schemeA } = gated()
-    app.with(authentication()).mount(guarded('/admin').with(authentication(g => g.name('admin').defaultScheme('B'))))
+    app.use(authentication()).mount(guarded('/admin').use(authentication(g => g.name('admin').defaultScheme('B'))))
     await app.bootstrap()
 
     const passed = await app.request('/admin', { headers: { 'x-b': 'bob' } })
@@ -144,7 +144,7 @@ describe('authentication() on the engine', () => {
   // What a policy protects is a route, and an unknown URL is not one.
   it('answers a URL no route matches with 404, under a fallback policy', async () => {
     const { app } = gated()
-    app.install(Authorization(z => z.requireAuthenticatedByDefault())).with(authentication())
+    app.install(Authorization(z => z.requireAuthenticatedByDefault())).use(authentication())
     await app.bootstrap()
 
     expect((await app.request('/nope')).status).toBe(404)
@@ -154,7 +154,7 @@ describe('authentication() on the engine', () => {
   it('authenticates a request no route matches, and authorizes nothing', async () => {
     const seen: boolean[] = []
     const { app } = gated()
-    app.with(authentication()).hook('onRequest', ctx => void seen.push(ctx.user.authenticated))
+    app.use(authentication()).hook('onRequest', ctx => void seen.push(ctx.user.authenticated))
     await app.bootstrap()
 
     expect((await app.request('/nope', { headers: { 'x-a': 'alice' } })).status).toBe(404)
@@ -175,7 +175,7 @@ describe('authentication() on the engine', () => {
     const { app } = gated()
     app
       .install(Guards(g => g.global(Recorder)))
-      .with(authentication())
+      .use(authentication())
       .mount(new Router('/open').get('/').handler(() => 'ok'))
     await app.bootstrap()
 
@@ -188,7 +188,7 @@ describe('authentication() on the engine', () => {
     const { app } = gated()
     app
       .hook('onRequest', ctx => void ctx.header('x-before', '1'))
-      .with(authentication())
+      .use(authentication())
       .mount(guarded('/p'))
     await app.bootstrap()
 
@@ -203,7 +203,7 @@ describe('authentication() on the engine', () => {
     let ran = 0
     const { app } = gated()
     app
-      .with(authentication())
+      .use(authentication())
       .hook('onRequest', () => void ran++)
       .mount(guarded('/p'))
     await app.bootstrap()
@@ -216,7 +216,7 @@ describe('authentication() on the engine', () => {
 
   it('refuses a default scheme no strategy registered', async () => {
     const { app } = gated()
-    app.with(authentication(g => g.defaultScheme('Missing')))
+    app.use(authentication(g => g.defaultScheme('Missing')))
 
     await expect(app.bootstrap()).rejects.toThrow(ErrAuthSchemeNotFound)
   })
@@ -228,7 +228,7 @@ describe('authentication() on the engine', () => {
       .install(
         Authentication(auth => auth.addCookie(c => c.sessionSecret('a-session-secret-of-at-least-32-characters'))),
       )
-      .with(authentication())
+      .use(authentication())
     app = built
 
     await expect(built.bootstrap()).rejects.toThrow(ErrAuthenticationCookies)
@@ -238,14 +238,14 @@ describe('authentication() on the engine', () => {
     // Both register, as any plugin does twice, and the route they would both authenticate is refused.
     it('refuses them in one scope over a route', async () => {
       const { app } = gated()
-      app.with(authentication()).with(authentication()).mount(guarded('/p'))
+      app.use(authentication()).use(authentication()).mount(guarded('/p'))
 
       await expect(app.bootstrap()).rejects.toThrow('Cannot register a second authentication gate labelled "default"')
     })
 
     it('refuses one on a router under one on the application', async () => {
       const { app } = gated()
-      app.with(authentication()).mount(guarded('/r').with(authentication()))
+      app.use(authentication()).mount(guarded('/r').use(authentication()))
 
       await expect(app.bootstrap()).rejects.toThrow('Cannot register a second authentication gate labelled "default"')
     })
@@ -253,11 +253,9 @@ describe('authentication() on the engine', () => {
     it('refuses one on a nested router, past a gate of another label', async () => {
       const { app } = gated()
       app
-        .with(authentication())
+        .use(authentication())
         .mount(
-          new Router('/admin')
-            .with(authentication(g => g.name('admin')))
-            .mount(guarded('/inner').with(authentication())),
+          new Router('/admin').use(authentication(g => g.name('admin'))).mount(guarded('/inner').use(authentication())),
         )
 
       await expect(app.bootstrap()).rejects.toThrow('Cannot register a second authentication gate labelled "default"')
@@ -285,7 +283,7 @@ describe('OIDC routes on the engine', () => {
   }
 
   it('serves the sign-in route from the gate on the application', async () => {
-    const built = createWebApplication().install(oidc()).with(authentication())
+    const built = createWebApplication().install(oidc()).use(authentication())
     app = built
     await built.bootstrap()
 
@@ -296,7 +294,7 @@ describe('OIDC routes on the engine', () => {
   })
 
   it('serves it under the base path', async () => {
-    const built = createWebApplication().basePath('/api').install(oidc()).with(authentication())
+    const built = createWebApplication().basePath('/api').install(oidc()).use(authentication())
     app = built
     await built.bootstrap()
 
@@ -307,10 +305,10 @@ describe('OIDC routes on the engine', () => {
   it('serves the routes from a router gate at their own paths, under the router that holds them', async () => {
     const built = createWebApplication()
       .install(oidc())
-      .with(authentication(g => g.oidcRoutes(false)))
+      .use(authentication(g => g.oidcRoutes(false)))
       .mount(
         new Router('/oidc')
-          .with(authentication(g => g.name('scoped')))
+          .use(authentication(g => g.name('scoped')))
           .get('/')
           .handler(() => 'ok'),
       )
@@ -325,10 +323,10 @@ describe('OIDC routes on the engine', () => {
   it("refuses a router gate whose callback is outside the router's path", async () => {
     const built = createWebApplication()
       .install(oidc())
-      .with(authentication(g => g.oidcRoutes(false)))
+      .use(authentication(g => g.oidcRoutes(false)))
       .mount(
         new Router('/s')
-          .with(authentication(g => g.name('scoped')))
+          .use(authentication(g => g.name('scoped')))
           .get('/')
           .handler(() => 'ok'),
       )
@@ -345,10 +343,10 @@ describe('OIDC routes on the engine', () => {
   it('starts a router gate that keeps the routes under the gate on the application that claimed them', async () => {
     const built = createWebApplication()
       .install(oidc())
-      .with(authentication())
+      .use(authentication())
       .mount(
         new Router('/s')
-          .with(authentication(g => g.name('scoped')))
+          .use(authentication(g => g.name('scoped')))
           .get('/')
           .handler(() => 'ok'),
       )
@@ -362,7 +360,7 @@ describe('OIDC routes on the engine', () => {
   it('serves them from a listener whose gate is the only one', async () => {
     const built = createWebApplication({ adapter: node() })
       .install(oidc())
-      .listener('admin', l => l.with(authentication()))
+      .listener('admin', l => l.use(authentication()))
     app = built
     await built.bootstrap()
 

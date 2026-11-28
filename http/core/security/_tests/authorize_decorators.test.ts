@@ -70,7 +70,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -95,7 +95,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -120,7 +120,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -151,7 +151,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -181,7 +181,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -211,7 +211,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -241,7 +241,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -266,7 +266,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -291,7 +291,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -316,7 +316,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -352,7 +352,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', new CustomChallengeHandler()).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -389,7 +389,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', new CustomForbidHandler()).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -416,7 +416,7 @@ describe('auth configurer (fake handler)', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -452,7 +452,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -477,7 +477,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -502,7 +502,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     builder.install(Authorization(authz => authz.addPolicy('AdminOnly', b => b.role('admin'))))
     const app = builder
     await app.bootstrap()
@@ -528,7 +528,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     builder.install(
       Authorization(authz => {
         authz.addPolicy('AdminOnly', b => b.role('admin'))
@@ -559,7 +559,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     builder.install(
       Authorization(authz => {
         authz.addPolicy('AdminOnly', b => b.role('admin'))
@@ -591,7 +591,7 @@ describe('authorization policies', () => {
     const builder = createWebApplication({ adapter: node() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-      .with(authentication())
+      .use(authentication())
     builder.install(
       Authorization(authz => {
         authz.addPolicy('AdminOnly', b => b.role('admin'))

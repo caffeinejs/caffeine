@@ -21,7 +21,7 @@ describe('cache plugin wiring', () => {
   // Programmatic routes only (`decorators: false`): the controller registry is global, and a decorated
   // controller from another test would be one more group nothing serves.
   it('serves the routes of a group that installed it for itself', async () => {
-    const router = new Router('/group-install').with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const router = new Router('/group-install').use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     router
       .get('/data')
       .config(cacheControl({ ttl: 60 * Second }))
@@ -42,7 +42,7 @@ describe('cache plugin wiring', () => {
   it('gives each group that installed it a store of its own', async () => {
     const stores = { pets: new MemoryHTTPCacheStore(), owners: new MemoryHTTPCacheStore() }
     const group = (name: keyof typeof stores) => {
-      const router = new Router(`/group-own-${name}`).with(HTTPCaching(b => b.store(stores[name])))
+      const router = new Router(`/group-own-${name}`).use(HTTPCaching(b => b.store(stores[name])))
       router
         .get('/data')
         .config(cacheControl({ ttl: 60 * Second, key: () => 'data' }))
@@ -69,7 +69,7 @@ describe('cache plugin wiring', () => {
 
   // An install covers its own group: a sibling that declares caching and installed nothing is served uncached.
   it('serves a sibling group that declares caching and installed nothing, uncached', async () => {
-    const served = new Router('/group-served').with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const served = new Router('/group-served').use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     served
       .get('/data')
       .config(cacheControl({ ttl: 60 * Second }))

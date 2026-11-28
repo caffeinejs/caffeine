@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
   type RunInfo,
 } from '@caffeinejs/application'
-import type { ContextKey } from '@caffeinejs/di'
+import type { ContextKey, InjectionToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { CookieBuilder } from './core/cookie/cookie.js'
@@ -17,14 +17,15 @@ import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/l
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import {
+  parseUse,
   type MiddlewareFactory,
-  type MiddlewareFn,
   type MiddlewareOptions,
   type MiddlewarePath,
   type MiddlewareResolvable,
   type MiddlewareTarget,
-} from './core/middleware/index.js'
-import { parseUse } from './core/middleware/middleware.js'
+  type UsedMiddlewareFn,
+} from './core/middleware/middleware.js'
+import { useEntry } from './core/middleware/use_list.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
 import { buildRouting, RouteInventory, type RouteSource } from './core/routing/index.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
@@ -46,8 +47,7 @@ import {
   type AdapterListen,
   type AdapterSettings,
 } from './core/server/hosting.js'
-import type { HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
-import { assertPluginFactory } from './plugin_factory.js'
+import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
 import type { IServer, ServerAddress, ServerConfigurer, ServerCustomizer } from './server.js'
 import { ServerDefinition, type BasePathConfigurer } from './server_definition.js'
 import { ServerSet } from './servers.js'
@@ -86,14 +86,14 @@ export interface WebApplicationOptions<
  * `Application` handles the container, features, and lifecycle hooks.
  *
  * Configures fluently, and is itself the running instance — there is no separate builder. Features (container
- * binders) are installed with `.install(...)`, in any order; server plugins are registered with `.with(...)`,
+ * binders) are installed with `.install(...)`, in any order; middleware and server plugins are used with `.use(...)`,
  * in the order that matters:
  *
  * ```ts
  * createWebApplication()
  *   .install(Authentication(auth => auth.addJWTBearer(b => b.secret(SECRET))))
- *   .with(authentication())
- *   .with(staticFiles(s => s.serve('public')))
+ *   .use(authentication())
+ *   .use(staticFiles(s => s.serve('public')))
  * ```
  */
 export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends AnyServerAdapter = AnyServerAdapter>
@@ -148,7 +148,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 
     // Installed unconditionally, so their names are dedupe-protected and `hasFeature` answers for them. The
     // order here is configure order only: each binds what its server half runs on, and the engine installs those
-    // halves ahead of everything `.with(...)` registers, error handling first, then cookies. Cookies are read lazily,
+    // halves ahead of everything `.use(...)` registers, error handling first, then cookies. Cookies are read lazily,
     // so no plugin that reads one has an order to get right, and the cookie writer's `onSend` hook leads every
     // later plugin's.
     this.install(this.#errorHandling)
@@ -234,58 +234,71 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a middleware to the request pipeline. Order matters, and it is the order these calls are written
-   * in — within a hook.
+   * Adds a middleware or a plugin to the application's own server. Everything `use`, `useFn` and `hook` add runs in
+   * the order these calls are written, middleware and plugins alike, at each hook point, after the framework's own
+   * head slots (error handling, cookies).
    *
-   * The first argument may be a path (`string` or `string[]`): a literal prefix on whole segments, matched
-   * case-sensitively, so `/admin` covers `/admin` and `/admin/users`, not `/adminx` or `/ADMIN`. A parameter, `*`, a
-   * regex, `?` or `#` is refused. The path only decides whether the middleware runs: it is compared with
-   * `ctx.req.path`, which reads the same everywhere in the request. The middleware may be a `(ctx, next)` function, an
-   * instance, a class, or a container key.
+   * A function is always a middleware, `(ctx, next)`: answer the request with `ctx.body()` and do not call `next`. An
+   * object is read by its members: `handle(ctx, next)` makes it a middleware, and an object, a class or a resolved key
+   * with a `register` method has it called at start-up with the setup context, once, as a plugin. A class or a
+   * container key is resolved by the container and read the same way; a key carries no arguments, so a class takes its
+   * settings by injection and a package's plugin takes them at the call, `use(csrf(c => ...))`.
    *
-   * `{ hook }` is a request hook point (`onRequest`, `preHandler`, `onSend`, `onResponse`, `onError`); `onRequest` by
-   * default. A middleware may hint a different hook with {@link kMiddlewareHook}; `{ hook }` on this call overrides
-   * that hint. Answer the request with `ctx.body()` and do not call `next`.
+   * A path or `{ hook }` applies to a middleware's `handle`: a plugin takes neither, so use it on a router mounted at
+   * that path, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
+   * (`string` or `string[]`) is a literal prefix on whole segments, matched case-sensitively, so `/admin` covers
+   * `/admin` and `/admin/users`, not `/adminx` or `/ADMIN`; a parameter, `*`, a regex, `?` or `#` is refused.
+   * The path only decides whether the middleware runs: it is compared with `ctx.req.path`. `{ hook }` is a request hook
+   * point (`onRequest`, `preHandler`, `onSend`, `onResponse`, `onError`); `onRequest` by default. A middleware may hint
+   * a different hook with {@link kMiddlewareHook}; `{ hook }` on this call overrides that hint.
    *
    * ```ts
    * app.use(RequestLogger)
    * app.use('/admin', kRateLimiter, { hook: 'preHandler' })
+   * app.use(authentication())
    * ```
    *
    * A middleware naming the variables it writes is taken at its word: the routers it ends up in front of are
-   * declared elsewhere, so nothing here checks that they declare the same ones.
+   * declared elsewhere, so nothing here checks that they declare the same ones. Nothing is deduplicated: used twice, a
+   * plugin registers twice. A feature is not a plugin: install it with {@link Application.install}.
    *
-   * The pipeline runs on the application's own server alone. A listener has its own:
-   * `.listener(name, l => l.use(...))`.
+   * It covers the application's own server alone. A listener has its own: `.listener(name, l => l.use(...))`.
    *
-   * @throws ErrConfiguration when a path is not a literal prefix.
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  use<V = Record<never, never>, Conf = Record<never, never>>(
-    target: MiddlewareFn<V, Conf>,
+  use(target: HTTPPlugin<C>): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(target: MiddlewareResolvable, options?: MiddlewareOptions): this
-  use<V = Record<never, never>, Conf = Record<never, never>>(
+  use(target: InjectionToken<HTTPPlugin<C>>): this
+  use(target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
     path: MiddlewarePath,
-    target: MiddlewareFn<V, Conf>,
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable, options?: MiddlewareOptions): this
+  use(path: MiddlewarePath, target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
   use(
     pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
     targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#own.middlewares.add(parsed.path, parsed.target, parsed.hook)
+    this.assertConfigurable()
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, false))
     return this
   }
 
   /**
-   * Adds a factory that builds middleware once at start-up from the configuration, container and logger.
+   * Adds a factory run once at start-up with the setup context, the configuration, container and logger, at its
+   * position among the {@link use} calls. It may mount and add with `context.server`, and returns a plugin, a
+   * middleware or nothing; a factory that returns nothing installs no middleware. With a path or `{ hook }` it returns
+   * a middleware.
    *
-   * This is separate from {@link use} because both a factory and a middleware are functions. The distinct
-   * method keeps the factory's setup context inferred without weakening inference for `use`'s middleware signatures.
+   * This is separate from {@link use} because both a factory and a middleware are functions: a function given to
+   * {@link use} is always a middleware.
    *
    * ```ts
    * app.useFn('/api', ({ config }) => rateLimit(config.limits))
@@ -293,54 +306,25 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    *
    * Like {@link use}, it reaches the application's own server and no listener.
    *
-   * @throws ErrConfiguration when a path is not a literal prefix.
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
+  useFn(target: HTTPPluginFactory<C>): this
   useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareFactory<C>,
-    targetOrOptions?: MiddlewareFactory<C> | MiddlewareOptions,
+    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
+    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#own.middlewares.addFactory(parsed.path, parsed.target, parsed.hook)
-    return this
-  }
-
-  /**
-   * Registers a server plugin from a factory that returns an `HTTPPlugin`. Plugins install on the application's own
-   * server, in the order these calls are written, after the framework's own head slots (error handling, cookies):
-   *
-   * ```ts
-   * createWebApplication()
-   *   .with(staticFiles(s => s.serve('public')))
-   *   .with(corsPolicy(c => c.origins('https://app.example')))
-   *   .with(HTTPCaching(cache => cache.statusHeader('X-Edge')))
-   * ```
-   *
-   * A listener installs none of them. It has its own: `.listener(name, l => l.with(...))`.
-   *
-   * A factory is never deduplicated — two calls register two plugins, a plugin `name` already on that server
-   * included. A factory that returns anything but an `HTTPPlugin` is refused at start-up.
-   *
-   * The plugin's `register` runs on this server. A factory may mount routers on it and add middleware to its pipeline
-   * with `context.server`.
-   *
-   * A feature is not a plugin: install it with {@link Application.install}, at any position in the chain — a
-   * feature binds into the container before any factory here runs, so only `.with(...)` order matters.
-   *
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
-   */
-  with(factory: HTTPPluginFactory<C>): this {
     this.assertConfigurable()
-    assertPluginFactory(factory)
-
-    this.#own.plugins.push(factory)
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
     return this
   }
 
   /**
-   * Adds a hook to the application's own server, in its place among the `.with(...)` plugins: a request hook covers
+   * Adds a hook to the application's own server, at its place among the `.use(...)` calls: a request hook covers
    * every route the server serves, a server hook runs once. A listener takes its own, `.listener(name, l =>
    * l.hook(...))`. Unlike {@link use}'s middleware, a hook has no path and no `next`: it runs at its point, answers
    * with `ctx.body(...)`, and fails by throwing.
@@ -359,7 +343,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.assertConfigurable()
     assertHookName(name, HOOK_NAMES, 'with app.hook')
 
-    this.#own.plugins.push(() => new HookRegistration(name, fn as HookFn<HookName>))
+    this.#own.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
     return this
   }
 
@@ -369,14 +353,14 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * and closes after it.
    *
    * The name is taken at once. `configure` runs at start-up, once the container has initialized, with the builder
-   * and the context a plugin factory gets, so it reads the configuration:
+   * and the setup context, so it reads the configuration:
    *
    * ```ts
    * createWebApplication({ config })
    *   .listener('admin', (l, { config }) =>
    *     l
    *       .server(() => ({ bodyLimit: config.app.adminBodyLimit }))
-   *       .with(healthProbes())
+   *       .use(healthProbes())
    *       .mount(new Router('/jobs').get('/', () => listJobs())),
    *   )
    * ```
@@ -413,7 +397,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Configures the server the application builds at {@link ready}: its own. A listener takes its settings from
    * `.listener(name, l => l.server(...))`.
    *
-   * `configure` resolves against the same context a plugin factory gets and returns the application's settings, and
+   * `configure` resolves against the setup context and returns the application's settings, and
    * what its adapter takes besides: under `node()`, `listen` and Node's `http`, `https` or `http2` options.
    *
    * Calls accumulate: the settings shallow-merge section by section in call order. A configuration node handed

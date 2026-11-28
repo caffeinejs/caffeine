@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { newConfiguration } from '@caffeinejs/application'
+import { ErrApplicationStarted, newConfiguration } from '@caffeinejs/application'
 import type { InferConfig } from '@caffeinejs/application/config'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
@@ -12,19 +12,20 @@ import {
   type IContext,
   Controller,
   ErrHTTPForbidden,
-  ErrPipelineSealed,
   Get,
   type HTTPSetupContext,
   type Middleware,
   type MiddlewareFn,
+  type MiddlewareOptions,
   type WebApplication,
   type Next,
   Router,
   kMiddlewareHook,
-  HTTPPlugin,
+  type HTTPPlugin,
   type RequestHookName,
 } from '../../index.js'
 import { node as nodeAdapter } from '../../platform/node.testkit.js'
+import { parseUse } from './middleware.js'
 
 @Controller('/mw')
 class MiddlewareController {
@@ -250,9 +251,7 @@ describe('middleware pipeline', () => {
   // the chain asks the context too; otherwise `next()` would run the handler, and its send over the first.
   it('ends the chain at a middleware that answered and still called next, under an onSend hook that awaits', async () => {
     let runs = 0
-    class SlowSend extends HTTPPlugin {
-      override readonly name = 'slow-send'
-
+    class SlowSend implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
         server.hook('onSend', async (_ctx, payload) => {
           runs++
@@ -263,7 +262,7 @@ describe('middleware pipeline', () => {
     }
     const reached: string[] = []
 
-    const app = newApp().with(() => new SlowSend())
+    const app = newApp().useFn(() => new SlowSend())
     app.use((ctx, next) => {
       ctx.status(418).body({ answered: 'early' })
       next()
@@ -287,7 +286,18 @@ describe('middleware pipeline', () => {
     const app = newApp()
     await app.bootstrap()
 
-    expect(() => app.use((_ctx, next) => next())).toThrow(ErrPipelineSealed)
+    expect(() => app.use((_ctx, next) => next())).toThrow(ErrApplicationStarted)
+    await app.close()
+  })
+
+  // A string token is a string at run time: options left undefined do not turn it into a path.
+  it('runs a middleware used by a string key with undefined options', async () => {
+    const options: MiddlewareOptions | undefined = undefined
+    const app = newApp(c => c.bind(stringKey, t => t.toValue(new Tagger(new Tag('string'))))).use(stringKey, options)
+    await app.bootstrap()
+
+    const res = await app.request('/mw/echo')
+    expect(res.headers.get('x-tag')).toBe('string')
     await app.close()
   })
 
@@ -657,5 +667,28 @@ describe('application middleware registration with a path', () => {
       '1',
       '/admin/b%2Fc',
     ])
+  })
+})
+
+describe('parseUse', () => {
+  // A plugin instance is not a `{ hook }` object: the string before it stays a path, so start-up can refuse it.
+  it('reads a path before a plugin instance as a path', () => {
+    expect(
+      parseUse(
+        '/a',
+        new (class {
+          register(): void {}
+        })() as never,
+        undefined,
+      ).path,
+    ).toBe('/a')
+  })
+
+  it('reads a string key followed by undefined options as a key', () => {
+    expect(parseUse(stringKey, undefined, undefined)).toEqual({
+      path: undefined,
+      target: stringKey,
+      hook: undefined,
+    })
   })
 })

@@ -73,7 +73,7 @@ const pages = new Router()
 const apiMisses = new Router('/api').get('/', notFound).get('/*', notFound)
 
 app
-  .with(staticFiles(s => s.serve(DIST, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
+  .use(staticFiles(s => s.serve(DIST, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
   .mount(apiMisses, pages)
 ```
 
@@ -156,7 +156,7 @@ const admin = new Router()
   .get('/admin/*', ctx => (isDocumentRequest(ctx) ? adminDocument(ctx) : notFound(ctx)))
 
 // `unrouted: ['**']` registers no routes at all: the mount exists so `sendFile` can find its files.
-app.with(staticFiles(s => s.serve(ADMIN, { unrouted: ['**'] }))).mount(admin)
+app.use(staticFiles(s => s.serve(ADMIN, { unrouted: ['**'] }))).mount(admin)
 ```
 
 Path safety is the manifest's: `sendFile` looks the path up among the files the build listed, decoding it first

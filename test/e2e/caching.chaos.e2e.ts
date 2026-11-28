@@ -120,7 +120,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
       const { pets, plain } = routes(calls)
       running = await startApp(app =>
         app
-          .with(
+          .use(
             HTTPCaching(b =>
               b
                 .store(store)
@@ -246,7 +246,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
       const { pets, plain } = routes(own)
       const app = await startApp(app =>
         app
-          .with(HTTPCaching(b => b.store(store).observer(seen.observer)))
+          .use(HTTPCaching(b => b.store(store).observer(seen.observer)))
           .mount(pets)
           .mount(plain),
       )
@@ -281,7 +281,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
       const { pets, plain } = routes(own)
       const app = await startApp(app =>
         app
-          .with(HTTPCaching(b => b.store(store).observer(seen.observer)))
+          .use(HTTPCaching(b => b.store(store).observer(seen.observer)))
           .mount(pets)
           .mount(plain),
       )

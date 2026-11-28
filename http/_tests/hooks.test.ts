@@ -7,7 +7,7 @@ import {
   Catch,
   type ErrorHandler,
   type Guard,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   type IContext,
   type RouteDefinition,
@@ -38,7 +38,7 @@ class RecordingHandler implements ErrorHandler<Error> {
 /** An `HTTPPlugin` whose `register` is `fn`. */
 function plugin(fn: (context: HTTPSetupContext) => void): () => HTTPPlugin {
   return () =>
-    new (class extends HTTPPlugin {
+    new (class implements HTTPPlugin {
       register(context: HTTPSetupContext): void {
         fn(context)
       }
@@ -72,7 +72,7 @@ describe('lifecycle hooks', () => {
   // then the route's, then what onRoute added.
   it('runs onRequest hooks in the fixed order', async () => {
     const pets = new Router('/pets')
-      .with(plugin(({ server: ops }) => ops.hook('onRequest', () => void trace.push('router plugin'))))
+      .useFn(plugin(({ server: ops }) => ops.hook('onRequest', () => void trace.push('router plugin'))))
       .guards([TracingGuard])
       .hook('onRequest', () => void trace.push('router'))
       .get('/')
@@ -82,7 +82,7 @@ describe('lifecycle hooks', () => {
     const a = await boot(a =>
       a
         .hook('onRequest', () => void trace.push('app'))
-        .with(
+        .useFn(
           plugin(({ server: ops }) =>
             ops.hook('onRoute', route => route.hook('onRequest', () => void trace.push('onRoute'))),
           ),
@@ -276,14 +276,14 @@ describe('lifecycle hooks', () => {
   it('skips every later onSend hook once one threw', async () => {
     const a = await boot(a =>
       a
-        .with(
+        .useFn(
           plugin(({ server: ops }) =>
             ops.hook('onSend', () => {
               throw new Error('send')
             }),
           ),
         )
-        .with(plugin(({ server: ops }) => ops.hook('onSend', ctx => void ctx.header('x-later', 'ran'))))
+        .useFn(plugin(({ server: ops }) => ops.hook('onSend', ctx => void ctx.header('x-later', 'ran'))))
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
 
@@ -321,14 +321,14 @@ describe('lifecycle hooks', () => {
 
     const a = await boot(a =>
       a
-        .with(
+        .useFn(
           plugin(({ server: ops }) =>
             ops.hook('onResponse', () => {
               throw new Error('observer')
             }),
           ),
         )
-        .with(
+        .useFn(
           plugin(({ server: ops }) =>
             ops.hook('onResponse', ctx => {
               trace.push(`onResponse:${ctx.statusCode}`)

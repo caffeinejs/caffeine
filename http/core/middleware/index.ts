@@ -7,7 +7,7 @@ export type {
   MiddlewareOptions,
   MiddlewarePath,
   MiddlewareResolvable,
-  MiddlewareTarget,
   Next,
+  UsedMiddlewareFn,
 } from './middleware.js'
-export { MiddlewarePipeline, type ResolvedMiddleware } from './pipeline.js'
+export type { ResolvedMiddleware } from './use_list.js'

@@ -14,7 +14,7 @@ import {
   Router,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { HTTPPlugin } from '../../../plugin.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
 /**
@@ -26,7 +26,7 @@ import { authentication } from '../security.js'
  */
 
 /** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin extends HTTPPlugin {
+class NoopPlugin implements HTTPPlugin {
   register(): void {}
 }
 
@@ -64,7 +64,7 @@ function schemes() {
 
 describe('gate registration', () => {
   it('refuses a gate whose feature was never installed, at bootstrap', async () => {
-    const app = createWebApplication({ adapter: node() }).with(authentication())
+    const app = createWebApplication({ adapter: node() }).use(authentication())
 
     await expect(app.bootstrap()).rejects.toMatchObject({
       code: 'ERR_FEATURE_NOT_INSTALLED',
@@ -76,7 +76,7 @@ describe('gate registration', () => {
     const { a } = schemes()
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .with(authentication(g => g.defaultScheme('Missing')))
+      .use(authentication(g => g.defaultScheme('Missing')))
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_AUTH_SCHEME_NOT_FOUND' })
   })
@@ -86,8 +86,8 @@ describe('gate registration', () => {
     const { a } = schemes()
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .with(authentication())
-      .with(authentication())
+      .use(authentication())
+      .use(authentication())
       .mount(new Router('/two-roots').get('/', () => ({ ok: true })))
 
     await expect(app.bootstrap()).rejects.toThrow('Cannot register a second authentication gate labelled "default"')
@@ -97,11 +97,11 @@ describe('gate registration', () => {
   // its own label — explicitly, rather than silently authenticating every request twice.
   it('refuses a default-label scoped gate under a root gate', async () => {
     const { a } = schemes()
-    const guarded = new Router('/dup-scoped').with(authentication()).get('/', () => ({ ok: true }))
+    const guarded = new Router('/dup-scoped').use(authentication()).get('/', () => ({ ok: true }))
 
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .with(authentication())
+      .use(authentication())
       .mount(guarded)
 
     await expect(app.bootstrap()).rejects.toThrow('Cannot register a second authentication gate labelled "default"')
@@ -114,13 +114,13 @@ describe('gate registration', () => {
     const { a, b } = schemes()
     const open = new Router('/multi-root').get('/', () => ({ ok: true }))
     const admin = new Router('/multi-admin')
-      .with(authentication(g => g.name('admin').defaultScheme('B')))
+      .use(authentication(g => g.name('admin').defaultScheme('B')))
       .get('/', () => ({ ok: true }))
 
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('A', a).addStrategy('B', b).default('A')))
       .install(Authorization(z => z.requireAuthenticatedByDefault()))
-      .with(authentication())
+      .use(authentication())
       .mount(open, admin)
 
     try {
@@ -153,7 +153,7 @@ describe('gate registration', () => {
     const { a } = schemes()
     const open = new Router('/scoped-only-open').get('/', () => ({ ok: true }))
     const gated = new Router('/scoped-only-gated')
-      .with(authentication())
+      .use(authentication())
       .authorize()
       .get('/', () => ({ ok: true }))
 
@@ -180,7 +180,7 @@ describe('gate registration', () => {
     let has: boolean | undefined
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .with(context => {
+      .useFn(context => {
         has = context.hasFeature('auth')
         return new NoopPlugin()
       })

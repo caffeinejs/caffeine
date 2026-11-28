@@ -8,7 +8,7 @@ describe('html()', () => {
   // The plugin writes what it resolved for each route: the route option is all HTML() reads.
   it('writes autoDoctype true to the routes of an html() given no settings', async () => {
     const app = createWebApplication({ adapter: node() })
-      .with(html())
+      .use(html())
       .mount(new Router('/opts').get('/').handler(ctx => ({ html: ctx.options.html ?? null })))
     await app.bootstrap()
 
@@ -19,7 +19,7 @@ describe('html()', () => {
 
   it("lets a route's html option win over the plugin's setting", async () => {
     const app = createWebApplication({ adapter: node() })
-      .with(html(() => ({ autoDoctype: true })))
+      .use(html(() => ({ autoDoctype: true })))
       .mount(
         new Router('/route-wins')
           .get('/')
@@ -37,10 +37,10 @@ describe('html()', () => {
   // reads that value as the route's own.
   it('keeps the outer html() setting when a router registers one too', async () => {
     const app = createWebApplication({ adapter: node() })
-      .with(html(() => ({ autoDoctype: false })))
+      .use(html(() => ({ autoDoctype: false })))
       .mount(
         new Router('/nested-html')
-          .with(html(() => ({ autoDoctype: true })))
+          .use(html(() => ({ autoDoctype: true })))
           .get('/')
           .handler(() => HTML('<html><body>x</body></html>')),
       )

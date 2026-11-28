@@ -13,7 +13,7 @@ import { clientRouteOf, dist, expectNotFoundJSON, fixtures, isolated, NAVIGATION
  */
 function site(): WebApplication<never, never, unknown, NodeAdapter> {
   return isolated()
-    .with(
+    .use(
       staticFiles(s =>
         s
           .serve(fixtures, { prefix: '/static' })

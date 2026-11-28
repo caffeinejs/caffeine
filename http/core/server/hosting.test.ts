@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, type ServerContext } from '../../context.js'
-import { HTTPPlugin } from '../../plugin.js'
+import { type HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 
@@ -23,21 +23,9 @@ afterEach(async () => {
 describe('the fetch application', () => {
   it.each<[string, (app: FetchApp) => unknown, string]>([
     [
-      'a factory returning a function, at the root',
-      a => a.with((() => async () => undefined) as never),
-      'Cannot install a server plugin',
-    ],
-    ['a factory that returns nothing', a => a.with((() => undefined) as never), 'only an HTTPPlugin can be installed'],
-    [
-      'a factory returning a function, on a router',
-      a =>
-        a.mount(
-          new Router('/r')
-            .with((() => async () => undefined) as never)
-            .get('/')
-            .handler(() => 'r'),
-        ),
-      'Cannot install a server plugin',
+      'a factory returning a number',
+      a => a.useFn((() => 42) as never),
+      "Cannot use what the useFn factory returned on the application's own server: it returned a number",
     ],
   ])('refuses %s at start-up', async (_what, configure, message) => {
     app = createWebApplication()
@@ -55,9 +43,9 @@ describe('the fetch application', () => {
         ctx.header('x-app', '1')
         next()
       })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register(context: Parameters<HTTPPlugin['register']>[0]): void {
               context.server.use((ctx, next) => {
                 ctx.header('x-plugin', '1')
@@ -77,9 +65,9 @@ describe('the fetch application', () => {
   })
 
   it('accepts an HTTPPlugin that mounts a router', async () => {
-    app = createWebApplication().with(
+    app = createWebApplication().useFn(
       () =>
-        new (class extends HTTPPlugin {
+        new (class implements HTTPPlugin {
           register(context: Parameters<HTTPPlugin['register']>[0]): void {
             context.server.mount(new Router('/mounted').get('/').handler(() => 'mounted'))
           }

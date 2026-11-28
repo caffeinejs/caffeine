@@ -18,7 +18,7 @@ import { clientRouteOf, dist, expectNotFoundJSON, isolated, NAVIGATION, SCRIPT, 
  */
 function site(): WebApplication<never, never, unknown, NodeAdapter> {
   return isolated()
-    .with(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
+    .use(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
     .mount(
       new Router()
         .detail('http', { internal: true })

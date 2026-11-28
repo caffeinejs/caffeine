@@ -30,7 +30,7 @@ export interface CSRFConfig {
   exclude?: readonly string[]
 }
 
-/** What one `csrf()` plugin runs on, resolved as its factory ran. */
+/** What one `csrf()` plugin runs on, resolved as it registered. */
 export interface CSRFOptions {
   readonly enabled: boolean
   readonly trustedOrigins: ReadonlySet<string>

@@ -2,7 +2,7 @@ import { ErrApplicationNotReady, ErrApplicationStarted } from '@caffeinejs/appli
 import { afterEach, describe, expect, it, expectTypeOf } from 'vitest'
 
 import { type WebApplication, type WebRunInfo, createWebApplication } from './application.js'
-import { ErrConfiguration, HTTPPlugin, type HTTPSetupContext, Router } from './index.js'
+import { ErrConfiguration, type HTTPPlugin, type HTTPSetupContext, Router } from './index.js'
 import { node, type NodeAdapter } from './platform/node.testkit.js'
 
 let app: WebApplication | undefined
@@ -51,9 +51,9 @@ describe('WebApplication', () => {
   it("runs the plugins of a router a listener router's plugin mounts", async () => {
     let registered = 0
     const late = new Router('/late')
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register(): void {
               registered++
             }
@@ -61,9 +61,9 @@ describe('WebApplication', () => {
       )
       .get('/', () => 'late')
     const first = new Router('/first')
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.mount(late)
             }
@@ -190,5 +190,21 @@ describe('WebApplication.hook()', () => {
 
   it('refuses a point that is not a hook, for a caller the types did not stop', () => {
     expect(() => createWebApplication().hook('preValidation' as 'onRequest', () => undefined)).toThrow(ErrConfiguration)
+  })
+})
+
+describe('WebApplication.use()', () => {
+  // Refused from the moment bootstrap begins, as hook() is, not only once the server is built.
+  it('refuses use() and useFn() once bootstrap has started', async () => {
+    const fetchApp = createWebApplication()
+    const booting = fetchApp.bootstrap()
+
+    try {
+      expect(() => fetchApp.use((_ctx, next) => next())).toThrow(ErrApplicationStarted)
+      expect(() => fetchApp.useFn(() => undefined)).toThrow(ErrApplicationStarted)
+    } finally {
+      await booting
+      await fetchApp.close()
+    }
   })
 })

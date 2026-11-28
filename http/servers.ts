@@ -18,7 +18,7 @@ import type { Context } from './core/server/context.js'
 import { buildEngine, type AnyServerAdapter, type HostedServer, type kHosting } from './core/server/hosting.js'
 import type { HTTPServer } from './core/server/server.js'
 import { getRouteGroup } from './decorators/registrar/registrar.js'
-import type { HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
+import type { HTTPSetupContext } from './plugin.js'
 import { PluginSlot, type SlotIdentity } from './plugin_slot.js'
 import type { ServerConfigurer } from './server.js'
 import type { ServerDefinition } from './server_definition.js'
@@ -114,8 +114,8 @@ export class ServerSet {
 
   async #build(entry: Entry, input: ServerSetupInput): Promise<HostedServer> {
     const { definition } = entry
-    // The server as its plugins see it: they mount on it and add to its pipeline while they register.
-    const slot = new PluginSlot(definition.middlewares)
+    // The server as its plugins see it: they mount on it and add to it while they register.
+    const slot = new PluginSlot()
     const base = serverLogger(input.context, definition.name)
 
     // The server's own settings first: they describe what everything below registers onto, and a callback that
@@ -132,13 +132,13 @@ export class ServerSet {
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }
 
-    // Its own `.with(...)` factories, in the order they were written. The engine installs the framework's head
-    // slots ahead of them.
+    // Its own `use`, `useFn` and `hook` entries, in the order they were written. The engine installs the framework's
+    // head slots ahead of them.
     const where = definition.name === undefined ? "on the application's own server" : `on listener "${definition.name}"`
     const root: HookBatch[] = []
     const scoped = new ScopedPlugins(slot, identity)
     const engine = await strandOnFailure(entry, root, scoped, async () => {
-      await slot.during(() => registerPlugins(definition.plugins, context, slot, where, root))
+      const steps = await slot.resolve(definition.uses.seal(), context, where, batch => root.push(batch))
 
       // Then the plugins of what it serves, each scoped to its place: the routers mounted on it and those its plugins
       // mounted, parents before children, then its controllers.
@@ -146,7 +146,7 @@ export class ServerSet {
       const controllerMounts: Array<{ routers: readonly AnyRouter[]; parent: FlatParent<Context> }> = []
       for (const scope of controllerScopes(entry.groups)) {
         const spec = getRouteGroup(scope.key as Function)!.toRouteGroup<Context>()
-        const routers = await scoped.resolveController(scope, spec.plugins ?? [], context)
+        const routers = await scoped.resolveController(scope, spec.uses ?? [], context)
         if (routers.length > 0) {
           const meta = controllerSetup(scope.key as Function, spec, context.container)
           controllerMounts.push({ routers, parent: { spec, path: scope.path, scopes: [scope], meta } })
@@ -178,8 +178,7 @@ export class ServerSet {
         contextKey: input.contextKey,
         routeGroups: entry.groups,
         context,
-        middlewares: definition.middlewares,
-        root,
+        root: steps,
         scoped,
         basePath,
         settings: hosting.settings,
@@ -317,22 +316,6 @@ async function closeStranded(entry: Entry): Promise<unknown[]> {
   }
 
   return failures
-}
-
-/**
- * Runs a server's `.with(...)` factories in the order written, each plugin registering in its slot. The hooks each
- * entry added keep its place in the list.
- */
-async function registerPlugins(
-  factories: readonly HTTPPluginFactory<any>[],
-  context: HTTPSetupContext,
-  slot: PluginSlot,
-  where: string,
-  root: HookBatch[],
-): Promise<void> {
-  for (const factory of factories) {
-    await slot.run(factory, context, where, batch => root.push(batch))
-  }
 }
 
 /**

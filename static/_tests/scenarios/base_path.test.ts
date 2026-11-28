@@ -25,7 +25,7 @@ describe('a file mount under a base path', () => {
   function site(): WebApplication<never, never, unknown, NodeAdapter> {
     return isolated()
       .basePath('/api')
-      .with(staticFiles(s => s.serve(fixtures, { prefix: '/static' }))) as WebApplication<
+      .use(staticFiles(s => s.serve(fixtures, { prefix: '/static' }))) as WebApplication<
       never,
       never,
       unknown,

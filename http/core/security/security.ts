@@ -1,7 +1,7 @@
 import type { Container } from '@caffeinejs/di'
 
 import type { IContext } from '../../context.js'
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import type { IRouteGroup } from '../routing/route.js'
 import { ErrAuthenticationCookies, ErrAuthenticationRequired, ErrAuthSchemeNotFound } from './auth/errors.js'
@@ -60,8 +60,8 @@ export function assertRouteSchemesResolve(container: Container, routeGroups: rea
 export const kGateOptions = Symbol('caffeine.http.auth.gateOptions')
 
 /**
- * Authors one gate's own settings. The callback runs while the factory builds the gate, handed the same
- * {@link HTTPSetupContext} the factory gets, so a setting can come from the configuration or the container.
+ * Authors one gate's own settings. The callback runs while the gate registers, handed the same
+ * {@link HTTPSetupContext} the gate gets, so a setting can come from the configuration or the container.
  */
 export class AuthenticationGateBuilder {
   #label = 'default'
@@ -69,9 +69,8 @@ export class AuthenticationGateBuilder {
   #oidcRoutes = true
 
   /**
-   * Names this gate: `caffeine-authentication` for the default, `caffeine-authentication:<label>` otherwise. Two
-   * gates under one label are refused at start-up when both cover a route, so a gate inside a route group under a
-   * root gate carries its own label.
+   * Labels this gate, `default` when not called. Two gates under one label are refused at start-up when both cover a
+   * route, so a gate inside a route group under a root gate carries its own label.
    */
   name(label: string): this {
     this.#label = label
@@ -116,9 +115,9 @@ export class AuthenticationGateBuilder {
  * not a 400 describing the route's schema. It runs where the gate was registered among the plugins, and before the
  * guards: a plugin registered before it, such as cross-origin protection, runs first.
  *
- * Registered with `.with(authentication())`, the gate covers every route of the application's own server; with a
- * listener's `l.with(authentication())`, every route of that server; with
- * `router.with(authentication(g => g.name('admin')))`, the router's routes alone. Where several gates cover a route,
+ * Registered with `.use(authentication())`, the gate covers every route of the application's own server; with a
+ * listener's `l.use(authentication())`, every route of that server; with
+ * `router.use(authentication(g => g.name('admin')))`, the router's routes alone. Where several gates cover a route,
  * the innermost authenticates and challenges it, and the others stand down. Two gates under one label never cover
  * one route.
  *
@@ -138,23 +137,22 @@ export class AuthenticationGateBuilder {
  */
 export function authentication<C = unknown>(
   configure?: HTTPPluginConfigurer<AuthenticationGateBuilder, C>,
-): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new AuthenticationGateBuilder()
-    configure?.(builder, context)
+): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new AuthenticationGateBuilder()
+      configure?.(builder, context)
 
-    return new AuthenticationGate(resolveGate(context, builder[kGateOptions]()))
+      return new AuthenticationGate(resolveGate(context, builder[kGateOptions]())).register(context)
+    },
   }
 }
 
-class AuthenticationGate extends HTTPPlugin {
-  override readonly name: string
+class AuthenticationGate implements HTTPPlugin {
   readonly #gate: ResolvedGate
 
   constructor(gate: ResolvedGate) {
-    super()
     this.#gate = gate
-    this.name = gate.label === 'default' ? 'caffeine-authentication' : `caffeine-authentication:${gate.label}`
   }
 
   register(context: HTTPSetupContext): void {

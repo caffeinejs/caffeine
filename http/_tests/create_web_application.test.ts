@@ -11,11 +11,11 @@ import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { authentication } from '../core/security/security.js'
-import { Controller, Get, Authentication, Authorization, Guards, HTTPPlugin } from '../index.js'
+import { Controller, Get, Authentication, Authorization, Guards, type HTTPPlugin } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin extends HTTPPlugin {
+class NoopPlugin implements HTTPPlugin {
   register(): void {}
 }
 
@@ -90,11 +90,11 @@ describe('configuring a started web application', () => {
     await app.bootstrap()
 
     expect(() => app.server(() => ({}))).toThrow(ErrApplicationStarted)
-    expect(() => app.install(Authentication(a => a.default('Bearer'))).with(authentication())).toThrow(
+    expect(() => app.install(Authentication(a => a.default('Bearer'))).use(authentication())).toThrow(
       ErrApplicationStarted,
     )
     expect(() => app.install(Authorization(a => a.requireAuthenticatedByDefault()))).toThrow(ErrApplicationStarted)
     expect(() => app.install(Guards(() => undefined))).toThrow(ErrApplicationStarted)
-    expect(() => app.with(() => new NoopPlugin())).toThrow(ErrApplicationStarted)
+    expect(() => app.use(new NoopPlugin())).toThrow(ErrApplicationStarted)
   })
 })

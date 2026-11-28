@@ -95,7 +95,7 @@ describe('the signal a store call carries', () => {
       sends.n++
     })
     app
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -273,7 +273,7 @@ describe('storeTimeout on HTTPCaching', () => {
       put: () => Promise.resolve(),
       evictByTag: () => Promise.resolve(),
     })
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer({ onError: e => errors.push(e) })),
     )
     close = () => app.close()

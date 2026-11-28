@@ -40,7 +40,7 @@ async function serveWith(
   ...routers: AnyRouter[]
 ) {
   const built = createWebApplication()
-    .with(decompression(configure))
+    .use(decompression(configure))
     .mount(pets(), ...routers)
   apps.push(built)
   await built.bootstrap()
@@ -513,7 +513,7 @@ describe('decompression() decoding request bodies', () => {
 describe('decompression() under node()', () => {
   async function listen(...routers: AnyRouter[]): Promise<string> {
     const built = createWebApplication({ adapter: node() })
-      .with(decompression())
+      .use(decompression())
       .mount(...routers)
     apps.push(built)
     const { address } = await built.run({ host: '127.0.0.1', port: 0 })
@@ -549,11 +549,11 @@ describe('decompression() under node()', () => {
 
 describe('decompression() on a router beside one on the server', () => {
   async function nested() {
-    const api = new Router('/api').with(decompression(d => d.encodings('gzip')))
+    const api = new Router('/api').use(decompression(d => d.encodings('gzip')))
     api.post('/').handler(ctx => ctx.req.body())
     const other = new Router('/other').post('/').handler(ctx => ctx.req.body())
     const built = createWebApplication()
-      .with(decompression(d => d.encodings('br')))
+      .use(decompression(d => d.encodings('br')))
       .mount(api, other)
     apps.push(built)
     await built.bootstrap()

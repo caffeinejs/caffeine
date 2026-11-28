@@ -42,7 +42,7 @@ describe('openapi from a programmatic router', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Documented', version: '1.0.0' }).docs(false).public()))
+      .use(openapi(o => o.info({ title: 'Documented', version: '1.0.0' }).docs(false).public()))
       .mount(pets) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.bootstrap()
@@ -65,7 +65,7 @@ describe('openapi from a programmatic router', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.docs(false).public()))
+      .use(openapi(o => o.docs(false).public()))
       .mount(stores) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -95,7 +95,7 @@ describe('openapi from a programmatic router', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Programmatic', version: '1.0.0' }).docs(false).public()))
+      .use(openapi(o => o.info({ title: 'Programmatic', version: '1.0.0' }).docs(false).public()))
       .mount(pets) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.bootstrap()
@@ -121,7 +121,7 @@ describe('openapi from a programmatic router', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Geo', version: '1.0.0' }).docs(false).public()))
+      .use(openapi(o => o.info({ title: 'Geo', version: '1.0.0' }).docs(false).public()))
       .mount(geo) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.bootstrap()
@@ -143,7 +143,7 @@ describe('openapi from a programmatic router', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Versioned', version: '1.0.0' }).docs(false).public()))
+      .use(openapi(o => o.info({ title: 'Versioned', version: '1.0.0' }).docs(false).public()))
       .mount(pets) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.bootstrap()

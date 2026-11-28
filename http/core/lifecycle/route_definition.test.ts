@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { IRoute, IRouteGroup } from '../routing/route.js'
@@ -95,7 +95,7 @@ describe('callOnRoute', () => {
 })
 
 describe('route options written in onRoute', () => {
-  class Writing extends HTTPPlugin {
+  class Writing implements HTTPPlugin {
     register({ server }: HTTPSetupContext): void {
       server.hook('onRoute', route => {
         route.options.testWritten = 'written'
@@ -103,10 +103,8 @@ describe('route options written in onRoute', () => {
     }
   }
 
-  class Reading extends HTTPPlugin {
-    constructor(readonly seen: unknown[]) {
-      super()
-    }
+  class Reading implements HTTPPlugin {
+    constructor(readonly seen: unknown[]) {}
 
     register({ server }: HTTPSetupContext): void {
       server.hook('onRoute', route => void this.seen.push(route.options.testWritten))
@@ -116,7 +114,7 @@ describe('route options written in onRoute', () => {
   // How a plugin keeps a setting per route without a map of its own: the request reads it back.
   it('reaches the request through ctx.options', async () => {
     const app = createWebApplication()
-      .with(() => new Writing())
+      .useFn(() => new Writing())
       .mount(new Router('/w').get('/', ctx => ({ written: ctx.options.testWritten ?? null })))
 
     try {
@@ -131,8 +129,8 @@ describe('route options written in onRoute', () => {
   it("is seen by a later plugin's onRoute", async () => {
     const seen: unknown[] = []
     const app = createWebApplication()
-      .with(() => new Writing())
-      .with(() => new Reading(seen))
+      .useFn(() => new Writing())
+      .useFn(() => new Reading(seen))
       .mount(new Router('/w').get('/', () => 'ok'))
 
     try {

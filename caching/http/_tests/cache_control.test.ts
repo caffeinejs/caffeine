@@ -38,7 +38,7 @@ describe('Cache-Control headers', () => {
       }
       void [TtlNumController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-ttl-num/data')
@@ -57,7 +57,7 @@ describe('Cache-Control headers', () => {
       }
       void [TtlStrMController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-ttl-str-m/data')
@@ -75,7 +75,7 @@ describe('Cache-Control headers', () => {
       }
       void [TtlCompoundController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-ttl-compound/data')
@@ -95,7 +95,7 @@ describe('Cache-Control headers', () => {
       }
       void [SharedMaxAgeController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-smaxage/data')
@@ -116,7 +116,7 @@ describe('Cache-Control headers', () => {
       }
       void [StaleWhileRevalidateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-swr/data')
@@ -134,7 +134,7 @@ describe('Cache-Control headers', () => {
       }
       void [StaleIfErrorController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-sie/data')
@@ -154,7 +154,7 @@ describe('Cache-Control headers', () => {
       }
       void [PrivateCacheController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-private/data')
@@ -172,7 +172,7 @@ describe('Cache-Control headers', () => {
       }
       void [PublicCacheController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-public/data')
@@ -192,7 +192,7 @@ describe('Cache-Control headers', () => {
       }
       void [NoStoreController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-nostore/data')
@@ -210,7 +210,7 @@ describe('Cache-Control headers', () => {
       }
       void [NoCacheController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-nocache/data')
@@ -228,7 +228,7 @@ describe('Cache-Control headers', () => {
       }
       void [MustRevalidateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-mustrevalidate/data')
@@ -246,7 +246,7 @@ describe('Cache-Control headers', () => {
       }
       void [ImmutableController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-cc-immutable/data')
@@ -265,7 +265,7 @@ describe('Cache-Control headers', () => {
     }
     void [EmptyOptionsController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-cc-empty/data')
@@ -285,7 +285,7 @@ describe('Vary header', () => {
     }
     void [VarySingleController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-vary-single/data')
@@ -303,7 +303,7 @@ describe('Vary header', () => {
     }
     void [VaryMultiController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-vary-multi/data')
@@ -321,7 +321,7 @@ describe('Vary header', () => {
     }
     void [VaryNoneController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-vary-none/data')
@@ -341,7 +341,7 @@ describe('ETag', () => {
     }
     void [ETagPresentController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-etag-present/data')
@@ -360,7 +360,7 @@ describe('ETag', () => {
     }
     void [ETagStableController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-etag-stable/data')
@@ -386,7 +386,7 @@ describe('ETag', () => {
     }
     void [ETagDiffController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const resA = await app.request('/cache-etag-diff/a')
@@ -408,7 +408,7 @@ describe('ETag', () => {
     }
     void [ETagDisabledController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-etag-disabled/data')
@@ -426,7 +426,7 @@ describe('ETag', () => {
     }
     void [ETagNoStoreController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-etag-nostore/data')
@@ -444,7 +444,7 @@ describe('ETag', () => {
     }
     void [ETagStreamController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-etag-stream/data')
@@ -465,7 +465,7 @@ describe('304 Not Modified', () => {
     }
     void [Match304Controller]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-304-match/data')
@@ -488,7 +488,7 @@ describe('304 Not Modified', () => {
     }
     void [NoMatch304Controller]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-304-nomatch/data')
@@ -512,7 +512,7 @@ describe('304 Not Modified', () => {
     void [Stale304Controller]
 
     const store = new MemoryHTTPCacheStore()
-    const app = createWebApplication().with(HTTPCaching(b => b.store(store)))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(store)))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-304-stale/data')
@@ -541,7 +541,7 @@ describe('304 Not Modified', () => {
     void [Fresh304Controller]
 
     const store = new MemoryHTTPCacheStore()
-    const app = createWebApplication().with(HTTPCaching(b => b.store(store)))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(store)))
     await app.bootstrap()
 
     const etag = (await app.request('/cache-304-fresh/data')).headers.get('etag') as string
@@ -570,7 +570,7 @@ describe('304 Not Modified', () => {
     }
     void [ETagOnly304Controller]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const etag = (await app.request('/cache-304-etag-only/data')).headers.get('etag') as string
@@ -591,7 +591,7 @@ describe('304 Not Modified', () => {
     }
     void [Head304Controller]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-304-head/data')
@@ -617,7 +617,7 @@ describe('Cache store', () => {
     }
     void [StoreBupassController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-store-bypass/data')
@@ -643,7 +643,7 @@ describe('Cache store', () => {
     }
     void [StoreNoStoreController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-store-nostore/data')
@@ -665,7 +665,7 @@ describe('Cache store', () => {
     }
     void [StorePostDefaultController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-store-post-default/data', { method: 'POST' })
@@ -687,7 +687,7 @@ describe('Cache store', () => {
     }
     void [StorePostCustomController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-store-post-custom/data', { method: 'POST' })
@@ -723,7 +723,7 @@ describe('Cache store', () => {
     }
     void [StoreStatusController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-store-status/created')
@@ -755,7 +755,7 @@ describe('Cache store', () => {
     void [StoreClearController]
 
     const store = new MemoryHTTPCacheStore()
-    const app = createWebApplication().with(HTTPCaching(b => b.store(store)))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(store)))
     await app.bootstrap()
 
     await app.request('/cache-store-clear/data')
@@ -794,7 +794,7 @@ describe('Cache key', () => {
     }
     void [KeyURLsController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-key-urls/a')
@@ -820,7 +820,7 @@ describe('Cache key', () => {
     }
     void [KeyCustomPathController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-key-custom-path/data?v=1')
@@ -842,7 +842,7 @@ describe('Cache key', () => {
     }
     void [KeyCustomQueryController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-key-custom-query/data?lang=en')
@@ -872,7 +872,7 @@ describe('Decorator scope', () => {
     }
     void [ScopeClassController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const resA = await app.request('/cache-scope-class/a')
@@ -898,7 +898,7 @@ describe('Decorator scope', () => {
     }
     void [ScopeMethodController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const resCached = await app.request('/cache-scope-method/cached')
@@ -920,7 +920,7 @@ describe('Decorator scope', () => {
     }
     void [ScopeReplaceController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-scope-replace/route')
@@ -943,7 +943,7 @@ describe('Undecorated routes', () => {
     }
     void [UndecoratedController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/cache-undecorated/data')
@@ -967,7 +967,7 @@ describe('@CacheControl(false)', () => {
     }
     void [CacheFalseMethodController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/cache-false-method/data')
@@ -994,7 +994,7 @@ describe('@CacheControl(false)', () => {
     }
     void [CacheFalseClassController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const resA = await app.request('/cache-false-class/a')
@@ -1018,7 +1018,7 @@ describe('@CacheControl(false)', () => {
     }
     void [CacheFalseNoCacheController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/cache-false-nocache/data')
@@ -1044,7 +1044,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug1EtagFalseController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-bug1-etag-false/data')
@@ -1069,7 +1069,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug1InmIgnoredController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-bug1-inm-ignored/data')
@@ -1094,7 +1094,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug2PrivateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-bug2-private/data')
@@ -1122,7 +1122,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug3VarySeparateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-bug3-vary-separate/data', { headers: { 'accept-language': 'en-US' } })
@@ -1144,7 +1144,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug3VaryHitController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-bug3-vary-hit/data', { headers: { 'accept-language': 'en-US' } })
@@ -1166,7 +1166,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug3VaryMultiController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       // same Accept-Language, different Accept → separate entry
@@ -1199,7 +1199,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug4CCNoCacheController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-bug4-cc-nocache/data')
@@ -1229,7 +1229,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [Bug4PragmaController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-bug4-pragma/data')
@@ -1256,7 +1256,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [VaryStarController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-vary-star/data')
@@ -1298,7 +1298,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [TagsController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(spyStore)))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(spyStore)))
       await app.bootstrap()
 
       await app.request('/cache-tags/data')
@@ -1322,7 +1322,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [AuthPrivateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-auth-private/data', { headers: { authorization: 'Bearer token123' } })
@@ -1350,7 +1350,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [AuthPublicOverrideController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-auth-public-override/data', { headers: { authorization: 'Bearer token123' } })
@@ -1394,7 +1394,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [KeyEncodeController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(spyStore)))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(spyStore)))
       await app.bootstrap()
 
       await app.request('/cache-key-encode/data?a=1', { headers: { 'x-tenant': '{acme corp}' } })
@@ -1420,7 +1420,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [ReqNoStoreController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-req-nostore/data')
@@ -1449,7 +1449,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [InmWildcardController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-inm-wildcard/data')
@@ -1469,7 +1469,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [InmListController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-inm-list/data')
@@ -1492,7 +1492,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [InmWeakController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-inm-weak/data')
@@ -1517,7 +1517,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [ProxyRevalidateController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-proxy-revalidate/data')
@@ -1538,7 +1538,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [OnlyIfCachedMissController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-only-if-cached-miss/data', {
@@ -1561,7 +1561,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [OnlyIfCachedHitController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-only-if-cached-hit/data')
@@ -1587,7 +1587,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [NoTransformController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-no-transform/data')
@@ -1608,7 +1608,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [LastModifiedController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res = await app.request('/cache-last-modified/data')
@@ -1626,7 +1626,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [ImsMatchController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       const res1 = await app.request('/cache-ims-match/data')
@@ -1649,7 +1649,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [ImsStaleController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-ims-stale/data')
@@ -1672,7 +1672,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [InmPrecedenceController]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-inm-precedence/data')
@@ -1704,7 +1704,7 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       }
       void [ReqMaxAge0Controller]
 
-      const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       await app.bootstrap()
 
       await app.request('/cache-req-maxage0/data')
@@ -1754,7 +1754,7 @@ describe('CacheControl builder & container-managed store', () => {
 
     const container = new CaffeineIoC()
     container.bind(MapStore, t => t.toClass(MapStore))
-    const app = createWebApplication({ container }).with(HTTPCaching(b => b.store(MapStore)))
+    const app = createWebApplication({ container }).use(HTTPCaching(b => b.store(MapStore)))
     await app.bootstrap()
 
     await app.request('/cache-di-custom-store/data')
@@ -1780,7 +1780,7 @@ describe('CacheControl builder & container-managed store', () => {
     void [BuilderBothController]
 
     const store = new MapStore()
-    const app = createWebApplication().with(HTTPCaching(b => b.store(store).etagGenerator(() => '"builder-etag"')))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(store).etagGenerator(() => '"builder-etag"')))
     await app.bootstrap()
 
     const res = await app.request('/cache-builder-both/data')
@@ -1801,7 +1801,7 @@ describe('CacheControl builder & container-managed store', () => {
 
     const container = new CaffeineIoC()
     container.bind(kETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
-    const app = createWebApplication({ container }).with(
+    const app = createWebApplication({ container }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
     )
     await app.bootstrap()
@@ -1823,7 +1823,7 @@ describe('CacheControl builder & container-managed store', () => {
 
     const container = new CaffeineIoC()
     container.bind(kETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
-    const app = createWebApplication({ container }).with(
+    const app = createWebApplication({ container }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
     )
     await app.bootstrap()
@@ -1845,7 +1845,7 @@ describe('X-Cache status header', () => {
     }
     void [XCBasicController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/xc-basic/data')
@@ -1866,7 +1866,7 @@ describe('X-Cache status header', () => {
     }
     void [XC304Controller]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res1 = await app.request('/xc-304/data')
@@ -1888,7 +1888,7 @@ describe('X-Cache status header', () => {
     }
     void [XCBypassController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/xc-bypass/data', { headers: { 'cache-control': 'no-store' } })
@@ -1906,7 +1906,7 @@ describe('X-Cache status header', () => {
     }
     void [XCFalseController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const res = await app.request('/xc-false/data')
@@ -1929,7 +1929,7 @@ describe('Canonical query keys', () => {
     }
     void [QueryKeyOrderController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/qk-order/data?a=1&b=2')
@@ -1953,7 +1953,7 @@ describe('Canonical query keys', () => {
     }
     void [QueryKeyValuesController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/qk-values/data?a=1')
@@ -1974,7 +1974,7 @@ describe('Age header & request max-age', () => {
     }
     void [AgeHitController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
     vi.useFakeTimers({ toFake: ['Date'] })
 
@@ -1997,7 +1997,7 @@ describe('Age header & request max-age', () => {
     }
     void [AgeMaxAgeOkController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     await app.request('/age-maxage-ok/data')
@@ -2029,7 +2029,7 @@ describe('Age header & request max-age', () => {
     }
     void [AgeMaxAgeStaleController]
 
-    const app = createWebApplication().with(HTTPCaching(b => b.store(new AgedStore())))
+    const app = createWebApplication().use(HTTPCaching(b => b.store(new AgedStore())))
     await app.bootstrap()
 
     const res = await app.request('/age-maxage-stale/data', { headers: { 'cache-control': 'max-age=10' } })

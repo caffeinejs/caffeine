@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest'
 
 import { type WebApplication, createWebApplication } from './application.js'
-import { type ActionResult, Controller, Get, HTTPPlugin, Router, Use } from './index.js'
+import { type ActionResult, Controller, Get, type HTTPPlugin, Router, Use } from './index.js'
 import { node } from './platform/node.testkit.js'
 
 /**
@@ -13,13 +13,12 @@ import { node } from './platform/node.testkit.js'
 
 const order: string[] = []
 
-/** A plugin that does nothing but record that its factory ran. */
-function recording(name: string): () => HTTPPlugin {
-  return () => {
-    order.push(name)
-    return new (class extends HTTPPlugin {
-      register(): void {}
-    })()
+/** A plugin that does nothing but record that it registered. */
+function recording(name: string): HTTPPlugin {
+  return {
+    register(): void {
+      order.push(name)
+    },
   }
 }
 
@@ -44,7 +43,7 @@ afterEach(async () => {
 it("runs a listener's callback before any plugin, then a server's routers' plugins before its controllers'", async () => {
   app = createWebApplication({ adapter: node() })
     .listener('admin', () => void order.push('listener callback'))
-    .mount(new Router('/api').with(recording('router plugin')).get('/', () => 'api')) as WebApplication
+    .mount(new Router('/api').use(recording('router plugin')).get('/', () => 'api')) as WebApplication
 
   await app.bootstrap()
 

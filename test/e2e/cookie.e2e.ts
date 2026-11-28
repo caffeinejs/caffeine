@@ -145,7 +145,7 @@ describe('cookie session behind a credentials login', () => {
                 .addCredentials(),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { container },
     )
@@ -364,7 +364,7 @@ describe('cookie session behind a credentials login', () => {
                 .addCredentials(),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { container },
     )
@@ -405,7 +405,7 @@ describe('a session cookie with the __Host- prefix', () => {
               auth.addCookie(c => c.sessionSecret(SESSION_SECRET).cookieName(NAME)).addCredentials(),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { container },
     )

@@ -11,7 +11,7 @@ import {
   authentication,
   Controller,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   Post,
   Roles,
   Router,
@@ -84,9 +84,9 @@ function buildApp(configure: OpenAPIConfigurer = () => {}): WebApplication<never
 function newBuilder(configure?: OpenAPIConfigurer) {
   return createWebApplication({ adapter: node() })
     .install(OpenAPI())
-    .with(openapi(configure))
+    .use(openapi(configure))
     .install(Authentication(auth => auth.addJWTBearer(j => j.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())))
-    .with(authentication())
+    .use(authentication())
 }
 
 function operationAt(document: OpenAPIDocument, path: string, method = 'get'): OperationObject | undefined {
@@ -172,7 +172,7 @@ describe('openapi endpoints', () => {
   // The document is generated once every route has registered, not when the plugin does, so the order the
   // plugins were installed in cannot drop a route from it.
   it('describes a route a plugin installed after it adds', async () => {
-    app = newBuilder(o => o.docs(false).public()).with(
+    app = newBuilder(o => o.docs(false).public()).useFn(
       mounting(
         new Router('/late')
           .name('late')
@@ -190,7 +190,7 @@ describe('openapi endpoints', () => {
   // A route a feature registers on the application's behalf — a single-page application's shell — is not part
   // of the API it describes. `detail('http', { internal: true })` is http's own marker for that.
   it('does not describe a group another feature marked internal', async () => {
-    app = newBuilder(o => o.docs(false).public()).with(
+    app = newBuilder(o => o.docs(false).public()).useFn(
       mounting(
         new Router()
           .name('shell')
@@ -511,7 +511,7 @@ describe('multiple applications in one process', () => {
 /** A plugin that mounts `router`: the way a plugin adds routes of its own. */
 function mounting(router: AnyRouter): () => HTTPPlugin {
   return () =>
-    new (class extends HTTPPlugin {
+    new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
         server.mount(router)
       }

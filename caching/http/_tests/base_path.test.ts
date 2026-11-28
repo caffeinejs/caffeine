@@ -35,7 +35,7 @@ describe('caching under a base path', () => {
   it('keeps a page answered under the base apart from the same page without it', async () => {
     app = createWebApplication({ adapter: node() })
       .basePath('/api')
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     await app.bootstrap()
 
     const underMiss = await app.request('/api/based/page')

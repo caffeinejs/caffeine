@@ -12,7 +12,7 @@ import {
   ErrConfiguration,
   findMyWayMatcher,
   Guards,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type HTTPPluginFactory,
   type Guard,
@@ -67,7 +67,7 @@ describe('staticFiles', () => {
   /** A plugin whose `register` runs `setup` on the application's own registrar. */
   function plugin(setup: (server: HTTPSetupContext['server']) => void): HTTPPluginFactory {
     return () =>
-      new (class extends HTTPPlugin {
+      new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext) {
           setup(server)
         }
@@ -79,10 +79,10 @@ describe('staticFiles', () => {
     let builder = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
 
     for (const plugin of before) {
-      builder = builder.with(plugin)
+      builder = builder.useFn(plugin)
     }
 
-    app = builder.with(staticFiles(configure)) as WebApplication<never, never, unknown, NodeAdapter>
+    app = builder.use(staticFiles(configure)) as WebApplication<never, never, unknown, NodeAdapter>
 
     return app
   }
@@ -157,7 +157,7 @@ describe('staticFiles', () => {
     const root = await tree('absolute', ['assets/App.js'])
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .mount(new Router('/tenants/:id').with(staticFiles(s => s.serve(root)))) as WebApplication<
+      .mount(new Router('/tenants/:id').use(staticFiles(s => s.serve(root)))) as WebApplication<
       never,
       never,
       unknown,
@@ -212,7 +212,7 @@ describe('staticFiles', () => {
     const root = await tree('slow', ['slow.txt'])
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 30 * Millisecond }))
-      .with(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
     const fifo = join(await realpath(root), 'slow.txt')
     await rm(fifo)
@@ -247,8 +247,8 @@ describe('staticFiles', () => {
     })
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 30 * Millisecond }))
-      .with(holder)
-      .with(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
+      .useFn(holder)
+      .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
     const fifo = join(await realpath(root), 'slow.txt')
     await rm(fifo)
@@ -275,7 +275,7 @@ describe('staticFiles', () => {
     const root = await tree('timed', ['report.txt'])
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 30 * Second }))
-      .with(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
     const res = await app.request('/report.txt')
@@ -318,7 +318,7 @@ describe('staticFiles', () => {
     function gated(options: MountOptions) {
       app = start(s => s.serve(spa, options))
         .install(Authentication(a => a.addCookie(o => o.sessionSecret('s'.repeat(32)).secure(false))))
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(z => z.requireAuthenticatedByDefault())) as WebApplication<
         never,
         never,
@@ -346,7 +346,7 @@ describe('staticFiles', () => {
       }
       app = start(s => s.serve(spa, { anonymous: true }).serve(fixtures, { prefix: '/private' }))
         .install(Authentication(a => a.addCookie(o => o.sessionSecret('s'.repeat(32)).secure(false))))
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
         .install(Guards(g => g.global(DenyAll))) as WebApplication<never, never, unknown, NodeAdapter>
       app.container.bind(DenyAll, t => t.toSelf())
@@ -611,7 +611,7 @@ describe('staticFiles', () => {
 
   // Two are the user's to register: both serve, each at its own prefix.
   it('serves two staticFiles(...) on one server, each at its prefix', async () => {
-    app = start(s => s.serve(fixtures)).with(staticFiles(s => s.serve(spa, { prefix: '/app' }))) as WebApplication<
+    app = start(s => s.serve(fixtures)).use(staticFiles(s => s.serve(spa, { prefix: '/app' }))) as WebApplication<
       never,
       never,
       unknown,
@@ -664,7 +664,7 @@ describe('staticFiles', () => {
 
     // A plugin serves where it is registered: under a router, the router's path leads every file URL.
     it("serves files under the router's path", async () => {
-      await routed(new Router('/r').with(staticFiles(s => s.serve(fixtures)))).bootstrap()
+      await routed(new Router('/r').use(staticFiles(s => s.serve(fixtures)))).bootstrap()
 
       const res = await app!.request('/r/hello.txt')
       expect([res.status, (await res.text()).trim()]).toEqual([200, 'hello static world'])
@@ -677,7 +677,7 @@ describe('staticFiles', () => {
       ['/app', '/r/app'],
       [undefined, '/r'],
     ])("answers a mount's index at its prefix %j under the router, with and without the slash", async (prefix, at) => {
-      await routed(new Router('/r').with(staticFiles(s => s.serve(spa, { prefix })))).bootstrap()
+      await routed(new Router('/r').use(staticFiles(s => s.serve(spa, { prefix })))).bootstrap()
       const index = await readFile(join(spa, 'index.html'), 'utf8')
 
       const bare = await app!.request(at)
@@ -694,7 +694,7 @@ describe('staticFiles', () => {
     ])('finds a file under a directory under %s', async (path, name, url) => {
       const root = await tree(`scoped-${name}`, ['assets/App.js'])
       app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) }).mount(
-        new Router(path).with(staticFiles(s => s.serve(root))),
+        new Router(path).use(staticFiles(s => s.serve(root))),
       ) as WebApplication<never, never, unknown, NodeAdapter>
       await app.bootstrap()
 
@@ -706,7 +706,7 @@ describe('staticFiles', () => {
   it("serves files under a matcher of the application's own", async () => {
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ matcher: strategies => findMyWayMatcher(strategies) }))
-      .with(staticFiles(s => s.serve(spa))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(staticFiles(s => s.serve(spa))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
     expect([(await app.request('/favicon.svg')).status, (await app.request('/assets/app-eZr2sdaR.js')).status]).toEqual(

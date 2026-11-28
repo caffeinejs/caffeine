@@ -8,7 +8,7 @@ import { createWebApplication } from '../../application.js'
 import { Controller } from '../../decorators/controller.js'
 import { Args, BodyAsBuffer } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
-import type { HTTPPluginFactory } from '../../plugin.js'
+import type { HTTPPlugin } from '../../plugin.js'
 import { $p } from '../routing/picker.js'
 import { compression } from './compress.js'
 import { decompression } from './decompression.js'
@@ -24,8 +24,8 @@ afterEach(async () => {
 const BODY = 'compress me, '.repeat(200)
 const EVERY = { 'accept-encoding': 'zstd, br, gzip, deflate' }
 
-async function serve(plugin: HTTPPluginFactory = compression()) {
-  const built = createWebApplication({ container: new CaffeineIoC() }).with(plugin)
+async function serve(plugin: HTTPPlugin = compression()) {
+  const built = createWebApplication({ container: new CaffeineIoC() }).use(plugin)
   app = built
   await built.bootstrap()
   return built

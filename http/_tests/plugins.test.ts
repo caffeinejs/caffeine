@@ -12,46 +12,40 @@ import { ErrHTTPBadRequest } from '../core/error/http.js'
 import { healthProbes } from '../core/health/index.js'
 import { Router, type AnyRouter } from '../core/routing/programmatic/programmatic.js'
 import { Controller, Get, Use } from '../decorators/index.js'
-import { HTTPPlugin, type WebApplication } from '../index.js'
+import { type HTTPPlugin, type WebApplication } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 import type { HTTPSetupContext } from '../plugin.js'
 
 /**
- * What an application installs on its server: the plugins its `.with(...)` factories produce.
+ * What an application installs on its server: the plugins its `.use(...)` and `.useFn(...)` calls register.
  *
- * These tests pin the ordering model — the order `.with(...)` was written, whatever a factory awaits, with
+ * These tests pin the ordering model — the order `.use(...)` was written, whatever a factory awaits, with
  * nothing sorted by what a plugin is — the slots the framework keeps at both ends, that an `.install(...)`
  * never takes a slot at all, and a plugin belonging to one route group instead of the whole server.
  */
 
 /**
- * A plugin named `name` that stamps a response header.
+ * A plugin that stamps a response header, logging `name` as it registers.
  *
  * Registered on the root server, it covers every route; registered by a router or a controller, only that group's.
  */
-function stamping(name: string, header: string, log?: string[]) {
-  return () =>
-    new (class extends HTTPPlugin {
-      override readonly name = name
-
-      register({ server }: HTTPSetupContext): void {
-        log?.push(name)
-        server.hook('onRequest', ctx => void ctx.header(header, 'yes'))
-      }
-    })()
+function stamping(name: string, header: string, log?: string[]): HTTPPlugin {
+  return {
+    register({ server }: HTTPSetupContext): void {
+      log?.push(name)
+      server.hook('onRequest', ctx => void ctx.header(header, 'yes'))
+    },
+  }
 }
 
 /** A plugin stamping `header` on every response it covers. */
-class Marking extends HTTPPlugin {
-  override readonly name: string
+class Marking implements HTTPPlugin {
   readonly #header: string
   readonly #value: string
 
   constructor(header: string, value = 'yes') {
-    super()
     this.#header = header
     this.#value = value
-    this.name = `marking:${header}`
   }
 
   register({ server }: HTTPSetupContext): void {
@@ -69,13 +63,13 @@ describe('plugin registration', () => {
 
   // The whole ordering model. There is no stage to jump a band with, so what a reader sees in the chain is
   // what the server gets — which is why a feature that must precede another is simply extended first.
-  it('registers plugins in the order .with() was written', async () => {
+  it('registers plugins in the order .use() was written', async () => {
     const log: string[] = []
 
     app = createWebApplication({ adapter: node() })
-      .with(stamping('third', 'x-third', log))
-      .with(stamping('first', 'x-first', log))
-      .with(stamping('second', 'x-second', log))
+      .use(stamping('third', 'x-third', log))
+      .use(stamping('first', 'x-first', log))
+      .use(stamping('second', 'x-second', log))
 
     await app.bootstrap()
 
@@ -85,7 +79,7 @@ describe('plugin registration', () => {
   // Where `.install(...)` sits in the chain cannot matter: every feature configures before the container
   // initializes, and every factory runs at setup, after it — so the feature's binding is there for the factory
   // whichever way round the calls were written.
-  it('yields the same wiring whether .install() is written before or after .with()', async () => {
+  it('yields the same wiring whether .install() is written before or after .use()', async () => {
     const kGreeting = token<string>(Symbol('order-free.greeting'))
 
     const greeting = (): Feature => ({
@@ -96,8 +90,8 @@ describe('plugin registration', () => {
     })
     const reading = ({ container }: HTTPSetupContext) => new Marking('x-greeting', container.get(kGreeting))
 
-    const before = createWebApplication({ adapter: node() }).install(greeting()).with(reading)
-    const after = createWebApplication({ adapter: node() }).with(reading).install(greeting())
+    const before = createWebApplication({ adapter: node() }).install(greeting()).useFn(reading)
+    const after = createWebApplication({ adapter: node() }).useFn(reading).install(greeting())
 
     try {
       await before.bootstrap()
@@ -115,7 +109,7 @@ describe('plugin registration', () => {
   it('answers hasFeature on the setup context handed to factories', async () => {
     let seen: boolean[] = []
 
-    app = createWebApplication({ adapter: node() }).with(context => {
+    app = createWebApplication({ adapter: node() }).useFn(context => {
       seen = [context.hasFeature('cookie'), context.hasFeature('nope')]
       return new Marking('x-has-feature-probe')
     })
@@ -134,11 +128,11 @@ describe('plugin registration', () => {
 
     app = createWebApplication({ adapter: node() })
       .logger(b => b.use(custom))
-      .with(context => {
+      .useFn(context => {
         seen.first = context
         return new Marking('x-context-probe')
       })
-      .with(context => {
+      .useFn(context => {
         seen.second = context
         return new Marking('x-context-probe-2')
       })
@@ -160,14 +154,14 @@ describe('plugin registration', () => {
 
     const factory = ({ container }: HTTPSetupContext) => new Marking('x-greeting', container.get(kGreeting))
 
-    app = createWebApplication({ adapter: node(), container }).with(factory)
+    app = createWebApplication({ adapter: node(), container }).useFn(factory)
 
     await expect(app.bootstrap()).resolves.not.toThrow()
 
     expect((await app.request('/nothing-here')).headers.get('x-greeting')).toBe('hello')
   })
 
-  // The order a plugin ends up in is the order its `.with(...)` was written — not the order its factory happens to
+  // The order a plugin ends up in is the order its `.use(...)` was written — not the order its factory happens to
   // finish resolving. An awaiting factory must not jump ahead of, or fall behind, a synchronous one written before
   // or after it.
   it('keeps an awaiting app-level factory at its written position', async () => {
@@ -176,13 +170,13 @@ describe('plugin registration', () => {
     const awaiting = async () => {
       await new Promise(resolve => setTimeout(resolve, 10))
 
-      return stamping('awaiting', 'x-awaiting', log)()
+      return stamping('awaiting', 'x-awaiting', log)
     }
 
     app = createWebApplication({ adapter: node() })
-      .with(stamping('before', 'x-before', log))
-      .with(awaiting)
-      .with(stamping('after', 'x-after', log))
+      .use(stamping('before', 'x-before', log))
+      .useFn(awaiting)
+      .use(stamping('after', 'x-after', log))
 
     await app.bootstrap()
 
@@ -201,7 +195,7 @@ describe('plugin registration', () => {
     }
     void [HeadSlotController]
 
-    app = createWebApplication({ adapter: node() }).with(stamping('stamp', 'x-stamp'))
+    app = createWebApplication({ adapter: node() }).use(stamping('stamp', 'x-stamp'))
 
     await app.bootstrap()
 
@@ -215,7 +209,7 @@ describe('plugin registration', () => {
   // The tail slot: the not-found answer is contributed last, so it sees whatever the plugins decorated the
   // server with and still answers a URL no route matched.
   it('answers an unmatched URL from the not-found handler registered after every plugin', async () => {
-    app = createWebApplication({ adapter: node() }).with(stamping('stamp', 'x-stamp'))
+    app = createWebApplication({ adapter: node() }).use(stamping('stamp', 'x-stamp'))
 
     await app.bootstrap()
 
@@ -239,8 +233,8 @@ describe('scoped plugin registration', () => {
   it("registers a router's plugins after the server's own", async () => {
     const log: string[] = []
     app = createWebApplication({ adapter: node() })
-      .with(stamping('server', 'x-server', log))
-      .mount(new Router('/order').with(stamping('router', 'x-router', log)).get('/', () => ({ ok: true })))
+      .use(stamping('server', 'x-server', log))
+      .mount(new Router('/order').use(stamping('router', 'x-router', log)).get('/', () => ({ ok: true })))
     await app.bootstrap()
 
     expect(log).toEqual(['server', 'router'])
@@ -248,9 +242,9 @@ describe('scoped plugin registration', () => {
 
   // Its plugins run whatever it declares itself: what they mount is the router's to serve.
   it('serves what the plugin of a router with no routes of its own mounts', async () => {
-    const empty = new Router('/empty').with(
+    const empty = new Router('/empty').useFn(
       () =>
-        new (class extends HTTPPlugin {
+        new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
             server.mount(new Router('/inner').get('/', () => ({ inner: true })))
           }
@@ -266,18 +260,18 @@ describe('scoped plugin registration', () => {
   // A router the application and a server plugin both mount is served once, with what its own plugin mounted.
   it('serves once what a router plugin mounts when a server plugin mounts that router too', async () => {
     const child = new Router('/child').get('/', () => ({ child: true }))
-    const api = new Router('/api').with(
+    const api = new Router('/api').useFn(
       () =>
-        new (class extends HTTPPlugin {
+        new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
             server.mount(child)
           }
         })(),
     )
     app = createWebApplication({ adapter: node() })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.mount(api)
             }
@@ -294,9 +288,9 @@ describe('scoped plugin registration', () => {
   it("hands a router plugin's middleware factory the router's scope", async () => {
     const seen: string[] = []
     const router = new Router('/admin')
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.useFn(({ server: at }) => {
                 seen.push(at.prefix)
@@ -315,9 +309,9 @@ describe('scoped plugin registration', () => {
   // A server hook belongs to the server, whatever routes its scope holds: one a plugin acquires a resource in must run.
   it('runs the server hooks of a router plugin whose router serves no route', async () => {
     const seen: string[] = []
-    const empty = new Router('/empty').with(
+    const empty = new Router('/empty').useFn(
       () =>
-        new (class extends HTTPPlugin {
+        new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
             server.hook('onReady', () => void seen.push('ready'))
             server.hook('onClose', () => void seen.push('close'))
@@ -335,9 +329,9 @@ describe('scoped plugin registration', () => {
   it('registers a router under two parents at one path once for each parent', async () => {
     let registered = 0
     const child = new Router('/child')
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register(): void {
               registered++
             }
@@ -364,9 +358,9 @@ describe('scoped plugin registration', () => {
       .extend((group: { prefix(prefix: string): unknown }) => {
         group.prefix(prefix)
       })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               seen.push(server.prefix)
               server.mount(
@@ -398,9 +392,9 @@ describe('scoped plugin registration', () => {
       .extend((group: { prefix(prefix: string): unknown }) => {
         group.prefix('/v1')
       })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               seen.push(server.prefix)
             }
@@ -420,9 +414,9 @@ describe('scoped plugin registration', () => {
       .extend((group: { prefix(prefix: string): unknown }) => {
         group.prefix('')
       })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               seen.push(server.prefix)
               server.mount(new Router('/extra').get('/', () => ({ extra: true })))
@@ -447,9 +441,9 @@ describe('scoped plugin registration', () => {
       .config(() => {
         calls++
       })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.mount(new Router('/child').get('/', () => ({ child: true })))
             }
@@ -462,38 +456,10 @@ describe('scoped plugin registration', () => {
     expect([calls, (await app.request('/conf/child')).status]).toEqual([1, 200])
   })
 
-  // A plugin sees what the scopes around it registered: the server's plugins, then the routers it is nested in.
-  it("answers hasPlugin for the plugins of the scopes around a router's plugin, and not a sibling's", async () => {
-    const seen: boolean[] = []
-    const asking = new Router('/asking')
-      .with(
-        () =>
-          new (class extends HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              seen.push(
-                server.hasPlugin('server-named'),
-                server.hasPlugin('parent-named'),
-                server.hasPlugin('sibling-named'),
-              )
-            }
-          })(),
-      )
-      .get('/', () => ({ ok: true }))
-    app = createWebApplication({ adapter: node() })
-      .with(stamping('server-named', 'x-a'))
-      .mount(
-        new Router('/sibling').with(stamping('sibling-named', 'x-b')).get('/', () => ({ ok: true })),
-        new Router('/parent').with(stamping('parent-named', 'x-c')).mount(asking),
-      )
-    await app.bootstrap()
-
-    expect(seen).toEqual([true, true, false])
-  })
-
   // The capability the extension mechanism did not have. A route group has a plugin scope of its own, so
   // the same plugin covers that group's routes and no others when it is registered there.
   it('keeps a router-installed plugin inside that router', async () => {
-    const pets = new Router('/scoped-pets').with(stamping('pets-stamp', 'x-pets')).get('/', () => ({ ok: true }))
+    const pets = new Router('/scoped-pets').use(stamping('pets-stamp', 'x-pets')).get('/', () => ({ ok: true }))
 
     // Mounted next to a plugin-scoped router all the same.
     const orders = new Router('/scoped-orders').get('/', () => ({ ok: true }))
@@ -507,9 +473,9 @@ describe('scoped plugin registration', () => {
   })
 
   // A nested group is flattened into its own context, so inheritance is carried rather than encapsulated —
-  // `router.with(...)` reaches the groups below it the way `router.extend(...)` configuration does.
+  // `router.use(...)` reaches the groups below it the way `router.extend(...)` configuration does.
   it('reaches a nested group from the router that installed the plugin', async () => {
-    const shop = new Router('/scoped-shop').with(stamping('shop-stamp', 'x-shop')).get('/', () => ({ ok: true }))
+    const shop = new Router('/scoped-shop').use(stamping('shop-stamp', 'x-shop')).get('/', () => ({ ok: true }))
 
     shop.group('/items', items => items.get('/', () => ({ ok: true })))
 
@@ -581,13 +547,13 @@ describe('scoped plugin registration', () => {
   it('registers an unnamed plugin once per call, even for the same factory', async () => {
     const log: string[] = []
     const twice = () =>
-      new (class extends HTTPPlugin {
+      new (class implements HTTPPlugin {
         register(): void {
           log.push('twice')
         }
       })()
 
-    app = createWebApplication({ adapter: node() }).with(twice).with(twice)
+    app = createWebApplication({ adapter: node() }).useFn(twice).useFn(twice)
 
     await app.bootstrap()
 
@@ -597,8 +563,8 @@ describe('scoped plugin registration', () => {
   // Registering a plugin twice is the user's to decide: both register, and both run.
   it('registers two plugins of one name a router installs, and runs both', async () => {
     const twice = new Router('/twice-group')
-      .with(stamping('twice-group', 'x-first'))
-      .with(stamping('twice-group', 'x-second'))
+      .use(stamping('twice-group', 'x-first'))
+      .use(stamping('twice-group', 'x-second'))
       .get('/', () => ({ ok: true }))
 
     app = createWebApplication({ adapter: node() }).mount(twice)
@@ -609,9 +575,9 @@ describe('scoped plugin registration', () => {
   })
 
   it('keeps the plugins of two routers apart, one per group', async () => {
-    const pets = new Router('/inst-pets').with(stamping('inst', 'x-inst')).get('/', () => ({ ok: true }))
+    const pets = new Router('/inst-pets').use(stamping('inst', 'x-inst')).get('/', () => ({ ok: true }))
     const orders = new Router('/inst-orders')
-      .with(stamping('inst-orders', 'x-inst-orders'))
+      .use(stamping('inst-orders', 'x-inst-orders'))
       .get('/', () => ({ ok: true }))
 
     app = createWebApplication({ adapter: node() }).mount(pets, orders)
@@ -628,7 +594,7 @@ describe('scoped plugin registration', () => {
   })
 })
 
-describe('a plugin factory typed against the application configuration', () => {
+describe('a useFn factory typed against the application configuration', () => {
   // Mounting a router gives the application its route types back, which a bare `WebApplication` cannot hold.
   let app: WebApplication<any, any, any> | undefined
 
@@ -652,8 +618,8 @@ describe('a plugin factory typed against the application configuration', () => {
     const pets = new Router('/typed').get('/', () => ({ ok: true }))
 
     app = createWebApplication({ adapter: node(), config: conf })
-      .with(healthProbes((h, { config }) => h.config(config.health)))
-      .with(({ config }) => new Marking(config.security.header))
+      .use(healthProbes((h, { config }) => h.config(config.health)))
+      .useFn(({ config }) => new Marking(config.security.header))
       .mount(pets)
 
     await app.bootstrap()

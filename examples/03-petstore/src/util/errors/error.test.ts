@@ -80,7 +80,7 @@ void [GadgetsController]
 async function buildApp() {
   const app = createWebApplication({ adapter: node() })
     .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
-    .with(html())
+    .use(html())
   await app.bootstrap()
 
   return app

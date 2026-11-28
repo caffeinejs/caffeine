@@ -34,7 +34,7 @@ describe('what a route may ask of the cache, checked while it registers', () => 
       .handler(() => ({ ok: true }))
 
     const app = newApp()
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       .mount(router)
     close = () => app.close()
     await app.bootstrap()
@@ -122,7 +122,7 @@ describe('constrained routes that share a URL', () => {
 
   async function start(router: Router) {
     const mounted = newApp()
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       .mount(router)
     close = () => mounted.close()
     await mounted.bootstrap()
@@ -188,7 +188,7 @@ describe('constrained routes that share a URL', () => {
 
       const app = newApp()
         .server(() => ({ constraints: [tenant] }))
-        .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+        .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
         .mount(router)
       close = () => app.close()
 

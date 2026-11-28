@@ -11,7 +11,7 @@ import {
   Get,
   type Guard,
   type GuardInput,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   Use,
   UseGuards,
@@ -32,14 +32,11 @@ const listener = { host: '127.0.0.1', port: 0 }
 class Teapot extends Error {}
 
 /** A plugin marking every response it covers with `header`. */
-class Marking extends HTTPPlugin {
-  override readonly name: string
+class Marking implements HTTPPlugin {
   readonly #header: string
 
   constructor(header: string) {
-    super()
     this.#header = header
-    this.name = `marking:${header}`
   }
 
   register({ server }: HTTPSetupContext): void {
@@ -55,7 +52,7 @@ class TokenGuard implements Guard {
 }
 
 @BindTo('admin')
-@Use(() => new Marking('x-controller-plugin'))
+@Use(new Marking('x-controller-plugin'))
 @UseGuards(TokenGuard)
 @Controller('/decorated')
 class DecoratedController {

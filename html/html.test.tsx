@@ -128,7 +128,7 @@ void [HTMLController, HTMLErrorController]
 function htmlApp(defaults?: Partial<HTMLDefaults>) {
   return createWebApplication({ adapter: node() })
     .errorHandling(e => e.globalHandlers(RenderHTMLHandler))
-    .with(defaults === undefined ? html() : html(() => defaults))
+    .use(defaults === undefined ? html() : html(() => defaults))
 }
 
 describe('HTML', () => {
@@ -214,7 +214,7 @@ describe('HTML', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ html: { autoDoctype: false } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf }).with(html(({ config }) => config.html))
+    const app = createWebApplication({ adapter: node(), config: conf }).use(html(({ config }) => config.html))
 
     await app.bootstrap()
 
@@ -292,7 +292,7 @@ describe('HTML', () => {
   it("applies a router's html option to its routes alone", async () => {
     const page = () => HTML('<html><body>x</body></html>')
     const app = createWebApplication({ adapter: node() })
-      .with(html(() => ({ autoDoctype: true })))
+      .use(html(() => ({ autoDoctype: true })))
       .mount(
         new Router('/top').get('/').handler(page),
         new Router('/r')
@@ -312,7 +312,7 @@ describe('HTML', () => {
   it('renders a request no route matched on the library defaults', async () => {
     const app = createWebApplication({ adapter: node() })
       .errorHandling(e => e.globalHandlers(NotFoundPage))
-      .with(html(() => ({ autoDoctype: false })))
+      .use(html(() => ({ autoDoctype: false })))
     await app.bootstrap()
 
     const res = await app.request('/nope')

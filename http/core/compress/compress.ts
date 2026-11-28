@@ -1,7 +1,7 @@
 import { KiB, type ByteSize } from '@caffeinejs/std/bytes'
 
 import type { IContext } from '../../context.js'
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { appendVary } from '../../vary.js'
 import type { ErrConfiguration } from '../error/common.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
@@ -54,8 +54,8 @@ export interface ResolvedCodecs {
 }
 
 /**
- * Authors one `compression()`'s settings. The callback runs while the factory builds the plugin, handed the same
- * `HTTPSetupContext` the factory gets, so a setting can come from the configuration.
+ * Authors one `compression()`'s settings. The callback runs while the plugin registers, handed the same
+ * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
  *
  * A list method adds to its list; called with nothing, it sets the list empty. What a fluent method sets replaces the
  * same member of what {@link CompressionBuilder.config} handed over.
@@ -126,7 +126,7 @@ export class CompressionBuilder {
 }
 
 /**
- * HTTP compression: `.with(compression())`, imported from `@caffeinejs/http/compress`.
+ * HTTP compression: `.use(compression())`, imported from `@caffeinejs/http/compress`.
  *
  * It compresses an answer in the coding the client prefers among those offered (RFC 9110 §12.5.3). An answer is
  * compressed when its `Content-Type` is compressible and its size, when known, is at least the threshold; it then
@@ -152,15 +152,15 @@ export class CompressionBuilder {
  * `encodings`, a threshold that is not a size, a level out of its range, and a route's `compress(...)` that is
  * neither an object nor a boolean.
  */
-export function compression<C = unknown>(
-  configure?: HTTPPluginConfigurer<CompressionBuilder, C>,
-): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new CompressionBuilder()
-    configure?.(builder, context)
+export function compression<C = unknown>(configure?: HTTPPluginConfigurer<CompressionBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new CompressionBuilder()
+      configure?.(builder, context)
 
-    // Resolved as the factory runs: a bad setting fails start-up where it was written.
-    return new CompressionPlugin(builder[kBuild]())
+      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+      return new CompressionPlugin(builder[kBuild]()).register(context)
+    },
   }
 }
 
@@ -202,14 +202,12 @@ interface ResolvedCompression {
   readonly compressible: (type: string) => boolean
 }
 
-class CompressionPlugin extends HTTPPlugin {
-  override readonly name = 'caffeine-compression'
+class CompressionPlugin implements HTTPPlugin {
   // What a route's `compress({...})` is written over.
   readonly #options: CompressionConfig
   readonly #own: ResolvedCompression
 
   constructor(config: CompressionConfig) {
-    super()
     this.#own = resolve(config, 'build compression()', false)
     this.#options = settingsOf(this.#own)
   }

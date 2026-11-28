@@ -5,14 +5,13 @@ import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import {
   AuthenticationSchemeProvider,
   AuthenticationService,
-  HTTPPlugin,
   kAuthSchemeDescriptors,
   kErrorHandlingOptions,
   normalizeRoutePath,
   Router,
   routeURL,
-  type HTTPPluginFactory,
   type AuthSchemeDescriptor,
+  type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
   type IRoute,
@@ -52,7 +51,7 @@ interface EndpointPaths {
 
 /**
  * Generates an OpenAPI document, registers it with `OpenAPIProvider`, and serves it, as a plugin:
- * `.with(openapi(o => ...))`. Needs `.install(OpenAPI())` on the application. On the application or a listener it
+ * `.use(openapi(o => ...))`. Needs `.install(OpenAPI())` on the application. On the application or a listener it
  * documents every route of that server; on a router or a controller, that one's routes, and serves the document under
  * its path. A document name is registered once: a router mounted at two places, or on two servers, cannot carry one.
  *
@@ -64,43 +63,45 @@ interface EndpointPaths {
  *
  * ```ts
  * .install(OpenAPI())
- * .with(openapi('public', o => o.include((group, route, path) => !path.startsWith('/admin'))))
- * .with(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
+ * .use(openapi('public', o => o.include((group, route, path) => !path.startsWith('/admin'))))
+ * .use(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
  * ```
  *
  * @throws ErrOpenAPIConfiguration when the name is not letters, digits, `-` and `_`, starting with a letter or digit,
  *   and at start-up when a document of that name is already registered, or its router serves at more than one place.
  */
-export function openapi<C = unknown>(configure?: OpenAPIConfigurer<C>): HTTPPluginFactory<C>
-export function openapi<C = unknown>(name: string, configure?: OpenAPIConfigurer<C>): HTTPPluginFactory<C>
+export function openapi<C = unknown>(configure?: OpenAPIConfigurer<C>): HTTPPlugin<C>
+export function openapi<C = unknown>(name: string, configure?: OpenAPIConfigurer<C>): HTTPPlugin<C>
 export function openapi<C = unknown>(
   nameOrConfigure?: string | OpenAPIConfigurer<C>,
   maybeConfigure?: OpenAPIConfigurer<C>,
-): HTTPPluginFactory<C> {
+): HTTPPlugin<C> {
   const named = typeof nameOrConfigure === 'string'
   const name = named ? nameOrConfigure : DEFAULT_DOCUMENT_NAME
   const configure = named ? maybeConfigure : nameOrConfigure
 
   assertDocumentName(name)
 
-  const factory: HTTPPluginFactory<C> = context => {
-    // Factories run at start-up: a plugin with nowhere to register its document is a boot failure naming the fix.
-    if (!context.hasFeature('openapi')) {
-      throw new ErrFeatureNotInstalled('openapi', 'Install it with .install(OpenAPI()) on the application')
-    }
+  const plugin: HTTPPlugin<C> = {
+    register(context) {
+      // A plugin registers at start-up: one with nowhere to register its document is a boot failure naming the fix.
+      if (!context.hasFeature('openapi')) {
+        throw new ErrFeatureNotInstalled('openapi', 'Install it with .install(OpenAPI()) on the application')
+      }
 
-    const builder = new OpenAPIOptionsBuilder(name)
-    configure?.(builder, context)
-    const options = builder[kBuild]()
-    assertUIHasDocument(name, options)
+      const builder = new OpenAPIOptionsBuilder(name)
+      configure?.(builder, context)
+      const options = builder[kBuild]()
+      assertUIHasDocument(name, options)
 
-    const provider = context.container.get(OpenAPIProvider)
-    provider[kReserve](name, factory)
+      const provider = context.container.get(OpenAPIProvider)
+      provider[kReserve](name, plugin)
 
-    return new OpenAPIPlugin(name, options, provider)
+      return new OpenAPIPlugin(name, options, provider).register(context)
+    },
   }
 
-  return factory
+  return plugin
 }
 
 /**
@@ -112,15 +113,14 @@ export function openapi<C = unknown>(
  * time, and one that silently omits routes is worse than one that never shipped; the framework already
  * refuses to start on an unconvertible route schema, and this matches it.
  */
-class OpenAPIPlugin extends HTTPPlugin {
-  override readonly name: string
+class OpenAPIPlugin implements HTTPPlugin {
+  readonly #name: string
   readonly #document: string
   readonly #options: OpenAPIOptions
   readonly #provider: OpenAPIProvider
 
   constructor(name: string, options: OpenAPIOptions, provider: OpenAPIProvider) {
-    super()
-    this.name = name === DEFAULT_DOCUMENT_NAME ? 'openapi' : `openapi:${name}`
+    this.#name = name === DEFAULT_DOCUMENT_NAME ? 'openapi' : `openapi:${name}`
     this.#document = name
     this.#options = options
     this.#provider = provider
@@ -209,7 +209,7 @@ class OpenAPIPlugin extends HTTPPlugin {
     const asset = paths.docs === undefined ? undefined : readScalarBundle()
     const authz = options.secure === undefined ? undefined : toRouteAuthz(options.secure)
     const router = new Router(options.routes.base === '/' ? '' : options.routes.base)
-      .name(this.name)
+      .name(this.#name)
       .detail('openapi', { hidden: true })
 
     if (paths.json !== undefined) {

@@ -132,7 +132,7 @@ async function buildApp() {
           .addRefreshTokens(o => o.refreshTTL(30 * Day).resolve(sub => (sub === 'alice' ? alicePrincipal() : null))),
       ),
     )
-    .with(authentication())
+    .use(authentication())
   const app = builder
   await app.bootstrap()
   return { app, store }

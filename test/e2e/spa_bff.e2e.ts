@@ -94,9 +94,9 @@ async function bff(provider: StubProvider, gatedShell: boolean): Promise<Running
             ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
-        .with(site(gatedShell))
+        .use(site(gatedShell))
 
       // A gated site serves its own bundle from a compiled route, so the assets carry the page's policy.
       return gatedShell ? configured.mount(api(), assets(), pages(true)) : configured.mount(api(), pages(false))

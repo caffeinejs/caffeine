@@ -57,12 +57,12 @@ describe('routesRouter', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: loopback }))
-          .with(authentication())
+          .use(authentication())
           .mount(new Router('/jobs').get('/', () => [])),
       )
       .install(DevTools(d => d.port(0)))
-      .with(authentication())
-      .with(healthProbes(h => h.enabled(true)))
+      .use(authentication())
+      .use(healthProbes(h => h.enabled(true)))
       .mount(new Router('/pets').authorize({ roles: ['keeper'] }).get('/', () => [])) as WebApplication<
       never,
       never,

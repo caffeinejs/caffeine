@@ -70,9 +70,9 @@ function bff(gatedPages: boolean): WebApplication<never, never, unknown, NodeAda
 
   return isolated()
     .install(Authentication(a => a.addCookie(o => o.sessionSecret(SECRET).secure(false).loginPath('/login'))))
-    .with(authentication())
+    .use(authentication())
     .install(Authorization(z => z.requireAuthenticatedByDefault()))
-    .with(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
+    .use(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
     .mount(auth, api, signIn, pages, rest) as WebApplication<never, never, unknown, NodeAdapter>
 }
 

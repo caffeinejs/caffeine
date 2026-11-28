@@ -378,7 +378,7 @@ describe('what an authorization declaration means to each caller', () => {
     running = await startApp(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .install(
           Authorization(authz =>
             authz

@@ -4,8 +4,8 @@ import {
   Authentication,
   Authorization,
   healthProbes,
-  HTTPPlugin,
   Router,
+  type HTTPPlugin,
   type HTTPSetupContext,
 } from '@caffeinejs/http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -22,9 +22,7 @@ import { bearer, localJWT } from './internal/tokens.js'
 
 const ok = () => ({ ok: true })
 
-class PlainRoutes extends HTTPPlugin {
-  override readonly name = 'e2e-plain-routes'
-
+class PlainRoutes implements HTTPPlugin {
   register({ server }: HTTPSetupContext): void {
     server.mount(
       new Router().get('/admin-ui/users', ok).get('/assets-but-not-really', ok),
@@ -47,10 +45,10 @@ describe('a fallback policy in front of routes a plugin registered on the server
     running = await startApp(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
-        .with(healthProbes())
-        .with(() => new PlainRoutes())
+        .use(healthProbes())
+        .use(new PlainRoutes())
         .mount(new Router('/compiled').get('/', ok)),
     )
   })

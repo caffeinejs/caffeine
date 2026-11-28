@@ -20,7 +20,7 @@ products.handler(() => PRODUCTS)
 
 const app = cached
   ? createWebApplication({ adapter: node() })
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       .mount(api)
   : createWebApplication({ adapter: node() }).mount(api)
 

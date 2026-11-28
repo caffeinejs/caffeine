@@ -43,7 +43,7 @@ describe('what the cache says about a response', () => {
     }
     void [StatusController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -83,7 +83,7 @@ describe('what the cache says about a response', () => {
     }
     void [NonCacheableController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -111,7 +111,7 @@ describe('what the cache says about a response', () => {
     }
     void [NoStoreController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -142,7 +142,7 @@ describe('what the cache says about a response', () => {
     }
     void [NoStoreOverHandlerController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -169,7 +169,7 @@ describe('what the cache says about a response', () => {
     }
     void [HandlerDecidesController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -194,7 +194,7 @@ describe('what the cache says about a response', () => {
     }
     void [HandlerValidatorsController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -224,7 +224,7 @@ describe('what the cache says about a response', () => {
     }
     void [HeadersController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -253,7 +253,7 @@ describe('what the cache says about a response', () => {
     }
     void [CookieController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -282,7 +282,7 @@ describe('what the cache says about a response', () => {
     }
     void [ContextCookieController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -307,7 +307,7 @@ describe('what the cache says about a response', () => {
     }
     void [PublicCookieController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -336,7 +336,7 @@ describe('what the cache says about a response', () => {
         ctx.header('Vary', 'Origin')
         ctx.header('Access-Control-Allow-Origin', String(ctx.req.header('origin')))
       })
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -361,7 +361,7 @@ describe('what the cache says about a response', () => {
     }
     void [HeadController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -387,7 +387,7 @@ describe('what the cache says about a response', () => {
     }
     void [HeadETagController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -417,7 +417,7 @@ describe('what the cache says about a response', () => {
     }
     void [OwnHeadController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -442,7 +442,7 @@ describe('what the cache says about a response', () => {
     }
     void [NotModifiedController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -471,7 +471,7 @@ describe('what the cache says about a response', () => {
     }
     void [FreshNotModifiedController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -507,7 +507,7 @@ describe('a request authenticated without an Authorization header', () => {
           ctx.user = new Principal(true, [])
         }
       })
-      .with(
+      .use(
         HTTPCaching(b =>
           observer ? b.store(new MemoryHTTPCacheStore()).observer(observer) : b.store(new MemoryHTTPCacheStore()),
         ),

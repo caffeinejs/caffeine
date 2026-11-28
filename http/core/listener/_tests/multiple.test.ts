@@ -13,7 +13,7 @@ import {
   type IContext,
   Identity,
   Principal,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPPluginFactory,
   type HTTPSetupContext,
   Router,
@@ -53,10 +53,8 @@ class OpsScheme extends BaseAuthenticationHandler<object> {
 }
 
 /** Collects the server each route group is mounted on, as every route registers. */
-class Recording extends HTTPPlugin {
-  constructor(private readonly seen: Array<string | undefined>) {
-    super()
-  }
+class Recording implements HTTPPlugin {
+  constructor(private readonly seen: Array<string | undefined>) {}
 
   register({ server }: HTTPSetupContext): void {
     server.hook('onRoute', route => {
@@ -77,10 +75,10 @@ function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; ad
   return createWebApplication({ adapter: node() })
     .install(Authentication(a => a.addStrategy('Ops', new OpsScheme()).default('Ops')))
     .listener('admin', l => {
-      l.server(() => ({ bodyLimit: 64 * Byte, listen: listener })).with(authentication())
+      l.server(() => ({ bodyLimit: 64 * Byte, listen: listener })).use(authentication())
 
       if (adminPlugin !== undefined) {
-        l.with(adminPlugin)
+        l.useFn(adminPlugin)
       }
 
       l.mount(
@@ -92,7 +90,7 @@ function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; ad
     .listener('metrics', l =>
       l
         .server(() => ({ listen: { ...listener, port: metricsPort } }))
-        .with(healthProbes())
+        .use(healthProbes())
         .mount(new Router('/metrics').get('/', () => ({ up: true }))),
     )
     .server(() => ({ listen: listener }))

@@ -44,7 +44,7 @@ async function protectedApp(configure?: (c: CSRFBuilder) => void) {
   const warn = vi.fn()
   const built = createWebApplication()
     .logger(b => b.use({ ...newNoopLogger(), warn }))
-    .with(csrf(c => configure?.(c)))
+    .use(csrf(c => configure?.(c)))
     .mount(routes())
   app = built
   await built.bootstrap()
@@ -146,7 +146,7 @@ describe('csrf() on the engine', () => {
     async function proxiedApp(trustProxy: boolean) {
       const built = createWebApplication()
         .server(() => ({ trustProxy }))
-        .with(csrf())
+        .use(csrf())
         .mount(routes())
       app = built
       await built.bootstrap()
@@ -195,7 +195,7 @@ describe('csrf() on the engine', () => {
       }
     }
 
-    const built = createWebApplication().with(csrf())
+    const built = createWebApplication().use(csrf())
     app = built
     await built.bootstrap()
 
@@ -224,7 +224,7 @@ describe('csrf() on the engine', () => {
       .mount(routes())
       .mount(
         new Router('/a')
-          .with(csrf())
+          .use(csrf())
           .post('/x')
           .handler(() => 'ok'),
       )
@@ -257,8 +257,8 @@ describe('csrf() on the engine', () => {
 
     const built = createWebApplication()
       .install(Authentication(a => a.addStrategy('A', new Nobody())))
-      .with(csrf())
-      .with(authentication())
+      .use(csrf())
+      .use(authentication())
       .mount(
         new Router('/p')
           .authorize({ roles: [] })

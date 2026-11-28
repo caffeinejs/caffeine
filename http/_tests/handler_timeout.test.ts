@@ -4,7 +4,7 @@ import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Controller, Get, HTTPPlugin, Responder, Router, type HTTPSetupContext } from '../index.js'
+import { Controller, Get, type HTTPPlugin, Responder, Router, type HTTPSetupContext } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /**
@@ -18,12 +18,8 @@ describe('a handler that outlives its timeout', () => {
    * Long enough that the slow handler, at 50ms, resolves while the 503 sent at 30ms is still held open here. Only
    * there: held open past the timeout, a fast route's own response would be answered 503 over by the timer.
    */
-  class SlowSend extends HTTPPlugin {
-    override readonly name = 'slow-send'
-
-    constructor(private readonly runs: { n: number }) {
-      super()
-    }
+  class SlowSend implements HTTPPlugin {
+    constructor(private readonly runs: { n: number }) {}
 
     register({ server }: HTTPSetupContext): void {
       server.hook('onSend', async (ctx, payload) => {
@@ -80,7 +76,7 @@ describe('a handler that outlives its timeout', () => {
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
         .server(() => ({ handlerTimeout: 30 * Millisecond }))
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
       close = () => app.close()
       await app.bootstrap()
 
@@ -109,7 +105,7 @@ describe('a handler that outlives its timeout', () => {
     const runs = { n: 0 }
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(timed)
       close = () => app.close()
       await app.bootstrap()
@@ -139,7 +135,7 @@ describe('a handler that outlives its timeout', () => {
     const runs = { n: 0 }
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(timed)
       close = () => app.close()
       await app.bootstrap()
@@ -166,7 +162,7 @@ describe('a handler that outlives its timeout', () => {
     const runs = { n: 0 }
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(timed)
       close = () => app.close()
       await app.bootstrap()
@@ -211,9 +207,7 @@ describe('a Responder that rejects after its handler timed out', () => {
     const holding = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
     const statuses: number[] = []
-    const plugin = new (class extends HTTPPlugin {
-      override readonly name = 'holding'
-
+    const plugin = new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
         server.hook('onSend', async (ctx, payload) => {
           statuses.push(ctx.statusCode)
@@ -242,7 +236,7 @@ describe('a Responder that rejects after its handler timed out', () => {
         return resolved ? Promise.resolve(failing) : failing
       })
     const app = createWebApplication({ adapter: node() })
-      .with(() => plugin)
+      .useFn(() => plugin)
       .mount(timed)
 
     try {

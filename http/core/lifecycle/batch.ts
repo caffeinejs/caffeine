@@ -1,9 +1,9 @@
-import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPSetupContext } from '../../plugin.js'
 import { type HookFn, type HookName, type RequestHookName, type RequestHooks, type ServerHooks } from './lifecycle.js'
 
 /**
- * The hooks one entry of a plugin slot added: a `.with(...)` factory and the `HTTPPlugin` it returned, or one
- * `app.hook(...)` call. Kept where that entry stands among the slot's plugins, which is the order its hooks run in.
+ * The hooks one entry of a place added in a row: a plugin's `register` or a `useFn` factory, or one `app.hook(...)`
+ * call. Kept where they were added among the place's steps, which is the order they run in.
  */
 export class HookBatch {
   /** The context the entry registered with: what its server hooks are handed. */
@@ -32,13 +32,12 @@ export class HookBatch {
   }
 }
 
-/** What `app.hook(...)` and `listener.hook(...)` add to `.with(...)`'s list, so the hook keeps its written position. */
-export class HookRegistration extends HTTPPlugin {
+/** What `app.hook(...)` and `listener.hook(...)` add to a server's `use` list, so the hook keeps its position. */
+export class HookRegistration implements HTTPPlugin {
   readonly #name: HookName
   readonly #fn: HookFn<HookName>
 
   constructor(name: HookName, fn: HookFn<HookName>) {
-    super()
     this.#name = name
     this.#fn = fn
   }

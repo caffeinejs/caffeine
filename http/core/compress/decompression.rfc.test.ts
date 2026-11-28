@@ -28,7 +28,7 @@ async function serve(
   ...routers: AnyRouter[]
 ) {
   const built = createWebApplication()
-    .with(decompression(configure))
+    .use(decompression(configure))
     .mount(...routers)
   apps.push(built)
   await built.bootstrap()

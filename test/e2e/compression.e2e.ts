@@ -146,8 +146,8 @@ describe('compression() and decompression() over HTTP/1.1', () => {
   beforeAll(async () => {
     running = await startApp(app =>
       app
-        .with(compression(c => c.compressible(ndjson)))
-        .with(decompression())
+        .use(compression(c => c.compressible(ndjson)))
+        .use(decompression())
         .mount(...routes()),
     )
   })
@@ -343,7 +343,7 @@ describe('compression() over HTTP/2', () => {
     running = await startApp(app =>
       app
         .server(() => ({ http2: true }))
-        .with(compression())
+        .use(compression())
         .mount(...routes()),
     )
   })

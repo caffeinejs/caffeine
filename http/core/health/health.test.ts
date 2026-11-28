@@ -105,7 +105,7 @@ describe('healthProbes() and Health()', () => {
   })
 
   it('mounts the probes just by being installed', async () => {
-    app = createWebApplication({ adapter: node() }).with(healthProbes())
+    app = createWebApplication({ adapter: node() }).use(healthProbes())
 
     await app.run()
 
@@ -125,7 +125,7 @@ describe('healthProbes() and Health()', () => {
       .source(new EnvConfigSource({ env: { HEALTH__ENABLED: 'false' } }))
       .build().config
 
-    app = createWebApplication({ adapter: node(), config: conf }).with(
+    app = createWebApplication({ adapter: node(), config: conf }).use(
       healthProbes((h, { config }) => h.config(config.health)),
     )
 
@@ -191,7 +191,7 @@ describe('healthProbes() and Health()', () => {
       .source(new EnvConfigSource({ env: { HEALTH__INDICATOR_TIMEOUT: '5000' } }))
       .build().config
     const booting = createWebApplication({ adapter: node(), config: conf })
-      .with(healthProbes((h, { config }) => h.config(config.health)))
+      .use(healthProbes((h, { config }) => h.config(config.health)))
       .bootstrap()
 
     await expect(booting).rejects.toThrow(ErrConfigValidation)
@@ -221,7 +221,7 @@ describe('healthProbes() and Health()', () => {
     const conf = newConfiguration(rootSchema)
       .source(new EnvConfigSource({ env: { HEALTH__ENABLED: 'false' } }))
       .build().config
-    app = createWebApplication({ adapter: node(), config: conf }).with(healthProbes())
+    app = createWebApplication({ adapter: node(), config: conf }).use(healthProbes())
 
     await app.run()
 
@@ -233,7 +233,7 @@ describe('healthProbes() and Health()', () => {
     const mutable: ConfigSource = { name: 'mutable', live: true, load: () => source(data).load() }
 
     const conf = newConfiguration(schema).source(mutable).build().config
-    app = createWebApplication({ adapter: node(), config: conf }).with(
+    app = createWebApplication({ adapter: node(), config: conf }).use(
       healthProbes((h, { config }) => h.config(config.health)),
     )
 
@@ -252,7 +252,7 @@ describe('healthProbes() and Health()', () => {
   // health() reads the application's own ApplicationAvailability off the container rather than a fresh one —
   // otherwise liveness would never reflect what the application lifecycle actually does to it.
   it("reflects the application's own availability, not a container-constructed one", async () => {
-    app = createWebApplication({ adapter: node() }).with(healthProbes())
+    app = createWebApplication({ adapter: node() }).use(healthProbes())
 
     await app.run()
 

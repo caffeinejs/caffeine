@@ -10,11 +10,11 @@ export type HealthConfigurer<C = unknown> = FeatureConfigurer<HealthBuilder<C>, 
  * whole-probe deadline, cache TTL — bound while the container is open.
  *
  * The budgets govern every caller: `ApplicationHealth` exists in every application, and one that never
- * installs this runs it on its defaults. The Kubernetes probe routes are separate — `.with(healthProbes())`
+ * installs this runs it on its defaults. The Kubernetes probe routes are separate — `.use(healthProbes())`
  * mounts them, with or without this feature installed — so an application polled by something other than
  * HTTP, Watt say, installs only this.
  *
- * A feature rather than a plugin factory because it binds those budgets, which only `configure` can — before
+ * A feature rather than a plugin because it binds those budgets, which only `configure` can — before
  * the container initializes, and so before anything can hold the service.
  *
  * Graceful shutdown — the drain sequence and the signal handlers — is a separate concern, configured with

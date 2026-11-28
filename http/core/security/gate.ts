@@ -22,7 +22,7 @@ export interface GatedRoute {
   authorizer?: AuthzRouteService
 }
 
-/** One gate's settings, resolved once its factory runs. */
+/** One gate's settings, resolved as the gate registers. */
 export interface ResolvedGate {
   readonly label: string
   /** The gate's `defaultScheme(...)`, when it set one. */
@@ -36,7 +36,7 @@ export interface ResolvedGate {
 }
 
 /**
- * Resolves a gate's options against the container, as its factory runs.
+ * Resolves a gate's options against the container, as the gate registers.
  *
  * @throws ErrFeatureNotInstalled when `Authentication(...)` is not installed.
  * @throws ErrAuthSchemeNotFound when the gate's `defaultScheme(...)` names an unregistered scheme.
@@ -47,7 +47,7 @@ export function resolveGate(
 ): ResolvedGate {
   const { label, defaultScheme: override, oidcRoutes } = options
 
-  // Factories run at start-up: a gate registered without the feature is a boot failure naming the fix,
+  // Plugins register at start-up: a gate registered without the feature is a boot failure naming the fix,
   // never a server that quietly authenticates nobody.
   if (!context.hasFeature('auth')) {
     throw new ErrFeatureNotInstalled(
@@ -76,7 +76,7 @@ export function resolveGate(
 
 /** A scheme that keeps its session in a cookie, or `undefined` when none does. */
 function cookieSchemeOf(container: Container): string | undefined {
-  // Bound by the `auth` feature, which the factory has already found installed.
+  // Bound by the `auth` feature, which `resolveGate` has already found installed.
   for (const [name, descriptor] of container.get(kAuthSchemeDescriptors)) {
     if (descriptor.in === 'cookie') {
       return name

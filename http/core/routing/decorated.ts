@@ -53,7 +53,7 @@ export class ControllerRouteSource<R = unknown> implements RouteSource<R> {
             container.wrap(key as InjectionToken<ControllerInstance>),
           ),
         // A controller's routes live under its prefix plus its path: its relative middleware paths start there.
-        scopes: spec.plugins?.length ? [{ key, path: (spec.prefix ?? '') + spec.path }] : undefined,
+        scopes: spec.uses?.length ? [{ key, path: (spec.prefix ?? '') + spec.path }] : undefined,
       }
     })
   }

@@ -1,4 +1,4 @@
-import { ErrFeatureNotInstalled } from '@caffeinejs/application'
+import { ErrFeatureNotInstalled, kFeatureName } from '@caffeinejs/application'
 import { Injectable } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -10,7 +10,7 @@ import {
   type Guard,
   type GuardInput,
   Guards,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   type MiddlewareFn,
   Router,
@@ -19,22 +19,19 @@ import {
 import { node } from '../platform/node.testkit.js'
 
 /**
- * Scenario: a plugin written against Caffeine alone. An `HTTPPlugin` registers in its `.with(...)` slot, and
+ * Scenario: a plugin written against Caffeine alone. An `HTTPPlugin` registers where its `.use(...)` was written, and
  * `context.server` mounts routers and adds middleware where that slot belongs: on a server, or on a router. What a
  * factory returning a plugin does in that slot is `plugins.test.ts`'s; a controller's `@Use(...)` is in its own files.
  */
 
 /** A plugin marking every response it covers with `header`. */
-class Marking extends HTTPPlugin {
-  override readonly name: string
+class Marking implements HTTPPlugin {
   readonly #header: string
   readonly #value: string
 
   constructor(header: string, value = 'yes') {
-    super()
     this.#header = header
     this.#value = value
-    this.name = `marking:${header}`
   }
 
   register({ server }: HTTPSetupContext): void {
@@ -78,14 +75,14 @@ class Greeter {
 void [DenyGuard, TokenGuard, Greeter]
 
 /** The simplest plugin: one router, mounted from `register`. */
-class Metrics extends HTTPPlugin {
+class Metrics implements HTTPPlugin {
   register({ server }: HTTPSetupContext): void {
     server.mount(new Router('/metrics').get('/', () => ({ metrics: true })))
   }
 }
 
 /** Keeps the context it was handed, to call `app` once the slot has closed. */
-class Keeper extends HTTPPlugin {
+class Keeper implements HTTPPlugin {
   context: HTTPSetupContext | undefined
 
   register(context: HTTPSetupContext): void {
@@ -94,17 +91,15 @@ class Keeper extends HTTPPlugin {
 }
 
 /** Mounts `/jobs` wherever it registers. */
-class Nester extends HTTPPlugin {
+class Nester implements HTTPPlugin {
   register({ server }: HTTPSetupContext): void {
     server.mount(new Router('/jobs').get('/', () => ({ jobs: true })))
   }
 }
 
 /** Collects the URL of every route registered after it. */
-class Collector extends HTTPPlugin {
-  constructor(private readonly seen: string[]) {
-    super()
-  }
+class Collector implements HTTPPlugin {
+  constructor(private readonly seen: string[]) {}
 
   register({ server }: HTTPSetupContext): void {
     server.hook('onRoute', route => {
@@ -114,12 +109,11 @@ class Collector extends HTTPPlugin {
 }
 
 /** Adds a middleware stamping `header`, under `path` when one is given. */
-class Stamping extends HTTPPlugin {
+class Stamping implements HTTPPlugin {
   readonly #header: string
   readonly #path: string | string[] | undefined
 
   constructor(header: string, path?: string | string[]) {
-    super()
     this.#header = header
     this.#path = path
   }
@@ -134,7 +128,7 @@ class Stamping extends HTTPPlugin {
 }
 
 /** Adds a middleware from a factory, counting its calls and keeping the context it was handed. */
-class Building extends HTTPPlugin {
+class Building implements HTTPPlugin {
   calls = 0
   seen: HTTPSetupContext | undefined
 
@@ -148,11 +142,10 @@ class Building extends HTTPPlugin {
 }
 
 /** Mounts the routers it was built with, wherever it registers. */
-class Mounter extends HTTPPlugin {
+class Mounter implements HTTPPlugin {
   readonly #routers: Router<any, any, any, any, any>[]
 
   constructor(...routers: Router<any, any, any, any, any>[]) {
-    super()
     this.#routers = routers
   }
 
@@ -170,7 +163,7 @@ describe('HTTPPlugin', () => {
   })
 
   it("serves what register() mounted, on the application's own server", async () => {
-    app = createWebApplication({ adapter: node() }).with(() => new Metrics())
+    app = createWebApplication({ adapter: node() }).useFn(() => new Metrics())
     await app.bootstrap()
 
     const res = await app.request('/metrics')
@@ -181,13 +174,13 @@ describe('HTTPPlugin', () => {
   it('hands register() the setup context the factory got', async () => {
     let seen: HTTPSetupContext | undefined
 
-    class Probe extends HTTPPlugin {
+    class Probe implements HTTPPlugin {
       register(context: HTTPSetupContext): void {
         seen = context
       }
     }
 
-    app = createWebApplication({ adapter: node() }).with(() => new Probe())
+    app = createWebApplication({ adapter: node() }).useFn(() => new Probe())
     await app.bootstrap()
 
     expect(seen?.container).toBe(app.container)
@@ -195,8 +188,8 @@ describe('HTTPPlugin', () => {
     expect(seen?.hasFeature('nothing')).toBe(false)
   })
 
-  it('refuses the start when register() throws ErrFeatureNotInstalled, as a plugin factory does', async () => {
-    class NeedsThing extends HTTPPlugin {
+  it('refuses the start when register() throws ErrFeatureNotInstalled, as a useFn factory does', async () => {
+    class NeedsThing implements HTTPPlugin {
       register({ hasFeature }: HTTPSetupContext): void {
         if (!hasFeature('thing')) {
           throw new ErrFeatureNotInstalled('thing', 'Install it: ".install(Thing())"')
@@ -204,14 +197,14 @@ describe('HTTPPlugin', () => {
       }
     }
 
-    app = createWebApplication({ adapter: node() }).with(() => new NeedsThing())
+    app = createWebApplication({ adapter: node() }).useFn(() => new NeedsThing())
 
     await expect(app.bootstrap()).rejects.toThrow(ErrFeatureNotInstalled)
     app = undefined
   })
 
-  it('lets a plugin factory mount from context.server and still return its plugin', async () => {
-    app = createWebApplication({ adapter: node() }).with(context => {
+  it('lets a useFn factory mount from context.server and still return its plugin', async () => {
+    app = createWebApplication({ adapter: node() }).useFn(context => {
       context.server.mount(new Router('/from-factory').get('/', () => ({ ok: true })))
       return new Marking('x-marked')
     })
@@ -225,14 +218,14 @@ describe('HTTPPlugin', () => {
   it('serves a router mounted twice on one server once, as app.mount(...) does', async () => {
     const shared = new Router('/shared').get('/', () => ({ shared: true }))
 
-    class Twice extends HTTPPlugin {
+    class Twice implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
         server.mount(shared)
         server.mount(shared)
       }
     }
 
-    app = createWebApplication({ adapter: node() }).with(() => new Twice())
+    app = createWebApplication({ adapter: node() }).useFn(() => new Twice())
     await app.bootstrap()
 
     expect((await app.request('/shared')).status).toBe(200)
@@ -245,7 +238,7 @@ describe('HTTPPlugin', () => {
 
     app = createWebApplication({ adapter: node() })
       .mount(shared)
-      .with(() => new Mounter(shared)) as WebApplication
+      .useFn(() => new Mounter(shared)) as WebApplication
     await app.bootstrap()
 
     expect((await app.request('/shared')).status).toBe(200)
@@ -257,7 +250,7 @@ describe('HTTPPlugin', () => {
 
     app = createWebApplication({ adapter: node() })
       .mount(new Router('/outer').mount(shared))
-      .with(() => new Mounter(shared)) as WebApplication
+      .useFn(() => new Mounter(shared)) as WebApplication
     await app.bootstrap()
 
     expect((await app.request('/outer/shared')).status).toBe(200)
@@ -265,27 +258,27 @@ describe('HTTPPlugin', () => {
   })
 
   it('keeps the group a plugin mounted out of app.routeGroups', async () => {
-    app = createWebApplication({ adapter: node() }).with(() => new Metrics())
+    app = createWebApplication({ adapter: node() }).useFn(() => new Metrics())
     await app.bootstrap()
 
     expect(app.routeGroups.some(group => group.path === '/metrics')).toBe(false)
   })
 
-  it('types an HTTPPlugin factory as what .with(...) takes on a server and on a router', () => {
+  it('types an HTTPPlugin factory as what .useFn(...) takes on a server and on a router', () => {
     const factory: HTTPPluginFactory = () => new Metrics()
 
     const typed = createWebApplication({ adapter: node() })
-      .with(factory)
-      .listener('admin', l => l.with(factory))
-    new Router('/typed').with(factory)
-    new Router('/typed-bound').with(factory)
+      .useFn(factory)
+      .listener('admin', l => l.useFn(factory))
+    new Router('/typed').useFn(factory)
+    new Router('/typed-bound').useFn(factory)
 
     expect(typeof typed.bootstrap).toBe('function')
   })
 
   describe('on a listener', () => {
-    it('serves on the listener whose l.with(...) installed it, and nowhere else', async () => {
-      app = createWebApplication({ adapter: node() }).listener('admin', l => l.with(() => new Metrics()))
+    it('serves on the listener whose l.use(...) installed it, and nowhere else', async () => {
+      app = createWebApplication({ adapter: node() }).listener('admin', l => l.useFn(() => new Metrics()))
       await app.bootstrap()
 
       const admin = await app.listeners.get('admin')!.request('/metrics')
@@ -298,7 +291,7 @@ describe('HTTPPlugin', () => {
       const shared = new Router('/shared-admin').get('/', () => ({ shared: true }))
 
       app = createWebApplication({ adapter: node() }).listener('admin', l =>
-        l.mount(shared).with(() => new Mounter(shared)),
+        l.mount(shared).useFn(() => new Mounter(shared)),
       ) as WebApplication
       await app.bootstrap()
 
@@ -316,7 +309,7 @@ describe('HTTPPlugin', () => {
           next()
         }
 
-      class Ordered extends HTTPPlugin {
+      class Ordered implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.use(order('plugin'))
         }
@@ -324,7 +317,7 @@ describe('HTTPPlugin', () => {
 
       app = createWebApplication({ adapter: node() })
         .use(order('app'))
-        .with(() => new Ordered())
+        .useFn(() => new Ordered())
         .mount(new Router('/order').get('/', () => ({}))) as WebApplication
       await app.bootstrap()
 
@@ -333,7 +326,7 @@ describe('HTTPPlugin', () => {
 
     it('stays on the server it was registered on', async () => {
       app = createWebApplication({ adapter: node() })
-        .listener('admin', l => l.with(() => new Stamping('x-admin')).mount(new Router('/ops').get('/', () => ({}))))
+        .listener('admin', l => l.useFn(() => new Stamping('x-admin')).mount(new Router('/ops').get('/', () => ({}))))
         .mount(new Router('/own').get('/', () => ({}))) as WebApplication
       await app.bootstrap()
 
@@ -342,14 +335,14 @@ describe('HTTPPlugin', () => {
     })
 
     it("matches a path of the server's own and takes a request hook point", async () => {
-      class Hooked extends HTTPPlugin {
+      class Hooked implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.use('/only', stamp('x-hooked'), { hook: 'preHandler' })
         }
       }
 
       app = createWebApplication({ adapter: node() })
-        .with(() => new Hooked())
+        .useFn(() => new Hooked())
         .mount(
           new Router('/only').get('/', () => ({})),
           new Router('/other').get('/', () => ({})),
@@ -360,10 +353,10 @@ describe('HTTPPlugin', () => {
       expect((await app.request('/other')).headers.get('x-hooked')).toBeNull()
     })
 
-    it('builds a useFn middleware once, outside the slot', async () => {
+    it('builds a useFn middleware once', async () => {
       const building = new Building()
       app = createWebApplication({ adapter: node() })
-        .with(() => building)
+        .useFn(() => building)
         .mount(new Router('/built').get('/', () => ({}))) as WebApplication
       await app.bootstrap()
 
@@ -374,7 +367,7 @@ describe('HTTPPlugin', () => {
 
     it('refuses use and useFn from a context kept past the slot', async () => {
       const keeper = new Keeper()
-      app = createWebApplication({ adapter: node() }).with(() => keeper)
+      app = createWebApplication({ adapter: node() }).useFn(() => keeper)
       await app.bootstrap()
 
       expect(() => keeper.context!.server.use(stamp('x-late'))).toThrow(/^Cannot call "server\.use" here/)
@@ -385,8 +378,8 @@ describe('HTTPPlugin', () => {
     it('closes the slot when a later plugin fails', async () => {
       const keeper = new Keeper()
       app = createWebApplication({ adapter: node() })
-        .with(() => keeper)
-        .with(() => {
+        .useFn(() => keeper)
+        .useFn(() => {
           throw new Error('boom')
         })
 
@@ -399,19 +392,19 @@ describe('HTTPPlugin', () => {
   describe('app.mount outside a plugin slot', () => {
     const late = () => new Router('/late').get('/', () => ({}))
 
-    it('refuses it from a middleware factory', async () => {
+    it('lets a middleware factory mount', async () => {
       app = createWebApplication({ adapter: node() }).useFn(context => {
         context.server.mount(late())
         return (_ctx: IContext, next: () => void) => next()
       })
+      await app.bootstrap()
 
-      await expect(app.bootstrap()).rejects.toThrow(/^Cannot call "server\.mount" here/)
-      app = undefined
+      expect((await app.request('/late')).status).toBe(200)
     })
 
     it('refuses it from a context kept past the slot', async () => {
       const keeper = new Keeper()
-      app = createWebApplication({ adapter: node() }).with(() => keeper)
+      app = createWebApplication({ adapter: node() }).useFn(() => keeper)
       await app.bootstrap()
 
       expect(() => keeper.context!.server.mount(late())).toThrow(/^Cannot call "server\.mount" here/)
@@ -422,7 +415,7 @@ describe('HTTPPlugin', () => {
     it('nests what it mounts under the router, behind its guards', async () => {
       const admin = new Router('/admin')
         .guards([TokenGuard])
-        .with(() => new Nester())
+        .useFn(() => new Nester())
         .get('/', () => ({ admin: true }))
 
       app = createWebApplication({ adapter: node() }).mount(admin) as WebApplication
@@ -436,7 +429,7 @@ describe('HTTPPlugin', () => {
     })
 
     it('serves what it nests on the server the router is mounted on', async () => {
-      const bound = new Router('/admin-ops').with(() => new Nester()).get('/', () => ({}))
+      const bound = new Router('/admin-ops').useFn(() => new Nester()).get('/', () => ({}))
 
       app = createWebApplication({ adapter: node() }).listener('admin', l => l.mount(bound)) as WebApplication
       await app.bootstrap()
@@ -447,7 +440,7 @@ describe('HTTPPlugin', () => {
 
     it("nests what the router's own factory mounts", async () => {
       const host = new Router('/host')
-        .with(({ server }) => {
+        .useFn(({ server }) => {
           server.mount(new Router('/direct').get('/', () => ({ direct: true })))
           return new Nester()
         })
@@ -462,7 +455,7 @@ describe('HTTPPlugin', () => {
 
     it("runs use middleware in front of the router's routes alone, nested groups included", async () => {
       const scoped = new Router('/scoped')
-        .with(() => new Stamping('x-scoped'))
+        .useFn(() => new Stamping('x-scoped'))
         .get('/', () => ({}))
         .group('/child', child => child.get('/', () => ({})))
 
@@ -479,7 +472,7 @@ describe('HTTPPlugin', () => {
 
     it('matches a path relative to the router', async () => {
       const relative = new Router('/rel')
-        .with(() => new Stamping('x-rel', ['/jobs', 'tasks']))
+        .useFn(() => new Stamping('x-rel', ['/jobs', 'tasks']))
         .get('/jobs', () => ({}))
         .get('/tasks', () => ({}))
         .get('/other', () => ({}))
@@ -496,7 +489,7 @@ describe('HTTPPlugin', () => {
     // place in each group.
     it('rebases under each parent a router is nested in', async () => {
       const child = new Router('/child')
-        .with(() => new Stamping('x-child', '/x'))
+        .useFn(() => new Stamping('x-child', '/x'))
         .get('/x', () => ({}))
         .get('/y', () => ({}))
 
@@ -511,10 +504,10 @@ describe('HTTPPlugin', () => {
       expect((await app.request('/a/child/y')).headers.get('x-child')).toBeNull()
     })
 
-    it("builds a router's useFn middleware once, outside the slot", async () => {
+    it("builds a router's useFn middleware once", async () => {
       const building = new Building()
       const built = new Router('/built')
-        .with(() => building)
+        .useFn(() => building)
         .get('/', () => ({}))
         .group('/child', child => child.get('/', () => ({})))
 
@@ -531,13 +524,13 @@ describe('HTTPPlugin', () => {
       const fresh = new Router('/fresh').get('/', () => ({ fresh: true }))
       const declared = new Router('/declared').get('/', () => ({ declared: true }))
 
-      class Twice extends HTTPPlugin {
+      class Twice implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(fresh, fresh, declared)
         }
       }
 
-      const host = new Router('/twice').mount(declared).with(() => new Twice())
+      const host = new Router('/twice').mount(declared).useFn(() => new Twice())
 
       app = createWebApplication({ adapter: node() }).mount(host) as WebApplication
       await app.bootstrap()
@@ -549,13 +542,13 @@ describe('HTTPPlugin', () => {
     // What a plugin mounts is kept by the application, never written into the router: a router whose plugin mounts a
     // new router each time would otherwise carry both into the second application, and fail there on a duplicate.
     it('starts from what the router declared in every application', async () => {
-      class FreshNester extends HTTPPlugin {
+      class FreshNester implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(new Router('/inner').get('/', () => ({ inner: true })))
         }
       }
 
-      const shared = new Router('/every').with(() => new FreshNester())
+      const shared = new Router('/every').useFn(() => new FreshNester())
 
       for (let run = 0; run < 2; run++) {
         const each = createWebApplication({ adapter: node() }).mount(shared) as WebApplication
@@ -566,13 +559,13 @@ describe('HTTPPlugin', () => {
     })
 
     it("resolves the plugins of a router a server's plugin mounted", async () => {
-      class Outer extends HTTPPlugin {
+      class Outer implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
-          server.mount(new Router('/outer-mounted').with(() => new Nester()))
+          server.mount(new Router('/outer-mounted').useFn(() => new Nester()))
         }
       }
 
-      app = createWebApplication({ adapter: node() }).with(() => new Outer())
+      app = createWebApplication({ adapter: node() }).useFn(() => new Outer())
       await app.bootstrap()
 
       expect((await app.request('/outer-mounted/jobs')).status).toBe(200)
@@ -581,8 +574,8 @@ describe('HTTPPlugin', () => {
     it("closes a router's slot when its plugin fails", async () => {
       const keeper = new Keeper()
       const failing = new Router('/failing')
-        .with(() => keeper)
-        .with(() => {
+        .useFn(() => keeper)
+        .useFn(() => {
           throw new Error('router boom')
         })
         .get('/', () => ({}))
@@ -594,9 +587,9 @@ describe('HTTPPlugin', () => {
       app = undefined
     })
 
-    it('refuses a value that is not a plugin factory', () => {
-      expect(() => new Router('/x').with({} as never)).toThrow(
-        'Cannot register an HTTP plugin: expected a plugin factory function, got object',
+    it('refuses a feature on a router', () => {
+      expect(() => new Router('/x').use({ [kFeatureName]: 'probe' } as never)).toThrow(
+        /^Cannot register feature "probe" with use\(\.\.\.\): a feature is not a server plugin/,
       )
     })
 
@@ -605,8 +598,8 @@ describe('HTTPPlugin', () => {
     it("refuses a loop two routers' plugins close", async () => {
       const a = new Router('/loop-a').get('/', () => ({ a: true }))
       const b = new Router('/loop-b').get('/', () => ({ b: true }))
-      a.with(() => new Mounter(b))
-      b.with(() => new Mounter(a))
+      a.useFn(() => new Mounter(b))
+      b.useFn(() => new Mounter(a))
 
       app = createWebApplication({ adapter: node() }).mount(a) as WebApplication
 
@@ -618,7 +611,7 @@ describe('HTTPPlugin', () => {
 
     it('refuses a router whose plugin mounts the router itself', async () => {
       const self = new Router('/self').get('/', () => ({ self: true }))
-      self.with(() => new Mounter(self))
+      self.useFn(() => new Mounter(self))
 
       app = createWebApplication({ adapter: node() }).mount(self) as WebApplication
 
@@ -629,13 +622,13 @@ describe('HTTPPlugin', () => {
 
   describe('compiled like a mounted router', () => {
     it("denies with the router's own guards", async () => {
-      class Guarded extends HTTPPlugin {
+      class Guarded implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(new Router('/closed').guards([DenyGuard]).get('/', () => ({ ok: true })))
         }
       }
 
-      app = createWebApplication({ adapter: node() }).with(() => new Guarded())
+      app = createWebApplication({ adapter: node() }).useFn(() => new Guarded())
       await app.bootstrap()
 
       expect((await app.request('/closed')).status).toBe(403)
@@ -644,7 +637,7 @@ describe('HTTPPlugin', () => {
     it('runs the global guards', async () => {
       app = createWebApplication({ adapter: node() })
         .install(Guards(g => g.global(TokenGuard)))
-        .with(() => new Metrics())
+        .useFn(() => new Metrics())
       await app.bootstrap()
 
       expect((await app.request('/metrics')).status).toBe(403)
@@ -652,42 +645,42 @@ describe('HTTPPlugin', () => {
     })
 
     it('takes part in the start-up check for a protected route with no authentication configured', async () => {
-      class Secret extends HTTPPlugin {
+      class Secret implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(new Router('/secret').authorize().get('/', () => ({ ok: true })))
         }
       }
 
-      app = createWebApplication({ adapter: node() }).with(() => new Secret())
+      app = createWebApplication({ adapter: node() }).useFn(() => new Secret())
 
       await expect(app.bootstrap()).rejects.toThrow(ErrAuthenticationRequired)
       app = undefined
     })
 
-    // Registered with every other group, after the whole `.with(...)` loop: a plugin written after the one that
+    // Registered with every other group, after the whole `.use(...)` loop: a plugin written after the one that
     // mounted still sees the route from its `onRoute` hook, which it would not if the route registered in its slot.
     it("registers after every plugin, so a later plugin's onRoute hook still sees it", async () => {
       const seen: string[] = []
 
       app = createWebApplication({ adapter: node() })
-        .with(() => new Metrics())
-        .with(() => new Collector(seen))
+        .useFn(() => new Metrics())
+        .useFn(() => new Collector(seen))
       await app.bootstrap()
 
       expect(seen).toContain('/metrics')
     })
 
     it("installs a mounted router's own plugin in front of its routes only", async () => {
-      class Stamped extends HTTPPlugin {
+      class Stamped implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(
-            new Router('/stamped').with(marking('x-router-plugin')).get('/', () => ({ stamped: true })),
+            new Router('/stamped').useFn(marking('x-router-plugin')).get('/', () => ({ stamped: true })),
             new Router('/plain').get('/', () => ({ plain: true })),
           )
         }
       }
 
-      app = createWebApplication({ adapter: node() }).with(() => new Stamped())
+      app = createWebApplication({ adapter: node() }).useFn(() => new Stamped())
       await app.bootstrap()
 
       expect((await app.request('/stamped')).headers.get('x-router-plugin')).toBe('yes')
@@ -699,20 +692,20 @@ describe('HTTPPlugin', () => {
     it("registers a router's own plugin on each server it is mounted on", async () => {
       let resolved = 0
       const shared = new Router('/shared')
-        .with(() => {
+        .useFn(() => {
           resolved++
           return new Marking('x-shared')
         })
         .get('/', () => ({ shared: true }))
 
-      class Sharing extends HTTPPlugin {
+      class Sharing implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(shared)
         }
       }
 
       app = createWebApplication({ adapter: node() })
-        .listener('admin', l => l.with(() => new Sharing()))
+        .listener('admin', l => l.useFn(() => new Sharing()))
         .mount(shared) as WebApplication
       await app.bootstrap()
 
@@ -722,7 +715,7 @@ describe('HTTPPlugin', () => {
     })
 
     it('flattens nested groups and resolves what the router injected', async () => {
-      class Nested extends HTTPPlugin {
+      class Nested implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(
             new Router('/outer')
@@ -732,7 +725,7 @@ describe('HTTPPlugin', () => {
         }
       }
 
-      app = createWebApplication({ adapter: node() }).with(() => new Nested())
+      app = createWebApplication({ adapter: node() }).useFn(() => new Nested())
       await app.bootstrap()
 
       const res = await app.request('/outer/inner')
@@ -756,7 +749,7 @@ describe('HTTPPlugin', () => {
         }
       }
 
-      class Counted extends HTTPPlugin {
+      class Counted implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.mount(new Router('/counted').guards([CountingGuard]).get('/', () => ({ ok: true })))
         }
@@ -766,7 +759,7 @@ describe('HTTPPlugin', () => {
       ordinary.get('/', () => ({ ok: true }))
 
       app = createWebApplication({ adapter: node() })
-        .with(() => new Counted())
+        .useFn(() => new Counted())
         .mount(ordinary) as WebApplication
       await app.bootstrap()
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { compileChain, type ChainTarget } from './chain.js'
 import { ErrNextCalledTwice } from './errors.js'
 import type { MiddlewareFn, Next } from './middleware.js'
-import type { ResolvedMiddleware } from './pipeline.js'
+import type { ResolvedMiddleware } from './use_list.js'
 
 class Target implements ChainTarget {
   sent = false

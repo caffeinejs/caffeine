@@ -8,7 +8,7 @@ import { registerWattChecks } from '../watt.js'
 const app = createWebApplication({ adapter: node() })
   .install(OpenAPI())
   // Watt's gateway is the one to publish the document, so the application serves no endpoint for it.
-  .with(openapi(o => o.info({ title: 'Orders', version: '1.0.0' }).json(false).yaml(false).docs(false)))
+  .use(openapi(o => o.info({ title: 'Orders', version: '1.0.0' }).json(false).yaml(false).docs(false)))
   .mount(new Router().get('/orders', () => [{ id: 1, item: 'espresso' }]))
   // Only other applications reach this one, through the runtime, and Watt stops it after the entrypoint: no
   // routing table has to catch up, so a drain delay would only hold up the shutdown.

@@ -3,11 +3,13 @@ import type { Ctor, InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { HTTPPluginFactory } from '../../plugin.js'
+import type { HTTPPlugin } from '../../plugin.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
 import { assertHookName, REQUEST_HOOK_NAMES, type RequestHookName, type RequestHooks } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
+import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../middleware/middleware.js'
+import { useEntry, type UseEntry } from '../middleware/use_list.js'
 import { mergeValue } from './_merge.js'
 import { foldAuthz } from './inherit.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
@@ -42,7 +44,7 @@ export class RouteGroupBuilder {
   #errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   #catchBy?: ErrorHandlerRef[]
   #guards?: InjectionToken<Guard>[]
-  #plugins?: HTTPPluginFactory[]
+  #uses?: UseEntry[]
   #labels?: Map<symbol, unknown>
   #hooks?: Hooks
   #methodHooks?: Array<[RequestHookName, string | symbol]>
@@ -114,14 +116,20 @@ export class RouteGroupBuilder {
   }
 
   /**
-   * Puts a plugin factory ahead of those already added. Only a controller's group reads it; a router takes plugins
-   * with `router.with(...)`.
+   * Puts a middleware or a plugin ahead of those already added. Only a controller's group reads it; a router takes
+   * them with `router.use(...)`.
+   *
+   * @throws ErrConfiguration when the target is a feature or no target at all.
    */
-  plugin(factory: HTTPPluginFactory): this {
+  use(target: HTTPPlugin): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(target: UsedMiddlewareFn<V, Conf, R>): this
+  use(target: InjectionToken<HTTPPlugin> | MiddlewareResolvable): this
+  use(target: MiddlewareTarget): this {
+    const entry = useEntry(undefined, target, undefined, false)
     // Decorators apply bottom-up, so the list comes out in the order a reader sees the decorators only if it
     // is reversed. Prepending keeps the written order.
-    this.#plugins ??= []
-    this.#plugins.unshift(factory)
+    this.#uses ??= []
+    this.#uses.unshift(entry)
     return this
   }
 
@@ -192,7 +200,7 @@ export class RouteGroupBuilder {
       errorHandlers: this.#errorHandlers,
       catchBy: this.#catchBy,
       guards: this.#guards,
-      plugins: this.#plugins,
+      uses: this.#uses,
       labels: this.#labels,
       hooks: copyHooks(this.#hooks),
       methodHooks: this.#methodHooks === undefined ? undefined : [...this.#methodHooks],

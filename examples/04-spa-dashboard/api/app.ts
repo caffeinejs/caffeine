@@ -80,19 +80,18 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(Authorization(z => z.requireAuthenticatedByDefault()))
       .install(OpenAPI())
 
-      // --- Plugins, in the order they register.
+      // --- Middleware and plugins, in the order they run.
       //
-      // Both plugins go ahead of the authentication gate on purpose: plugin hooks run in the order the plugins
-      // are installed, and one after the gate never runs for a request the gate rejected, so this is what puts the
-      // security headers on a 401 and refuses a cross-origin request before it reaches the auth path at all.
-      // `csrf()` is the framework's: every unsafe request is judged by its Fetch Metadata, and the client sends no
-      // token.
-      .with(() => new SecurityHeaders())
-      .with(csrf())
+      // Written order decides: both go ahead of the authentication gate on purpose, because what comes after the
+      // gate never runs for a request the gate rejected. This is what puts the security headers on a 401 and refuses
+      // a cross-origin request before it reaches the auth path at all. `csrf()` is the framework's: every unsafe
+      // request is judged by its Fetch Metadata, and the client sends no token.
+      .use(new SecurityHeaders())
+      .use(csrf())
 
-      .with(authentication())
-      .with(site)
-      .with(
+      .use(authentication())
+      .use(site)
+      .use(
         openapi(o =>
           o
             .version('3.1.1')
@@ -112,7 +111,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
             .secure('Cookie'),
         ),
       )
-      .with(healthProbes())
+      .use(healthProbes())
 
       // Order within `mount` does not decide matching — find-my-way prefers the longer static prefix — but
       // reading it API-first, then client routes, matches how the application is thought about.

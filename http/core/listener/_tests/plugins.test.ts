@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication } from '../../../application.js'
 import {
   Health,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   type IContext,
   type WebApplication,
@@ -12,23 +12,20 @@ import {
 import { node } from '../../../platform/node.testkit.js'
 
 /**
- * A listener's own plugins and middleware: registered on its builder, `l.with(...)`, `l.use(...)` and
- * `l.useFn(...)`, they run on that server alone, and nothing the application registers on its own server reaches it.
+ * A listener's own plugins and middleware: registered on its builder, `l.use(...)` and `l.useFn(...)`, they run on
+ * that server alone, and nothing the application registers on its own server reaches it.
  */
 
 const listener = { host: '127.0.0.1', port: 0 }
 
 /** A plugin marking every response it covers with `header`: a value already there is kept, this one appended. */
-class Marking extends HTTPPlugin {
-  override readonly name: string
+class Marking implements HTTPPlugin {
   readonly #header: string
   readonly #value: string
 
   constructor(header: string, value = 'yes') {
-    super()
     this.#header = header
     this.#value = value
-    this.name = `marking:${header}:${value}`
   }
 
   register({ server }: HTTPSetupContext): void {
@@ -76,12 +73,12 @@ describe("a listener's own plugins and middleware", () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .with(marking('x-order', 'first'))
-          .with(marking('x-order', 'second'))
+          .useFn(marking('x-order', 'first'))
+          .useFn(marking('x-order', 'second'))
           .mount(jobs()),
       )
       .server(() => ({ listen: listener }))
-      .with(marking('x-app-plugin'))
+      .useFn(marking('x-app-plugin'))
       .mount(api()) as WebApplication
 
     await app.run()
@@ -127,11 +124,34 @@ describe("a listener's own plugins and middleware", () => {
     expect(onMain.headers.get('x-built-middleware')).toBeNull()
   })
 
-  it('refuses a feature handed to its with(...), as the application refuses one', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin', l => l.with(Health() as never)) as WebApplication
+  it('refuses a feature handed to its use(...), as the application refuses one', async () => {
+    app = createWebApplication({ adapter: node() }).listener('admin', l => l.use(Health() as never)) as WebApplication
 
     await expect(app.bootstrap()).rejects.toThrow(
-      /^Cannot register feature "health" with "\.with\(\.\.\.\)": a feature is not a server plugin/,
+      /^Cannot register feature "health" with use\(\.\.\.\): a feature is not a server plugin/,
     )
+  })
+
+  it("runs a listener's middleware, plugins and hooks in the order written", async () => {
+    const trace: string[] = []
+    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+      l
+        .server(() => ({ listen: listener }))
+        .use((_ctx, next) => {
+          trace.push('m')
+          next()
+        })
+        .use({
+          register({ server }) {
+            server.hook('onRequest', () => void trace.push('p'))
+          },
+        })
+        .hook('onRequest', () => void trace.push('h'))
+        .mount(new Router('/x').get('/', () => 'x')),
+    ) as WebApplication
+    await app.bootstrap()
+
+    await app.listeners.get('admin')!.request('/x')
+    expect(trace).toEqual(['m', 'p', 'h'])
   })
 })

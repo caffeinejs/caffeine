@@ -81,7 +81,7 @@ function verdict(probe: string, result: ProbeResult): WattCheckResult {
   and the coalescing, which are what keep Watt's uncached polling — every worker, on every `/ready` and every
   `/status` — off your dependencies.
 - **Keep the body terse.** The probe server is public; `outcomes` name your dependencies.
-- The checks share one evaluation with the `/readyz` that `.with(healthProbes())` serves, and the budgets
+- The checks share one evaluation with the `/readyz` that `.use(healthProbes())` serves, and the budgets
   `.install(Health(h => …))` binds apply to both. Keep `probeDeadline` (3 s by default) under Watt's
   `healthChecksTimeouts`.
 
@@ -104,7 +104,7 @@ internal applications, which other applications reach through the runtime withou
 ### Script mode
 
 ```ts
-const app = createWebApplication({ adapter: node() }).with(healthProbes()).mount(routes)
+const app = createWebApplication({ adapter: node() }).use(healthProbes()).mount(routes)
 
 await app.bootstrap()
 registerWattChecks(app)
@@ -207,7 +207,7 @@ twice — a later call waits for the first and resolves.
 - **Readiness:** Watt's `/ready`.
 - **Liveness:** Watt's `/status` also fails while any application boots, drains or has a critical indicator down.
   Accept that — and prefer `critical: false` for dependencies every replica shares, or one outage restarts the
-  fleet — or point the liveness probe at the entrypoint's `/livez` from `.with(healthProbes())`, which reports that
+  fleet — or point the liveness probe at the entrypoint's `/livez` from `.use(healthProbes())`, which reports that
   application's liveness alone.
 - **Startup:** Watt has no startup probe. Use `/ready` with a generous `failureThreshold`, or the entrypoint's
   `/startupz`.
@@ -242,7 +242,7 @@ ready and keeps it in `OpenAPIProvider`, so read it once `bootstrap()` has resol
 ```ts
 const app = createWebApplication({ adapter: node() })
   .install(OpenAPI())
-  .with(openapi(o => o.info({ title: 'Orders', version: '1.0.0' }).json(false).yaml(false).docs(false)))
+  .use(openapi(o => o.info({ title: 'Orders', version: '1.0.0' }).json(false).yaml(false).docs(false)))
   .mount(routes)
 
 export async function create(): Promise<NodeHTTPServer> {
@@ -315,7 +315,7 @@ These need no change to Caffeine, only code that knows Watt: the next section.
 
 No such package exists. This is what one could offer, built on what Watt 3.70 hands every worker.
 
-- **`.with(watt())`.** A feature whose bootstrap hook registers both checks from `ApplicationHealth` once the
+- **`.install(Watt())`.** A feature whose bootstrap hook registers both checks from `ApplicationHealth` once the
   container has initialized. There is no ordering to get wrong, and outside Watt it does nothing.
 - **An entry helper.** It builds the `create()` and `close()` exports: it readies the application, marks it started
   and hands Watt the server. It would move onto Caffeine's own step for starting without listening, once

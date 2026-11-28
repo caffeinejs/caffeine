@@ -1,7 +1,7 @@
 import { joinRoutePath, literalPrefix, normalizeRoutePath, parseRoutePattern, underPrefix } from '../routing/paths.js'
 import { configurationError } from '../server/error.js'
 import type { MiddlewarePath } from './middleware.js'
-import type { ResolvedMiddleware } from './pipeline.js'
+import type { ResolvedMiddleware } from './use_list.js'
 
 // Path matching for middleware registered under a path, against `ctx.req.path`.
 
@@ -30,7 +30,7 @@ export function placeMiddlewares(base: string, middlewares: readonly ResolvedMid
   const parts = parseRoutePattern(base)
   if (parts.some(part => part.kind !== 'text')) {
     throw configurationError(
-      `Cannot add a middleware under "${String(placed.path)}" to the routes at "${base}": that path holds a parameter, and a middleware path is compared with the request path as text`,
+      `Cannot add a middleware under ${JSON.stringify(placed.path)} to the routes at "${base}": that path holds a parameter, and a middleware path is compared with the request path as text`,
       'Add the middleware without a path on a router or controller of its own at that sub-path, which it then covers whole',
     )
   }

@@ -8,11 +8,20 @@ import {
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { HTTPPluginFactory } from '../../../plugin.js'
-import { assertPluginFactory } from '../../../plugin_factory.js'
+import type { HTTPPlugin, HTTPPluginFactory } from '../../../plugin.js'
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
 import type { RequestHookName, RequestHooks } from '../../lifecycle/lifecycle.js'
+import {
+  parseUse,
+  type MiddlewareFactory,
+  type MiddlewareOptions,
+  type MiddlewarePath,
+  type MiddlewareResolvable,
+  type MiddlewareTarget,
+  type UsedMiddlewareFn,
+} from '../../middleware/middleware.js'
+import { useEntry } from '../../middleware/use_list.js'
 import { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteGroupExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
@@ -83,7 +92,7 @@ export class Router<
       path,
       routes: [],
       children: [],
-      plugins: [],
+      uses: [],
     }
 
     attachState(this, this.#state)
@@ -474,22 +483,61 @@ export class Router<
   }
 
   /**
-   * Registers a server plugin in front of this group's routes and the groups nested under it, and nowhere else: the
-   * router's own `.with(...)`, taking what the application's takes, in the order written.
+   * Adds a middleware or a plugin in front of this group's routes and the groups nested under it, and nowhere else, in
+   * the order written with every other `use`. A function is always a middleware, `(ctx, next)`; an object is read by
+   * its members, `handle` for a middleware and `register` for a plugin; a class or a container key is resolved and read
+   * the same way, and carries no arguments. A path or `{ hook }` applies to a middleware's `handle`: a plugin takes
+   * neither, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
+   * is relative to the router.
    *
-   * The factory's `HTTPPlugin` registers on each server the router is mounted on, once per place, after that server's
-   * own plugins, with `context.server` scoped to this router there: `mount(...)` nests routers under it, and `use(...)`
-   * puts middleware in front of its routes, a path relative to the router. A router is written without knowing which
-   * application it will be mounted into, so the configuration there is typed `unknown`. Routing is built during
-   * start-up, so this has to be called before the application is ready.
+   * Runs before the router's own `hook(...)` hooks, whatever order the calls are written in: a router's hooks run after
+   * the guards. A plugin registers on each server the router is mounted on, once per place, with `context.server`
+   * scoped to this router there. A router is written without knowing which application it will be mounted into, so the
+   * configuration there is typed `unknown`.
    *
    * ```ts
-   * const pets = new Router('/pets').with(authentication(g => g.name('pets')))
+   * const pets = new Router('/pets').use(authentication(g => g.name('pets')))
    * ```
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
    */
-  with(factory: HTTPPluginFactory): this {
-    assertPluginFactory(factory)
-    this.#state.plugins.push(factory)
+  use(target: HTTPPlugin): this
+  use<MV = V, MC = C, Ret = void>(target: UsedMiddlewareFn<MV, MC, Ret>, options?: MiddlewareOptions): this
+  use(target: InjectionToken<HTTPPlugin>): this
+  use(target: MiddlewareResolvable, options?: MiddlewareOptions): this
+  use<MV = V, MC = C, Ret = void>(
+    path: MiddlewarePath,
+    target: UsedMiddlewareFn<MV, MC, Ret>,
+    options?: MiddlewareOptions,
+  ): this
+  use(path: MiddlewarePath, target: MiddlewareResolvable, options?: MiddlewareOptions): this
+  use(
+    pathOrTarget: MiddlewarePath | MiddlewareTarget,
+    targetOrOptions?: MiddlewareTarget | MiddlewareOptions,
+    options?: MiddlewareOptions,
+  ): this {
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#state.uses.push(useEntry(parsed.path, parsed.target, parsed.hook, false))
+    return this
+  }
+
+  /**
+   * Adds a factory run once per place at start-up with the setup context, at its position among this router's `use`
+   * calls. It may mount and add with `context.server`, and returns a plugin, a middleware or nothing; with a path or
+   * `{ hook }` it returns a middleware. A factory that returns nothing installs no middleware.
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
+   */
+  useFn(target: HTTPPluginFactory): this
+  useFn(target: MiddlewareFactory, options?: MiddlewareOptions): this
+  useFn(path: MiddlewarePath, target: MiddlewareFactory, options?: MiddlewareOptions): this
+  useFn(
+    pathOrTarget: MiddlewarePath | MiddlewareTarget,
+    targetOrOptions?: MiddlewareTarget | MiddlewareOptions,
+    options?: MiddlewareOptions,
+  ): this {
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#state.uses.push(useEntry(parsed.path, parsed.target, parsed.hook, true))
     return this
   }
 

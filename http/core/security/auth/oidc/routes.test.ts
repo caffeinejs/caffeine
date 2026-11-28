@@ -39,7 +39,7 @@ describe('the OIDC routes on the engine', () => {
     const built = createWebApplication()
       .logger(b => b.use({ ...newNoopLogger(), warn }))
       .install(Authentication(auth => addOIDC(addOIDC(auth, 'Google'), 'Okta').default('Google')))
-      .with(authentication())
+      .use(authentication())
     app = built
     await built.bootstrap()
 
@@ -54,7 +54,7 @@ describe('the OIDC routes on the engine', () => {
     const built = createWebApplication()
       .logger(b => b.use({ ...newNoopLogger(), warn }))
       .install(Authentication(auth => addOIDC(addOIDC(auth, 'Google'), 'Okta').default('Google')))
-      .with(authentication())
+      .use(authentication())
       .mount(
         new Router('/okta')
           .authorize({ schemes: ['Okta'] })
@@ -71,7 +71,7 @@ describe('the OIDC routes on the engine', () => {
   it('refuses a route at a callback path', async () => {
     const built = createWebApplication()
       .install(Authentication(auth => addOIDC(auth, 'Google')))
-      .with(authentication())
+      .use(authentication())
       .mount(new Router('/auth/google').get('/').handler(() => 'mine'))
     app = built
 

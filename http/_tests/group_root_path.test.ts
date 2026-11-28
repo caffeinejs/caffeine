@@ -4,7 +4,7 @@ import { createWebApplication } from '../application.js'
 import {
   Controller,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   type ActionResult,
   type HTTPSetupContext,
   type WebApplication,
@@ -31,9 +31,7 @@ import { node } from '../platform/node.testkit.js'
  */
 function collectURLs(urls: string[]) {
   return () =>
-    new (class extends HTTPPlugin {
-      override readonly name = 'collect-urls'
-
+    new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
         server.hook('onRoute', r => void urls.push(r.url))
       }
@@ -44,7 +42,7 @@ describe('a group prefix and a route at "/"', () => {
   it('composes to the bare prefix, not to a trailing slash', async () => {
     const urls: string[] = []
     const app = createWebApplication({ adapter: node() })
-      .with(collectURLs(urls))
+      .useFn(collectURLs(urls))
       .mount(new Router('/app').get('/', () => ({ ok: true }))) as WebApplication
     await app.bootstrap()
 
@@ -74,7 +72,7 @@ describe('a group prefix and a route at "/"', () => {
   it('composes a nested mount the same way', async () => {
     const urls: string[] = []
     const app = createWebApplication({ adapter: node() })
-      .with(collectURLs(urls))
+      .useFn(collectURLs(urls))
       .mount(new Router('/api').mount(new Router('/v1').get('/', () => ({ ok: true })))) as WebApplication
     await app.bootstrap()
 

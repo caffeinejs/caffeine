@@ -68,7 +68,7 @@ function buildApp(withFallback: boolean): WebApplication {
 
   builder
     .install(Authentication(auth => auth.addStrategy('Header', new HeaderSchemeHandler()).default('Header')))
-    .with(authentication())
+    .use(authentication())
   if (withFallback) {
     builder.install(Authorization(authz => authz.requireAuthenticatedByDefault()))
   }

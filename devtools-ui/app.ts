@@ -52,12 +52,12 @@ export function buildApp(options: BuildAppOptions = {}) {
       // Refuses DNS rebinding on any address, since behind a container's published port requests are not on loopback.
       .useFn(({ config }) => allowedHosts(config.allowedHosts))
       // The refresh forms change something in the application the UI reads: no other site may post them.
-      .with(csrf())
+      .use(csrf())
       // `/livez`, `/readyz` and `/startupz`, for an orchestrator: they say whether the UI serves, whatever the devtools
       // it reads answer.
-      .with(healthProbes())
-      .with(html())
-      .with(staticFiles(s => s.serve(join(root, 'public'), { prefix: '/static' })))
+      .use(healthProbes())
+      .use(html())
+      .use(staticFiles(s => s.serve(join(root, 'public'), { prefix: '/static' })))
       .mount(
         homeRouter,
         infoRouter,

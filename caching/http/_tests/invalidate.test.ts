@@ -28,7 +28,7 @@ describe('@CacheInvalidate reaches the entries stored under its tags', () => {
   })
 
   async function start() {
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
     return app
@@ -197,7 +197,7 @@ describe('@CacheInvalidate reaches the entries stored under its tags', () => {
     const app = createWebApplication({
       adapter: node(),
       container: new CaffeineIoC({ profiles: ['inv-service'] }),
-    }).with(HTTPCaching(b => b.store(kHTTPCacheStore)))
+    }).use(HTTPCaching(b => b.store(kHTTPCacheStore)))
     close = () => app.close()
     await app.bootstrap()
 
@@ -250,7 +250,7 @@ describe('@CacheInvalidate and the status of the mutation', () => {
     }
     void [StatusController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -297,7 +297,7 @@ describe('the request a key function is handed', () => {
       })
 
     const app = createWebApplication({ adapter: node() })
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       .mount(router)
     close = () => app.close()
     await app.bootstrap()
@@ -318,7 +318,7 @@ describe('cacheInvalidate refuses an eviction that names nothing at start-up', (
 
   function ready(router: Router) {
     const app = createWebApplication({ adapter: node() })
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
       .mount(router)
     close = () => app.close()
     return app.bootstrap()

@@ -84,7 +84,7 @@ describe('AuthorizationBuilder — two handlers for one requirement kind', () =>
 
     const app = createWebApplication({ adapter: node(), container })
       .install(Authentication(auth => auth.addStrategy('Never', new NeverAuthenticates())))
-      .with(authentication())
+      .use(authentication())
       .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true })))
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_AUTHZ_REQUIREMENT_HANDLER_DUPLICATE' })

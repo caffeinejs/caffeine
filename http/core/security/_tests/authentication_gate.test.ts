@@ -88,7 +88,7 @@ function newApp() {
           .default('Default'),
       ),
     )
-    .with(authentication())
+    .use(authentication())
 
   return { app: builder, byDefault, first, second }
 }

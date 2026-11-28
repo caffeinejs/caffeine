@@ -151,7 +151,7 @@ async function buildApp(cookies?: (k: CookieBuilder) => void) {
   }
   builder
     .install(Authentication(auth => auth.addCookie(o => o.sessionSecret(SECRET).secure(false)).addCredentials()))
-    .with(authentication())
+    .use(authentication())
   const app = builder
   await app.bootstrap()
   return app
@@ -287,7 +287,7 @@ async function buildDurableApp(graceSeconds?: number) {
           .addCredentials(),
       ),
     )
-    .with(authentication())
+    .use(authentication())
   const app = builder
   await app.bootstrap()
   return { app, store }
@@ -517,7 +517,7 @@ describe('cookie sign-in under a base path', () => {
             .addCredentials(),
         ),
       )
-      .with(authentication())
+      .use(authentication())
       .mount(
         new Router('/audit').authorize({ roles: ['auditor'] }).get('/', () => ({ audited: true })),
         // A catch-all, as a single-page application's shell is: it is what `/api//evil.example` reaches.

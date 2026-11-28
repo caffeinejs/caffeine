@@ -3,7 +3,7 @@ import { asError, isThenable, type Answerable, type HookEntry, type RequestHookN
 import { ErrNextCalledTwice } from './errors.js'
 import type { MiddlewareFn, Next } from './middleware.js'
 import { prefixMatcher } from './path.js'
-import type { ResolvedMiddleware } from './pipeline.js'
+import type { ResolvedMiddleware } from './use_list.js'
 
 /** What the chain needs of the request it runs on. */
 export interface ChainTarget extends Answerable {

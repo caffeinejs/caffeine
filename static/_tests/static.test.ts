@@ -21,7 +21,7 @@ describe('static feature', () => {
   })
 
   it('serves a file under the configured prefix', async () => {
-    app = createWebApplication({ adapter: node() }).with(staticFiles(s => s.serve(fixtures, { prefix: '/static' })))
+    app = createWebApplication({ adapter: node() }).use(staticFiles(s => s.serve(fixtures, { prefix: '/static' })))
     await app.bootstrap()
 
     const res = await app.request('/static/hello.txt')
@@ -32,7 +32,7 @@ describe('static feature', () => {
   })
 
   it('sets the css content-type from the extension', async () => {
-    app = createWebApplication({ adapter: node() }).with(staticFiles(s => s.serve(fixtures, { prefix: '/assets' })))
+    app = createWebApplication({ adapter: node() }).use(staticFiles(s => s.serve(fixtures, { prefix: '/assets' })))
     await app.bootstrap()
 
     const res = await app.request('/assets/style.css')
@@ -42,7 +42,7 @@ describe('static feature', () => {
   })
 
   it('404s for a missing file', async () => {
-    app = createWebApplication({ adapter: node() }).with(staticFiles(s => s.serve(fixtures, { prefix: '/static' })))
+    app = createWebApplication({ adapter: node() }).use(staticFiles(s => s.serve(fixtures, { prefix: '/static' })))
     await app.bootstrap()
 
     const res = await app.request('/static/nope.txt')
@@ -51,7 +51,7 @@ describe('static feature', () => {
   })
 
   it('serves several mounts from one staticFiles(...)', async () => {
-    app = createWebApplication({ adapter: node() }).with(
+    app = createWebApplication({ adapter: node() }).use(
       staticFiles(s => s.serve(fixtures, { prefix: '/one' }).serve(fixtures2, { prefix: '/two' })),
     )
     await app.bootstrap()
@@ -97,7 +97,7 @@ describe('static feature configured from the tree', () => {
       config: configured([
         { root: fixtures, prefix: '/from-config', immutable: ['style.css'], cacheControl: 'max-age=60' },
       ]),
-    }).with(staticFiles<AppConfig>((s, { config }) => s.config(config.static)))
+    }).use(staticFiles<AppConfig>((s, { config }) => s.config(config.static)))
     await app.bootstrap()
 
     const text = await app.request('/from-config/hello.txt')
@@ -113,7 +113,7 @@ describe('static feature configured from the tree', () => {
     app = createWebApplication({
       adapter: node(),
       config: configured([{ root: fixtures, prefix: '/from-config' }]),
-    }).with(staticFiles<AppConfig>((s, { config }) => s.config(config.static).serve(fixtures2, { prefix: '/coded' })))
+    }).use(staticFiles<AppConfig>((s, { config }) => s.config(config.static).serve(fixtures2, { prefix: '/coded' })))
     await app.bootstrap()
 
     expect((await app.request('/coded/other.txt')).status).toBe(200)

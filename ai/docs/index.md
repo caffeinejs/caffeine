@@ -6,7 +6,7 @@ Read [rules.md](rules.md) first. Then the topic you are changing.
 | -------------------------------------------- | ------------------------------------------------- |
 | [rules.md](rules.md)                         | Always, before the first edit                     |
 | [http.md](http.md)                           | Controllers, routes, static files, HTTP errors    |
-| [di.md](di.md)                               | Container, `@Injectable`, `.install()`/`.with()`  |
+| [di.md](di.md)                               | Container, `@Injectable`, `.install()`            |
 | [kafka.md](kafka.md)                         | Produce/consume on Kafka                          |
 | [errors.md](errors.md)                       | `@Catch` vs unmatched URL vs SPA `index.html`     |
 | [spa.md](spa.md)                             | Serving a single-page application                 |

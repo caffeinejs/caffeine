@@ -27,7 +27,7 @@ const acceptEncoding = fc.option(
 let held: { body: Uint8Array; chunks: Uint8Array[] } = { body: new Uint8Array(), chunks: [] }
 
 const app = createWebApplication()
-  .with(compression())
+  .use(compression())
   .mount(
     new Router('/bytes')
       .config(compress({ threshold: 0 }))

@@ -3,16 +3,16 @@ import { errMessage } from '@caffeinejs/std/err'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 
 /**
- * ErrPipelineSealed is thrown when a middleware is registered after the application is ready.
+ * ErrPipelineSealed is thrown when a middleware, a plugin or a hook is added to a server after that server was built.
  *
- * The pipeline is composed into the routes at start-up, so a later registration would silently never run.
+ * What a server runs is composed into its routes at start-up, so a later addition would silently never run.
  * Refusing it is the only way the caller finds out.
  */
 export class ErrPipelineSealed extends ErrCaffeineWebApplication {
   constructor() {
     super(
       errMessage(
-        'Cannot register a middleware: the application is already started, and the pipeline was composed at ' +
+        'Cannot add a middleware, a plugin or a hook: the server is already built, and what it runs was composed at ' +
           'start-up',
       )
         .reference('@caffeinejs/http', ErrPipelineSealed)

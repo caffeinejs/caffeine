@@ -69,7 +69,7 @@ export interface GlobalErrorHandlerOptions {
 /**
  * Configures the error handling every application gets.
  *
- * The feature is registered unconditionally and installs ahead of everything `.with(...)` installs, so every
+ * The feature is registered unconditionally and installs ahead of everything `.use(...)` installs, so every
  * route and hook registered afterwards is covered by it whether or not this is ever called. An application that
  * never calls it renders every error as an RFC 9457 problem, in the format the request's `Accept` asks for:
  * `application/problem+json`, `text/markdown`, or `application/json` when it names neither.
@@ -240,7 +240,7 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
         .internal(),
     )
 
-    // What the engine installs the server's error handler with, ahead of everything `.with(...)` registers.
+    // What the engine installs the server's error handler with, ahead of everything `.use(...)` registers.
     kit.container.bind(kErrorHandlingOptions, t =>
       t
         .toValue({

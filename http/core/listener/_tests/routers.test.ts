@@ -13,7 +13,7 @@ import {
   type Guard,
   type GuardInput,
   Guards,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   type ListenerConfigurer,
   type WebApplication,
@@ -24,7 +24,7 @@ import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
 /**
  * Scenario: routers on a listener with middleware, guards and plugins.
  *
- * What a router asks for itself — `router.with(...)` and `router.guards(...)`, the counterparts of `@Use(...)` and
+ * What a router asks for itself — `router.use(...)` and `router.guards(...)`, the counterparts of `@Use(...)` and
  * `@UseGuards(...)` — follows the router to whichever server serves it, nested routers included. What a server
  * registers for itself is `plugins.test.ts`'s.
  */
@@ -32,16 +32,13 @@ import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
 const listener = { host: '127.0.0.1', port: 0 }
 
 /** A plugin marking every response it covers with `header`: a value already there is kept, this one appended. */
-class Marking extends HTTPPlugin {
-  override readonly name: string
+class Marking implements HTTPPlugin {
   readonly #header: string
   readonly #value: string
 
   constructor(header: string, value = 'yes') {
-    super()
     this.#header = header
     this.#value = value
-    this.name = `marking:${header}:${value}`
   }
 
   register({ server }: HTTPSetupContext): void {
@@ -103,7 +100,7 @@ describe('routers on a listener with middleware, guards and plugins', () => {
 
   it("runs a router's own plugin on what it serves on the listener, and nowhere else", async () => {
     app = createWebApplication({ adapter: node() })
-      .listener('admin', admin(new Router('/jobs').with(marking('x-router-plugin')).get('/', () => ({ jobs: true }))))
+      .listener('admin', admin(new Router('/jobs').useFn(marking('x-router-plugin')).get('/', () => ({ jobs: true }))))
       .server(() => ({ listen: listener }))
       .mount(new Router('/api').get('/', () => ({ api: true }))) as WebApplication
 
@@ -137,7 +134,7 @@ describe('routers on a listener with middleware, guards and plugins', () => {
         'admin',
         admin(
           new Router('/ops')
-            .with(marking('x-parent-plugin'))
+            .useFn(marking('x-parent-plugin'))
             .guards([TokenGuard])
             .group('/child', child => child.get('/', () => ({ child: true }))),
         ),

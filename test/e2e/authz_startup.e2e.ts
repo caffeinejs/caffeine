@@ -43,7 +43,7 @@ describe('an application that must not start', () => {
     const error = await refusal(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(authz => authz.addPolicy('engineering', p => p.requireAuthenticated())))
         .mount(new Router('/private').authorize({ policy: 'enginering' }).get('/', ok)),
     )
@@ -65,7 +65,7 @@ describe('an application that must not start', () => {
     const error = await refusal(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .install(Authorization(authz => configure(authz))),
     )
 
@@ -76,7 +76,7 @@ describe('an application that must not start', () => {
     const error = await refusal(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/private').authorize({ schemes: ['Beaerer'] }).get('/', ok)),
     )
 
@@ -88,7 +88,7 @@ describe('an application that must not start', () => {
     const error = await refusal(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT).addBasic(b => b.validate(() => null))))
-        .with(authentication()),
+        .use(authentication()),
     )
 
     expect(error).toMatchObject({ code: 'ERR_AUTH_CONFIGURATION' })
@@ -106,7 +106,7 @@ describe('an application that must not start', () => {
       (auth: AuthenticationBuilder) => auth.addJWTBearer(localJWT).defaultForbid('Beaerer'),
     ],
   ])('misspells %s', async (_label, configure) => {
-    const error = await refusal(app => app.install(Authentication(auth => configure(auth))).with(authentication()))
+    const error = await refusal(app => app.install(Authentication(auth => configure(auth))).use(authentication()))
 
     expect(error).toMatchObject({ code: 'ERR_AUTH_SCHEME_NOT_FOUND' })
     expect(String((error as Error).message)).toContain('"Beaerer"')
@@ -119,7 +119,7 @@ describe('an application that must not start', () => {
         .install(
           Authentication(auth => auth.addJWTBearer('api', localJWT).addBasic('api', b => b.validate(() => null))),
         )
-        .with(authentication()),
+        .use(authentication()),
     )
 
     expect(error).toMatchObject({ code: 'ERR_AUTH_CONFIGURATION' })
@@ -127,7 +127,7 @@ describe('an application that must not start', () => {
   })
 
   it('configures authentication with no scheme at all', async () => {
-    const error = await refusal(app => app.install(Authentication(auth => auth)).with(authentication()))
+    const error = await refusal(app => app.install(Authentication(auth => auth)).use(authentication()))
 
     expect(error).toMatchObject({ code: 'ERR_AUTH_CONFIGURATION' })
   })
@@ -138,7 +138,7 @@ describe('an application that must not start', () => {
         .install(
           Authentication(auth => auth.addJWTBearer(j => j.secret('e2e-hs256-secret-with-more-than-32-bytes-of-text'))),
         )
-        .with(authentication()),
+        .use(authentication()),
     )
 
     expect(String((error as Error).message)).toMatch(/an "issuer" is required/)
@@ -150,7 +150,7 @@ describe('an application that must not start', () => {
     const error = await refusal(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(j => j.secret('short-secret').issuer('i').audience('a'))))
-        .with(authentication()),
+        .use(authentication()),
     )
 
     expect(String((error as Error).message)).toMatch(/at least 32 bytes/)
@@ -171,7 +171,7 @@ describe('an application that must not start', () => {
             ),
           ),
         )
-        .with(authentication()),
+        .use(authentication()),
     )
 
     expect(String((error as Error).message)).toMatch(/"algorithm" is required/)
@@ -179,7 +179,7 @@ describe('an application that must not start', () => {
 
   it('configures a cookie scheme whose secret is too short to derive a key from', async () => {
     const error = await refusal(app =>
-      app.install(Authentication(auth => auth.addCookie(c => c.sessionSecret('too-short')))).with(authentication()),
+      app.install(Authentication(auth => auth.addCookie(c => c.sessionSecret('too-short')))).use(authentication()),
     )
 
     expect(String((error as Error).message)).toMatch(/at least 32 characters/)

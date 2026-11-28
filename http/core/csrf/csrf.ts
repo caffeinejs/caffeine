@@ -1,4 +1,4 @@
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import type { LiteralPrefix } from '../routing/paths.js'
 import { ErrCSRFCrossOrigin } from './errors.js'
@@ -15,8 +15,8 @@ import { checkOrigin, questionsOf, SAFE_METHODS, type OriginCheckInput } from '.
 export const kBuild = Symbol('caffeine.http.csrf.build')
 
 /**
- * Authors one `csrf()` plugin's settings. The callback runs while the factory builds the plugin, handed the same
- * `HTTPSetupContext` the factory gets, so a setting can come from the configuration.
+ * Authors one `csrf()` plugin's settings. The callback runs while the plugin registers, handed the same
+ * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
  *
  * What a fluent method sets is final: `trustedOrigins(...)` or `exclude(...)` written here replaces what the node
  * handed to {@link config} carries. The checks of {@link trustOrigin} and {@link allowSecFetchSite} are code only, and
@@ -85,7 +85,7 @@ export class CSRFBuilder {
    * `protocol`, never a prefix of the string, which `https://app.example.com.evil.example` would pass.
    *
    * Only `true`, or a promise of it, lets the request through; a throw or a rejection fails the request with that
-   * error. It runs before the body is read and, written ahead of `.with(authentication())`, before anyone is
+   * error. It runs before the body is read and, written ahead of `.use(authentication())`, before anyone is
    * authenticated. Any page can make its visitors' browsers ask it, so it must be cheap: cache a lookup. Each call
    * adds a check, asked in the order written, and the first `true` wins.
    */
@@ -109,7 +109,7 @@ export class CSRFBuilder {
     return this
   }
 
-  /** Names this plugin: `caffeine-csrf` for the default, `caffeine-csrf:<label>` otherwise. */
+  /** Labels this plugin in its log line: `caffeine-csrf` for the default, `caffeine-csrf:<label>` otherwise. */
   name(label: string): this {
     this.#label = label
     return this
@@ -131,7 +131,7 @@ export class CSRFBuilder {
 }
 
 /**
- * Cross-origin protection by Fetch Metadata: `.with(csrf())`.
+ * Cross-origin protection by Fetch Metadata: `.use(csrf())`.
  *
  * Every request with an unsafe method is judged by `Sec-Fetch-Site`, then by `Origin` against the request's host
  * ({@link checkOrigin}), and refused with {@link ErrCSRFCrossOrigin}, a 403, when it comes from another origin. A
@@ -140,7 +140,7 @@ export class CSRFBuilder {
  * client's, which carries no cookies of a victim.
  *
  * The check is an `onRequest` hook, ahead of body parsing, so a refused request costs nothing past its headers. It runs
- * where `.with(csrf())` was written among the plugins: ahead of `.with(authentication())`, a cross-origin request is
+ * where `.use(csrf())` was written: ahead of `.use(authentication())`, a cross-origin request is
  * refused before anyone is authenticated.
  *
  * An origin no exact list can spell, every subdomain of a domain or a tenant's own, is let through by
@@ -150,20 +150,24 @@ export class CSRFBuilder {
  *
  * A route is left alone when it is marked with `@CSRFExempt()` or `csrfExempt()`, or, unmarked, when its registered
  * path is under `.exclude(...)`. A URL no route matched is the not-found answer's. A listener is covered by its own
- * `.listener(name, l => l.with(csrf()))`, a route group by `router.with(csrf())`.
+ * `.listener(name, l => l.use(csrf()))`, a route group by `router.use(csrf())`.
  *
  * @throws ErrCSRFConfiguration at start-up for a trusted origin that is not one, or an excluded path that is `/`
  * itself or starts with `~/`.
  */
-export function csrf<C = unknown>(configure?: HTTPPluginConfigurer<CSRFBuilder, C>): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new CSRFBuilder()
-    configure?.(builder, context)
+export function csrf<C = unknown>(configure?: HTTPPluginConfigurer<CSRFBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new CSRFBuilder()
+      configure?.(builder, context)
 
-    // Resolved as the factory runs: a bad setting fails start-up where it was written.
-    const { label, options } = builder[kBuild]()
+      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+      const { label, options } = builder[kBuild]()
 
-    return new CSRFProtection(label === 'default' ? 'caffeine-csrf' : `caffeine-csrf:${label}`, options)
+      return new CSRFProtection(label === 'default' ? 'caffeine-csrf' : `caffeine-csrf:${label}`, options).register(
+        context,
+      )
+    },
   }
 }
 
@@ -182,20 +186,19 @@ export function csrfCoversOf(route: RouteDefinition): ReadonlyArray<readonly Lit
   return route.options[kCSRFCovers] ?? []
 }
 
-class CSRFProtection extends HTTPPlugin {
-  override readonly name: string
+class CSRFProtection implements HTTPPlugin {
+  readonly #name: string
   readonly #options: CSRFOptions
 
   constructor(name: string, options: CSRFOptions) {
-    super()
-    this.name = name
+    this.#name = name
     this.#options = options
   }
 
   register(context: HTTPSetupContext): void {
     const options = this.#options
     if (!options.enabled) {
-      context.logger.warn({ plugin: this.name }, 'Cross-origin protection is turned off')
+      context.logger.warn({ plugin: this.#name }, 'Cross-origin protection is turned off')
       return
     }
 

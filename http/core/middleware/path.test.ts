@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { ErrConfiguration } from '../error/common.js'
 import { requestPath } from '../server/context.js'
 import { placeMiddlewares, prefixMatcher } from './path.js'
-import type { ResolvedMiddleware } from './pipeline.js'
+import type { ResolvedMiddleware } from './use_list.js'
 
 const noop = (): void => undefined
 
@@ -68,6 +68,12 @@ describe('placeMiddlewares', () => {
     '/' + Array.from({ length: 9 }, (_, i) => `:p${i}`).join('/'),
   ])('refuses a middleware path under %s, whose path holds a parameter', base => {
     expect(() => placeMiddlewares(base, [middleware('/jobs')])).toThrow(ErrConfiguration)
+  })
+
+  it('names every path of a path list under a parameter', () => {
+    expect(() => placeMiddlewares('/tenants/:id', [{ path: ['/a', '/b'], hook: undefined, handle: noop }])).toThrow(
+      /^Cannot add a middleware under \["\/a","\/b"\] to the routes at "\/tenants\/:id"/,
+    )
   })
 
   // A middleware at "/" covers the scope's routes, the scope's own path among them; one at a sub-path does not reach

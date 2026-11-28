@@ -9,7 +9,7 @@ import {
   Controller,
   ErrConfiguration,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type HTTPSetupContext,
   type WebApplication,
@@ -17,7 +17,7 @@ import {
 import { node } from '../platform/node.testkit.js'
 
 /** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin extends HTTPPlugin {
+class NoopPlugin implements HTTPPlugin {
   register(): void {}
 }
 
@@ -57,9 +57,7 @@ function echo(path = '/pets') {
 }
 
 /** A plugin mounting a router of its own, as `@caffeinejs/openapi` does for its own endpoints. */
-class LateRoute extends HTTPPlugin {
-  override readonly name = 'late-route'
-
+class LateRoute implements HTTPPlugin {
   register({ server }: HTTPSetupContext): void {
     server.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
   }
@@ -102,7 +100,7 @@ describe('an application under a base path', () => {
       let seen: string | undefined
 
       app = createWebApplication({ adapter: node() })
-        .with(context => {
+        .useFn(context => {
           seen = context.server.basePath
           return new NoopPlugin()
         })
@@ -123,15 +121,15 @@ describe('an application under a base path', () => {
       expect(await get(app, '/api/pets')).toMatchObject({ status: 200, body: { basePath: '/api' } })
     })
 
-    // The base path describes the server, so its callback runs before the server exists: what a plugin factory gets,
+    // The base path describes the server, so its callback runs before the server exists: the setup context,
     // less the server.
-    it('hands a callback the context a plugin factory gets but the server, typed by the configuration', async () => {
+    it('hands a callback the setup context but the server, typed by the configuration', async () => {
       const conf = newConfiguration(schema).build().config
       let factoryContext: unknown
       let basePathContext: unknown
 
       app = createWebApplication({ adapter: node(), config: conf })
-        .with(context => {
+        .useFn(context => {
           factoryContext = context
           return new NoopPlugin()
         })
@@ -163,12 +161,12 @@ describe('an application under a base path', () => {
       }
     })
 
-    it('fails start-up with what the callback threw, before any plugin factory has run', async () => {
+    it('fails start-up with what the callback threw, before any plugin has registered', async () => {
       const boom = new Error('no base path today')
       let factoryRan = false
 
       const failing = createWebApplication({ adapter: node() })
-        .with(() => {
+        .useFn(() => {
           factoryRan = true
           return new NoopPlugin()
         })
@@ -180,11 +178,11 @@ describe('an application under a base path', () => {
       expect(factoryRan).toBe(false)
     })
 
-    it('is resolved after the server settings and before the plugin factories', async () => {
+    it('is resolved after the server settings and before the plugins register', async () => {
       const order: string[] = []
 
       app = createWebApplication({ adapter: node() })
-        .with(() => {
+        .useFn(() => {
           order.push('factory')
           return new NoopPlugin()
         })
@@ -321,8 +319,8 @@ describe('an application under a base path', () => {
     function everySource(): WebApplication {
       return createWebApplication({ adapter: node() })
         .basePath('/api')
-        .with(() => new LateRoute())
-        .with(healthProbes())
+        .useFn(() => new LateRoute())
+        .use(healthProbes())
         .mount(new Router('/router').get('/hello', () => ({ source: 'router' }))) as WebApplication
     }
 
@@ -403,7 +401,7 @@ describe('an application under a base path', () => {
     it('still refuses a route that takes a probe path, both being relative to the application', async () => {
       const failing = createWebApplication({ adapter: node() })
         .basePath('/api')
-        .with(healthProbes())
+        .use(healthProbes())
         .mount(echo('/livez'))
 
       await expect(failing.bootstrap()).rejects.toThrow(/already registered at "\/livez"/)

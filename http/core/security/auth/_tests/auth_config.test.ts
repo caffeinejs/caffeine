@@ -101,7 +101,7 @@ describe('authentication configuration', () => {
           a.config(config.auth).addJWTBearer('jwt', b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience()),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -122,7 +122,7 @@ describe('authentication configuration', () => {
   it('leaves the code-set secret in place when configuration carries none', async () => {
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(a => a.addJWTBearer(b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience())))
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -145,7 +145,7 @@ describe('authentication configuration', () => {
           a.config(config.auth).addCookie(b => b.sessionSecret('a-perfectly-long-session-secret-value!!')),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await expect(app.bootstrap()).rejects.toThrow(/sessionSecret must be at least 32 characters/)
   })
@@ -175,7 +175,7 @@ describe('authentication configuration', () => {
             .default('Basic'),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -206,7 +206,7 @@ describe('authentication configuration', () => {
             .addJWTBearer(b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience()),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -233,7 +233,7 @@ describe('authentication configuration', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -264,7 +264,7 @@ describe('authentication configuration', () => {
           a.config(config.app.auth).addJWTBearer(b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience()),
         ),
       )
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -314,7 +314,7 @@ describe('authentication configuration', () => {
             a.config(config.auth).addJWTBearer('jwt', b => b.secret(CODE_SECRET).issuer('local').audience('local')),
           ),
         )
-        .with(authentication())
+        .use(authentication())
     }
 
     // "false" is a non-empty string, and a non-empty string is true.
@@ -383,7 +383,7 @@ describe('authentication configuration', () => {
             a.config(config.auth).addCookie('cookie', b => b.sessionSecret('a-code-session-secret-of-32-characters')),
           ),
         )
-        .with(authentication())
+        .use(authentication())
 
       await app.bootstrap()
 
@@ -434,7 +434,7 @@ describe('authentication configuration', () => {
               ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
 
       await app.bootstrap()
 

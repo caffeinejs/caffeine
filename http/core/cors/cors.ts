@@ -1,7 +1,7 @@
 import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { IContext } from '../../context.js'
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { isServerScope } from '../../plugin_slot.js'
 import { appendVary } from '../../vary.js'
 import { originProblem } from '../csrf/origin.js'
@@ -42,8 +42,8 @@ export interface CORSConfig {
 }
 
 /**
- * Authors one `corsPolicy()`'s settings. The callback runs while the factory builds the plugin, handed the same
- * `HTTPSetupContext` the factory gets, so a setting can come from the configuration.
+ * Authors one `corsPolicy()`'s settings. The callback runs while the plugin registers, handed the same
+ * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
  *
  * A list method adds to its list. What a fluent method sets replaces the same member of what
  * {@link CORSBuilder.config} handed over.
@@ -97,7 +97,7 @@ export class CORSBuilder {
 }
 
 /**
- * Cross-origin resource sharing: `.with(corsPolicy(c => c.origins('https://app.example')))`.
+ * Cross-origin resource sharing: `.use(corsPolicy(c => c.origins('https://app.example')))`.
  *
  * It names the origins a browser may call this server from. An answer to one of them says so with
  * `Access-Control-Allow-Origin`; an answer to any other carries nothing, and the browser keeps it from the page. A
@@ -114,7 +114,7 @@ export class CORSBuilder {
  * `'*'`, every answer it covers varies on `Origin`. A preflight is allowed the one method it asks for, and the headers
  * it asks for unless `allowedHeaders(...)` lists them.
  *
- * It covers the routes of the scope it is registered in: a server's with `.with(...)`, a router's, or a controller's.
+ * It covers the routes of the scope it is registered in: a server's with `.use(...)`, a router's, or a controller's.
  * On a server it answers preflights to every path. On a router or a controller it serves `OPTIONS /` and `OPTIONS /*`
  * under that path, outside access control and whatever constraints the scope selects on, which take every preflight
  * under that path, on every host, that no more specific `OPTIONS` route takes: an `OPTIONS` route of the application's
@@ -133,13 +133,15 @@ export class CORSBuilder {
  * @throws ErrRouteConflict at start-up, on a router or a controller, beside an `OPTIONS` route of the application's at
  * its path, or a second policy on a router at the same path.
  */
-export function corsPolicy<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new CORSBuilder()
-    configure?.(builder, context)
+export function corsPolicy<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new CORSBuilder()
+      configure?.(builder, context)
 
-    // Resolved as the factory runs: a bad setting fails start-up where it was written.
-    return new CORSPolicy(builder[kBuild]())
+      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+      return new CORSPolicy(builder[kBuild]()).register(context)
+    },
   }
 }
 
@@ -169,13 +171,11 @@ interface ResolvedCORS {
   readonly maxAge: string | undefined
 }
 
-class CORSPolicy extends HTTPPlugin {
-  override readonly name = 'caffeine-cors'
+class CORSPolicy implements HTTPPlugin {
   readonly #config: CORSConfig
   readonly #own: ResolvedCORS
 
   constructor(config: CORSConfig) {
-    super()
     this.#config = config
     this.#own = resolve(config, 'build corsPolicy()')
   }

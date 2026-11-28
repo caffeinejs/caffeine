@@ -76,7 +76,7 @@ const events: string[] = []
 let app: WebApplication
 
 beforeAll(async () => {
-  app = createWebApplication({ adapter: node() }).with(
+  app = createWebApplication({ adapter: node() }).use(
     HTTPCaching(b =>
       b.store(store).observer({
         onHit: () => void events.push('hit'),

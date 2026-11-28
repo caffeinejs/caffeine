@@ -66,7 +66,7 @@ function makeOIDCApp(
         }),
       ),
     )
-    .with(authentication(gate))
+    .use(authentication(gate))
   return builder
 }
 

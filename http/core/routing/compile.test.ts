@@ -9,7 +9,7 @@ import {
   ErrAuthenticationGateRequired,
   ErrConfiguration,
   Guards,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type Guard,
   type HTTPSetupContext,
@@ -116,9 +116,9 @@ describe('the access-control mark', () => {
   it('lets an exempt route under an authorized group through', async () => {
     const seen: unknown[] = []
     const app = createWebApplication()
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.hook('onRoute', route => {
                 seen.push(route.route.authorization)

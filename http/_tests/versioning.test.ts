@@ -90,7 +90,7 @@ describe('API versioning', () => {
     const v1 = new Router('/inventory').name('InventoryV1').config(version('1.0.0'))
     v1.get('/').handler(() => ({ v: 1 }))
 
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).with(healthProbes()).mount(v1)
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).use(healthProbes()).mount(v1)
     await app.bootstrap()
 
     expect((await app.request('/livez')).status).toBe(200)

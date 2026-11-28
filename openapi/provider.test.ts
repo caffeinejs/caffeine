@@ -1,4 +1,4 @@
-import { HTTPPlugin, Router, createWebApplication, type WebApplication } from '@caffeinejs/http'
+import { type HTTPPlugin, Router, createWebApplication, type WebApplication } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -31,7 +31,7 @@ describe('OpenAPIProvider', () => {
   it('returns the default document without a name, the same object the endpoint serves', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Shop', version: '1.0.0' }).docs(false)))
+      .use(openapi(o => o.info({ title: 'Shop', version: '1.0.0' }).docs(false)))
       .mount(items()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -45,7 +45,7 @@ describe('OpenAPIProvider', () => {
   it('returns the only document without a name when it is not called default', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('public', o => o.info({ title: 'Public', version: '1.0.0' }).docs(false))) as WebApplication<
+      .use(openapi('public', o => o.info({ title: 'Public', version: '1.0.0' }).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -59,8 +59,8 @@ describe('OpenAPIProvider', () => {
   it('prefers the default document when several are registered', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('admin', o => o.info({ title: 'Admin', version: '1.0.0' }).docs(false)))
-      .with(openapi(o => o.info({ title: 'Main', version: '1.0.0' }).docs(false))) as WebApplication<
+      .use(openapi('admin', o => o.info({ title: 'Admin', version: '1.0.0' }).docs(false)))
+      .use(openapi(o => o.info({ title: 'Main', version: '1.0.0' }).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -76,8 +76,8 @@ describe('OpenAPIProvider', () => {
   it('refuses to guess between several documents when none is default', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('public', o => o.docs(false)))
-      .with(openapi('admin', o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(openapi('public', o => o.docs(false)))
+      .use(openapi('admin', o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
     expect(() => provider().docs()).toThrow(ErrOpenAPIDocumentAmbiguous)
@@ -90,7 +90,7 @@ describe('OpenAPIProvider', () => {
   it('names the registered documents when asked for one that does not exist', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('public', o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(openapi('public', o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
     expect(() => provider().docs('admn')).toThrow(ErrOpenAPIDocumentNotFound)
@@ -104,14 +104,14 @@ describe('OpenAPIProvider', () => {
 
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.docs(false)))
-      .with(context => {
+      .use(openapi(o => o.docs(false)))
+      .useFn(context => {
         try {
           context.container.get(OpenAPIProvider).docs()
         } catch (error) {
           early = error
         }
-        return new (class extends HTTPPlugin {
+        return new (class implements HTTPPlugin {
           register(): void {}
         })()
       }) as WebApplication<never, never, unknown, NodeAdapter>
@@ -127,8 +127,8 @@ describe('OpenAPIProvider', () => {
   it('refuses two plugins registering the same name at start-up', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('admin', o => o.docs(false)))
-      .with(openapi('admin', o => o.json('/other.json').yaml(false).docs(false))) as WebApplication<
+      .use(openapi('admin', o => o.docs(false)))
+      .use(openapi('admin', o => o.json('/other.json').yaml(false).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -149,7 +149,7 @@ describe('OpenAPIProvider', () => {
     it('cannot be changed by a consumer', async () => {
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
-        .with(openapi(o => o.docs(false)))
+        .use(openapi(o => o.docs(false)))
         .mount(items()) as WebApplication<never, never, unknown, NodeAdapter>
       await app.bootstrap()
 
@@ -171,8 +171,8 @@ describe('OpenAPIProvider', () => {
 
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
-        .with(openapi(o => o.info(info).docs(false)))
-        .with(openapi('legacy', o => o.document(imported).docs(false))) as WebApplication<
+        .use(openapi(o => o.info(info).docs(false)))
+        .use(openapi('legacy', o => o.document(imported).docs(false))) as WebApplication<
         never,
         never,
         unknown,

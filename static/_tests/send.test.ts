@@ -50,7 +50,7 @@ describe('sendFile', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
 
   const start = async (configure: StaticConfigurer, routes?: Router<any, any, any, any, any>) => {
-    app = createWebApplication({ adapter: node() }).with(staticFiles(configure)) as WebApplication<
+    app = createWebApplication({ adapter: node() }).use(staticFiles(configure)) as WebApplication<
       never,
       never,
       unknown,
@@ -126,8 +126,8 @@ describe('sendFile', () => {
   // Two registrations are the user's to make: a handler reaches the mounts of both, by root.
   it('finds the mount of either of two staticFiles(...) by its root', async () => {
     app = createWebApplication({ adapter: node() })
-      .with(staticFiles(s => s.serve(fixtures, { prefix: '/a' })))
-      .with(staticFiles(s => s.serve(other, { prefix: '/b' })))
+      .use(staticFiles(s => s.serve(fixtures, { prefix: '/a' })))
+      .use(staticFiles(s => s.serve(other, { prefix: '/b' })))
       .mount(
         new Router()
           .get('/first', ctx => sendFile(ctx, 'hello.txt', fixtures))
@@ -320,7 +320,7 @@ describe('sendFile', () => {
       await buildStatic({ root })
       app = createWebApplication({ adapter: node() })
         .server(() => ({ handlerTimeout: 30 * Millisecond }))
-        .with(staticFiles(s => s.serve(root, { unrouted: ['**'] }))) as WebApplication<
+        .use(staticFiles(s => s.serve(root, { unrouted: ['**'] }))) as WebApplication<
         never,
         never,
         unknown,
@@ -391,7 +391,7 @@ describe('sendFile', () => {
     }
 
     app = createWebApplication({ adapter: node() })
-      .with(staticFiles(s => s.serve(fixtures)))
+      .use(staticFiles(s => s.serve(fixtures)))
       .errorHandling(e => e.globalHandlers(MissHandler)) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 

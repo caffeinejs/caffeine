@@ -55,7 +55,7 @@ describe('cachePlugin given its dependencies, with nobody observing', () => {
     const router = new Router()
     route(router)
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .with(() => cachePlugin({ ...deps(), observer }))
+      .useFn(() => cachePlugin({ ...deps(), observer }))
       .mount(router)
     close = () => app.close()
     await app.bootstrap()

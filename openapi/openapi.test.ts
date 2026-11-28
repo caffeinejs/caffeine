@@ -13,7 +13,7 @@ describe('openapi', () => {
       .install(OpenAPI())
       .mount(
         new Router('/r')
-          .with(openapi(o => o.public()))
+          .use(openapi(o => o.public()))
           .get('/pets')
           .handler(() => 'pets'),
         new Router('/other').get('/').handler(() => 'other'),
@@ -36,7 +36,7 @@ describe('openapi', () => {
   // refusal says so rather than pointing at a second call there is none of.
   it('refuses a router carrying openapi() mounted at two places, naming that cause', async () => {
     const documented = new Router('/r')
-      .with(openapi(o => o.public()))
+      .use(openapi(o => o.public()))
       .get('/pets')
       .handler(() => 'pets')
     const app = createWebApplication({ adapter: node() })
@@ -81,7 +81,7 @@ describe('openapi', () => {
       .install(OpenAPI())
       .mount(
         new Router('/api')
-          .with(openapi(o => o.public().json(json).docs(docs)))
+          .use(openapi(o => o.public().json(json).docs(docs)))
           .get('/pets')
           .handler(() => 'pets'),
       )
@@ -137,7 +137,7 @@ async function expectLinks(
     .install(OpenAPI())
     .mount(
       new Router(path)
-        .with(openapi(configure))
+        .use(openapi(configure))
         .get('/pets')
         .handler(() => 'pets'),
     )

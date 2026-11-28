@@ -31,7 +31,7 @@ const DOCTYPE = '<!doctype html>'
  * carry one — a route's `@Produces`, or a handler's own `ctx.header('content-type', ...)` call, both
  * survive undisturbed. There is no way to set Content-Type through this function; use `@Produces` or
  * `ctx.header(...)` instead. The `<!doctype html>` prefix comes from the route's `html` option, as the route set it
- * with `.config({ html: { … } })` or `.with(html(...))` resolved it, or `true` where none applies;
+ * with `.config({ html: { … } })` or `.use(html(...))` resolved it, or `true` where none applies;
  * `options.doctype` overrides it for this response.
  *
  * `@kitajs/html` escapes nothing on its own: interpolated values need the `safe` attribute, and the

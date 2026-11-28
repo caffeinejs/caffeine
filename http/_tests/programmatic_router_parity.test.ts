@@ -107,7 +107,7 @@ describe('programmatic router parity with the decorator feature set', () => {
       const builder = createWebApplication({ adapter: node() })
       builder
         .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-        .with(authentication())
+        .use(authentication())
       const app = builder.mount(router)
       await app.bootstrap()
 
@@ -132,7 +132,7 @@ describe('programmatic router parity with the decorator feature set', () => {
       const builder = createWebApplication({ adapter: node() })
       builder
         .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-        .with(authentication())
+        .use(authentication())
       const app = builder.mount(router)
       await app.bootstrap()
 
@@ -156,7 +156,7 @@ describe('programmatic router parity with the decorator feature set', () => {
       const builder = createWebApplication({ adapter: node() })
       builder
         .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
-        .with(authentication())
+        .use(authentication())
       const app = builder.mount(router)
       await app.bootstrap()
 

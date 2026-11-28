@@ -32,8 +32,8 @@ describe('a static mount under compression()', () => {
   it('sends the brotli variant the build wrote as it is, with one Content-Encoding and one Vary entry', async () => {
     const built = await serve(() =>
       isolated()
-        .with(compression())
-        .with(staticFiles(s => s.serve(dist, { anonymous: true }))),
+        .use(compression())
+        .use(staticFiles(s => s.serve(dist, { anonymous: true }))),
     )
 
     const res = await built.request(SCRIPT_URL, { headers: { ...SCRIPT, 'accept-encoding': 'br' } })
@@ -48,8 +48,8 @@ describe('a static mount under compression()', () => {
   it('codes a file with no variant for a client that refuses identity', async () => {
     const built = await serve(() =>
       isolated()
-        .with(compression(c => c.threshold(0)))
-        .with(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
+        .use(compression(c => c.threshold(0)))
+        .use(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
     )
 
     const res = await built.request('/hello.txt', { headers: { 'accept-encoding': 'gzip, identity;q=0' } })
@@ -62,8 +62,8 @@ describe('a static mount under compression()', () => {
   it('compresses a file the build wrote no variant for', async () => {
     const built = await serve(() =>
       isolated()
-        .with(compression(c => c.threshold(0)))
-        .with(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
+        .use(compression(c => c.threshold(0)))
+        .use(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
     )
 
     const res = await built.request('/hello.txt', { headers: { 'accept-encoding': 'gzip' } })
@@ -76,11 +76,11 @@ describe('a static mount under compression()', () => {
 
   // A mount is the server's own: to keep its files identity, cover only the routers that should compress.
   it('leaves a mount alone when compression() covers another router only', async () => {
-    const api = new Router('/api').with(compression(c => c.threshold(0)))
+    const api = new Router('/api').use(compression(c => c.threshold(0)))
     api.get('/').handler(() => 'compressed api answer')
     const built = await serve(() =>
       isolated()
-        .with(staticFiles(s => s.serve(fixtures, { anonymous: true })))
+        .use(staticFiles(s => s.serve(fixtures, { anonymous: true })))
         .mount(api),
     )
 
@@ -95,8 +95,8 @@ describe('a static mount under compression()', () => {
   it('answers a range of a static file with identity bytes', async () => {
     const built = await serve(() =>
       isolated()
-        .with(compression(c => c.threshold(0)))
-        .with(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
+        .use(compression(c => c.threshold(0)))
+        .use(staticFiles(s => s.serve(fixtures, { anonymous: true }))),
     )
 
     const res = await built.request('/hello.txt', { headers: { 'accept-encoding': 'gzip', range: 'bytes=0-4' } })

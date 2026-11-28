@@ -116,7 +116,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
         app =>
           app
             .install(Authentication(auth => auth.addOIDC(OIDC, springOIDC)))
-            .with(authentication())
+            .use(authentication())
             .mount(routes(OIDC)),
         {
           port: PORT,
@@ -440,7 +440,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
                 ),
               ),
             )
-            .with(authentication())
+            .use(authentication())
             .mount(routes(OIDC)),
         { port: PORT },
       )
@@ -472,7 +472,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
                 ),
               ),
             )
-            .with(authentication())
+            .use(authentication())
             .mount(routes(OIDC)),
         { port: PORT },
       )
@@ -505,7 +505,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
         app =>
           app
             .install(Authentication(auth => auth.addOIDC(OIDC, springOIDC)))
-            .with(authentication())
+            .use(authentication())
             .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
             .mount(new Router('/dashboard').get('/', ctx => ({ sub: ctx.user.findFirst('sub')?.value }))),
         { port: PORT },
@@ -551,7 +551,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
                 ),
               ),
             )
-            .with(authentication())
+            .use(authentication())
             .mount(routes(OIDC)),
         { port: PORT },
       )
@@ -630,7 +630,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
             .install(
               Authentication(auth => auth.addOIDC(OIDC, springOIDC).addOAuth2(OAUTH2, springOAuth2).default(OIDC)),
             )
-            .with(authentication())
+            .use(authentication())
             .mount(
               new Router('/via-oidc')
                 .authorize({ schemes: [OIDC] })

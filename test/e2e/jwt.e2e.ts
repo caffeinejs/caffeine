@@ -79,7 +79,7 @@ describe.skipIf(!up)('JWT bearer as a resource server for Spring-issued tokens',
     running = await startApp(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer('api', j => resourceServer(j))))
-        .with(authentication())
+        .use(authentication())
         .mount(routes()),
     )
     token = await clientCredentialsToken(API, `${API}-secret`, 'api.read')
@@ -177,7 +177,7 @@ describe.skipIf(!up)('JWT bearer as a resource server for Spring-issued tokens',
           .install(
             Authentication(auth => auth.addJWTBearer('api', j => resourceServer(j, `${OAUTH_SERVER}/another-issuer`))),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       )
 
@@ -204,7 +204,7 @@ describe('JWT bearer, whoever issued the token', () => {
     running = await startApp(app =>
       app
         .install(Authentication(auth => auth.addJWTBearer(localJWT)))
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/whoami').authorize().get('/', ctx => ({ sub: ctx.user.findFirst('sub')?.value })))
         .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true }))),
     )
@@ -241,7 +241,7 @@ describe('JWT bearer, whoever issued the token', () => {
             ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/whoami').authorize().get('/', () => ({ ok: true }))),
     )
 

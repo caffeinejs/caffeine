@@ -80,7 +80,7 @@ describe('routes that name their authentication schemes', () => {
               .default('Bearer'),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/default').authorize().get('/', identities))
         .mount(new Router('/either-header').authorize({ schemes: ['Basic', 'Bearer'] }).get('/', identities))
         .mount(new Router('/reports').authorize({ schemes: ['Basic', 'APIKey'] }).get('/', identities)),
@@ -188,7 +188,7 @@ describe('a default scheme that forwards to the one a request calls for', () => 
               .default('PerCaller'),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/default').authorize().get('/', subject))
         .mount(
           new Router('/asks-again')
@@ -243,7 +243,7 @@ describe('a forwarding scheme told to forward to itself', () => {
               .default('PerCaller'),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/default').authorize().get('/', () => ({ ok: true }))),
     )
 

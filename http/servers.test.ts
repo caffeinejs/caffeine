@@ -11,7 +11,7 @@ import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
 import { node } from './platform/node.testkit.js'
-import { HTTPPlugin, type HTTPSetupContext } from './plugin.js'
+import { type HTTPPlugin, type HTTPSetupContext } from './plugin.js'
 import { ServerDefinition } from './server_definition.js'
 import { ServerSet } from './servers.js'
 
@@ -47,14 +47,14 @@ describe('ServerSet', () => {
     }
   })
 
-  // `.hook(...)` and `.with(...)` share one list: a hook runs where it was written among the plugins.
+  // `.hook(...)` and `.use(...)` share one list: a hook runs where it was written.
   it('runs hooks and plugin hooks in the order written', async () => {
     const order: string[] = []
     const fetchApp = createWebApplication()
       .hook('onRequest', () => void order.push('first'))
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server: ops }: HTTPSetupContext): void {
               ops.hook('onRequest', () => void order.push('plugin'))
             }
@@ -156,9 +156,9 @@ describe('ServerSet teardown', () => {
   it("runs the onClose of the plugins that registered when a router's plugin fails start-up", async () => {
     const closed: string[] = []
     const app = createWebApplication({ adapter: node() })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               server.hook('onClose', () => void closed.push('server'))
             }
@@ -166,7 +166,7 @@ describe('ServerSet teardown', () => {
       )
       .mount(
         new Router('/r')
-          .with(() => {
+          .useFn(() => {
             throw new Error('router plugin failed')
           })
           .get('/', () => 'r'),
@@ -178,12 +178,35 @@ describe('ServerSet teardown', () => {
     expect([(err as Error).message, closed]).toEqual(['router plugin failed', ['server']])
   })
 
+  // A router's place keeps its hooks in the order they run, so a failed start-up closes them as a normal close would.
+  it("runs a router plugin's onClose in step order after a failed start-up", async () => {
+    const closed: string[] = []
+    const parent: HTTPPlugin = {
+      register({ server }) {
+        server.hook('onClose', () => void closed.push('A'))
+        server.use({
+          register({ server: inner }) {
+            inner.hook('onClose', () => void closed.push('B'))
+            throw new Error('boom')
+          },
+        })
+        server.hook('onClose', () => void closed.push('C'))
+      },
+    }
+    const app = createWebApplication({ adapter: node() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
+
+    await expect(app.bootstrap()).rejects.toThrow('boom')
+    await app.close()
+
+    expect(closed).toEqual(['A', 'B', 'C'])
+  })
+
   // A plugin that registered its `onClose` before it failed holds what it opened too: its own hook runs, once.
   it('runs the onClose a plugin registered before its own registration failed, once', async () => {
     const closed: string[] = []
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).useFn(
       () =>
-        new (class extends HTTPPlugin {
+        new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
             server.hook('onClose', () => void closed.push('self'))
             throw new Error('register failed')
@@ -201,7 +224,7 @@ describe('ServerSet teardown', () => {
   // Every close that fails is reported, not the first alone: a failed start-up's close logs what its teardown hit.
   it('reports every onClose that failed after start-up failed', async () => {
     const failing = (message: string) => () =>
-      new (class extends HTTPPlugin {
+      new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           server.hook('onClose', () => {
             throw new Error(message)
@@ -212,11 +235,11 @@ describe('ServerSet teardown', () => {
     const logger: Logger = { ...newNoopLogger(), error: errors }
     const app = createWebApplication({ adapter: node() })
       .logger(b => b.use(logger))
-      .with(failing('first'))
-      .with(failing('second'))
+      .useFn(failing('first'))
+      .useFn(failing('second'))
       .mount(
         new Router('/r')
-          .with(() => {
+          .useFn(() => {
             throw new Error('router plugin failed')
           })
           .get('/', () => 'r'),
@@ -235,7 +258,7 @@ describe('context.server', () => {
   /** A plugin that records what its scoped server says of the server it registers on. */
   function recorder(seen: unknown[]): () => HTTPPlugin {
     return () =>
-      new (class extends HTTPPlugin {
+      new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           seen.push({ basePath: server.basePath, matcher: server.matcher })
         }
@@ -245,7 +268,7 @@ describe('context.server', () => {
   /** A plugin that records the server's name and the scope's prefix. */
   function placer(seen: unknown[]): () => HTTPPlugin {
     return () =>
-      new (class extends HTTPPlugin {
+      new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
           seen.push({ name: server.name, basePath: server.basePath, prefix: server.prefix })
         }
@@ -266,7 +289,7 @@ describe('context.server', () => {
   }
 
   it("reports the base path on the application's own slot", async () => {
-    expect(await serverSeen(seen => createWebApplication().basePath('/api').with(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().basePath('/api').useFn(recorder(seen)))).toEqual([
       { basePath: '/api', matcher: findMyWayMatcher },
     ])
   })
@@ -275,7 +298,7 @@ describe('context.server', () => {
     ['/api/', '/api'],
     ['/', ''],
   ])('normalizes the base path %s to %s', async (given, expected) => {
-    expect(await serverSeen(seen => createWebApplication().basePath(given).with(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().basePath(given).useFn(recorder(seen)))).toEqual([
       { basePath: expected, matcher: findMyWayMatcher },
     ])
   })
@@ -296,7 +319,7 @@ describe('context.server', () => {
   })
 
   it('reports an empty base path when the application set none', async () => {
-    expect(await serverSeen(seen => createWebApplication().with(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().useFn(recorder(seen)))).toEqual([
       { basePath: '', matcher: findMyWayMatcher },
     ])
   })
@@ -307,7 +330,7 @@ describe('context.server', () => {
       await serverSeen(seen =>
         createWebApplication().mount(
           new Router('/r')
-            .with(recorder(seen))
+            .useFn(recorder(seen))
             .get('/')
             .handler(() => 'ok'),
         ),
@@ -319,14 +342,14 @@ describe('context.server', () => {
   it('reports the server name and the scope prefix wherever a plugin registers', async () => {
     const seen: unknown[] = []
     const nested = new Router('/n')
-      .with(placer(seen))
+      .useFn(placer(seen))
       .get('/')
       .handler(() => 'ok')
     const app = createWebApplication({ adapter: node() })
       .basePath('/api')
-      .with(placer(seen))
-      .mount(new Router('/r').with(placer(seen)).mount(nested))
-      .listener('admin', l => l.with(placer(seen)).mount(new Router('/ops').with(placer(seen)).mount(nested)))
+      .useFn(placer(seen))
+      .mount(new Router('/r').useFn(placer(seen)).mount(nested))
+      .listener('admin', l => l.useFn(placer(seen)).mount(new Router('/ops').useFn(placer(seen)).mount(nested)))
 
     try {
       await app.bootstrap()
@@ -366,7 +389,7 @@ describe('context.server', () => {
       await serverSeen(seen =>
         createWebApplication({ adapter: node() })
           .basePath('/api')
-          .listener('admin', l => l.with(recorder(seen))),
+          .listener('admin', l => l.useFn(recorder(seen))),
       ),
     ).toEqual([{ basePath: '', matcher: findMyWayMatcher }])
   })
@@ -380,7 +403,7 @@ describe('context.server', () => {
       await serverSeen(seen =>
         createWebApplication()
           .server(() => ({ matcher }))
-          .with(recorder(seen)),
+          .useFn(recorder(seen)),
       ),
     ).toEqual([{ basePath: '', matcher }])
   })
@@ -390,9 +413,9 @@ describe('context.server', () => {
     let held: HTTPSetupContext['server'] | undefined
     const app = createWebApplication({ adapter: node() })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
+          new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
               held = server
             }

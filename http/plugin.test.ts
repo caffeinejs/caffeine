@@ -14,7 +14,13 @@ import { CaffeineIoC, token } from '@caffeinejs/di'
 import { describe, it, expect, expectTypeOf } from 'vitest'
 
 import { createWebApplication } from './application.js'
-import { ErrConfiguration, HTTPPlugin, Router, type HTTPPluginConfigurer, type HTTPPluginFactory } from './index.js'
+import {
+  ErrConfiguration,
+  type HTTPPlugin,
+  Router,
+  type HTTPPluginConfigurer,
+  type HTTPPluginFactory,
+} from './index.js'
 import { node } from './platform/node.testkit.js'
 
 // A sentinel the feature's configurer binds into the container so a test can prove the feature rode
@@ -85,63 +91,114 @@ describe('WebApplication.install()', () => {
   })
 })
 
-describe('WebApplication.with()', () => {
+describe('WebApplication.use()', () => {
   // The compiler already refuses these; the runtime error is for a feature smuggled past it, refused at the call
-  // rather than when the factory runs.
+  // rather than at start-up.
   it('refuses a feature, naming it and pointing at .install()', () => {
-    // @ts-expect-error a feature is not a plugin factory
-    expect(() => createWebApplication({ adapter: node() }).with(probe())).toThrow(ErrConfiguration)
-    // @ts-expect-error a feature is not a plugin factory
-    expect(() => createWebApplication({ adapter: node() }).with(probe())).toThrow(
-      'Cannot register feature "probe" with ".with(...)": a feature is not a server plugin',
+    // @ts-expect-error a feature is not a plugin
+    expect(() => createWebApplication({ adapter: node() }).use(probe())).toThrow(ErrConfiguration)
+    // @ts-expect-error a feature is not a plugin
+    expect(() => createWebApplication({ adapter: node() }).use(probe())).toThrow(
+      'Cannot register feature "probe" with use(...): a feature is not a server plugin',
     )
   })
 
-  it('refuses a value that is neither a feature nor a factory', () => {
-    // @ts-expect-error a plugin factory is a function
-    expect(() => createWebApplication({ adapter: node() }).with({ not: 'a-plugin' })).toThrow(
-      'Cannot register an HTTP plugin: expected a plugin factory function, got object',
-    )
+  it('refuses a value that is neither a middleware nor a plugin', async () => {
+    const app = createWebApplication({ adapter: node() }).use({ not: 'a-plugin' } as never)
+
+    try {
+      await expect(app.bootstrap()).rejects.toThrow(
+        /^Cannot use an object on the application's own server: it has neither "handle" nor "register"/,
+      )
+    } finally {
+      await app.close()
+    }
   })
 
   // Read naively, the feature check would throw a `TypeError` here before the refusal could name the value.
   it('refuses null and undefined the same way', () => {
-    // @ts-expect-error a plugin factory is a function
-    expect(() => createWebApplication({ adapter: node() }).with(null)).toThrow(
-      'Cannot register an HTTP plugin: expected a plugin factory function, got null',
-    )
-    // @ts-expect-error a plugin factory is a function
-    expect(() => createWebApplication({ adapter: node() }).with(undefined)).toThrow(
-      'Cannot register an HTTP plugin: expected a plugin factory function, got undefined',
+    // @ts-expect-error null is not a middleware or a plugin
+    expect(() => createWebApplication({ adapter: node() }).use(null)).toThrow('Cannot register null with use(...)')
+    // @ts-expect-error undefined is not a middleware or a plugin
+    expect(() => createWebApplication({ adapter: node() }).use(undefined)).toThrow(
+      'Cannot register undefined with use(...)',
     )
   })
 
-  // `{ register() {} }` has every member HTTPPlugin declares: the brand makes the compiler refuse it, as start-up does.
-  it('refuses a factory that returns a plain object, at compile time and at start-up', async () => {
-    // @ts-expect-error a plain object with a register method is not an HTTPPlugin
-    const app = createWebApplication({ adapter: node() }).with(() => ({ register() {} }))
+  it('accepts an object with register as a plugin', async () => {
+    let registered = 0
+    const app = createWebApplication({ adapter: node() }).use({
+      register() {
+        registered++
+      },
+    })
 
-    await expect(app.bootstrap()).rejects.toThrow('only an HTTPPlugin can be installed')
-    await app.close()
+    try {
+      await app.bootstrap()
+      expect(registered).toBe(1)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('registers the plugin a useFn factory returns', async () => {
+    const trace: string[] = []
+    const app = createWebApplication({ adapter: node() })
+      .useFn(() => {
+        trace.push('built')
+        return {
+          register({ server }) {
+            server.hook('onRequest', () => void trace.push('p'))
+          },
+        }
+      })
+      .mount(new Router('/x').get('/', () => 'x'))
+
+    try {
+      await app.bootstrap()
+      await app.request('/x')
+      expect(trace).toEqual(['built', 'p'])
+    } finally {
+      await app.close()
+    }
+  })
+
+  it("runs a plugin object's register once per place", async () => {
+    let registered = 0
+    const counting: HTTPPlugin = {
+      register() {
+        registered++
+      },
+    }
+    const shared = new Router('/r').use(counting).get('/', () => 'r')
+    const app = createWebApplication({ adapter: node() }).mount(
+      new Router('/a').mount(shared),
+      new Router('/b').mount(shared),
+    )
+
+    try {
+      await app.bootstrap()
+      expect(registered).toBe(2)
+    } finally {
+      await app.close()
+    }
   })
 })
 
-describe('HTTPPlugin.name', () => {
+describe('plugin copies', () => {
   let registered = 0
 
-  class Named extends HTTPPlugin {
-    override readonly name = 'named'
-
+  class Counted implements HTTPPlugin {
     register(): void {
       registered++
     }
   }
 
-  // A name is no claim to be alone: two routers may each want the same plugin.
-  it('allows one named plugin on each of two routers', async () => {
+  // Nothing claims to be alone: two routers may each want the same plugin.
+  it('allows one plugin on each of two routers', async () => {
     const app = createWebApplication({ adapter: node() })
-      .mount(new Router('/a').with(() => new Named()).get('/', () => 'a'))
-      .mount(new Router('/b').with(() => new Named()).get('/', () => 'b'))
+      .mount(new Router('/a').use(new Counted()).get('/', () => 'a'))
+      .mount(new Router('/b').use(new Counted()).get('/', () => 'b'))
 
     try {
       await app.bootstrap()
@@ -152,11 +209,9 @@ describe('HTTPPlugin.name', () => {
   })
 
   // Registering a plugin twice is the user's to decide: both register, and nothing reconciles them.
-  it('registers two plugins of one name in one scope', async () => {
+  it('registers two copies of one plugin in one scope', async () => {
     registered = 0
-    const app = createWebApplication({ adapter: node() })
-      .with(() => new Named())
-      .with(() => new Named())
+    const app = createWebApplication({ adapter: node() }).use(new Counted()).use(new Counted())
 
     try {
       await app.bootstrap()
@@ -181,7 +236,7 @@ describe('configure callback typing', () => {
 
   class PluginSideBuilder {}
 
-  class NoopPlugin extends HTTPPlugin {
+  class NoopPlugin implements HTTPPlugin {
     register(): void {}
   }
 
@@ -193,13 +248,13 @@ describe('configure callback typing', () => {
   }
 
   // Each call shape must reach the application's configuration type rather than fall back to `unknown` — a
-  // feature through its `FeatureConfigureKit` on `.install(...)`, a plugin factory's builder through its
-  // `HTTPSetupContext` on `.with(...)`.
+  // feature through its `FeatureConfigureKit` on `.install(...)`, a useFn factory's builder through its
+  // `HTTPSetupContext` on `.useFn(...)`.
   it('types the callback against the application configuration, on either registration', () => {
     const conf = newConfiguration(schema).source(new InlineConfigSource({})).build().config
 
     createWebApplication({ adapter: node(), config: conf })
       .install(plain((_b, kit) => expectTypeOf(kit.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
-      .with(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
+      .useFn(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
   })
 })

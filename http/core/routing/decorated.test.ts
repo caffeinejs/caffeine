@@ -9,7 +9,7 @@ import { Prefix } from '../../decorators/prefix.js'
 import { Use } from '../../decorators/use.js'
 import { Get } from '../../decorators/verbs.js'
 import { node, type NodeAdapter } from '../../platform/node.testkit.js'
-import { HTTPPlugin } from '../../plugin.js'
+import { type HTTPPlugin } from '../../plugin.js'
 import { Keys } from '../../symbols.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ControllerRouteSource } from './decorated.js'
@@ -95,11 +95,9 @@ describe('a controller scope', () => {
   // A controller's relative middleware paths start where its routes do: its prefix and path, each normalized.
   it('scopes a controller at its prefix and path', async () => {
     @Use(
-      () =>
-        new (class extends HTTPPlugin {
-          override readonly name = 'noop'
-          register(): void {}
-        })(),
+      new (class implements HTTPPlugin {
+        register(): void {}
+      })(),
     )
     @Prefix('/v1/')
     @Controller('pets')

@@ -81,7 +81,7 @@ async function start(
     .handler(options?.handler ?? (() => options?.body ?? 'payload'))
 
   const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }), config: conf })
-    .with(
+    .use(
       HTTPCaching((b, { config }) => {
         b.store(options?.store ?? new MemoryHTTPCacheStore())
           .observer({ onError: event => errors.push(event.error) })
