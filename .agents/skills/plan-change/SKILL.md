@@ -1,6 +1,6 @@
 ---
 name: plan-change
-description: 'Plan a change to the caffeinejs monorepo before writing code: a feature, a fix, a refactor, a new module, option, method or API. Use at the start of every standard change, as AGENTS.md sizes it; a small change does not load it. Builds the plan from the code and AGENTS.md, CONVENTIONS.md and FEATURES.md, never from the human-facing docs; names the files and their tests, the existing code reused and the skills to load; and makes it implementation-ready, refined by EGM reviewers when the plugin is installed.'
+description: 'Plan a change to the caffeinejs monorepo before writing code: a feature, a fix, a refactor, a new module, option, method or API. Use at the start of every standard change, as AGENTS.md sizes it; a small change does not load it. Builds the plan from the code, AGENTS.md and CONVENTIONS.md, never from the human-facing docs; names the files and their tests, the existing code reused and the skills to load; and makes it implementation-ready, refined by EGM reviewers when the plugin is installed.'
 ---
 
 # Plan a change
@@ -8,12 +8,12 @@ description: 'Plan a change to the caffeinejs monorepo before writing code: a fe
 Use before the first edit of a standard change (`AGENTS.md` § Size the change). A small change states its plan in chat
 and does not load this skill.
 
-The rules live in `AGENTS.md`, `CONVENTIONS.md` and `FEATURES.md`. This skill copies none of them: it makes you open
+The rules live in `AGENTS.md` and `CONVENTIONS.md`. This skill copies none of them: it makes you open
 the right ones and put their words where you decide.
 
 ## Sources
 
-- **Design from the code**: exports, callers, tests, types, lint config. Rules come from the three root files above.
+- **Design from the code**: exports, callers, tests, types, lint config. Rules come from the two root files above.
 - **Never from the docs the project delivers**: `docs/`, `<package>/docs/**`, every `README.md` but
   `.agents/skills/README.md`, and everything under `ai/`. `ai/` is written for agents, but it ships to applications,
   so it counts as delivered docs too. They describe the code as it once was and may be stale. Do not take a design
@@ -46,7 +46,7 @@ script to recite.
 8. **Make it implementation-ready.** A less capable model must be able to carry out the plan without taking a single
    design decision: ordered steps, exact paths, every new or changed signature written out, each test named with what
    it asserts, and the verification commands. Anything still to decide goes back to step 6.
-9. **Refine with EGM** (below) when the change touches more than one file besides its tests, or a public API.
+9. **Refine with EGM** (below) when the change adds a public API, a module or a package.
 10. **Brief your helpers.** `AGENTS.md` § Use the cheapest thing that gets it right says which steps a cheaper model
     may carry out and what a brief holds. The rule sections a brief names are the ones from step 4.
 11. **Plan the review.** After implementing, run `review-change` (`AGENTS.md` § Size the change) and the checks
@@ -75,16 +75,18 @@ installed per user, so check for its agents (`egm:egm-implementation-readiness`,
    - "Read the root `AGENTS.md` (give its absolute path) and the rule sections the plan quotes. Check every claim
      against the code. Never use `docs/`, `<package>/docs/**`, a `README.md` other than `.agents/skills/README.md`, or
      `ai/` as evidence: they may be stale."
-3. Fix the plan for each finding, or tell the user why you reject it.
-4. Repeat until a round reports no Blocker or Major finding. After two rounds that still do, stop and ask (Working
-   rules: Two attempts).
+3. Fix the plan for each Blocker and Major finding, or tell the user why you reject it. List the rest with the plan.
+4. Run a second round only when the first reported a Blocker: `egm:egm-implementation-readiness` and
+   `egm:egm-codebase-details` alone, each told what the first round found and what you changed. That round is the
+   last, whatever it reports: a Blocker still open goes to the user with the plan. A round is never repeated to get
+   a clean one.
 
 The EGM skills can be started only by the user. When the design itself is still open, recommend
 `/egm:egm-brainstorm`, then `/egm:egm-draft` and `/egm:egm-review`, before writing the plan:
 
 - They save files such as `concepts_brief.md` and `design_draft.md`, and offer `docs/designs/`. Save them outside the
   working tree instead, never under `docs/`.
-- When one asks for its `GoldfishContext` reading list, propose code paths and the three root rule files only.
+- When one asks for its `GoldfishContext` reading list, propose code paths and the two root rule files only.
 
 When the plugin is not installed and step 9 applies, the plan must still meet step 8: say in it that the EGM review
 was skipped (Working rules: Report what is true).
@@ -127,8 +129,9 @@ Wrong: the context object taken from a docs page, the tests in `application.test
     application or a server to observe that module";
   - CONVENTIONS § Module layout: "One capability's code and public types live in one module, and other modules call
     into it rather than hold parts of it";
-  - FEATURES: "A start-up callback added to an application, a feature or a plugin takes the kit of the phase it runs
-    in" and "Output that only decorates start-up, such as a banner or a report, never fails it".
+  - CONVENTIONS § Features and plugins: "A start-up callback added to an application, a feature or a plugin takes the
+    kit of the phase it runs in" and "Output that only decorates start-up, such as a banner or a report, never fails
+    it".
 - **Skills:**
   - `sharp-edges`: a new public option with a default, the banner printed to stdout by default;
   - `typescript-magician`: the `Banner<C>` union;

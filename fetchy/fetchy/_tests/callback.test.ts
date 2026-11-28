@@ -9,7 +9,7 @@ import { Param } from '../decorators/params/param.js'
 import { GET } from '../decorators/verbs.js'
 import { ErrFetchyClientNotBuilt, ErrFetchyHTTP, ErrFetchyMissingCallbackArgument } from '../errors.js'
 import { noop } from '../noop.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string
@@ -72,10 +72,12 @@ describe('@Callback() / CallbackCallAdapterFactory', () => {
     const api = buildClient(transportFactory)
     transportFactory.transports[0].willRespond(fakeJSONResponse(200, { id: '1', name: 'Ada' }))
 
+    let returned: unknown = 'not called'
     const result = await new Promise<[Error | null, User | null]>(resolve => {
-      api.getUser('1', (error, user) => resolve([error, user]))
+      returned = api.getUser('1', (error, user) => resolve([error, user]))
     })
 
+    expect(returned).toBeUndefined()
     expect(result).toEqual([null, { id: '1', name: 'Ada' }])
   })
 
@@ -99,32 +101,31 @@ describe('@Callback() / CallbackCallAdapterFactory', () => {
     expect(() => (api.getUser as (id: string) => void)('1')).toThrow(ErrFetchyMissingCallbackArgument)
   })
 
-  it('invokes a throwing callback exactly once', async () => {
+  it('invokes a throwing callback exactly once, and leaves its error unhandled', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(transportFactory)
     transportFactory.transports[0].willRespond(fakeJSONResponse(200, { id: '1', name: 'Ada' }))
 
-    let calls = 0
-    const throwingCallback: UserCallback = () => {
-      calls++
-      throw new Error('boom')
-    }
+    const boom = new Error('boom')
+    const throwingCallback = vi.fn<UserCallback>(() => {
+      throw boom
+    })
 
-    const unhandled: unknown[] = []
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason)
-    }
-    process.on('unhandledRejection', onUnhandled)
+    let onUnhandled!: (reason: unknown) => void
+    const unhandled = new Promise<unknown>(resolve => {
+      onUnhandled = resolve
+      process.on('unhandledRejection', onUnhandled)
+    })
 
     try {
       api.getUser('1', throwingCallback)
-      await new Promise(resolve => setTimeout(resolve, 0))
+
+      expect(await unhandled).toBe(boom)
     } finally {
       process.off('unhandledRejection', onUnhandled)
     }
 
-    expect(calls).toBe(1)
-    expect(unhandled).toHaveLength(1)
+    expect(throwingCallback).toHaveBeenCalledTimes(1)
   })
 
   // `util.promisify(api.getUser)` and the like hand a method on without its client. The adapter cannot make up for it:
@@ -143,10 +144,16 @@ describe('@Callback() / CallbackCallAdapterFactory', () => {
     const api = buildClient(transportFactory)
     transportFactory.transports[0].willRespond(fakeJSONResponse(200, { id: '1', name: 'Ada' }))
 
-    const callback = vi.fn()
-    api.getUserField('1', callback)
-    await new Promise(resolve => setTimeout(resolve, 0))
+    const calls: [Error | null, User | null][] = []
+    const called = new Promise<void>(resolve => {
+      api.getUserField('1', (error, user) => {
+        calls.push([error, user])
+        resolve()
+      })
+    })
 
-    expect(callback).toHaveBeenCalledWith(null, { id: '1', name: 'Ada' })
+    await called
+
+    expect(calls).toEqual([[null, { id: '1', name: 'Ada' }]])
   })
 })

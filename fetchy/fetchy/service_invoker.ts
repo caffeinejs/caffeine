@@ -1,13 +1,14 @@
 import type { CallAdapterFactory } from './call_adapter.js'
 import { ChainExecutor } from './chain.js'
 import type { MethodSpec } from './decorators/registrar/index.js'
-import { ErrFetchyInvalidRoute } from './errors.js'
+import { ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
 import type { Interceptor } from './interceptor.js'
 import type { FetchyRequest } from './request.js'
 import { RequestBuilder } from './request_builder.js'
 import type { FetchyResponse } from './response.js'
 import type { ResponseConverter } from './response_converter.js'
 import { DefaultResponseHandler } from './response_handler.js'
+import { DEFAULT_TIMEOUT, startTimeout } from './timeout/timeout.js'
 import type { Transport } from './transport.js'
 
 export interface InvokerContext {
@@ -41,8 +42,8 @@ export type Invoker = (args: readonly unknown[]) => unknown
 export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = meta.name): Invoker {
   const requestBuilder = new RequestBuilder(context.baseURL, meta)
   const responseHandler = meta.responseHandler ?? new DefaultResponseHandler(context.responseConverter)
-  // The default handler passes an ok response through untouched, so awaiting it would only cost a promise and a tick.
   const handlesOk = meta.responseHandler !== undefined
+  const timeout = meta.timeout ?? DEFAULT_TIMEOUT
   const interceptors = [...context.interceptors, terminalInterceptor(context.transport)]
   const send: (request: FetchyRequest) => Promise<FetchyResponse> =
     context.interceptors.length === 0
@@ -51,11 +52,21 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
 
   const invoke = async (args: readonly unknown[]): Promise<unknown> => {
     const request = requestBuilder.toRequest(args)
-    const response = await send(request)
-    const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
-    // Awaited, not returned: an async function resolving its promise with another promise costs an extra job.
-    const value = await context.responseConverter.convert(handled)
-    return value
+    const timer = startTimeout(timeout, request.signal, label)
+    request.signal = timer.signal
+    request.deadline = performance.now() + timeout
+
+    try {
+      const response = await send(request)
+      const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
+      const value = await context.responseConverter.convert(handled)
+
+      return value
+    } catch (error) {
+      throw toBodyReadError(error, request)
+    } finally {
+      timer.clear()
+    }
   }
 
   for (const factory of context.callAdapterFactories) {

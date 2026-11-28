@@ -27,6 +27,7 @@ Close everything else on the machine before a timing run, and do not run two ben
 | `fastify`                      | The server alone against its fetch-style routing plugin                             |
 | `fetchy`                       | One JSON `POST` through fetchy and through other HTTP clients                       |
 | `fetchy:overhead`              | fetchy's own cost per call, over a transport that answers from memory               |
+| `fetchy:bun`                   | `fetchy` with the clients on Bun                                                    |
 | `startup`                      | Process start to listening, and bootstrap alone, for one six-module app             |
 | `memory`                       | Heap held by that app once built, over an empty process                             |
 | `testing`                      | Building an app, serving one request in-process, and closing it                     |
@@ -96,33 +97,52 @@ These use mitata and run with `--expose-gc`.
 
 ## HTTP clients
 
-`fetchy` sends one `POST /{id}?filter=...` with a JSON body through fetchy on its default `fetch` transport and on
-undici, and through `fetch`, `undici`, `axios`, `got` and the clients Hey API and Orval generate. The server runs
-in its own process. The clients share one process and run through mitata, `CONCURRENCY` requests at a time.
+`fetchy` sends one call through fetchy on its default `fetch` transport and on undici, and through `fetch`, `undici`,
+`axios`, `got`, `ky`, `ofetch` and the client Orval generates. The server runs in its own process. The clients share
+one process and run through mitata, `CONCURRENCY` requests at a time.
+
+The call is `POST /accounts/{accountId}/items/{id}?filter=...&limit=...` with an `x-request-id` header and a JSON
+body. Each call gets its own signal, which aborts it after 10 seconds. Each client runs one request hook of its
+library that sets `authorization`: an interceptor, a hook, or Orval's `fetchy/custom_fetch.ts` mutator. `fetch` has
+no hooks, so a wrapper sets it there. fetchy's and ky's own 10 second timeouts stay on, as they ship.
+
+The server answers 400 to any other request and prints why on its stderr. Before warm-up, every client sends one
+call, and the run stops unless the client returned the body the server sends.
+
+`fetchy:bun` runs the same clients under Bun, with the server still on Node, so only the client runtime differs.
+fetchy runs on its default transport, which on Bun is Bun's native `fetch`. `undici` and `fetchy (undici)` are left
+out, because Bun replaces the `undici` package with a built-in module of its own.
 
 | Variable      | Default | Meaning                                                |
 | ------------- | ------- | ------------------------------------------------------ |
 | `PORT`        | `3100`  | Port of the benchmark server                           |
-| `CONCURRENCY` | `100`   | Requests in flight per iteration                       |
+| `CONCURRENCY` | `64`    | Requests in flight per iteration                       |
 | `WARMUP`      | `200`   | Unmeasured rounds of `CONCURRENCY` requests per client |
+
+Bun's `fetch` keeps at most 64 idle connections, shared by every host, and no setting raises it. Above 64, every
+round on Bun opens new connections, so the `fetch`-based rows measure connection setup and the run uses up the local
+ports. Both runs default to 64 so their rows stay comparable.
+
+A port already in use fails the benchmark: the run would otherwise measure whatever holds it.
 
 A fresh process keeps getting faster for roughly its first 15,000 requests, whichever client sends them, so every
 client is warmed before any is measured. Without it, the client that runs first reads several milliseconds slower
 than it is.
 
-To add a client, write `fetchy/clients/<name>.ts` exporting a `BenchClient` that sends the same request, and add it
-to `fetchy/clients/index.ts`.
+To add a client, write `fetchy/clients/<name>.ts` exporting a `BenchClient` whose `request(signal)` sends that call
+through the library's own request hook and resolves with the parsed response body, and add it to
+`fetchy/clients/index.ts`.
 
 `fetchy:overhead` sends the same call through a transport that answers one prepared response from memory, so no
-socket and no server take part. `control` awaits that transport and parses the body without fetchy. Each fetchy row
-minus `control` is what fetchy itself costs per call, which the network hides in `fetchy`. Its `dispatch` groups
+socket and no server take part. Only its `fetchy (method + interceptor)` row runs the interceptor. `control` awaits
+that transport and parses the body without fetchy. Every row makes the caller's signal, so each fetchy row minus
+`control` is what fetchy itself costs per call, which the network hides in `fetchy`. Its `dispatch` groups
 measure only how a call reaches a client's invoker, against the own property `create()` defined before symbol
 dispatch; they read fetchy's internal keys off a client, which application code must not do.
 
-The Hey API and Orval clients are generated from `fetchy/openapi.yaml` and committed. After changing the spec,
-regenerate them with `npm run bench:fetchy:generate -w @caffeinejs/benchmarks`. Orval runs in `fetch` mode through
-`fetchy/custom_fetch.ts` and Hey API takes its base URL from `client.setConfig(...)`, so both reach the same server
-as the other clients.
+The Orval client is generated from `fetchy/openapi.yaml` and committed. After changing the spec, regenerate it with
+`npm run bench:fetchy:generate -w @caffeinejs/benchmarks`. Orval runs in `fetch` mode through
+`fetchy/custom_fetch.ts`, so it reaches the same server as the other clients.
 
 ## CI
 

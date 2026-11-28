@@ -1,21 +1,22 @@
+// A path as written, led by one slash. A trailing slash is kept: a server may route `/users/` apart from `/users`.
 export function normalizePath(path: string): string {
   if (!path) {
     return ''
   }
 
-  let normalized = path.startsWith('/') ? path : `/${path}`
-
-  if (normalized.length > 1 && normalized.endsWith('/')) {
-    normalized = normalized.substring(0, normalized.length - 1)
-  }
-
-  return normalized
+  return path.startsWith('/') ? path : `/${path}`
 }
 
-// Empty when neither has a path: the request builder decides what that calls, the base URL's own path or the root. A base
-// of `/` alone, as `@API('/')` writes, adds nothing: the path after it brings its own slash.
+// One slash at the joint, and the trailing slash of the last path written, as written. Empty when neither has a path:
+// the request builder decides what that calls, the base URL's own path or the root. A base of `/` alone, as `@API('/')`
+// writes, adds nothing: the path after it brings its own slash.
 export function joinPaths(base: string, path: string): string {
   const prefix = normalizePath(base)
+  const suffix = normalizePath(path)
 
-  return `${prefix === '/' ? '' : prefix}${normalizePath(path)}`
+  if (suffix === '') {
+    return prefix === '/' ? '' : prefix
+  }
+
+  return `${prefix.endsWith('/') ? prefix.slice(0, -1) : prefix}${suffix}`
 }

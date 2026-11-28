@@ -1,3 +1,5 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { Authenticator } from './authenticator.js'
 import type { CallAdapterFactory } from './call_adapter.js'
 import { FetchyClient } from './client.js'
@@ -18,11 +20,14 @@ export class FetchyBuilder {
   readonly #callAdapterFactories: CallAdapterFactory[] = []
   #responseConverter: ResponseConverter | undefined
   #authenticator: Authenticator | undefined
+  #timeout: Duration | undefined
 
   /**
    * The URL every operation's path is appended to. A path of its own, as in `https://api.test/v1`, prefixes every
    * operation, and an operation that adds no path, on a class that adds none, calls the URL as written: `/v1`, not
-   * `/v1/`. A trailing slash on `url` is dropped; one an operation writes, `@GET('/')`, is kept.
+   * `/v1/`. A trailing slash on `url` is dropped. One an operation writes is sent as written: `@GET('/users/')` calls
+   * `/v1/users/`, and `@GET('/')` under `@API('/users')` calls `/v1/users/`.
+   * So does a class path when its operation adds none: `@API('/users/')` with `@GET()` calls `/v1/users/`.
    */
   baseURL(url: string): this {
     this.#baseURL = url.endsWith('/') ? url.slice(0, -1) : url
@@ -58,6 +63,24 @@ export class FetchyBuilder {
     return this
   }
 
+  /**
+   * Sets how long each call of every API client the built client creates may take, retries and their waits included.
+   *
+   * Unset, a call gets 10 seconds, so set one that suits the API, here or with `@Timeout()`, which beats it.
+   *
+   * At the deadline the call's signal aborts with a `DOMException` named `TimeoutError`, and the call rejects with it.
+   * A `Signal()` argument still applies, and whichever aborts first ends the call.
+   */
+  timeout(timeout: Duration): this {
+    this.#timeout = timeout
+    return this
+  }
+
+  /**
+   * Builds the client.
+   *
+   * @throws {@link ErrFetchyInvalidTimeout} when the timeout is 0 or less, or more than about 24.8 days.
+   */
   build(): FetchyClient {
     return new FetchyClient({
       baseURL: this.#baseURL,
@@ -66,6 +89,7 @@ export class FetchyBuilder {
       callAdapterFactories: this.#callAdapterFactories,
       responseConverter: this.#responseConverter,
       authenticator: this.#authenticator,
+      timeout: this.#timeout,
     })
   }
 }

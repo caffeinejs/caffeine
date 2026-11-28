@@ -98,9 +98,9 @@ function appendFormValue(params: URLSearchParams, key: string, value: unknown): 
  * and `null` values, as `@Field()` does. A string, a `Blob`, an `ArrayBuffer`, a typed array or a
  * `ReadableStream` is already encoded and passes through untouched.
  *
- * @throws {@link ErrFetchyInvalidFormBody} for a flat array, a `FormData` of any implementation, which `@Multipart()`
- * sends, a number, boolean, bigint, symbol or function, which is no form, or an object that is not plain and has no
- * field of its own, such as a `Date` or a `Set`.
+ * @throws {@link ErrFetchyInvalidFormBody} for an array holding anything but `[key, value]` pairs, a `FormData` of any
+ * implementation, which `@Multipart()` sends, a number, boolean, bigint, symbol or function, which is no form, or an
+ * object that is not plain and has no field of its own, such as a `Date` or a `Set`.
  */
 export const FormRequestBodyConverter: RequestBodyConverter = {
   convert(value: unknown): RequestBody {
@@ -135,8 +135,10 @@ export const FormRequestBodyConverter: RequestBodyConverter = {
     const params = new URLSearchParams()
 
     if (Array.isArray(value)) {
-      if (value.length > 0 && !Array.isArray(value[0])) {
-        throw new ErrFetchyInvalidFormBody('pairs')
+      for (const row of value) {
+        if (!Array.isArray(row) || row.length !== 2) {
+          throw new ErrFetchyInvalidFormBody('pairs')
+        }
       }
 
       for (const [key, val] of value as [string, unknown][]) {

@@ -1,25 +1,24 @@
 import {
   API,
-  Body,
   FetchyRequest,
   GET,
   HeaderMap,
   newClient,
   noop,
-  Param,
-  Params,
   POST,
-  Query,
   type FetchyResponse,
   type Transport,
 } from '@caffeinejs/fetchy'
 import { bench, do_not_optimize, group, run, summary } from 'mitata'
 
-import { benchBody, benchFilter, benchId } from './config.js'
+import { authorize, BenchAPI, benchParams, benchRoute } from './api.js'
+import { benchAccountID, benchBody, benchFilter, benchID, benchLimit, benchPath, benchRequestID } from './config.js'
+import { callWithTimeout } from './utils.js'
 
 // fetchy's own cost per call. `bench:fetchy` sends the same call over HTTP, where the network hides it. Here every
 // row answers one prepared response from memory, so the rows differ only in what fetchy does around the transport,
-// and each fetchy row minus `control` is that cost.
+// and each fetchy row minus `control` is that cost. Only the `+ interceptor` row runs the interceptor every
+// `bench:fetchy` client runs, so the other rows leave its cost out.
 
 const payload = JSON.stringify(benchBody)
 
@@ -38,24 +37,22 @@ const response: FetchyResponse = {
 // One settled promise for every call: a transport allocates its own, and that cost is not fetchy's.
 const answered = Promise.resolve(response)
 const transport: Transport = { send: () => answered }
-const controlRequest = new FetchyRequest('POST', 'http://bench.test', `/items/${benchId}`)
+const controlRequest = new FetchyRequest('POST', 'http://bench.test', benchPath)
 
-@API('/items')
-class OverheadAPI {
-  @POST('/{id}')
-  @Params([Param('id'), Query('filter'), Body()])
-  post!: (id: string, filter: string, body: unknown) => Promise<unknown>
-
-  @POST('/{id}')
-  @Params([Param('id'), Query('filter'), Body()])
-  postMethod(_id: string, _filter: string, _body: unknown): Promise<unknown> {
-    return noop()
-  }
-
-  @POST('/{id}')
+// `bench:fetchy`'s call, plus one operation that also declares headers.
+class OverheadAPI extends BenchAPI {
+  @POST(benchRoute)
   @HeaderMap({ 'X-Client': 'bench', 'X-Client-Version': '1.0.0', 'X-Trace': 'off' })
-  @Params([Param('id'), Query('filter'), Body()])
-  postWithHeaders(_id: string, _filter: string, _body: unknown): Promise<unknown> {
+  @benchParams
+  postWithHeaders(
+    _accountID: string,
+    _id: string,
+    _filter: string,
+    _limit: number,
+    _requestID: string,
+    _body: unknown,
+    _signal: AbortSignal,
+  ): Promise<unknown> {
     return noop()
   }
 }
@@ -69,7 +66,7 @@ const api = newClient()
 const intercepted = newClient()
   .baseURL('http://bench.test')
   .transportFactory({ provide: () => transport })
-  .addInterceptor(chain => chain.proceed(chain.request()))
+  .addInterceptor(authorize)
   .build()
   .create(OverheadAPI)
 
@@ -177,18 +174,45 @@ group('dispatch across 8 classes', () => {
   })
 })
 
+// Every row makes the caller's signal, `control` included, so each fetchy row minus `control` leaves that cost out.
+// The arguments are written out, as an application writes them: spreading a tuple would charge fetchy's rows alone.
 group('in-memory call', () => {
   summary(() => {
-    bench('control', async () => do_not_optimize(JSON.parse(await (await transport.send(controlRequest)).text())))
-    bench('fetchy (field)', async () => do_not_optimize(await api.post(benchId, benchFilter, benchBody)))
-    bench('fetchy (method)', async () => do_not_optimize(await api.postMethod(benchId, benchFilter, benchBody)))
+    bench('control', async () =>
+      do_not_optimize(
+        await callWithTimeout(async () => JSON.parse(await (await transport.send(controlRequest)).text())),
+      ))
+    bench('fetchy (field)', async () =>
+      do_not_optimize(
+        await callWithTimeout(signal =>
+          api.post(benchAccountID, benchID, benchFilter, benchLimit, benchRequestID, benchBody, signal),
+        ),
+      ))
+    bench('fetchy (method)', async () =>
+      do_not_optimize(
+        await callWithTimeout(signal =>
+          api.postMethod(benchAccountID, benchID, benchFilter, benchLimit, benchRequestID, benchBody, signal),
+        ),
+      ))
     bench('fetchy (method + interceptor)', async () =>
-      do_not_optimize(await intercepted.postMethod(benchId, benchFilter, benchBody)))
+      do_not_optimize(
+        await callWithTimeout(signal =>
+          intercepted.postMethod(benchAccountID, benchID, benchFilter, benchLimit, benchRequestID, benchBody, signal),
+        ),
+      ))
     bench('fetchy (method, 3 declared headers)', async () =>
-      do_not_optimize(await api.postWithHeaders(benchId, benchFilter, benchBody)))
+      do_not_optimize(
+        await callWithTimeout(signal =>
+          api.postWithHeaders(benchAccountID, benchID, benchFilter, benchLimit, benchRequestID, benchBody, signal),
+        ),
+      ))
     // Last: the rows above run before any call sends through an authenticator, as they did before it existed.
     bench('fetchy (method + authenticator)', async () =>
-      do_not_optimize(await authenticated.postMethod(benchId, benchFilter, benchBody)))
+      do_not_optimize(
+        await callWithTimeout(signal =>
+          authenticated.postMethod(benchAccountID, benchID, benchFilter, benchLimit, benchRequestID, benchBody, signal),
+        ),
+      ))
   })
 })
 

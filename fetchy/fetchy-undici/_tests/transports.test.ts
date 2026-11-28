@@ -16,6 +16,8 @@ import {
   API,
   type Authenticator,
   Body,
+  ErrFetchyConnectionFailed,
+  ErrFetchyConnectionLost,
   ErrFetchyHTTP,
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,
@@ -38,7 +40,7 @@ import {
   Query,
   RawRequestBodyConverter,
   RawResponse,
-  SignalParam,
+  Signal,
   TextResponseConverter,
   type TransportFactory,
   UseRequestBodyConverter,
@@ -46,6 +48,7 @@ import {
 } from '@caffeinejs/fetchy'
 import { FetchTransportFactory } from '@caffeinejs/fetchy/fetch'
 import { Retry, RetryInterceptor } from '@caffeinejs/fetchy/retry'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { Client, FormData as UndiciFormData } from 'undici'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
@@ -55,14 +58,14 @@ import { OtherFile, OtherFormData } from './other_form_data.js'
 
 /**
  * The same calls over each transport, against a server that records every request it reads whole. What the server
- * receives and what a call returns are the same over both, but for three differences that are the transports' own:
+ * receives and what a call returns are the same over both, but for two differences that are the transports' own:
  *
- * - a network failure: fetch rejects with a `TypeError` whose `cause` carries the code, undici with the coded error;
  * - `@RawResponse()`: fetch returns its native `Response`, undici an `UndiciResponse`, not an `instanceof Response`;
  * - fetch adds request headers of its own (`accept`, `user-agent`, ...), so a case asserts only the headers it is about.
  *
- * Both follow redirects, but each fails its own way on one it does not follow: past 20 redirects, or on a 307 or 308
- * whose body was a stream, fetch rejects with a `TypeError` and undici hands the 3xx back as `ErrFetchyHTTP`.
+ * Both reject a network failure with an `ErrFetchyTransport` whose `cause` is the transport's own error. Both follow
+ * redirects, but each fails its own way on one it does not follow: past 20 redirects, or on a 307 or 308 whose body
+ * was a stream, fetch rejects with an `ErrFetchyTransport` and undici hands the 3xx back as `ErrFetchyHTTP`.
  */
 
 interface Received {
@@ -84,7 +87,7 @@ interface Latch {
   released: PromiseWithResolvers<void>
 }
 
-type Reply = Answer | { drop: true } | { hold: Latch }
+type Reply = Answer | { drop: true } | { dropMidBody: true } | { hold: Latch }
 
 interface Echo {
   method: string
@@ -133,6 +136,9 @@ function record(req: IncomingMessage, res: ServerResponse): void {
 
     if ('drop' in reply) {
       req.socket.destroy()
+    } else if ('dropMidBody' in reply) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.write('{"id":', () => req.socket.destroy())
     } else if ('hold' in reply) {
       reply.hold.started.resolve()
       // The client may have given up on the request meanwhile, and its socket with it.
@@ -233,22 +239,11 @@ async function expectReportParts(request: Received): Promise<void> {
   expect(await file.text()).toBe(report)
 }
 
-// Where RetryInterceptor looks for the code it matches against `errorCodes`.
-function codeOf(error: unknown): unknown {
-  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null
-  return failure?.code ?? failure?.cause?.code
-}
-
 @API('/items')
 class ItemsAPI {
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
+  @Params([Param('id'), Signal()])
   get!: (id: string, signal?: AbortSignal) => Promise<Echo>
-
-  @GET('/{id}')
-  @Retry({ delay: 1 })
-  @Params([Param('id')])
-  getWithRetry!: (id: string) => Promise<Echo>
 
   @GET('')
   @Params([Query('tag'), Query('page'), Query('draft'), Query('q'), Query('x')])
@@ -292,6 +287,14 @@ class ItemsAPI {
   raw!: (id: string) => Promise<FetchyResponse>
 }
 
+@API('/items')
+class RetryItemsAPI {
+  @GET('/{id}')
+  @Retry({ backoff: 1 * Millisecond })
+  @Params([Param('id')])
+  getWithRetry!: (id: string) => Promise<Echo>
+}
+
 @API('/')
 class RootAPI {
   @GET('/users')
@@ -302,7 +305,15 @@ class RootAPI {
 @API('/documents')
 class DocumentsAPI {
   @PUT('/{id}')
-  @Retry({ delay: 1 })
+  @UseRequestBodyConverter(RawRequestBodyConverter)
+  @Params([Param('id'), Body()])
+  replace!: (id: string, form: unknown) => Promise<unknown>
+}
+
+@API('/documents')
+class RetryDocumentsAPI {
+  @PUT('/{id}')
+  @Retry({ backoff: 1 * Millisecond })
   @UseRequestBodyConverter(RawRequestBodyConverter)
   @Params([Param('id'), Body()])
   replace!: (id: string, form: unknown) => Promise<unknown>
@@ -634,7 +645,7 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
 
     // A connection dropped before any answer is the transient failure a retry exists for, and the code RetryInterceptor
     // matches has to be where it looks, on both transports.
-    it('rejects when the connection drops, with a code a retry recognizes', async () => {
+    it("rejects with ErrFetchyConnectionLost when the connection drops, its cause the transport's own error", async () => {
       replies.push({ drop: true })
 
       const error = await clientOver(factory())
@@ -642,12 +653,44 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
         .get('1')
         .catch((caught: unknown) => caught)
 
-      expect(['UND_ERR_SOCKET', 'ECONNRESET']).toContain(codeOf(error))
+      expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+      expect(['UND_ERR_SOCKET', 'ECONNRESET']).toContain((error as ErrFetchyConnectionLost).transportCode)
+      expect((error as ErrFetchyConnectionLost).cause).toBeInstanceOf(Error)
+    })
+
+    it('rejects with ErrFetchyConnectionFailed when nothing listens', async () => {
+      const closed = createServer()
+
+      await new Promise<void>(resolve => closed.listen(0, '127.0.0.1', resolve))
+      const { port } = closed.address() as AddressInfo
+      await new Promise<void>(resolve => closed.close(() => resolve()))
+
+      const error = await clientOver(factory(), builder => builder.baseURL(`http://127.0.0.1:${port}`))
+        .create(ItemsAPI)
+        .get('1')
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(ErrFetchyConnectionFailed)
+      expect((error as ErrFetchyConnectionFailed).transportCode).toBe('ECONNREFUSED')
+    })
+
+    // The status line and part of the body arrived, so the failure is not one of connecting: the server may have acted.
+    it('rejects with ErrFetchyConnectionLost when the connection drops mid-body', async () => {
+      replies.push({ dropMidBody: true })
+
+      const error = await clientOver(factory())
+        .create(ItemsAPI)
+        .get('1')
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
     })
 
     it('retries a GET whose connection dropped', async () => {
       replies.push({ drop: true })
-      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(ItemsAPI)
+      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(
+        RetryItemsAPI,
+      )
 
       await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
       expect(received).toHaveLength(2)
@@ -690,7 +733,9 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
     // The retry goes out with the same request once the 503's body is let go.
     it('retries a 503 and resolves with the answer to the retry', async () => {
       replies.push({ status: 503, headers: { 'content-type': 'application/json' }, body: '{"error":"busy"}' })
-      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(ItemsAPI)
+      const api = clientOver(factory(), builder => builder.addInterceptor(RetryInterceptor.INSTANCE)).create(
+        RetryItemsAPI,
+      )
 
       await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
       expect(received.map(request => request.url)).toEqual(['/items/1', '/items/1'])
@@ -886,7 +931,7 @@ describe('a call over UndiciTransport', () => {
     })
     const api = clientOver(new UndiciTransportFactory({ connections: 1 }), builder =>
       builder.addInterceptor(RetryInterceptor.INSTANCE),
-    ).create(ItemsAPI)
+    ).create(RetryItemsAPI)
 
     await expect(api.getWithRetry('1')).resolves.toEqual({ method: 'GET', url: '/items/1' })
     expect(received).toHaveLength(2)
@@ -898,7 +943,7 @@ describe('a call over UndiciTransport', () => {
     replies.push({ status: 503, headers: { 'content-type': 'application/json' }, body: '{"error":"busy"}' })
     const api = clientOver(new UndiciTransportFactory(), builder =>
       builder.addInterceptor(RetryInterceptor.INSTANCE),
-    ).create(DocumentsAPI)
+    ).create(RetryDocumentsAPI)
 
     await expect(api.replace('1', reportForm())).resolves.toEqual({ method: 'PUT', url: '/documents/1' })
     expect(received).toHaveLength(2)

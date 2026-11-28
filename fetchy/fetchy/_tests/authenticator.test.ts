@@ -1,5 +1,4 @@
-import { setTimeout as delay } from 'node:timers/promises'
-
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { Authenticator } from '../authenticator.js'
@@ -8,18 +7,18 @@ import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Body } from '../decorators/params/body.js'
 import { Param } from '../decorators/params/param.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, POST, PUT } from '../decorators/verbs.js'
-import { ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyFollowUpNotSent, ErrFetchyTooManyAuthenticationAttempts } from '../errors.js'
 import type { Interceptor, InterceptorFunction } from '../interceptor.js'
 import { noop } from '../noop.js'
-import type { FetchyRequest } from '../request.js'
+import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
 import type { Transport } from '../transport.js'
+import { fakeJSONResponse, type TestTransport, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string
@@ -47,15 +46,18 @@ class UsersAPI {
   }
 
   @GET('/{id}')
-  @Retry({ delay: 1 })
-  @Params([Param('id')])
-  getUserWithRetry(_id: string): Promise<User> {
+  @Params([Param('id'), Signal()])
+  getUserWithSignal(_id: string, _signal: AbortSignal): Promise<User> {
     return noop()
   }
+}
 
+@API('/users')
+class RetryUsersAPI {
   @GET('/{id}')
-  @Params([Param('id'), SignalParam()])
-  getUserWithSignal(_id: string, _signal: AbortSignal): Promise<User> {
+  @Retry({ backoff: 1 * Millisecond })
+  @Params([Param('id')])
+  getUserWithRetry(_id: string): Promise<User> {
     return noop()
   }
 }
@@ -70,6 +72,20 @@ function withToken(request: FetchyRequest, token: string): FetchyRequest {
   return followUp
 }
 
+// Resolves once the transport is handed its `count`th request.
+function sent(transport: TestTransport, count: number): Promise<void> {
+  const reached = Promise.withResolvers<void>()
+  const send = transport.send.bind(transport)
+  transport.send = request => {
+    const reply = send(request)
+    if (transport.sendCount === count) {
+      reached.resolve()
+    }
+    return reply
+  }
+  return reached.promise
+}
+
 // What an authenticator with fixed credentials does: it answers the first 401, and gives up once those are refused.
 function answerOnce(attempts: number[] = []): Authenticator {
   return {
@@ -80,11 +96,12 @@ function answerOnce(attempts: number[] = []): Authenticator {
   }
 }
 
-function buildClient(
+function buildClient<T extends object>(
+  TargetAPI: new () => T,
   transportFactory: TestTransportFactory,
   authenticator: Authenticator,
   ...interceptors: (Interceptor | InterceptorFunction)[]
-): UsersAPI {
+): T {
   const builder = newClient()
     .baseURL('http://example.test')
     .transportFactory(transportFactory)
@@ -94,7 +111,7 @@ function buildClient(
     builder.addInterceptor(interceptor)
   }
 
-  return builder.build().create(UsersAPI)
+  return builder.build().create(TargetAPI)
 }
 
 function webStream(): ReadableStream<Uint8Array> {
@@ -111,7 +128,7 @@ describe('Authenticator', () => {
   // to the authenticated request, never the challenge.
   it('answers a 401 with the follow-up the authenticator returns', async () => {
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce())
+    const api = buildClient(UsersAPI, transportFactory, answerOnce())
     const transport = transportFactory.transports[0]
     transport.willRespond(unauthorized()).willRespond(fakeJSONResponse(200, { id: '1' }))
 
@@ -127,7 +144,7 @@ describe('Authenticator', () => {
     ['undefined', undefined],
   ])('ends the call with the 401 when the authenticator returns %s', async (_name, nothing) => {
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, { authenticate: () => Promise.resolve(nothing as null) })
+    const api = buildClient(UsersAPI, transportFactory, { authenticate: () => Promise.resolve(nothing as null) })
     const transport = transportFactory.transports[0]
     transport.willRespond(unauthorized())
 
@@ -144,7 +161,7 @@ describe('Authenticator', () => {
   it('tells the authenticator which attempt the 401 answers', async () => {
     const attempts: number[] = []
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce(attempts))
+    const api = buildClient(UsersAPI, transportFactory, answerOnce(attempts))
     const transport = transportFactory.transports[0]
     const first = unauthorized('invalid_token')
     transport.willRespond(first).willRespond(unauthorized('insufficient_scope'))
@@ -161,7 +178,7 @@ describe('Authenticator', () => {
   it('fails the call when the authenticator never gives up', async () => {
     const attempts: number[] = []
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, {
+    const api = buildClient(UsersAPI, transportFactory, {
       authenticate(request, _response, attempt) {
         attempts.push(attempt)
         return Promise.resolve(request.clone())
@@ -185,7 +202,7 @@ describe('Authenticator', () => {
   it('fails the call with the error the authenticator throws', async () => {
     const failure = new Error('token endpoint unavailable')
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, { authenticate: () => Promise.reject(failure) })
+    const api = buildClient(UsersAPI, transportFactory, { authenticate: () => Promise.reject(failure) })
     const transport = transportFactory.transports[0]
     const challenge = unauthorized()
     transport.willRespond(challenge)
@@ -198,7 +215,7 @@ describe('Authenticator', () => {
   // An authenticator may read the challenge to decide. A body it read is locked, and cancelling it would throw.
   it('sends the follow-up after the authenticator read the 401 body', async () => {
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, {
+    const api = buildClient(UsersAPI, transportFactory, {
       async authenticate(request, response) {
         const { error } = (await response.json()) as { error: string }
         return error === 'invalid_token' ? withToken(request, 'fresh') : null
@@ -227,7 +244,7 @@ describe('Authenticator', () => {
       { status: 401, statusText: 'Unauthorized' },
     )
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, {
+    const api = buildClient(UsersAPI, transportFactory, {
       async authenticate(request, response) {
         const reader = response.body!.getReader()
         await reader.read()
@@ -254,7 +271,7 @@ describe('Authenticator', () => {
       { status: 401, statusText: 'Unauthorized' },
     )
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce())
+    const api = buildClient(UsersAPI, transportFactory, answerOnce())
     const transport = transportFactory.transports[0]
     transport.willRespond(challenge).willRespond(fakeJSONResponse(200, { id: '1' }))
 
@@ -268,7 +285,7 @@ describe('Authenticator', () => {
   it('fails the call when the follow-up body can be read only once', async () => {
     const attempts: number[] = []
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce(attempts))
+    const api = buildClient(UsersAPI, transportFactory, answerOnce(attempts))
     const transport = transportFactory.transports[0]
     const challenge = unauthorized()
     transport.willRespond(challenge)
@@ -286,7 +303,7 @@ describe('Authenticator', () => {
   // by mistake, is refused before it leaves.
   it('fails the call when the follow-up targets another origin', async () => {
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, {
+    const api = buildClient(UsersAPI, transportFactory, {
       authenticate(request) {
         const followUp = withToken(request, 'fresh')
         followUp.origin = 'https://elsewhere.test'
@@ -311,7 +328,7 @@ describe('Authenticator', () => {
     const controller = new AbortController()
     const reason = new Error('caller gave up')
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, {
+    const api = buildClient(UsersAPI, transportFactory, {
       authenticate(request) {
         controller.abort(reason)
         return Promise.resolve(answer(request))
@@ -332,17 +349,88 @@ describe('Authenticator', () => {
     const attempts: number[] = []
     const reason = new Error('caller gave up')
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce(attempts))
+    const api = buildClient(UsersAPI, transportFactory, answerOnce(attempts))
     transportFactory.transports[0].willRespond(unauthorized())
 
     await expect(api.getUserWithSignal('1', AbortSignal.abort(reason))).rejects.toBe(reason)
     expect(attempts).toEqual([])
   })
 
+  // A follow-up built anew, rather than with clone(), carries no signal of its own: the call's still ends it, so neither
+  // the caller nor the call's timeout waits on a server that never answers.
+  it("aborts a follow-up the authenticator built without the call's signal", async () => {
+    const controller = new AbortController()
+    const reason = new Error('caller gave up')
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(UsersAPI, transportFactory, {
+      authenticate: request =>
+        Promise.resolve(new FetchyRequest(request.method, request.origin, request.path, request.headers)),
+    })
+    const transport = transportFactory.transports[0]
+    transport.willRespond(unauthorized()).willHang()
+    const followUpSent = sent(transport, 2)
+    const call = api.getUserWithSignal('1', controller.signal)
+    const rejected = expect(call).rejects.toBe(reason)
+
+    await followUpSent
+    controller.abort(reason)
+
+    await rejected
+  })
+
+  // A follow-up with a signal of its own is sent under both: either one ends it.
+  it("aborts a follow-up that carries its own signal when the call's signal aborts", async () => {
+    const controller = new AbortController()
+    const reason = new Error('caller gave up')
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(UsersAPI, transportFactory, {
+      authenticate: request => {
+        const followUp = request.clone()
+        followUp.signal = new AbortController().signal
+        return Promise.resolve(followUp)
+      },
+    })
+    const transport = transportFactory.transports[0]
+    transport.willRespond(unauthorized()).willHang()
+    const followUpSent = sent(transport, 2)
+    const call = api.getUserWithSignal('1', controller.signal)
+    const rejected = expect(call).rejects.toBe(reason)
+
+    await followUpSent
+    controller.abort(reason)
+
+    await rejected
+  })
+
+  // Each follow-up's own signal bounds that follow-up alone: one that aborts once its attempt is over does not end the
+  // attempts after it.
+  it("does not end a later follow-up when an earlier follow-up's own signal aborts", async () => {
+    const first = new AbortController()
+    const transportFactory = new TestTransportFactory()
+    const api = buildClient(UsersAPI, transportFactory, {
+      authenticate: (request, _response, attempt) => {
+        const followUp = request.clone()
+        if (attempt === 1) {
+          followUp.signal = first.signal
+        } else {
+          first.abort(new Error('first attempt is over'))
+        }
+        return Promise.resolve(followUp)
+      },
+    })
+    transportFactory.transports[0]
+      .willRespond(unauthorized())
+      .willRespond(unauthorized())
+      .willRespond(fakeJSONResponse(200, { id: '1' }))
+
+    await expect(api.getUser('1')).resolves.toEqual({ id: '1' })
+    expect(transportFactory.transports[0].sendCount).toBe(3)
+  })
+
   // A body held in memory is sent whole again, so an authenticated write is answered like any other call.
   it('resends a body held in memory', async () => {
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce())
+    const api = buildClient(UsersAPI, transportFactory, answerOnce())
     const transport = transportFactory.transports[0]
     transport.willRespond(unauthorized()).willRespond(fakeJSONResponse(200, { id: '1' }))
 
@@ -356,7 +444,7 @@ describe('Authenticator', () => {
   it.each([403, 407])('leaves a %i to the caller', async status => {
     const attempts: number[] = []
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce(attempts))
+    const api = buildClient(UsersAPI, transportFactory, answerOnce(attempts))
     transportFactory.transports[0].willRespond(fakeJSONResponse(status, { error: 'denied' }))
 
     await expect(api.getUser('1')).rejects.toMatchObject({ name: 'ErrFetchyHTTP', status })
@@ -370,6 +458,7 @@ describe('Authenticator', () => {
     const statuses: number[] = []
     const transportFactory = new TestTransportFactory()
     const api = buildClient(
+      UsersAPI,
       transportFactory,
       {
         authenticate(request) {
@@ -398,7 +487,7 @@ describe('Authenticator', () => {
   it('starts over on each attempt of a retried call', async () => {
     const attempts: number[] = []
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce(attempts), RetryInterceptor.INSTANCE)
+    const api = buildClient(RetryUsersAPI, transportFactory, answerOnce(attempts), RetryInterceptor.INSTANCE)
     const transport = transportFactory.transports[0]
     transport
       .willRespond(unauthorized())
@@ -411,16 +500,19 @@ describe('Authenticator', () => {
     expect(transport.sendCount).toBe(4)
   })
 
-  // A follow-up that cannot be sent fails the call as the transport reported it, so a retry above can still recognize a
-  // transient failure.
-  it('fails the call with the error the follow-up fails with', async () => {
+  // A follow-up that cannot be sent fails the call as a transport failure, so a retry above can still recognize its
+  // code.
+  it("fails the call with an ErrFetchyConnectionLost whose cause is the follow-up's failure", async () => {
     const failure = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
     const transportFactory = new TestTransportFactory()
-    const api = buildClient(transportFactory, answerOnce())
+    const api = buildClient(UsersAPI, transportFactory, answerOnce())
     const transport = transportFactory.transports[0]
     transport.willRespond(unauthorized()).willFail(failure)
 
-    await expect(api.getUser('1')).rejects.toBe(failure)
+    const error = await api.getUser('1').catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ErrFetchyConnectionLost)
+    expect((error as ErrFetchyConnectionLost).cause).toBe(failure)
     expect(transport.sendCount).toBe(2)
   })
 })
@@ -490,18 +582,30 @@ describe('Authenticator refreshing a token', () => {
   ])('refreshes once for every rejected call, %s', async (_case, intercepted, lateCarried) => {
     const { promise: released, resolve: release } = Promise.withResolvers<void>()
     const late: (string | null)[] = []
+    const { promise: joined, resolve: join } = Promise.withResolvers<void>()
     let refreshes = 0
+    let rejected = 0
     const authenticator = new TokenAuthenticator('token-1', async () => {
       refreshes++
-      await delay(5)
+      // Held until the three calls rejected at once have asked the authenticator, so that all three share this refresh.
+      await joined
       // The held call's 401 then lands among the jobs that complete the refresh.
       release()
       return 'token-2'
     })
+    const counting: Authenticator = {
+      authenticate(request, response, attempt) {
+        if (attempt === 1 && ++rejected === 3) {
+          join()
+        }
+
+        return authenticator.authenticate(request, response, attempt)
+      },
+    }
     const builder = newClient()
       .baseURL('http://example.test')
       .transportFactory({ provide: () => tokenServer('token-2', released, late) })
-      .authenticator(authenticator)
+      .authenticator(counting)
 
     if (intercepted) {
       builder.addInterceptor(chain => {

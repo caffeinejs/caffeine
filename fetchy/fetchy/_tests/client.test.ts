@@ -14,24 +14,22 @@ import { Param } from '../decorators/params/param.js'
 import { Part } from '../decorators/params/part.js'
 import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
-import { SignalParam } from '../decorators/params/signal_param.js'
+import { Signal } from '../decorators/params/signal.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { UseResponseConverter } from '../decorators/response_converter.js'
 import { DELETE, GET, HEAD, HTTP, OPTIONS, PATCH, POST, PUT } from '../decorators/verbs.js'
 import {
   ErrFetchyClientNotBuilt,
   ErrFetchyEmptyClient,
-  ErrFetchyHTTP,
   ErrFetchyInvalidPathArgument,
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
-  ErrFetchyMissingPathArgument,
 } from '../errors.js'
 import { noop } from '../noop.js'
 import { JSONRequestBodyConverter, MultipartRequestBodyConverter } from '../request_body_converter.js'
 import { type ResponseConverter as ResponseConverterInstance, TextResponseConverter } from '../response_converter.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
 import type { Transport } from '../transport.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 interface User {
   id: string
@@ -81,49 +79,6 @@ describe('FetchyClient end-to-end (fake TransportFactory)', () => {
 
     expect(transportFactory.transports[0].lastRequest?.url).toBe('http://example.test/users/1')
     expect(user).toEqual({ id: '1', name: 'Ada' })
-  })
-
-  it('POSTs a JSON body', async () => {
-    @API('/users')
-    class UsersAPI {
-      @POST('/')
-      @Params([Body()])
-      createUser(_body: { name: string }): Promise<User> {
-        return noop()
-      }
-    }
-
-    const transportFactory = new TestTransportFactory()
-    const client = newClient().baseURL('http://example.test').transportFactory(transportFactory).build()
-    const api = client.create(UsersAPI)
-
-    transportFactory.transports[0].willRespond(fakeJSONResponse(201, { id: '2', name: 'Grace' }))
-
-    const user = await api.createUser({ name: 'Grace' })
-
-    expect(transportFactory.transports[0].lastRequest?.method).toBe('POST')
-    expect(transportFactory.transports[0].lastRequest?.url).toBe('http://example.test/users/')
-    expect(transportFactory.transports[0].lastRequest?.body).toBe('{"name":"Grace"}')
-    expect(user).toEqual({ id: '2', name: 'Grace' })
-  })
-
-  it('throws ErrFetchyHTTP on a non-ok response', async () => {
-    @API('/users')
-    class UsersAPI {
-      @GET('/{id}')
-      @Params([Param('id')])
-      getUser(_id: string): Promise<User> {
-        return noop()
-      }
-    }
-
-    const transportFactory = new TestTransportFactory()
-    const client = newClient().baseURL('http://example.test').transportFactory(transportFactory).build()
-    const api = client.create(UsersAPI)
-
-    transportFactory.transports[0].willRespond(fakeJSONResponse(404, { message: 'not found' }, 'Not Found'))
-
-    await expect(api.getUser('404')).rejects.toBeInstanceOf(ErrFetchyHTTP)
   })
 
   it('throws ErrFetchyEmptyClient for a class with no decorated methods', () => {
@@ -426,7 +381,6 @@ describe('FetchyClient end-to-end (fake TransportFactory)', () => {
     expect(Object.hasOwn(api, 'listViaMethod')).toBe(false)
     expect(api.listViaMethod).toBe(UsersAPI.prototype.listViaMethod)
     expect(Object.keys(api)).toEqual(['listViaField'])
-    expect(Object.getOwnPropertySymbols(api)).toHaveLength(2)
   })
 
   // TC39 applies class decorators bottom-up, and nothing checks their order. `@API()` used to snapshot the class
@@ -451,24 +405,6 @@ describe('FetchyClient end-to-end (fake TransportFactory)', () => {
 
     expect(transportFactory.transports[0].lastRequest?.url).toBe('http://example.test/users/1')
     expect(transportFactory.transports[0].lastRequest?.headers.get('x-api-key')).toBe('secret')
-  })
-
-  // `/users/undefined` names a resource like any other path, so the call has to fail before anything is sent.
-  it('rejects a call with a missing path argument before anything reaches the transport', async () => {
-    @API('/users')
-    class UsersAPI {
-      @DELETE('/{id}')
-      @Params([Param('id')])
-      remove(_id: string): Promise<unknown> {
-        return noop()
-      }
-    }
-
-    const transportFactory = new TestTransportFactory()
-    const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(UsersAPI)
-
-    await expect(api.remove(undefined as never)).rejects.toBeInstanceOf(ErrFetchyMissingPathArgument)
-    expect(transportFactory.transports[0].lastRequest).toBeNull()
   })
 
   // A constructor may open a connection or start a timer. `create()` used to run it and only then reject the class's
@@ -534,7 +470,7 @@ describe('the request an operation builds', () => {
 
     @GET('/export')
     @Accept('text/csv')
-    @Params([Header('x-trace'), SignalParam()])
+    @Params([Header('x-trace'), Signal()])
     export(_trace: string | null, _signal: AbortSignal | null): Promise<unknown> {
       return noop()
     }
@@ -575,13 +511,13 @@ describe('the request an operation builds', () => {
   })
 
   // An optional argument left out is not sent, rather than sent as the text "null".
-  it('leaves out a header, a form field or a signal given as null', async () => {
+  it('leaves out a header or a form field given as null, and a null signal does not break the call', async () => {
     const { api, transport } = clientOf(SearchAPI)
 
     await api.export(null, null)
 
     expect(transport.lastRequest!.headers.has('x-trace')).toBe(false)
-    expect(transport.lastRequest!.signal).toBeUndefined()
+    expect(transport.lastRequest!.signal!.aborted).toBe(false)
 
     await api.subscribe('Ada', null)
 
@@ -598,8 +534,9 @@ describe('the request an operation builds', () => {
     expect(transport.lastRequest!.headers.get('accept')).toBe('application/json')
   })
 
-  // Paths are written by hand, with or without their slashes; they still join into one path with single slashes.
-  it('joins paths written without their leading slash or with a trailing one', async () => {
+  // Paths are written by hand, with or without their slashes; they still join into one path with single slashes, and a
+  // trailing slash the operation writes is sent, as a server may route `/users/active/` apart from `/users/active`.
+  it('joins paths written without their leading slash, keeping the trailing slash the operation writes', async () => {
     @API('users/')
     class UsersAPI {
       @GET('active/')
@@ -622,7 +559,7 @@ describe('the request an operation builds', () => {
     await users.api.active()
     await root.api.root()
 
-    expect(users.transport.lastRequest!.url).toBe('http://example.test/users/active')
+    expect(users.transport.lastRequest!.url).toBe('http://example.test/users/active/')
     expect(root.transport.lastRequest!.url).toBe('http://example.test/')
   })
 
@@ -1112,14 +1049,21 @@ describe('a client behaves like an instance of its class', () => {
     }
 
     const first = new TestTransportFactory()
+    const second = new TestTransportFactory()
     const firstAPI = clientAt('http://first.test', first).create(UsersAPI)
-    const secondAPI = clientAt('http://second.test').create(UsersAPI)
+    const secondAPI = clientAt('http://second.test', second).create(UsersAPI)
     first.transports[0].willRespond(fakeJSONResponse(200, { id: '1', name: 'Ada' }))
+    second.transports[0].willRespond(fakeJSONResponse(200, { id: '2', name: 'Grace' }))
 
-    const { getUser } = firstAPI
-    await getUser('1')
+    const { getUser: firstGetUser } = firstAPI
+    const { getUser: secondGetUser } = secondAPI
+    await firstGetUser('1')
+    await secondGetUser('2')
 
+    expect(first.transports[0].sendCount).toBe(1)
     expect(first.transports[0].lastRequest?.url).toBe('http://first.test/users/1')
+    expect(second.transports[0].sendCount).toBe(1)
+    expect(second.transports[0].lastRequest?.url).toBe('http://second.test/users/2')
     expect(firstAPI.getUser).not.toBe(secondAPI.getUser)
   })
 

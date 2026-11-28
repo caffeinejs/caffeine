@@ -1,10 +1,11 @@
 import { errMessage, type ErrMessageBuilder } from '@caffeinejs/std/err'
 
+import type { URLParamDescriptor } from './internal/param_descriptor.js'
 import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 
 // Names a request in a message without its query string, which often carries credentials.
-function requestLabel(request: FetchyRequest): string {
+export function requestLabel(request: FetchyRequest): string {
   const query = request.path.indexOf('?')
   const path = query === -1 ? request.path : request.path.slice(0, query)
 
@@ -54,8 +55,8 @@ function partSolutions(value: unknown): string[] {
 export class ErrFetchy extends Error {
   readonly code: string
 
-  constructor(message: string, code: string) {
-    super(message)
+  constructor(message: string, code: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'ErrFetchy'
     this.code = code
   }
@@ -171,6 +172,392 @@ export class ErrFetchyHTTP extends ErrFetchy {
       body: this.body,
     }
   }
+}
+
+// The code a transport failure carries: undici's errors and Node's and Bun's system errors on themselves, fetch's
+// TypeError on Node on its cause.
+export function transportCodeOf(error: unknown): string | undefined {
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null | undefined
+  const code = failure?.code
+  const causeCode = failure?.cause?.code
+
+  // A DOMException's code is a number, which names no transport failure.
+  return typeof code === 'string' ? code : typeof causeCode === 'string' ? causeCode : undefined
+}
+
+type TransportErrorClass = (new (request: FetchyRequest, cause: unknown) => ErrFetchyTransport) & {
+  readonly prototype: ErrFetchyTransport
+}
+
+// The first line of a transport failure: what failed for the request, and the transport's code when it gave one.
+function failureLine(
+  request: FetchyRequest,
+  transportCode: string | undefined,
+  action: string,
+  reason: string,
+): string {
+  const code = transportCode === undefined ? '' : ` (${transportCode})`
+
+  return `Cannot ${action} "${requestLabel(request)}": ${reason}${code}`
+}
+
+// The message of a transport failure: its first line, the solutions that hold for its code, and last the cause, which
+// every failure has.
+function failureMessage(
+  request: FetchyRequest,
+  transportCode: string | undefined,
+  action: string,
+  reason: string,
+  Class: TransportErrorClass,
+  ...solutions: string[]
+): string {
+  return errMessage(failureLine(request, transportCode, action, reason))
+    .solutions(...solutions, READ_THE_CAUSE)
+    .reference('@caffeinejs/fetchy', Class)
+    .build()
+}
+
+const READ_THE_CAUSE = "Read the error's cause: it is the error the transport failed with, unchanged"
+
+const NO_SERVER_CODES = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED']
+
+function transportMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(request, transportCode, 'send', 'the transport failed', ErrFetchyTransport)
+}
+
+// The base URL most likely names no server when no host goes by its name or nothing listens there.
+function connectionFailedMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  const reason = 'no connection to the server could be opened'
+
+  return transportCode !== undefined && NO_SERVER_CODES.includes(transportCode)
+    ? failureMessage(
+        request,
+        transportCode,
+        'send',
+        reason,
+        ErrFetchyConnectionFailed,
+        'Set FetchyBuilder.baseURL() to the scheme, host and port the server listens on',
+      )
+    : failureMessage(request, transportCode, 'send', reason, ErrFetchyConnectionFailed)
+}
+
+function connectionLostMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(
+    request,
+    transportCode,
+    'complete',
+    'the connection closed before the response was complete',
+    ErrFetchyConnectionLost,
+  )
+}
+
+function timeoutMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(
+    request,
+    transportCode,
+    'complete',
+    'the server did not answer in time',
+    ErrFetchyTimeout,
+    "Raise the transport's headers or body timeout, or answer faster on the server",
+  )
+}
+
+function invalidResponseMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(
+    request,
+    transportCode,
+    'read the response to',
+    'it is not valid HTTP or exceeds a limit',
+    ErrFetchyInvalidResponse,
+  )
+}
+
+type TransportFailure = {
+  readonly name: string
+  readonly code: string
+  readonly message: (request: FetchyRequest, transportCode: string | undefined) => string
+}
+
+/**
+ * Thrown when the transport fails to send a request or to deliver its response, and no subclass can be sure what
+ * happened: a failure carrying a code none of them names, or none at all. Each subclass says what may have reached the
+ * server.
+ *
+ * On a failed send, `request` is the request the transport was handed, after interceptors and an authenticator changed
+ * it, so it may carry headers they set. On a failed read of the response body, it is the request the operation built.
+ * It is not enumerable. The message names the request without its query string, and never repeats the cause's message.
+ *
+ * `cause` is the error the transport failed with, unchanged and unredacted: its message may name what the request
+ * carried, such as a header value, or the whole URL with its query string, as Deno's does; Bun's carries that URL in an
+ * enumerable `path` property. `toJSON()` leaves `request` and `cause` out, but `util.inspect`, pino's `err` serializer
+ * and a logger the logging interceptor is given still write the cause's message and stack.
+ *
+ * `transportCode` is the code the failure carries, if any: undici's and Bun's on the error, fetch's on Node on its
+ * cause. Deno and browsers report none. A `TypeError` with no code that `FetchTransport`'s `fetch` rejects with fails
+ * as an {@link ErrFetchyNetwork}; any other failure without a code is an `ErrFetchyTransport` with no `transportCode`,
+ * and a failure while its response body is read keeps the runtime's own error. A body read by an interceptor or an
+ * authenticator fails as one fetchy reads. So does an error an interceptor or an authenticator throws whose transport
+ * code names a network, connection-lost, timeout or invalid-response failure, such as `ECONNRESET` or `ENETUNREACH`;
+ * one whose code names a connection-failed failure, such as `ECONNREFUSED`, is a connection it could not open itself,
+ * and stays as it is. A failure of the request's own body stream that carries a transport code, such as a piped
+ * upstream reset with `ECONNRESET`, is reported as this request's. A body read after `@RawResponse()` fails with the
+ * transport's own error.
+ */
+export class ErrFetchyTransport extends ErrFetchy {
+  protected static readonly failure: TransportFailure = {
+    name: 'ErrFetchyTransport',
+    code: 'ERR_FETCHY_TRANSPORT',
+    message: transportMessage,
+  }
+
+  declare readonly request: FetchyRequest
+  readonly transportCode: string | undefined
+
+  /**
+   * @param cause - The error the transport failed with, kept as `cause`
+   */
+  constructor(request: FetchyRequest, cause: unknown) {
+    const transportCode = transportCodeOf(cause)
+    const failure = (new.target as typeof ErrFetchyTransport).failure
+
+    super(failure.message(request, transportCode), failure.code, { cause })
+
+    this.name = failure.name
+    Object.defineProperty(this, 'request', { value: request })
+    this.transportCode = transportCode
+  }
+
+  toJSON(): object {
+    return { name: this.name, code: this.code, message: this.message, transportCode: this.transportCode }
+  }
+}
+
+// The cause first: where there is no network panel, it is what says why the request failed.
+function networkMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return errMessage(failureLine(request, transportCode, 'complete', 'the request failed on the network'))
+    .solutions(
+      READ_THE_CAUSE,
+      ...(transportCode === undefined
+        ? ['Read the request in the network panel of the developer tools, which shows why it failed']
+        : []),
+    )
+    .reference('@caffeinejs/fetchy', ErrFetchyNetwork)
+    .build()
+}
+
+/**
+ * Thrown when the request failed on the network, and the transport cannot say whether it reached the server: a
+ * `TypeError` with no code from `FetchTransport`'s `fetch`, which a browser gives for a refused connection, a bad port,
+ * a CORS refusal and too many redirects alike, or a code such as `ENETUNREACH` or `EHOSTDOWN`, which the OS reports
+ * whether a connection was open or not. Its subclasses {@link ErrFetchyConnectionFailed} and
+ * {@link ErrFetchyConnectionLost} say what reached the server. `RetryInterceptor` retries it for a method in `methods`.
+ */
+export class ErrFetchyNetwork extends ErrFetchyTransport {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyNetwork',
+    code: 'ERR_FETCHY_NETWORK',
+    message: networkMessage,
+  }
+}
+
+/**
+ * Thrown when no connection to the server could be opened: its name did not resolve, nothing listened, the connection
+ * or its TLS handshake did not complete, or a proxy refused it. Nothing reached the server.
+ */
+export class ErrFetchyConnectionFailed extends ErrFetchyNetwork {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyConnectionFailed',
+    code: 'ERR_FETCHY_CONNECTION_FAILED',
+    message: connectionFailedMessage,
+  }
+}
+
+/**
+ * Thrown when the connection closed before the response was complete. The server may have received the request, and
+ * acted on it.
+ */
+export class ErrFetchyConnectionLost extends ErrFetchyNetwork {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyConnectionLost',
+    code: 'ERR_FETCHY_CONNECTION_LOST',
+    message: connectionLostMessage,
+  }
+}
+
+/**
+ * Thrown when the server did not send the response headers, or the next part of the body, within the transport's own
+ * timeout. The server received the request. A call that runs past its own timeout, set with `@Timeout()` or
+ * `FetchyBuilder.timeout()`, rejects with a `DOMException` named `TimeoutError` instead. So does a call whose `Signal()`
+ * argument times out, such as one from `AbortSignal.timeout()`.
+ */
+export class ErrFetchyTimeout extends ErrFetchyTransport {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyTimeout',
+    code: 'ERR_FETCHY_TIMEOUT',
+    message: timeoutMessage,
+  }
+}
+
+/**
+ * Thrown when the response is not valid HTTP, or exceeds a limit of the transport: headers too large, a body longer or
+ * shorter than its length, too many redirects, where the transport reports it with a code. The server received the
+ * request.
+ */
+export class ErrFetchyInvalidResponse extends ErrFetchyTransport {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyInvalidResponse',
+    code: 'ERR_FETCHY_INVALID_RESPONSE',
+    message: invalidResponseMessage,
+  }
+}
+
+function responseTooLargeMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(
+    request,
+    transportCode,
+    'read the response to',
+    'its body is larger than maxResponseSize',
+    ErrFetchyResponseTooLarge,
+    "Raise the transport's maxResponseSize, such as 10 * MiB",
+  )
+}
+
+/**
+ * Thrown when a response body is larger than the transport allows: `FetchTransportOptions.maxResponseSize`, or the
+ * `maxResponseSize` of the dispatcher a transport sends through. The server received the request.
+ */
+export class ErrFetchyResponseTooLarge extends ErrFetchyInvalidResponse {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyResponseTooLarge',
+    code: 'ERR_FETCHY_RESPONSE_TOO_LARGE',
+    message: responseTooLargeMessage,
+  }
+}
+
+/**
+ * Thrown when the request cannot be built as sent: an invalid header name or value, method, URL or `FetchTransport`
+ * `init` option. Nothing is sent.
+ *
+ * `cause` is the error the platform threw, whose message may name the offending header value. `request` is the request
+ * the transport was handed; it is not enumerable, and `toJSON()` leaves `cause` out.
+ */
+export class ErrFetchyInvalidRequest extends ErrFetchy {
+  declare readonly request: FetchyRequest
+
+  /**
+   * @param cause - The error the platform threw, kept as `cause`
+   */
+  constructor(request: FetchyRequest, cause: unknown) {
+    super(
+      errMessage(`Cannot send "${requestLabel(request)}": its method, a header, its URL or an init option is not valid`)
+        .solutions("Read the error's cause: it is the error the request was refused with")
+        .reference('@caffeinejs/fetchy', ErrFetchyInvalidRequest)
+        .build(),
+      'ERR_FETCHY_INVALID_REQUEST',
+      { cause },
+    )
+
+    this.name = 'ErrFetchyInvalidRequest'
+    Object.defineProperty(this, 'request', { value: request })
+  }
+
+  toJSON(): object {
+    return { name: this.name, code: this.code, message: this.message }
+  }
+}
+
+// Codes any runtime may report, by what they say reached the server. A code missing here makes a plain
+// ErrFetchyTransport, which is not retried, such as ETIMEDOUT: a server too slow to answer is left to attemptTimeout.
+const CLASS_BY_CODE = new Map<string, TransportErrorClass>(
+  (
+    [
+      [
+        ErrFetchyConnectionFailed,
+        [
+          ...NO_SERVER_CODES,
+          'UND_ERR_CONNECT_TIMEOUT',
+          'UND_ERR_PRX_CONN',
+          'UND_ERR_PRX_TLS',
+          'DEPTH_ZERO_SELF_SIGNED_CERT',
+          'SELF_SIGNED_CERT_IN_CHAIN',
+          'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+          'UNABLE_TO_GET_ISSUER_CERT',
+          'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+        ],
+      ],
+      [ErrFetchyNetwork, ['ENETDOWN', 'ENETUNREACH', 'EHOSTDOWN', 'EHOSTUNREACH']],
+      [ErrFetchyConnectionLost, ['ECONNRESET', 'EPIPE', 'ECONNABORTED', 'UND_ERR_SOCKET']],
+      [ErrFetchyTimeout, ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']],
+      [
+        ErrFetchyInvalidResponse,
+        ['UND_ERR_RES_CONTENT_LENGTH_MISMATCH', 'UND_ERR_HEADERS_OVERFLOW', 'UND_ERR_REDIRECT_MAX'],
+      ],
+      [ErrFetchyResponseTooLarge, ['UND_ERR_RES_EXCEEDED_MAX_SIZE']],
+    ] as const
+  ).flatMap(([Class, codes]) => codes.map(code => [code, Class] as const)),
+)
+
+const CLASS_BY_PREFIX: readonly (readonly [string, TransportErrorClass])[] = [
+  ['CERT_', ErrFetchyConnectionFailed],
+  ['ERR_TLS_', ErrFetchyConnectionFailed],
+  ['ERR_SSL_', ErrFetchyConnectionFailed],
+  ['UND_ERR_SOCKS5', ErrFetchyConnectionFailed],
+  ['HPE_', ErrFetchyInvalidResponse],
+]
+
+function classOf(code: string | undefined): TransportErrorClass | undefined {
+  if (code === undefined) {
+    return undefined
+  }
+
+  return CLASS_BY_CODE.get(code) ?? CLASS_BY_PREFIX.find(([prefix]) => code.startsWith(prefix))?.[1]
+}
+
+// What a failed send rejects with: the signal's reason once the call is aborted, whatever the transport failed with, as
+// not every fetch rejects with it; an ErrFetchy unchanged; anything else as the ErrFetchyTransport its code names.
+export function toTransportError(error: unknown, request: FetchyRequest): unknown {
+  if (request.signal?.aborted) {
+    return request.signal.reason
+  }
+
+  if (error instanceof ErrFetchy) {
+    return error
+  }
+
+  const Class = classOf(transportCodeOf(error)) ?? ErrFetchyTransport
+
+  return new Class(request, error)
+}
+
+// What a failure inside the chain or a body read rejects with: by the converter, a response handler, an interceptor or
+// an authenticator. The signal's reason once the call is aborted, as toTransportError gives; otherwise the
+// network, connection-lost, timeout or invalid-response error its code names, or the error unchanged, as for a JSON
+// SyntaxError or an interceptor's own bug. A connection-failed code is left alone: a response already received rules
+// it out, and one an interceptor could not open is its own.
+export function toBodyReadError(error: unknown, request: FetchyRequest): unknown {
+  if (request.signal?.aborted) {
+    return request.signal.reason
+  }
+
+  if (error instanceof ErrFetchy) {
+    return error
+  }
+
+  const Class = classOf(transportCodeOf(error))
+
+  return Class === undefined || Class === ErrFetchyConnectionFailed ? error : new Class(request, error)
+}
+
+// Whether a failure is a network one, an ErrFetchyNetwork or a subclass: already classified, or a raw error whose code
+// names one, such as one an interceptor registered after RetryInterceptor throws.
+export function isNetworkFailure(error: unknown): boolean {
+  if (error instanceof ErrFetchy) {
+    return error instanceof ErrFetchyNetwork
+  }
+
+  const Class = classOf(transportCodeOf(error))
+
+  return Class !== undefined && (Class === ErrFetchyNetwork || Class.prototype instanceof ErrFetchyNetwork)
 }
 
 /**
@@ -292,6 +679,117 @@ export class ErrFetchyInvalidPathArgument extends ErrFetchy {
   }
 }
 
+/**
+ * Thrown when a call's argument cannot be sent as the parameter it is bound to, such as a keyless `Query()` argument
+ * that is not a `Map`, a `URLSearchParams` or a `QueryString`, or a path or query argument holding a lone surrogate,
+ * which a URL cannot carry. Nothing is sent. The message names the parameter or the argument's type, never its value.
+ */
+export class ErrFetchyInvalidArgument extends ErrFetchy {
+  constructor(message: string) {
+    super(message, 'ERR_FETCHY_INVALID_ARGUMENT')
+    this.name = 'ErrFetchyInvalidArgument'
+  }
+}
+
+/**
+ * Builds the {@link ErrFetchyInvalidArgument} for a keyless `Query()` argument that cannot be sent as a query, naming
+ * the value's type, never the value.
+ */
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'type' | 'result',
+  value: unknown,
+): ErrFetchyInvalidArgument
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'fragment' | 'unencoded',
+): ErrFetchyInvalidArgument
+export function invalidQueryArgument(
+  method: string,
+  path: string,
+  index: number,
+  problem: 'type' | 'result' | 'fragment' | 'unencoded',
+  value?: unknown,
+): ErrFetchyInvalidArgument {
+  const message = queryMessage(
+    `Cannot build request "${method} ${path}": the Query() argument at index ${index}`,
+    problem,
+    value,
+  )
+
+  return new ErrFetchyInvalidArgument(message.reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument).build())
+}
+
+// How the message names a parameter.
+function parameterLabel(parameter: URLParamDescriptor): string {
+  switch (parameter.kind) {
+    case 'path':
+      return `the argument for "{${parameter.key}}"`
+    case 'query':
+      return `the argument for Query("${parameter.key}")`
+    case 'query-map':
+      return `the Query() argument at index ${parameter.index}`
+    case 'query-name':
+      return `the QueryName() argument at index ${parameter.index}`
+  }
+}
+
+/**
+ * Builds the {@link ErrFetchyInvalidArgument} for an argument holding a lone surrogate, which a URL cannot carry. It
+ * names the parameter, never the value.
+ */
+export function malformedArgument(
+  method: string,
+  path: string,
+  parameter: URLParamDescriptor,
+): ErrFetchyInvalidArgument {
+  return new ErrFetchyInvalidArgument(
+    errMessage(
+      `Cannot build request "${method} ${path}": ${parameterLabel(parameter)} holds a lone surrogate, which a URL cannot carry`,
+    )
+      .solutions(
+        'Pass value.toWellFormed(), which replaces each lone surrogate with U+FFFD',
+        'Cut strings at code point boundaries, such as with Array.from(value).slice(0, n).join("")',
+      )
+      .reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument)
+      .build(),
+  )
+}
+
+// The first line and fix for each way a keyless Query() argument cannot be sent as a query.
+function queryMessage(
+  at: string,
+  problem: 'type' | 'result' | 'fragment' | 'unencoded',
+  value: unknown,
+): ErrMessageBuilder {
+  switch (problem) {
+    case 'type':
+      return errMessage(
+        `${at} is not a Map, a URLSearchParams or an object with [kQueryString](), got ${typeName(value)}`,
+      ).solutions(
+        'Pass a plain object as new Map(Object.entries(value))',
+        'Pass the entries as a URLSearchParams',
+        'Bind a single value with Query(name)',
+      )
+    case 'result':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned ${value === null ? 'null' : typeName(value)}, not a string`,
+      ).solutions('Return the encoded query as a string, such as "page=1&tag=a"')
+    case 'fragment':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned a query holding "#", which would end the query and drop every parameter after it`,
+      ).solutions('Encode "#" as "%23"')
+    case 'unencoded':
+      return errMessage(
+        `${at} has a [kQueryString]() that returned a character that must be percent-encoded, such as a space, a quote, "<", ">" or a non-ASCII character`,
+      ).solutions(`Percent-encode each key and value with encodeURIComponent(), then "'" as "%27"`)
+  }
+}
+
 // Names what a form cannot be made of, and what to pass instead.
 function formMessage(problem: 'pairs' | 'form-data' | 'value' | 'fields', value: unknown): ErrMessageBuilder {
   switch (problem) {
@@ -318,11 +816,10 @@ function formMessage(problem: 'pairs' | 'form-data' | 'value' | 'fields', value:
 }
 
 /**
- * Thrown by `FormRequestBodyConverter` when given a flat (non-2D) array, since it only accepts an
- * array of `[key, value]` pairs, a `FormData` of any implementation, which `@Multipart()` sends, a
- * number, boolean, bigint, symbol or function, which is no form, or an object that is not plain and
- * has no field of its own, such as a `Date` or a `Set`. Nothing is sent. The message names the
- * value's type, never the value.
+ * Thrown by `FormRequestBodyConverter` when given an array holding anything but `[key, value]` pairs, a `FormData` of
+ * any implementation, which `@Multipart()` sends, a number, boolean, bigint, symbol or function, which is no form, or
+ * an object that is not plain and has no field of its own, such as a `Date` or a `Set`. Nothing is sent. The message
+ * names the value's type, never the value.
  */
 export class ErrFetchyInvalidFormBody extends ErrFetchy {
   /**

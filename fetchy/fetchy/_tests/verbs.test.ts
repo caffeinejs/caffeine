@@ -1,23 +1,49 @@
 import { describe, expect, it } from 'vitest'
 
+import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Callback } from '../decorators/callback.js'
 import { HeaderMap } from '../decorators/header_map.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
 import { RawResponse } from '../decorators/raw_response.js'
-import { getClassBuilder, getMethodBuilders } from '../decorators/registrar/registrar.js'
 import { DELETE, GET, HEAD, HTTP, OPTIONS, PATCH, POST, PUT } from '../decorators/verbs.js'
-import { ErrFetchyInvalidDecoratorTarget, ErrFetchyInvalidRoute } from '../errors.js'
+import {
+  ErrFetchyClientNotBuilt,
+  ErrFetchyInvalidDecoratorTarget,
+  ErrFetchyInvalidRoute,
+  ErrFetchyMissingAPIDecorator,
+} from '../errors.js'
 import { noop } from '../noop.js'
 import { NoRetry } from '../retry/index.js'
-import { captureMetadata } from './capture_metadata.js'
+import { TestTransportFactory } from '../transport.testkit.js'
+
+// A client of `TargetAPI` whose transport answers `responses` calls with an empty 204, and records each request.
+function clientOf<T extends object>(TargetAPI: new () => T, responses = 1) {
+  const transportFactory = new TestTransportFactory()
+  const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(TargetAPI)
+  const transport = transportFactory.transports[0]
+
+  for (let i = 0; i < responses; i++) {
+    transport.willRespond(new Response(null, { status: 204 }))
+  }
+
+  return { api, transport }
+}
+
+function thrownBy(fn: () => unknown): unknown {
+  try {
+    fn()
+  } catch (error) {
+    return error
+  }
+
+  return undefined
+}
 
 describe('verb decorators', () => {
-  it('writes httpMethod and path into the method registrar entry, with no owner resolution', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  it('sends the verb and path of each method-declared operation', async () => {
+    @API()
     class UsersAPI {
       @GET('/users')
       list(): Promise<unknown> {
@@ -30,17 +56,20 @@ describe('verb decorators', () => {
       }
 
       @PUT('/users/{id}')
-      update(): Promise<unknown> {
+      @Params([Param('id')])
+      update(_id: string): Promise<unknown> {
         return noop()
       }
 
       @DELETE('/users/{id}')
-      remove(): Promise<unknown> {
+      @Params([Param('id')])
+      remove(_id: string): Promise<unknown> {
         return noop()
       }
 
       @PATCH('/users/{id}')
-      patch(): Promise<unknown> {
+      @Params([Param('id')])
+      patch(_id: string): Promise<unknown> {
         return noop()
       }
 
@@ -60,19 +89,23 @@ describe('verb decorators', () => {
       }
     }
 
-    const methods = getMethodBuilders(metadata())
+    const { api, transport } = clientOf(UsersAPI, 8)
+    const calls: [() => Promise<unknown>, string, string][] = [
+      [() => api.list(), 'GET', 'http://example.test/users'],
+      [() => api.create(), 'POST', 'http://example.test/users'],
+      [() => api.update('1'), 'PUT', 'http://example.test/users/1'],
+      [() => api.remove('2'), 'DELETE', 'http://example.test/users/2'],
+      [() => api.patch('3'), 'PATCH', 'http://example.test/users/3'],
+      [() => api.head(), 'HEAD', 'http://example.test/users'],
+      [() => api.options(), 'OPTIONS', 'http://example.test/users'],
+      [() => api.custom(), 'GET', 'http://example.test/users/custom'],
+    ]
 
-    expect(methods.get('list')?.toMethodSpec().httpMethod).toBe('GET')
-    expect(methods.get('list')?.toMethodSpec().path).toBe('/users')
-    expect(methods.get('create')?.toMethodSpec().httpMethod).toBe('POST')
-    expect(methods.get('update')?.toMethodSpec().httpMethod).toBe('PUT')
-    expect(methods.get('update')?.toMethodSpec().path).toBe('/users/{id}')
-    expect(methods.get('remove')?.toMethodSpec().httpMethod).toBe('DELETE')
-    expect(methods.get('patch')?.toMethodSpec().httpMethod).toBe('PATCH')
-    expect(methods.get('head')?.toMethodSpec().httpMethod).toBe('HEAD')
-    expect(methods.get('options')?.toMethodSpec().httpMethod).toBe('OPTIONS')
-    expect(methods.get('custom')?.toMethodSpec().httpMethod).toBe('GET')
-    expect(methods.get('custom')?.toMethodSpec().path).toBe('/users/custom')
+    for (const [call, method, url] of calls) {
+      await call()
+
+      expect([transport.lastRequest?.method, transport.lastRequest?.url]).toEqual([method, url])
+    }
   })
 
   it('throws ErrFetchyClientNotBuilt when a decorated method is called without create()', () => {
@@ -83,13 +116,16 @@ describe('verb decorators', () => {
       }
     }
 
-    expect(() => new UsersAPI().list()).toThrow(/is not a client built by FetchyClient\.create\(\)/)
+    const error = thrownBy(() => new UsersAPI().list())
+
+    expect(error).toBeInstanceOf(ErrFetchyClientNotBuilt)
+    expect((error as ErrFetchyClientNotBuilt).message.split('\n')[0]).toBe(
+      'Cannot call "list": "this" is not a client built by FetchyClient.create() that includes it',
+    )
   })
 
-  it('writes httpMethod and path into the method registrar entry when declared as a field', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  it('sends the verb and path of each field-declared operation', async () => {
+    @API()
     class UsersAPI {
       @GET('/users')
       list!: () => Promise<unknown>
@@ -98,11 +134,13 @@ describe('verb decorators', () => {
       create!: () => Promise<unknown>
     }
 
-    const methods = getMethodBuilders(metadata())
+    const { api, transport } = clientOf(UsersAPI, 2)
 
-    expect(methods.get('list')?.toMethodSpec().httpMethod).toBe('GET')
-    expect(methods.get('list')?.toMethodSpec().path).toBe('/users')
-    expect(methods.get('create')?.toMethodSpec().httpMethod).toBe('POST')
+    await api.list()
+    expect([transport.lastRequest?.method, transport.lastRequest?.url]).toEqual(['GET', 'http://example.test/users'])
+
+    await api.create()
+    expect([transport.lastRequest?.method, transport.lastRequest?.url]).toEqual(['POST', 'http://example.test/users'])
   })
 
   it('throws ErrFetchyClientNotBuilt when a field-declared operation is called without create()', () => {
@@ -111,7 +149,12 @@ describe('verb decorators', () => {
       list!: () => Promise<unknown>
     }
 
-    expect(() => new UsersAPI().list()).toThrow(/is not a client built by FetchyClient\.create\(\)/)
+    const error = thrownBy(() => new UsersAPI().list())
+
+    expect(error).toBeInstanceOf(ErrFetchyClientNotBuilt)
+    expect((error as ErrFetchyClientNotBuilt).message.split('\n')[0]).toBe(
+      'Cannot call "list": "this" is not a client built by FetchyClient.create() that includes it',
+    )
   })
 
   // Two verbs on one member describe two different requests. The verb applied last used to win in silence, so the
@@ -221,38 +264,44 @@ describe('verb decorators', () => {
     ).toThrow(ErrFetchyInvalidDecoratorTarget)
   })
 
-  it('@API(path) sets the class-level base path', () => {
-    const { capture, metadata } = captureMetadata()
-
-    @capture
+  it('@API(path) sets the class-level base path', async () => {
     @API('/api/users')
     class UsersAPI {
       @GET('/{id}')
-      get(): Promise<unknown> {
+      @Params([Param('id')])
+      get(_id: string): Promise<unknown> {
         return noop()
       }
     }
 
-    expect(getClassBuilder(metadata())?.toClassSpec().path).toBe('/api/users')
+    const { api, transport } = clientOf(UsersAPI)
+    await api.get('7')
+
+    expect(transport.lastRequest?.url).toBe('http://example.test/api/users/7')
   })
 
-  // `create()` accepts a class only when the class or a base class carries `@API()`, and finds that out from the flag.
-  it('@API() marks the class, and other class decorators do not', () => {
-    const api = captureMetadata()
-    const other = captureMetadata()
-
-    @api.capture
+  // `create()` accepts a class only when the class or a base class carries `@API()`.
+  it('@API() lets create() accept the class, and other class decorators do not', () => {
     @API()
-    class Marked {}
+    class Marked {
+      @GET('/users')
+      list(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    @other.capture
     @HeaderMap({ 'x-trace': 'on' })
-    class Unmarked {}
+    class Unmarked {
+      @GET('/users')
+      list(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    void [Marked, Unmarked]
+    const client = newClient().baseURL('http://example.test').transportFactory(new TestTransportFactory()).build()
 
-    expect(getClassBuilder(api.metadata())?.isAPI()).toBe(true)
-    expect(getClassBuilder(other.metadata())?.isAPI()).toBe(false)
+    expect(client.create(Marked)).toBeInstanceOf(Marked)
+    expect(() => client.create(Unmarked)).toThrow(ErrFetchyMissingAPIDecorator)
   })
 
   // The verb installs one function per method on the prototype. It has to look like the method it replaces in a stack

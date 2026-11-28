@@ -9,7 +9,8 @@ export class FetchyHeaders implements Iterable<[string, string]> {
 
   constructor(init?: Readonly<Record<string, string>>) {
     if (init) {
-      for (const name in init) {
+      // Own keys only: `for…in` would also copy a key a polluted Object.prototype carries, and send it as a header.
+      for (const name of Object.keys(init)) {
         this.#record[name.toLowerCase()] = init[name]
       }
     }
@@ -36,11 +37,14 @@ export class FetchyHeaders implements Iterable<[string, string]> {
   }
 
   /**
-   * Adds a value, joining it to an existing one with `", "` as {@link Headers.append} does.
+   * Adds a value, joining it to an existing one with `", "`, or with `"; "` for `cookie`, whose pairs RFC 6265 separates
+   * that way.
    */
   append(name: string, value: string): void {
     const key = name.toLowerCase()
-    this.#record[key] = Object.hasOwn(this.#record, key) ? `${this.#record[key]}, ${value}` : value
+    this.#record[key] = Object.hasOwn(this.#record, key)
+      ? `${this.#record[key]}${key === 'cookie' ? '; ' : ', '}${value}`
+      : value
   }
 
   delete(name: string): void {

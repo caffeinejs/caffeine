@@ -1,161 +1,159 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  configureClass,
-  configureMethod,
-  getClassBuilder,
-  getDeclaringClasses,
-  getMethodBuilders,
-} from '../decorators/registrar/registrar.js'
+import { newClient } from '../client_builder.js'
+import { Accept } from '../decorators/accept.js'
+import { API } from '../decorators/api.js'
+import { HeaderMap } from '../decorators/header_map.js'
+import { Params } from '../decorators/params.js'
+import { Param } from '../decorators/params/param.js'
+import { GET, POST } from '../decorators/verbs.js'
+import { noop } from '../noop.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
-function methodContext(metadata: object, name: string | symbol): ClassMethodDecoratorContext {
-  return { metadata, name, kind: 'method' } as unknown as ClassMethodDecoratorContext
+// A client of `TargetAPI` whose transport answers `responses` calls. `offered` lists the name of every operation the
+// client was built with, in the order it offered them to a call-adapter factory, which declines each.
+function clientOf<T extends object>(TargetAPI: new () => T, responses = 1) {
+  const transportFactory = new TestTransportFactory()
+  const offered: string[] = []
+  const api = newClient()
+    .baseURL('http://example.test')
+    .transportFactory(transportFactory)
+    .addCallAdapterFactory({
+      provide(spec) {
+        offered.push(spec.name)
+        return null
+      },
+    })
+    .build()
+    .create(TargetAPI)
+  const transport = transportFactory.transports[0]
+
+  for (let i = 0; i < responses; i++) {
+    transport.willRespond(fakeJSONResponse(200, {}))
+  }
+
+  return { api, transport, offered }
 }
 
-function fieldContext(metadata: object, name: string | symbol): ClassFieldDecoratorContext {
-  return { metadata, name, kind: 'field' } as unknown as ClassFieldDecoratorContext
-}
+describe('the operations a client serves', () => {
+  // Every class keeps its own configuration, even for one member name.
+  it('never shares an operation between two independent classes', async () => {
+    @API('/readers')
+    class Readers {
+      @GET('/{id}')
+      @Params([Param('id')])
+      get(_id: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
-// A constructor owning `metadata` as its decorator metadata, as an emitter defines it once the class is decorated.
-function owning<C extends Function>(C: C, metadata: object | null): C {
-  Object.defineProperty(C, Symbol.metadata, { value: metadata, configurable: true, enumerable: true })
-  return C
-}
+    @API('/writers')
+    class Writers {
+      @POST('/{id}')
+      @Params([Param('id')])
+      get(_id: string): Promise<unknown> {
+        return noop()
+      }
 
-function classContext(metadata: object): ClassDecoratorContext {
-  return { metadata, kind: 'class' } as unknown as ClassDecoratorContext
-}
+      @GET('/all')
+      all(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-describe('registrar', () => {
-  it('configureMethod returns the same MethodBuilder for repeated calls with the same metadata+name', () => {
-    const metadata = {}
+    const readers = clientOf(Readers)
+    const writers = clientOf(Writers, 2)
 
-    const first = configureMethod(methodContext(metadata, 'get'), () => {})
-    const second = configureMethod(methodContext(metadata, 'get'), () => {})
+    await readers.api.get('1')
+    await writers.api.get('2')
 
-    expect(first).toBe(second)
+    expect(readers.offered).toEqual(['get'])
+    expect(writers.offered).toEqual(['get', 'all'])
+    expect([readers.transport.lastRequest?.method, readers.transport.lastRequest?.url]).toEqual([
+      'GET',
+      'http://example.test/readers/1',
+    ])
+    expect([writers.transport.lastRequest?.method, writers.transport.lastRequest?.url]).toEqual([
+      'POST',
+      'http://example.test/writers/2',
+    ])
   })
 
-  it('configureMethod returns distinct MethodBuilder instances for different method names', () => {
-    const metadata = {}
+  // Each decorator adds to the operation or the class it sits on, whichever runs first.
+  it('builds one operation from every decorator stacked on one member', async () => {
+    @API()
+    class UsersAPI {
+      @Accept('text/plain')
+      @GET('/users/{id}')
+      @HeaderMap({ 'x-trace': '1' })
+      @Params([Param('id')])
+      get(_id: string): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    const get = configureMethod(methodContext(metadata, 'get'), () => {})
-    const post = configureMethod(methodContext(metadata, 'post'), () => {})
+    const { api, transport, offered } = clientOf(UsersAPI)
+    await api.get('7')
 
-    expect(get).not.toBe(post)
+    expect(offered).toEqual(['get'])
+    expect(transport.lastRequest?.url).toBe('http://example.test/users/7')
+    expect(transport.lastRequest?.headers.record).toEqual({ accept: 'text/plain', 'x-trace': '1' })
   })
 
-  it('two different metadata keys never share MethodBuilder entries (WeakMap identity isolation)', () => {
-    const metadataA = {}
-    const metadataB = {}
+  it('applies stacked class decorators to one class configuration, the one applied last winning', async () => {
+    @API('/second')
+    @HeaderMap({ 'x-trace': '1' })
+    @API('/first')
+    class UsersAPI {
+      @GET('/x')
+      get(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    configureMethod(methodContext(metadataA, 'get'), spec => spec.httpMethod('GET'))
-    configureMethod(methodContext(metadataB, 'get'), spec => spec.httpMethod('POST'))
+    const { api, transport } = clientOf(UsersAPI)
+    await api.get()
 
-    expect(getMethodBuilders(metadataA).get('get')?.toMethodSpec().httpMethod).toBe('GET')
-    expect(getMethodBuilders(metadataB).get('get')?.toMethodSpec().httpMethod).toBe('POST')
+    expect(transport.lastRequest?.url).toBe('http://example.test/second/x')
+    expect(transport.lastRequest?.headers.get('x-trace')).toBe('1')
   })
 
-  it('getMethodBuilders returns an empty map for a metadata key with no configured methods', () => {
-    expect(getMethodBuilders({}).size).toBe(0)
+  it('serves the operations of the classes around one whose own metadata is not an object', async () => {
+    @API('/users')
+    class Base {
+      @GET('/a')
+      a(): Promise<unknown> {
+        return noop()
+      }
+    }
+
+    class Child extends Base {}
+    Object.defineProperty(Child, Symbol.metadata, { value: null, configurable: true })
+
+    const { api, transport, offered } = clientOf(Child)
+    await api.a()
+
+    expect(offered).toEqual(['a'])
+    expect(transport.lastRequest?.url).toBe('http://example.test/users/a')
   })
 
-  it('configureClass reuses the same ClassBuilder across calls for the same metadata', () => {
-    const metadata = {}
+  // A mixin that copies a class's statics copies its metadata too, which would serve the same operations twice.
+  it('serves an operation once when two classes own the same metadata object', async () => {
+    @API('/users')
+    class Base {
+      @GET('/a')
+      a(): Promise<unknown> {
+        return noop()
+      }
+    }
 
-    configureClass(classContext(metadata), spec => spec.path('/first'))
-    configureClass(classContext(metadata), spec => spec.path('/second'))
+    class Copy extends Base {}
+    Object.defineProperty(Copy, Symbol.metadata, { value: Base[Symbol.metadata], configurable: true })
 
-    expect(getClassBuilder(metadata)?.toClassSpec().path).toBe('/second')
-  })
+    const { api, transport, offered } = clientOf(Copy)
+    await api.a()
 
-  it('two different metadata keys never share ClassBuilder entries', () => {
-    const metadataA = {}
-    const metadataB = {}
-
-    configureClass(classContext(metadataA), spec => spec.path('/a'))
-    configureClass(classContext(metadataB), spec => spec.path('/b'))
-
-    expect(getClassBuilder(metadataA)?.toClassSpec().path).toBe('/a')
-    expect(getClassBuilder(metadataB)?.toClassSpec().path).toBe('/b')
-  })
-
-  it('getClassBuilder returns undefined for a metadata key with no class-level configuration', () => {
-    expect(getClassBuilder({})).toBeUndefined()
-  })
-
-  // `create()` stores each client's invoker under the key and the verb's wrapper reads it back, so every decorator on
-  // one member has to see the same key, whichever of them runs first.
-  it('gives each member one key, whichever decorator configures it first', () => {
-    const metadata = {}
-
-    const first = configureMethod(fieldContext(metadata, 'op'), () => {})
-    const second = configureMethod(fieldContext(metadata, 'op'), spec => spec.httpMethod('GET'))
-
-    expect(typeof first.key).toBe('symbol')
-    expect(second.key).toBe(first.key)
-  })
-
-  // A subclass that redeclares `get` declares a second operation, and `super.get()` must still reach the first one.
-  it('gives the same member name its own key in each class', () => {
-    const base = configureMethod(methodContext({}, 'get'), () => {})
-    const child = configureMethod(methodContext({}, 'get'), () => {})
-
-    expect(child.key).not.toBe(base.key)
-  })
-
-  describe('getDeclaringClasses', () => {
-    it('lists the classes that own fetchy metadata, the root first, and skips the others', () => {
-      const baseMetadata = {}
-      const childMetadata = {}
-      configureClass(classContext(baseMetadata), spec => spec.api())
-      configureMethod(methodContext(childMetadata, 'get'), spec => spec.httpMethod('GET'))
-
-      const Base = owning(class {}, baseMetadata)
-      class Mid extends Base {}
-      const Child = owning(class extends Mid {}, childMetadata)
-
-      const chain = getDeclaringClasses(Child)
-
-      expect(chain.map(declaring => declaring.owner)).toEqual([Base, Child])
-      expect(chain[0].classBuilder?.isAPI()).toBe(true)
-      expect(chain[1].methods.map(method => method.name)).toEqual(['get'])
-    })
-
-    // tsc and esbuild link a subclass's metadata to its parent's. Reading through that link would serve the parent's
-    // operations twice, once for each class, and only under those compilers.
-    it("reads each class through the metadata it owns, never through the link to its parent's", () => {
-      const baseMetadata = {}
-      configureMethod(methodContext(baseMetadata, 'get'), spec => spec.httpMethod('GET'))
-      const Base = owning(class {}, baseMetadata)
-
-      const childMetadata = Object.create(baseMetadata) as object
-      configureClass(classContext(childMetadata), spec => spec.api())
-      const Child = owning(class extends Base {}, childMetadata)
-
-      const chain = getDeclaringClasses(Child)
-
-      expect(chain.map(declaring => declaring.owner)).toEqual([Base, Child])
-      expect(chain.flatMap(declaring => declaring.methods.map(method => method.name))).toEqual(['get'])
-    })
-
-    it('skips a class whose own metadata is not an object', () => {
-      const metadata = {}
-      configureClass(classContext(metadata), spec => spec.api())
-      const Base = owning(class {}, metadata)
-      const Child = owning(class extends Base {}, null)
-
-      expect(getDeclaringClasses(Child).map(declaring => declaring.owner)).toEqual([Base])
-    })
-
-    // A mixin that copies a class's statics copies its metadata too, which would serve the same operations twice.
-    it('counts a metadata object owned by two classes once, for the one closest to the root', () => {
-      const metadata = {}
-      configureMethod(methodContext(metadata, 'get'), spec => spec.httpMethod('GET'))
-      const Base = owning(class {}, metadata)
-      const Copy = owning(class extends Base {}, metadata)
-
-      expect(getDeclaringClasses(Copy).map(declaring => declaring.owner)).toEqual([Base])
-    })
+    expect(offered).toEqual(['a'])
+    expect(transport.lastRequest?.url).toBe('http://example.test/users/a')
   })
 })

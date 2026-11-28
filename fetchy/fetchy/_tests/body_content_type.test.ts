@@ -11,6 +11,7 @@ import { Header } from '../decorators/params/header.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { POST } from '../decorators/verbs.js'
 import { ErrFetchyInvalidFormBody } from '../errors.js'
+import { OtherFormData } from '../formdata.testkit.js'
 import { MediaTypes } from '../media_types.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
@@ -19,8 +20,7 @@ import {
   RawRequestBodyConverter,
   type RequestBodyConverter,
 } from '../request_body_converter.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
-import { OtherFormData } from './other_form_data.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 /**
  * A body that was JSON-stringified has to say so. Without a `content-type`, `fetch` labels a string body
@@ -89,14 +89,20 @@ function build(transportFactory: TestTransportFactory): any {
   return newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(BodyAPI)
 }
 
-async function contentTypeOf(call: (api: any) => Promise<unknown>): Promise<string | null> {
+async function requestOf(call: (api: any) => Promise<unknown>): Promise<{ body: unknown; contentType: string | null }> {
   const transportFactory = new TestTransportFactory()
   const api = build(transportFactory)
   transportFactory.transports[0].willRespond(fakeJSONResponse(200, {}))
 
   await call(api)
 
-  return transportFactory.transports[0].lastRequest?.headers.get('content-type') ?? null
+  const request = transportFactory.transports[0].lastRequest!
+
+  return { body: request.body, contentType: request.headers.get('content-type') }
+}
+
+async function contentTypeOf(call: (api: any) => Promise<unknown>): Promise<string | null> {
+  return (await requestOf(call)).contentType
 }
 
 describe('the content-type of a converted body', () => {
@@ -107,11 +113,17 @@ describe('the content-type of a converted body', () => {
   // A string may be anything, a Blob carries its own type, `fetch` labels a URLSearchParams itself, and the transport
   // labels a FormData with the boundary it generates. Claiming JSON for any of them would be a lie the server acts on.
   it('leaves a value the converter passes through untouched unlabelled', async () => {
-    expect(await contentTypeOf(api => api.create('already encoded'))).toBe('text/plain;charset=UTF-8')
-    expect(await contentTypeOf(api => api.create(new URLSearchParams({ a: '1' })))).toBe(
-      'application/x-www-form-urlencoded;charset=UTF-8',
-    )
-    expect(await contentTypeOf(api => api.create(new FormData()))).toBeNull()
+    const form = new FormData()
+
+    await expect(requestOf(api => api.create('already encoded'))).resolves.toEqual({
+      body: 'already encoded',
+      contentType: 'text/plain;charset=UTF-8',
+    })
+    await expect(requestOf(api => api.create(new URLSearchParams({ a: '1' })))).resolves.toEqual({
+      body: 'a=1',
+      contentType: 'application/x-www-form-urlencoded;charset=UTF-8',
+    })
+    await expect(requestOf(api => api.create(form))).resolves.toEqual({ body: form, contentType: null })
   })
 
   // `JSON.stringify` reads an ArrayBuffer and a stream as empty objects, so both went out as `{}` labelled JSON and

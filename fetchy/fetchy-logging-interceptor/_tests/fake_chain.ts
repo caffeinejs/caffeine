@@ -14,6 +14,7 @@ const DEFAULT_META: MethodSpec = {
   callback: false,
   retry: undefined,
   noRetry: false,
+  timeout: undefined,
 }
 
 /**

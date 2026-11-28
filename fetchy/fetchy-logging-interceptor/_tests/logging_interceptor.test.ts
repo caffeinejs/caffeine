@@ -231,6 +231,23 @@ describe('LoggingInterceptor', () => {
 })
 
 describe('LoggingInterceptor lines', () => {
+  // A retried call logs each attempt; numbering them tells a retry apart from a second call to the same URL.
+  it('numbers a retried attempt on its request line, and leaves the first one as it was', async () => {
+    const first = new FetchyRequest('GET', ORIGIN, '/users/1')
+    const second = new FetchyRequest('GET', ORIGIN, '/users/1')
+    second.attempt = 2
+    const logger = new SpyLogger()
+    const interceptor = new LoggingInterceptor({ level: Level.BASIC, logger })
+
+    await interceptor.intercept(fakeChain(first, () => Promise.resolve(jsonResponse({}))))
+    await interceptor.intercept(fakeChain(second, () => Promise.resolve(jsonResponse({}))))
+
+    expect(logger.lines.filter(line => line.startsWith('--> GET'))).toEqual([
+      '--> GET http://example.test/users/1',
+      '--> GET http://example.test/users/1 (attempt 2)',
+    ])
+  })
+
   function intercepting(level: Level) {
     const logger = new SpyLogger()
 

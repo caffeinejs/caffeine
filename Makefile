@@ -35,6 +35,13 @@ test: ## run all tests
 test\:%: ## run the test suite of a single package (e.g. test:http)
 	@npm test -w $*
 
+.PHONY: test-browser
+# Firefox is left out by default: Playwright's Firefox does not launch on every machine. CI passes all three.
+BROWSERS ?= chromium webkit
+
+test-browser: ## run the fetchy core suite in the BROWSERS engines (default: chromium webkit; CI adds firefox)
+	@npm run build -w @caffeinejs/fetchy && npm run test:browser -w @caffeinejs/fetchy -- $(addprefix --project fetchy-,$(BROWSERS))
+
 .PHONY: check
 check: ## run all checks
 	@npm run pins:check
@@ -104,7 +111,7 @@ $(foreach parent,$(NESTED_WORKSPACE_PARENTS),$(eval $(call lint_nested,$(parent)
 
 .PHONY: bench
 bench: ## list available benchmarks
-	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead testing resilience aspect config-read config-reload"
+	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead fetchy:bun testing resilience aspect config-read config-reload"
 	@echo "Usage: make bench:<type> (e.g. make bench:helloworld)"
 
 bench\:%: ## build and run a benchmark (e.g. bench:helloworld)
@@ -181,6 +188,14 @@ test-kafka: kafka-up ## run the kafka integration tests against a real broker
 # Miscellaneous
 # General purpose tasks
 # .
+
+.PHONY: sonar
+sonar: ## run SonarQube locally on the working tree (SONAR_SCOPE=changed|all, SONAR_PATH=<dir>)
+	@node tools/sonar.mjs
+
+.PHONY: sonar-down
+sonar-down: ## stop the local SonarQube server
+	@docker compose -f tools/sonar/docker-compose.yml down
 
 .PHONY: status
 status: ## print GitHub CI status for the current branch

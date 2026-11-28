@@ -5,10 +5,15 @@ info:
 servers:
   - url: http://localhost:3100
 paths:
-  /{id}:
+  /accounts/{accountId}/items/{id}:
     post:
       operationId: postBench
       parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
         - name: id
           in: path
           required: true
@@ -16,6 +21,16 @@ paths:
             type: string
         - name: filter
           in: query
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: x-request-id
+          in: header
           required: true
           schema:
             type: string

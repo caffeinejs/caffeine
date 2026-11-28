@@ -1,4 +1,5 @@
-export { RetryInterceptor } from './retry.js'
+export { RetryInterceptor, type RetryInterceptorOptions } from './retry.js'
 export { Retry, NoRetry } from './decorators.js'
-export { ErrFetchyInvalidRetryOptions } from './errors.js'
-export { DEFAULT_RETRY_OPTIONS, type RetryOptions } from './options.js'
+export { ErrFetchyInvalidRetryOptions, ErrFetchyRetryNotInstalled } from './errors.js'
+export { exponential, type Backoff, type ExponentialOptions } from './backoff.js'
+export { DEFAULT_RETRY_OPTIONS, type RetryEvent, type RetryOptions, type RetryOutcome } from './options.js'

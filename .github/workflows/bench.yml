@@ -19,6 +19,7 @@ on:
           - fastify
           - fetchy
           - fetchy:overhead
+          - fetchy:bun
           - helloworld
           - memory
           - mixedscopes

@@ -11,6 +11,7 @@ import { UseResponseConverter } from '../decorators/response_converter.js'
 import { UseResponseHandler } from '../decorators/response_handler.js'
 import { GET, HEAD, POST } from '../decorators/verbs.js'
 import { ErrFetchyHTTP, ErrFetchyInvalidFormBody } from '../errors.js'
+import { OtherFormData } from '../formdata.testkit.js'
 import { noop } from '../noop.js'
 import {
   FormRequestBodyConverter,
@@ -20,8 +21,7 @@ import {
 } from '../request_body_converter.js'
 import { JSONResponseConverter, TextResponseConverter } from '../response_converter.js'
 import { DefaultResponseHandler, NoopResponseHandler } from '../response_handler.js'
-import { fakeJSONResponse, TestTransportFactory } from '../test_transport_factory.testkit.js'
-import { OtherFormData } from './other_form_data.js'
+import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
 @API('/users')
 class ConverterAPI {
@@ -224,11 +224,15 @@ describe('converters', () => {
     await expect(api.hasUser('1')).resolves.toBeUndefined()
   })
 
-  // A 201 with no content means the resource exists. Rejecting it invites the caller to retry and create it twice.
-  it('resolves an empty 2xx body with undefined', async () => {
+  // A 201 with no content means the resource exists. Rejecting it invites the caller to retry and create it twice. A 205
+  // tells the client to reset its view, and carries no body to parse.
+  it.each([
+    ['an empty 201', (): Response => new Response('', { status: 201 })],
+    ['a bodyless 205', (): Response => new Response(null, { status: 205 })],
+  ])('resolves %s with undefined', async (_name, response) => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(ConverterAPI, transportFactory)
-    transportFactory.transports[0].willRespond(new Response('', { status: 201 }))
+    transportFactory.transports[0].willRespond(response())
 
     await expect(api.createUser({ name: 'Ada' })).resolves.toBeUndefined()
   })
@@ -257,23 +261,27 @@ describe('converters', () => {
   it('@RawResponse() returns the raw Response and does not throw on a non-ok status', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(ConverterAPI, transportFactory)
-    transportFactory.transports[0].willRespond(fakeJSONResponse(404, { message: 'not found' }, 'Not Found'))
+    const supplied = fakeJSONResponse(404, { message: 'not found' }, 'Not Found')
+    transportFactory.transports[0].willRespond(supplied)
 
     const response = await api.getUserRaw('404')
 
-    expect(response).toBeInstanceOf(Response)
+    expect(response).toBe(supplied)
     expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ message: 'not found' })
   })
 
   it('@RawResponse() returns the raw Response of a field-declared operation too', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(ConverterAPI, transportFactory)
-    transportFactory.transports[0].willRespond(fakeJSONResponse(404, { message: 'not found' }, 'Not Found'))
+    const supplied = fakeJSONResponse(404, { message: 'not found' }, 'Not Found')
+    transportFactory.transports[0].willRespond(supplied)
 
     const response = await api.getUserRawField('404')
 
-    expect(response).toBeInstanceOf(Response)
+    expect(response).toBe(supplied)
     expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ message: 'not found' })
   })
 
   it('@UseResponseHandler(NoopResponseHandler) does not throw, but the converter still runs', async () => {
@@ -307,11 +315,18 @@ describe('converters', () => {
   it('a method-level @UseRequestBodyConverter() overrides the class-level default', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(ClassDefaultConverterAPI, transportFactory)
-    transportFactory.transports[0].willRespond(fakeJSONResponse(200, {}))
+    transportFactory.transports[0].willRespond(fakeJSONResponse(200, {})).willRespond(fakeJSONResponse(200, {}))
 
     await api.createUserOverride('raw-body')
+    const override = transportFactory.transports[0].lastRequest!
 
-    expect(transportFactory.transports[0].lastRequest?.body).toBe('raw-body')
+    await api.createUser({ name: 'Ada' })
+    const inherited = transportFactory.transports[0].lastRequest!
+
+    expect(override.body).toBe('raw-body')
+    expect(override.headers.get('content-type')).toBe('text/plain;charset=UTF-8')
+    expect(inherited.body).toBe('name=Ada')
+    expect(inherited.headers.get('content-type')).toBe('application/x-www-form-urlencoded')
   })
 
   it('FormRequestBodyConverter sends a URLSearchParams as its form string', async () => {
@@ -416,15 +431,6 @@ describe('response handling', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyHTTP)
     expect((error as ErrFetchyHTTP).body).toBe('quota exceeded')
-  })
-
-  // A 205 tells the client to reset its view, and carries no body to parse.
-  it('resolves a 205 with undefined', async () => {
-    const transportFactory = new TestTransportFactory()
-    const api = buildClient(ConverterAPI, transportFactory)
-    transportFactory.transports[0].willRespond(new Response(null, { status: 205 }))
-
-    await expect(api.createUser({ name: 'Ada' })).resolves.toBeUndefined()
   })
 
   // Only a 2xx is a success. A 304 answers a conditional request, and the caller holding the copy it validated acts on

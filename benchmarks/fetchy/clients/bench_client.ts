@@ -1,4 +1,5 @@
 export interface BenchClient {
   name: string
-  request(): Promise<unknown>
+  /** Sends the benchmark call with `signal` and resolves with the parsed response body. */
+  request(signal: AbortSignal): Promise<unknown>
 }

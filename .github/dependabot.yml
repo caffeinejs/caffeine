@@ -43,6 +43,7 @@ updates:
       - '/test/services/configserver'
       - '/test/services/oauthserver'
       - '/test/services/redis'
+      - '/tools/sonar'
     schedule:
       interval: 'weekly'
     commit-message:

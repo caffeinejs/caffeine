@@ -1,31 +1,24 @@
 import { type Duration, Microsecond, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { Chain } from '../chain.js'
 import { newClient } from '../client_builder.js'
-import {
-  API,
-  Body,
-  GET,
-  Params,
-  POST,
-  PUT,
-  RawResponse,
-  SignalParam,
-  UseRequestBodyConverter,
-} from '../decorators/index.js'
+import { API, Body, GET, Params, POST, PUT, RawResponse, Signal, UseRequestBodyConverter } from '../decorators/index.js'
+import type { MethodSpec } from '../decorators/registrar/index.js'
+import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'
-import { TestTransportFactory } from '../test_transport_factory.testkit.js'
+import { TestTransport, TestTransportFactory } from '../transport.testkit.js'
 import { ErrFetchyInvalidRetryOptions, Retry, NoRetry, RetryInterceptor } from './index.js'
-import type { RetryOptions } from './options.js'
+import { DEFAULT_RETRY_OPTIONS, type RetryOptions } from './options.js'
 
-function client(options: Partial<RetryOptions> = {}, withInterceptor = true) {
+function client(options: Partial<RetryOptions> = {}) {
   @API('/items')
-  @Retry({ delay: Second, ...options })
+  @Retry({ backoff: Second, ...options })
   class ItemsAPI {
     @GET('/')
     @RawResponse()
-    @Params([SignalParam()])
+    @Params([Signal()])
     get!: (signal?: AbortSignal) => Promise<FetchyResponse>
 
     @GET('/')
@@ -45,16 +38,17 @@ function client(options: Partial<RetryOptions> = {}, withInterceptor = true) {
 
     @GET('/')
     @RawResponse()
-    @Retry({ delay: Second })
+    @Retry({ backoff: Second })
     override!: () => Promise<FetchyResponse>
   }
 
   const factory = new TestTransportFactory()
-  const builder = newClient().baseURL('http://example.test').transportFactory(factory)
-  if (withInterceptor) {
-    builder.addInterceptor(RetryInterceptor.INSTANCE)
-  }
-  const api = builder.build().create(ItemsAPI)
+  const api = newClient()
+    .baseURL('http://example.test')
+    .transportFactory(factory)
+    .addInterceptor(RetryInterceptor.INSTANCE)
+    .build()
+    .create(ItemsAPI)
   return { api, transport: factory.transports[0] }
 }
 
@@ -78,7 +72,7 @@ async function expectRetryAfter(header: string | undefined, delay: Duration, opt
 
 describe('Retry-After', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
     vi.setSystemTime(new Date('2026-10-23T12:00:00Z'))
   })
 
@@ -173,7 +167,7 @@ describe('Retry-After', () => {
   })
 
   it('rounds a fractional network retry delay up so that the next attempt is not early', async () => {
-    const { api, transport } = client({ delay: 1_500 * Microsecond })
+    const { api, transport } = client({ backoff: 1_500 * Microsecond })
     const success = new Response('ok')
     transport.willFail(Object.assign(new Error('reset'), { code: 'ECONNRESET' })).willRespond(success)
     const call = api.get()
@@ -231,7 +225,7 @@ describe('Retry-After', () => {
     ['a date at the current time', 'Fri, 23 Oct 2026 12:00:00 GMT'],
     ['a shorter server wait', '1'],
   ])('preserves the configured minimum delay for %s', async (_name, header) => {
-    await expectRetryAfter(header, 2 * Second, { delay: 2 * Second })
+    await expectRetryAfter(header, 2 * Second, { backoff: 2 * Second })
   })
 
   it.each([
@@ -327,11 +321,150 @@ describe('Retry-After', () => {
     await expectRetryAfter('2', 2 * Second, { maxRetryAfter: 2 * Second })
   })
 
+  // Waiting would only end the call with a TimeoutError, the response already released: the caller gets it instead.
+  it("returns the response when the server wait outlasts the call's timeout and no cap is set", async () => {
+    const { api, transport } = client()
+    const response = responseAfter('30')
+    transport.willRespond(response)
+
+    await expect(api.get()).resolves.toBe(response)
+    expect(transport.sendCount).toBe(1)
+    await expect(response.text()).resolves.toBe('busy')
+  })
+
+  describe('rateLimitResetHeader', () => {
+    function resetAfter(seconds: number, extra: Record<string, string> = {}): Response {
+      const reset = Math.floor(Date.now() / Second) + seconds
+      return new Response('busy', { status: 429, headers: { 'X-RateLimit-Reset': String(reset), ...extra } })
+    }
+
+    // A rate-limited API says when its window reopens; retrying earlier only spends another attempt on a 429.
+    it('waits until the reset the header names, in Unix seconds', async () => {
+      const { api, transport } = client({ backoff: 0, rateLimitResetHeader: 'x-ratelimit-reset' })
+      const success = new Response('ok')
+      transport.willRespond(resetAfter(3)).willRespond(success)
+      const call = api.get()
+
+      await vi.advanceTimersByTimeAsync(3 * Second - Millisecond)
+      expect(transport.sendCount).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(Millisecond)
+      await expect(call).resolves.toBe(success)
+    })
+
+    it('uses the backoff when the reset is already past', async () => {
+      const { api, transport } = client({ rateLimitResetHeader: 'x-ratelimit-reset' })
+      const success = new Response('ok')
+      transport.willRespond(resetAfter(-10)).willRespond(success)
+      const call = api.get()
+
+      await vi.advanceTimersByTimeAsync(Second - Millisecond)
+      expect(transport.sendCount).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(Millisecond)
+      await expect(call).resolves.toBe(success)
+    })
+
+    it.each([
+      ['not a number', { 'X-RateLimit-Reset': 'soon' }],
+      ['missing', {}],
+    ])('uses the backoff on a 429 whose reset is %s', async (_case, headers: Record<string, string>) => {
+      const { api, transport } = client({ rateLimitResetHeader: 'x-ratelimit-reset' })
+      const success = new Response('ok')
+      transport.willRespond(new Response('busy', { status: 429, headers })).willRespond(success)
+      const call = api.get()
+
+      await vi.advanceTimersByTimeAsync(Second - Millisecond)
+      expect(transport.sendCount).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(Millisecond)
+      await expect(call).resolves.toBe(success)
+    })
+
+    it('lets retryAfterHeader win when both are present', async () => {
+      const { api, transport } = client({ backoff: 0, rateLimitResetHeader: 'x-ratelimit-reset' })
+      const success = new Response('ok')
+      transport.willRespond(resetAfter(5, { 'Retry-After': '2' })).willRespond(success)
+      const call = api.get()
+
+      await vi.advanceTimersByTimeAsync(2 * Second - Millisecond)
+      expect(transport.sendCount).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(Millisecond)
+      await expect(call).resolves.toBe(success)
+      expect(transport.sendCount).toBe(2)
+    })
+
+    // APIs send their rate-limit window on every response; a 502 is transient whatever the window says.
+    it('reads the reset only on a 429', async () => {
+      const { api, transport } = client({ rateLimitResetHeader: 'x-ratelimit-reset' })
+      const success = new Response('ok')
+      const reset = String(Math.floor(Date.now() / Second) + 3600)
+      transport
+        .willRespond(new Response('bad gateway', { status: 502, headers: { 'X-RateLimit-Reset': reset } }))
+        .willRespond(success)
+      const call = api.get()
+
+      await vi.advanceTimersByTimeAsync(Second)
+      await expect(call).resolves.toBe(success)
+      expect(transport.sendCount).toBe(2)
+    })
+
+    it('returns the response when the reset is past the cap', async () => {
+      const { api, transport } = client({ rateLimitResetHeader: 'x-ratelimit-reset', maxRetryAfter: 5 * Second })
+      const limited = resetAfter(60)
+      transport.willRespond(limited)
+
+      await expect(api.get()).resolves.toBe(limited)
+      expect(transport.sendCount).toBe(1)
+    })
+  })
+
+  it('returns the response when an accepted server wait outlasts the call', async () => {
+    const { api, transport } = client({ maxRetryAfter: 60 * Second })
+    const response = responseAfter('30')
+    transport.willRespond(response).willRespond(new Response('ok'))
+
+    await expect(api.get()).resolves.toBe(response)
+    expect(transport.sendCount).toBe(1)
+    await expect(response.text()).resolves.toBe('busy')
+  })
+
   it('accepts the largest safe timer delay without wrapping to an early retry', async () => {
     vi.setSystemTime(new Date('2026-10-23T12:00:00.353Z'))
     const delay = 2_147_483_647 * Millisecond
     const header = new Date(Date.now() + delay).toUTCString()
-    await expectRetryAfter(header, delay)
+    // A client's call cannot wait this long: its timeout is capped at the same delay. The interceptor is called with a
+    // chain that ends at the transport.
+    const transport = new TestTransport()
+    const success = new Response('ok')
+    transport.willRespond(responseAfter(header)).willRespond(success)
+    const meta: MethodSpec = {
+      name: 'get',
+      httpMethod: 'GET',
+      path: '/items/',
+      headers: new Headers(),
+      params: [],
+      formURLEncoded: false,
+      multipart: false,
+      responseConverter: undefined,
+      requestBodyConverter: undefined,
+      responseHandler: undefined,
+      callback: false,
+      retry: { ...DEFAULT_RETRY_OPTIONS, backoff: Second },
+      noRetry: false,
+      timeout: undefined,
+    }
+    const request = new FetchyRequest('GET', 'http://example.test', '/items/')
+    const chain: Chain = { request: () => request, proceed: next => transport.send(next), meta: () => meta }
+    const call = RetryInterceptor.INSTANCE.intercept(chain)
+
+    await vi.advanceTimersByTimeAsync(delay - Millisecond)
+    expect(transport.sendCount).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(Millisecond)
+    await expect(call).resolves.toBe(success)
+    expect(transport.sendCount).toBe(2)
   })
 
   it('honors the header on a status explicitly enabled by the caller', async () => {
@@ -356,7 +489,10 @@ describe('Retry-After', () => {
     transport.willRespond(responseAfter('2')).willRespond(success)
     const call = api.override()
 
-    await vi.advanceTimersByTimeAsync(2 * Second)
+    await vi.advanceTimersByTimeAsync(2 * Second - Millisecond)
+    expect(transport.sendCount).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(Millisecond)
     await expect(call).resolves.toBe(success)
     expect(transport.sendCount).toBe(2)
   })
@@ -364,7 +500,7 @@ describe('Retry-After', () => {
   it('releases the discarded body before waiting and cancels the wait on abort', async () => {
     const { api, transport } = client()
     const cancel = vi.fn()
-    const response = new Response(new ReadableStream({ cancel }), { status: 503, headers: { 'retry-after': '60' } })
+    const response = new Response(new ReadableStream({ cancel }), { status: 503, headers: { 'retry-after': '5' } })
     transport.willRespond(response)
     const controller = new AbortController()
     const reason = new Error('caller stopped waiting')
@@ -373,7 +509,6 @@ describe('Retry-After', () => {
 
     await vi.advanceTimersByTimeAsync(0)
     expect(cancel).toHaveBeenCalledOnce()
-    expect(vi.getTimerCount()).toBe(1)
     controller.abort(reason)
     await rejected
     expect(vi.getTimerCount()).toBe(0)
@@ -427,7 +562,7 @@ describe('Retry-After', () => {
   })
 
   it('does not let a header bypass the attempt limit', async () => {
-    const { api, transport } = client({ limit: 2 })
+    const { api, transport } = client({ maxAttempts: 2 })
     const last = responseAfter('60')
     transport.willRespond(responseAfter('2')).willRespond(last)
     const call = api.get()
@@ -437,14 +572,5 @@ describe('Retry-After', () => {
     expect(last.bodyUsed).toBe(false)
     expect(transport.sendCount).toBe(2)
     expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('makes no retries without the interceptor', async () => {
-    const { api, transport } = client({}, false)
-    const response = responseAfter('2')
-    transport.willRespond(response)
-
-    await expect(api.get()).resolves.toBe(response)
-    expect(transport.sendCount).toBe(1)
   })
 })

@@ -1,6 +1,6 @@
 # Contributor coding conventions
 
-How to change **this** monorepo. Agent behavior is in [`AGENTS.md`](AGENTS.md); writing a feature or a plugin is in [`FEATURES.md`](FEATURES.md).
+How to change **this** monorepo. Agent behavior is in [`AGENTS.md`](AGENTS.md).
 
 ## Glossary
 
@@ -35,6 +35,7 @@ One non-md file means the task is not docs-only: TSDoc inside `.ts`, `ai/llms.tx
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.
 - A new production dependency or required peer must carry a license in the allowlist in `tools/check-licenses.mjs`; the `license-check` workflow fails the pull request otherwise.
 - A change to `http-node/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapter; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).
+- A code change under `fetchy/fetchy/**` also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the package's `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
 
 ### Build and check projects
 
@@ -196,13 +197,15 @@ TSDoc is the **published contract** (`.d.ts` / hover), not git history. Write fo
 
 ## Third-party library docs
 
-Before relying on the API of a third-party library, call the Context7 MCP server. Do this while implementing, not only when asked for documentation. Use the version this repository depends on, from that package's `package.json`.
+Take the shape of a third-party API (a signature, an option, a type) from the installed package: its type definitions under `node_modules`, at the version the lockfile pins. That is the code this repository compiles against.
+
+Before relying on what the types do not show (what a call does, what is deprecated, which of two ways the library recommends), call the Context7 MCP server. Use the version this repository depends on, from that package's `package.json`.
 
 1. `resolve-library-id` with the library name and what to look up.
 2. `query-docs` with the chosen `/org/project` id. One concept per call.
 3. Answer from those docs. Prefer Context7 over web search for a library API.
 
-Skip Context7 for `@caffeinejs/*`, language builtins, code already in the conversation, and a call the package already makes the same way: the type-check holds that one to the installed version. First-party behavior is in this file, [`FEATURES.md`](FEATURES.md) and [`AGENTS.md`](AGENTS.md).
+Skip Context7 for `@caffeinejs/*`, language builtins, code already in the conversation, and a call the package already makes the same way. First-party behavior is in this file and [`AGENTS.md`](AGENTS.md).
 
 ## Analysis servers
 
@@ -245,6 +248,19 @@ Exceptions:
 TC39 ECMAScript decorators only. Root `tsconfig.json` sets `"lib": ["Decorators", "esnext.decorators"]`. Never add `experimentalDecorators` or `emitDecoratorMetadata` to main-package tsconfigs, and never use `reflect-metadata` or Nest's `@Module` / `forRoot`. The NestJS benchmark configs use the legacy flags for comparison only — do not copy them.
 
 An **application** that must use a library shipping only legacy decorators (TypeORM, class-validator) reaches for the library's decorator-free API, or compiles those files as a separate TypeScript project and consumes only its output — [`ai/docs/mixing-decorators.md`](ai/docs/mixing-decorators.md).
+
+## Features and plugins
+
+The types say how a feature and a plugin are built and when each runs: read them, and the nearest feature, before writing one. These rules are what the types do not say.
+
+- **Names.** A feature factory is PascalCase and a plugin factory camelCase. A capability that binds and also wires the server ships both under one name, cased apart: `Authentication()` and `authentication()`.
+- **Where a value goes depends on who reads it.** A setting a user tunes from the environment or a file goes in the application's configuration tree. A value the feature runs on is a field on its builder. What other code reads or injects is a container binding, made in `configure`. A plugin's own options stay in the closure the plugin is built in.
+- **No side channel.** A feature registers no configuration slice, publishes no key and adds no field to the resolved configuration. A plugin's options never go through a container key it reads back.
+- **A fluent method is the last word.** A setter beats the block `config(...)` handed over, and configuration reaches a feature only because the application's configure callback handed it over. The existing features where `config(...)` overlays the setters are exceptions the maintainer made: a new feature is not one.
+- **A plugin that needs a feature** asks `context.hasFeature(name)` and throws `ErrFeatureNotInstalled` at start-up.
+- A start-up callback added to an application, a feature or a plugin takes the kit of the phase it runs in. It defines no context type of its own.
+- Output that only decorates start-up, such as a banner or a report, never fails it: what goes wrong is a warning on the application's logger.
+- **A feature's configuration schema** lives in `_spectypes/` at the package root, one per file, named `<Feature>ConfigSchema`. It declares no default, because the feature owns its defaults, and it asserts `SchemaSatisfies` against the feature's options at compile time. `make spec` regenerates its JSON Schema.
 
 ## Tests
 
