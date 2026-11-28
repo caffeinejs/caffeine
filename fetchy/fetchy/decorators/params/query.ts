@@ -26,6 +26,8 @@ export interface QueryString {
  *
  * Entries follow any query string the operation's path writes, as in `@GET('/search?type=user')`, in the order of
  * `@Params([...])`.
+ *
+ * An argument holding a lone surrogate, which a URL cannot carry, fails the call with `ErrFetchyInvalidArgument`.
  */
 export function Query(key?: string): APIParameterSpec {
   return {

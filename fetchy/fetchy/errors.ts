@@ -1,5 +1,6 @@
 import { errMessage, type ErrMessageBuilder } from '@caffeinejs/std/err'
 
+import type { URLParamDescriptor } from './internal/param_descriptor.js'
 import type { FetchyRequest } from './request.js'
 import type { FetchyResponse } from './response.js'
 
@@ -573,8 +574,8 @@ export class ErrFetchyInvalidPathArgument extends ErrFetchy {
 
 /**
  * Thrown when a call's argument cannot be sent as the parameter it is bound to, such as a keyless `Query()` argument
- * that is not a `Map`, a `URLSearchParams` or a `QueryString`. Nothing is sent. The message names the argument's
- * type, never its value.
+ * that is not a `Map`, a `URLSearchParams` or a `QueryString`, or a path or query argument holding a lone surrogate,
+ * which a URL cannot carry. Nothing is sent. The message names the parameter or the argument's type, never its value.
  */
 export class ErrFetchyInvalidArgument extends ErrFetchy {
   constructor(message: string) {
@@ -614,6 +615,42 @@ export function invalidQueryArgument(
   )
 
   return new ErrFetchyInvalidArgument(message.reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument).build())
+}
+
+// How the message names a parameter.
+function parameterLabel(parameter: URLParamDescriptor): string {
+  switch (parameter.kind) {
+    case 'path':
+      return `the argument for "{${parameter.key}}"`
+    case 'query':
+      return `the argument for Query("${parameter.key}")`
+    case 'query-map':
+      return `the Query() argument at index ${parameter.index}`
+    case 'query-name':
+      return `the QueryName() argument at index ${parameter.index}`
+  }
+}
+
+/**
+ * Builds the {@link ErrFetchyInvalidArgument} for an argument holding a lone surrogate, which a URL cannot carry. It
+ * names the parameter, never the value.
+ */
+export function malformedArgument(
+  method: string,
+  path: string,
+  parameter: URLParamDescriptor,
+): ErrFetchyInvalidArgument {
+  return new ErrFetchyInvalidArgument(
+    errMessage(
+      `Cannot build request "${method} ${path}": ${parameterLabel(parameter)} holds a lone surrogate, which a URL cannot carry`,
+    )
+      .solutions(
+        'Pass value.toWellFormed(), which replaces each lone surrogate with U+FFFD',
+        'Cut strings at code point boundaries, such as with Array.from(value).slice(0, n).join("")',
+      )
+      .reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument)
+      .build(),
+  )
 }
 
 // The first line and fix for each way a keyless Query() argument cannot be sent as a query.
@@ -672,11 +709,10 @@ function formMessage(problem: 'pairs' | 'form-data' | 'value' | 'fields', value:
 }
 
 /**
- * Thrown by `FormRequestBodyConverter` when given a flat (non-2D) array, since it only accepts an
- * array of `[key, value]` pairs, a `FormData` of any implementation, which `@Multipart()` sends, a
- * number, boolean, bigint, symbol or function, which is no form, or an object that is not plain and
- * has no field of its own, such as a `Date` or a `Set`. Nothing is sent. The message names the
- * value's type, never the value.
+ * Thrown by `FormRequestBodyConverter` when given an array holding anything but `[key, value]` pairs, a `FormData` of
+ * any implementation, which `@Multipart()` sends, a number, boolean, bigint, symbol or function, which is no form, or
+ * an object that is not plain and has no field of its own, such as a `Date` or a `Set`. Nothing is sent. The message
+ * names the value's type, never the value.
  */
 export class ErrFetchyInvalidFormBody extends ErrFetchy {
   /**

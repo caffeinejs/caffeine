@@ -25,7 +25,9 @@ export class FetchyBuilder {
   /**
    * The URL every operation's path is appended to. A path of its own, as in `https://api.test/v1`, prefixes every
    * operation, and an operation that adds no path, on a class that adds none, calls the URL as written: `/v1`, not
-   * `/v1/`. A trailing slash on `url` is dropped; one an operation writes, `@GET('/')`, is kept.
+   * `/v1/`. A trailing slash on `url` is dropped. One an operation writes is sent as written: `@GET('/users/')` calls
+   * `/v1/users/`, and `@GET('/')` under `@API('/users')` calls `/v1/users/`.
+   * So does a class path when its operation adds none: `@API('/users/')` with `@GET()` calls `/v1/users/`.
    */
   baseURL(url: string): this {
     this.#baseURL = url.endsWith('/') ? url.slice(0, -1) : url

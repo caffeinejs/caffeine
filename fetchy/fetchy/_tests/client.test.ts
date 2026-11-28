@@ -534,8 +534,9 @@ describe('the request an operation builds', () => {
     expect(transport.lastRequest!.headers.get('accept')).toBe('application/json')
   })
 
-  // Paths are written by hand, with or without their slashes; they still join into one path with single slashes.
-  it('joins paths written without their leading slash or with a trailing one', async () => {
+  // Paths are written by hand, with or without their slashes; they still join into one path with single slashes, and a
+  // trailing slash the operation writes is sent, as a server may route `/users/active/` apart from `/users/active`.
+  it('joins paths written without their leading slash, keeping the trailing slash the operation writes', async () => {
     @API('users/')
     class UsersAPI {
       @GET('active/')
@@ -558,7 +559,7 @@ describe('the request an operation builds', () => {
     await users.api.active()
     await root.api.root()
 
-    expect(users.transport.lastRequest!.url).toBe('http://example.test/users/active')
+    expect(users.transport.lastRequest!.url).toBe('http://example.test/users/active/')
     expect(root.transport.lastRequest!.url).toBe('http://example.test/')
   })
 

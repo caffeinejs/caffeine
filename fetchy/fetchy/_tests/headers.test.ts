@@ -151,6 +151,36 @@ describe('FetchyHeaders', () => {
     )
   })
 
+  it('joins appended cookie values with a semicolon, as RFC 6265 separates cookie pairs', () => {
+    const headers = new FetchyHeaders()
+
+    headers.append('cookie', 'a=1')
+    headers.append('Cookie', 'b=2')
+
+    expect(headers.get('cookie')).toBe('a=1; b=2')
+    expect([...headers]).toEqual([['cookie', 'a=1; b=2']])
+  })
+
+  // Another library may pollute Object.prototype. A key it adds there is no header the caller set, and copying it would
+  // send it with every request.
+  it('copies only the own headers of a record, never one inherited from a polluted Object.prototype', () => {
+    Object.defineProperty(Object.prototype, 'x-polluted', {
+      value: 'evil',
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+
+    try {
+      const headers = new FetchyHeaders({ accept: 'application/json' })
+
+      expect([...headers]).toEqual([['accept', 'application/json']])
+      expect(headers.has('x-polluted')).toBe(false)
+    } finally {
+      delete (Object.prototype as Record<string, unknown>)['x-polluted']
+    }
+  })
+
   // The record is a plain object, so a name its prototype carries must not read as a header that was set.
   it('does not report prototype members as headers', () => {
     const headers = new FetchyHeaders()

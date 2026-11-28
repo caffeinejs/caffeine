@@ -49,6 +49,13 @@ export interface SignalParamDescriptor {
   index: number
 }
 
+/** A parameter whose argument goes into the URL: a path segment or a query entry. */
+export type URLParamDescriptor =
+  | PathParamDescriptor
+  | QueryParamDescriptor
+  | QueryMapParamDescriptor
+  | QueryNameParamDescriptor
+
 export type ParamDescriptor =
   | PathParamDescriptor
   | QueryParamDescriptor
