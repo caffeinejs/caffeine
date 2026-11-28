@@ -1,3 +1,4 @@
+import { ErrFetchyResponseTooLarge } from '../errors.js'
 import { discard } from '../internal/discard.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
@@ -41,7 +42,8 @@ function resumeTag(response: FetchyResponse): { etag: string; body: ReadableStre
 // with a range request pinned to the response's strong entity tag. Each resend is an attempt: it counts against
 // `maxAttempts` and the budget, waits the backoff, stops at the call's deadline and runs under `attemptTimeout`.
 // Anything but the exact continuation, a 206 of the same entity from the byte reached, fails the body with the read
-// error. A response that cannot be resumed is returned as it is.
+// error. A response that cannot be resumed is returned as it is. The transport's maxResponseSize bounds each response,
+// the continuation included, not the body as a whole.
 export function resumable(response: FetchyResponse, context: ResumeContext): FetchyResponse {
   const resumeFrom = resumeTag(response)
 
@@ -109,6 +111,11 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
       } catch (sendError) {
         if (cancelled) {
           throw failure
+        }
+
+        // A continuation too large for the transport ends the body with that error, as one read too large does.
+        if (sendError instanceof ErrFetchyResponseTooLarge) {
+          throw sendError
         }
 
         error = sendError

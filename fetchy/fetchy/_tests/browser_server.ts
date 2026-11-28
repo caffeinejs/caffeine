@@ -1,6 +1,9 @@
+import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { gzipSync } from 'node:zlib'
 
+import { KiB, MiB } from '@caffeinejs/std/bytes'
 import type { TestProject } from 'vitest/node'
 
 // The origins the browser tests reach, injected with `inject('fetchyOrigins')`: two listeners of the same fixture, and
@@ -34,6 +37,11 @@ const REDIRECT_TARGET = '/echo/redirect'
 const BEARER = 'Bearer browser-test'
 const DROP_BODY_LENGTH = 8
 const DROP_BODY_SENT = Uint8Array.of(0, 1, 2, 3)
+const LARGE_BODY = Buffer.alloc(1 * MiB, 0x61)
+// About 1 KiB on the wire, 1 MiB decoded.
+const GZIP_LARGE_BODY = gzipSync(LARGE_BODY)
+// Random bytes do not compress: 1 KiB decoded is a little more on the wire.
+const GZIP_RANDOM_BODY = gzipSync(randomBytes(1 * KiB))
 
 function listen(server: Server): Promise<AddressInfo> {
   return new Promise((resolve, reject) => {
@@ -246,6 +254,43 @@ export default async function setup(project: TestProject): Promise<() => Promise
 
         return
       }
+
+      case 'cookie': {
+        const name = `fetchy_${second}`
+
+        if (third === 'set') {
+          sendEmpty(res, 204, { 'Set-Cookie': `${name}=seen; Path=/cookie/${second}/; HttpOnly; SameSite=Lax` })
+          return
+        }
+
+        const sent = (req.headers.cookie ?? '').split('; ').find(cookie => cookie.startsWith(`${name}=`))
+
+        sendJSON(res, 200, { value: sent === undefined ? null : sent.slice(name.length + 1) })
+        return
+      }
+
+      case 'large':
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(LARGE_BODY.length) })
+        res.end(LARGE_BODY)
+        return
+
+      case 'gzip-random':
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'gzip',
+          'Content-Length': String(GZIP_RANDOM_BODY.length),
+        })
+        res.end(GZIP_RANDOM_BODY)
+        return
+
+      case 'gzip-large':
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'gzip',
+          'Content-Length': String(GZIP_LARGE_BODY.length),
+        })
+        res.end(GZIP_LARGE_BODY)
+        return
 
       case 'auth': {
         const authorization = req.headers.authorization ?? null

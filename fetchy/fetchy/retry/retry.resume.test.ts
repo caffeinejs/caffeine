@@ -13,7 +13,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { newClient } from '../client_builder.js'
 import { API, Body, GET, Param, Params, POST, RawResponse, Signal } from '../decorators/index.js'
-import { ErrFetchyConnectionLost } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyResponseTooLarge } from '../errors.js'
+import { FetchTransportFactory } from '../fetch/index.js'
 import { Timeout } from '../timeout/index.js'
 import { Retry, RetryInterceptor } from './index.js'
 
@@ -138,6 +139,37 @@ function api(): ItemsAPI {
   return newClient().baseURL(baseURL).addInterceptor(RetryInterceptor.INSTANCE).build().create(ItemsAPI)
 }
 
+// A client whose transport refuses a response body past `maxResponseSize`.
+function limitedAPI(maxResponseSize: number): ItemsAPI {
+  return newClient()
+    .baseURL(baseURL)
+    .transportFactory(new FetchTransportFactory({ maxResponseSize }))
+    .addInterceptor(RetryInterceptor.INSTANCE)
+    .build()
+    .create(ItemsAPI)
+}
+
+// Answers 200 with no length announced, sends the first `bytes` of the body, then drops the connection: no length the
+// transport could refuse the body on before it is read.
+function cutUnsized(bytes: number): Handler {
+  return (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'accept-ranges': 'bytes', etag: ETAG })
+    res.write(Buffer.from(BODY).subarray(0, bytes), () => setImmediate(() => res.socket?.destroy()))
+  }
+}
+
+// Answers a range request with the rest of the body from `from`, without announcing its length.
+function restUnsized(from: number): Handler {
+  return (_req, res) => {
+    res.writeHead(206, {
+      'content-type': 'application/json',
+      'content-range': `bytes ${from}-${BODY.length - 1}/${BODY.length}`,
+      etag: ETAG,
+    })
+    res.end(Buffer.from(BODY).subarray(from))
+  }
+}
+
 describe('RetryInterceptor resuming a body', () => {
   // A large download cut near its end would otherwise fail outright, or start over from the first byte.
   it('fetches only the missing bytes of the same entity and returns the whole body', async () => {
@@ -217,6 +249,28 @@ describe('RetryInterceptor resuming a body', () => {
     })
 
     await expect(api().get('1')).rejects.toBeInstanceOf(ErrFetchyConnectionLost)
+    expect(requests).toHaveLength(2)
+  })
+
+  // As undici's maxResponseSize does, the transport's limit bounds each response: a body resumed in parts can be larger.
+  it('bounds each response of a resumed body, not the body as a whole', async () => {
+    handlers.push(cutUnsized(5), restUnsized(5))
+
+    await expect(limitedAPI(BODY.length - 5).get('1')).resolves.toEqual({ id: '12345' })
+    expect(requests).toHaveLength(2)
+  })
+
+  it('fails the body with ErrFetchyResponseTooLarge when the continuation announces a length past the limit', async () => {
+    handlers.push(cutUnsized(5), rest(5))
+
+    await expect(limitedAPI(BODY.length - 6).get('1')).rejects.toBeInstanceOf(ErrFetchyResponseTooLarge)
+    expect(requests).toHaveLength(2)
+  })
+
+  it('fails the body with ErrFetchyResponseTooLarge when the continuation grows past the limit', async () => {
+    handlers.push(cutUnsized(5), restUnsized(5))
+
+    await expect(limitedAPI(BODY.length - 6).get('1')).rejects.toBeInstanceOf(ErrFetchyResponseTooLarge)
     expect(requests).toHaveLength(2)
   })
 

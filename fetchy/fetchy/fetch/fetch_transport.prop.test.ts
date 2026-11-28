@@ -1,9 +1,11 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
+import { KiB } from '@caffeinejs/std/bytes'
 import { fc, it } from '@fast-check/vitest'
 import { afterAll, beforeAll, describe, expect } from 'vitest'
 
+import { ErrFetchyResponseTooLarge } from '../errors.js'
 import { OtherFormData } from '../formdata.testkit.js'
 import { FetchyHeaders } from '../headers.js'
 import { FetchyRequest } from '../request.js'
@@ -16,6 +18,11 @@ interface Received {
   body: Buffer
 }
 
+// A body whose every byte differs from its neighbours', so a truncated or reordered read does not compare equal.
+function bodyOf(size: number): Uint8Array {
+  return Uint8Array.from({ length: size }, (_, index) => (index * 7 + 3) % 251)
+}
+
 let server: Server
 let origin: string
 let received: Received
@@ -23,6 +30,24 @@ let received: Received
 beforeAll(async () => {
   server = createServer((req, res) => {
     const chunks: Buffer[] = []
+
+    // `/body?size=N&length=1` answers N bytes with a content-length, `length=0` the same in two chunks without one.
+    const { pathname, searchParams } = new URL(req.url!, 'http://127.0.0.1')
+
+    if (pathname === '/body') {
+      const size = Number(searchParams.get('size'))
+      const bytes = Buffer.from(bodyOf(size))
+
+      if (searchParams.get('length') === '1') {
+        res.writeHead(200, { 'content-length': String(size) }).end(bytes)
+      } else {
+        res.writeHead(200)
+        res.write(bytes.subarray(0, size >> 1))
+        res.end(bytes.subarray(size >> 1))
+      }
+
+      return
+    }
 
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
     req.on('end', () => {
@@ -108,6 +133,33 @@ describe('FetchTransport multipart encoding (property)', () => {
 
       expect(await sendAndRead(global)).toEqual(expected)
       expect(await sendAndRead(other)).toEqual(expected)
+    },
+  )
+})
+
+describe('FetchTransport maxResponseSize (property)', () => {
+  async function read(size: number, max: number, withLength: boolean): Promise<unknown> {
+    const request = new FetchyRequest('GET', origin, `/body?size=${size}&length=${withLength ? 1 : 0}`)
+
+    try {
+      const response = await new FetchTransport({ maxResponseSize: max }).send(request)
+
+      return new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      return error
+    }
+  }
+
+  it.prop([fc.integer({ min: 0, max: 4 * KiB }), fc.integer({ min: 0, max: 4 * KiB }), fc.boolean()], { numRuns: 30 })(
+    'reads a body at or under maxResponseSize whole, and refuses one over it',
+    async (size, max, withLength) => {
+      const outcome = await read(size, max, withLength)
+
+      if (size <= max) {
+        expect(outcome).toEqual(bodyOf(size))
+      } else {
+        expect(outcome).toBeInstanceOf(ErrFetchyResponseTooLarge)
+      }
     },
   )
 })

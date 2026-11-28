@@ -1,6 +1,8 @@
+import { MiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, inject, it, vi } from 'vitest'
 
+import { FetchTransportFactory, type FetchTransportOptions } from '../fetch/index.js'
 import {
   API,
   type Authenticator,
@@ -86,6 +88,15 @@ class TimeoutAPI {
 
 const api = newClient().baseURL(primary).build().create(FixtureAPI)
 
+// Each way FetchTransport sends: through a custom fetch, through the global one, and through the global one with the
+// body counted against maxResponseSize. A custom fetch is handed the URL and the init, as the global one is: WebKit
+// loses an abort that has to pass through a Request built in between.
+const SEND_PATHS: [string, FetchTransportOptions][] = [
+  ['a custom fetch', { fetch: (url, init) => fetch(url, init) }],
+  ['the global fetch', {}],
+  ['the global fetch, its body counted', { maxResponseSize: 1 * MiB }],
+]
+
 describe('responses and failures', () => {
   it("rejects an in-flight call with the caller's exact abort reason", async () => {
     const id = crypto.randomUUID()
@@ -104,37 +115,45 @@ describe('responses and failures', () => {
     }
   })
 
-  it("rejects a call aborted while its body is read with the caller's exact abort reason", async () => {
+  it.each(SEND_PATHS)(
+    "rejects a call aborted while its body is read with the caller's exact abort reason, through %s",
+    async (_path, options) => {
+      const id = crypto.randomUUID()
+      const controller = new AbortController()
+      const reason = new Error('stop reading')
+      // Resolves once the response is in the client's hands, so the abort lands on the body read, not on the send.
+      const received = Promise.withResolvers<void>()
+      const reading = newClient()
+        .baseURL(primary)
+        .transportFactory(new FetchTransportFactory(options))
+        .addInterceptor(async chain => {
+          const response = await chain.proceed(chain.request())
+          received.resolve()
+          return response
+        })
+        .build()
+        .create(FixtureAPI)
+
+      try {
+        const rejection = expect(reading.convertDropBody(id, controller.signal)).rejects.toBe(reason)
+
+        await received.promise
+        controller.abort(reason)
+
+        await rejection
+      } finally {
+        await dispose(id)
+      }
+    },
+  )
+
+  it.each(SEND_PATHS)('rejects a held request at the decorated timeout, through %s', async (_path, options) => {
     const id = crypto.randomUUID()
-    const controller = new AbortController()
-    const reason = new Error('stop reading')
-    // Resolves once the response is in the client's hands, so the abort lands on the body read, not on the send.
-    const received = Promise.withResolvers<void>()
-    const reading = newClient()
+    const hanging = newClient()
       .baseURL(primary)
-      .addInterceptor(async chain => {
-        const response = await chain.proceed(chain.request())
-        received.resolve()
-        return response
-      })
+      .transportFactory(new FetchTransportFactory(options))
       .build()
-      .create(FixtureAPI)
-
-    try {
-      const rejection = expect(reading.convertDropBody(id, controller.signal)).rejects.toBe(reason)
-
-      await received.promise
-      controller.abort(reason)
-
-      await rejection
-    } finally {
-      await dispose(id)
-    }
-  })
-
-  it('rejects a held request at the decorated timeout', async () => {
-    const id = crypto.randomUUID()
-    const hanging = newClient().baseURL(primary).build().create(TimeoutAPI)
+      .create(TimeoutAPI)
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
@@ -274,11 +293,5 @@ describe('responses and failures', () => {
     expect(calls).toEqual([[1, 401, 'Bearer realm="fetchy"']])
   })
 
-  it.todo('uses the custom fetch supplied to FetchTransport')
-  it.todo('applies the credentials default when setting and reading a cross-origin cookie')
-  it.todo('applies the redirect default to a redirect response')
-  it.todo('applies the mode default to a cross-origin request')
-  it.todo('passes the configured cache default to fetch')
   it.todo('retries an eligible network failure that has no transport code')
-  it.todo('rejects a response that exceeds the configured size limit')
 })

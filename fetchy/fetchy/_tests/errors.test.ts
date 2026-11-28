@@ -22,11 +22,13 @@ import {
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,
   ErrFetchyInvalidPathArgument,
+  ErrFetchyInvalidRequest,
   ErrFetchyInvalidResponse,
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
   ErrFetchyMissingCallbackArgument,
   ErrFetchyMissingPathArgument,
+  ErrFetchyResponseTooLarge,
   ErrFetchyTimeout,
   ErrFetchyTooManyAuthenticationAttempts,
   ErrFetchyTransport,
@@ -123,6 +125,16 @@ describe('errors', () => {
       'ErrFetchyInvalidResponse',
       () => new ErrFetchyInvalidResponse(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
       'ERR_FETCHY_INVALID_RESPONSE',
+    ],
+    [
+      'ErrFetchyResponseTooLarge',
+      () => new ErrFetchyResponseTooLarge(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
+      'ERR_FETCHY_RESPONSE_TOO_LARGE',
+    ],
+    [
+      'ErrFetchyInvalidRequest',
+      () => new ErrFetchyInvalidRequest(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
+      'ERR_FETCHY_INVALID_REQUEST',
     ],
   ] as const)('%s has name and code aligned', (name, factory, code) => {
     const error = factory()
@@ -345,6 +357,7 @@ describe('a transport failure', () => {
     ['UND_ERR_SOCKET', ErrFetchyConnectionLost],
     ['UND_ERR_HEADERS_TIMEOUT', ErrFetchyTimeout],
     ['HPE_INVALID_CONSTANT', ErrFetchyInvalidResponse],
+    ['UND_ERR_RES_EXCEEDED_MAX_SIZE', ErrFetchyResponseTooLarge],
     ['ETIMEDOUT', ErrFetchyTransport],
     ['UND_ERR_CLOSED', ErrFetchyTransport],
   ] as const

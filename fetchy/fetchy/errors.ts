@@ -377,6 +377,61 @@ export class ErrFetchyInvalidResponse extends ErrFetchyTransport {
   }
 }
 
+function responseTooLargeMessage(request: FetchyRequest, transportCode: string | undefined): string {
+  return failureMessage(
+    request,
+    transportCode,
+    'read the response to',
+    'its body is larger than maxResponseSize',
+    ErrFetchyResponseTooLarge,
+    "Raise the transport's maxResponseSize, such as 10 * MiB",
+  )
+}
+
+/**
+ * Thrown when a response body is larger than the transport allows: `FetchTransportOptions.maxResponseSize`, or the
+ * `maxResponseSize` of the dispatcher a transport sends through. The server received the request.
+ */
+export class ErrFetchyResponseTooLarge extends ErrFetchyInvalidResponse {
+  protected static override readonly failure: TransportFailure = {
+    name: 'ErrFetchyResponseTooLarge',
+    code: 'ERR_FETCHY_RESPONSE_TOO_LARGE',
+    message: responseTooLargeMessage,
+  }
+}
+
+/**
+ * Thrown when the request cannot be built as sent: an invalid header name or value, method, URL or `FetchTransport`
+ * `init` option. Nothing is sent.
+ *
+ * `cause` is the error the platform threw, whose message may name the offending header value. `request` is the request
+ * the transport was handed; it is not enumerable, and `toJSON()` leaves `cause` out.
+ */
+export class ErrFetchyInvalidRequest extends ErrFetchy {
+  declare readonly request: FetchyRequest
+
+  /**
+   * @param cause - The error the platform threw, kept as `cause`
+   */
+  constructor(request: FetchyRequest, cause: unknown) {
+    super(
+      errMessage(`Cannot send "${requestLabel(request)}": its method, a header, its URL or an init option is not valid`)
+        .solutions("Read the error's cause: it is the error the request was refused with")
+        .reference('@caffeinejs/fetchy', ErrFetchyInvalidRequest)
+        .build(),
+      'ERR_FETCHY_INVALID_REQUEST',
+      { cause },
+    )
+
+    this.name = 'ErrFetchyInvalidRequest'
+    Object.defineProperty(this, 'request', { value: request })
+  }
+
+  toJSON(): object {
+    return { name: this.name, code: this.code, message: this.message }
+  }
+}
+
 // Codes any runtime may report, by what they say reached the server. A code missing here, such as ETIMEDOUT, which the
 // OS also reports on an open connection, makes a plain ErrFetchyTransport.
 const CLASS_BY_CODE = new Map<string, TransportErrorClass>(
@@ -400,13 +455,9 @@ const CLASS_BY_CODE = new Map<string, TransportErrorClass>(
       [ErrFetchyTimeout, ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']],
       [
         ErrFetchyInvalidResponse,
-        [
-          'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
-          'UND_ERR_HEADERS_OVERFLOW',
-          'UND_ERR_RES_EXCEEDED_MAX_SIZE',
-          'UND_ERR_REDIRECT_MAX',
-        ],
+        ['UND_ERR_RES_CONTENT_LENGTH_MISMATCH', 'UND_ERR_HEADERS_OVERFLOW', 'UND_ERR_REDIRECT_MAX'],
       ],
+      [ErrFetchyResponseTooLarge, ['UND_ERR_RES_EXCEEDED_MAX_SIZE']],
     ] as const
   ).flatMap(([Class, codes]) => codes.map(code => [code, Class] as const)),
 )
