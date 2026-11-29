@@ -97,7 +97,16 @@ async function scan(token) {
   let status
   try {
     status = await new Promise((resolve, reject) => {
-      const child = spawn('docker', [...compose, 'run', '--rm', 'scanner', `-Dsonar.projectKey=${projectKey}`], {
+      // No blame: the report scopes issues with git diff, and blame stalls the emulated scanner on an arm64 host.
+      const args = [
+        ...compose,
+        'run',
+        '--rm',
+        'scanner',
+        `-Dsonar.projectKey=${projectKey}`,
+        '-Dsonar.scm.disabled=true',
+      ]
+      const child = spawn('docker', args, {
         cwd: root,
         env: { ...process.env, SONAR_TOKEN: token },
         stdio: ['ignore', fd, fd],

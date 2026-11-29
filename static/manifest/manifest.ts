@@ -20,7 +20,15 @@ export const VARIANT_DIRECTORY = '.static-variants'
  * over with other bytes; named by its file's, it is listed for no other file.
  */
 export function variantPath(file: string, variant: string, encoding: Encoding): string {
-  const name = (hash: string) => hash.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+  const name = (hash: string) => {
+    let end = hash.length
+
+    while (end > 0 && hash[end - 1] === '=') {
+      end--
+    }
+
+    return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
+  }
 
   return `${VARIANT_DIRECTORY}/${name(file)}.${name(variant)}.${encoding === 'br' ? 'br' : 'gz'}`
 }

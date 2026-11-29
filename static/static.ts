@@ -592,7 +592,7 @@ function firstOf(target: RouteTarget): PreparedFile {
 
 /** A file as a start-up error names it: its path from the working directory. */
 function describe(mount: PreparedMount, file: PreparedFile): string {
-  return relative(process.cwd(), join(mount.root, file.path)).split('\\').join('/')
+  return relative(process.cwd(), join(mount.root, file.path)).replaceAll('\\', '/')
 }
 
 function fileHandler(file: PreparedFile, log: FileLog): () => FileResponder {

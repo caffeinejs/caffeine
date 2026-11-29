@@ -38,18 +38,12 @@ export interface TransportFactory {
 // rejected.
 export function checkedTransport(transport: Transport): Transport {
   return {
-    send(request) {
-      let sent: Promise<FetchyResponse>
-
+    async send(request) {
       try {
-        sent = transport.send(request)
+        return await transport.send(request)
       } catch (error) {
-        return Promise.reject(toTransportError(error, request))
-      }
-
-      return sent.then(undefined, (error: unknown) => {
         throw toTransportError(error, request)
-      })
+      }
     },
   }
 }
