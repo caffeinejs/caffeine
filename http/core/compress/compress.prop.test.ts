@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { compress, compression } from './compress.js'
+import { compression } from './compress.js'
 import { DECODE, decodeAs } from './compress.testkit.js'
 import { selectEncoding } from './negotiate.js'
 
@@ -30,7 +30,7 @@ const app = createWebApplication()
   .use(compression())
   .mount(
     new Router('/bytes')
-      .config(compress({ threshold: 0 }))
+      .config({ compression: { threshold: 0 } })
       .get('/')
       .handler(ctx => {
         ctx.header('content-type', 'text/plain')

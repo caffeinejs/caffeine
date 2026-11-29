@@ -1,16 +1,7 @@
 import { Readable } from 'node:stream'
 import { brotliCompressSync, gzipSync } from 'node:zlib'
 
-import {
-  Controller,
-  ErrConfiguration,
-  Get,
-  Header,
-  Post,
-  Status,
-  corsPolicy,
-  createWebApplication,
-} from '@caffeinejs/http'
+import { Controller, ErrConfiguration, Get, Header, Post, Status, cors, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { LRUCache } from 'lru-cache'
@@ -369,7 +360,7 @@ describe('a response left out of the store', () => {
   })
 
   // CORS sets its headers, Vary: Origin among them, on every answer, a hit included: the stored body fits every origin.
-  it('varies on Origin through corsPolicy(): it is stored, and each hit answers its own origin', async () => {
+  it('varies on Origin through cors(): it is stored, and each hit answers its own origin', async () => {
     @Controller('/skip-cors')
     class CorsController {
       @CacheControl({ ttl: 60 * Second })
@@ -382,7 +373,7 @@ describe('a response left out of the store', () => {
 
     const skips: CacheSkipEvent[] = []
     const app = createWebApplication({ adapter: node() })
-      .use(corsPolicy(c => c.origins('https://a.example', 'https://b.example')))
+      .use(cors(c => c.origins('https://a.example', 'https://b.example')))
       .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e) })))
     close = () => app.close()
     await app.bootstrap()

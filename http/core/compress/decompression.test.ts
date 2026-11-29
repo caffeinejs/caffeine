@@ -12,7 +12,7 @@ import { ErrHTTP } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { ContentCoding } from './compress.js'
 import { ENCODE, send } from './compress.testkit.js'
-import { decompress, decompression, type DecompressionBuilder } from './decompression.js'
+import { decompression, type DecompressionBuilder } from './decompression.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
 type AnyRouter = Router<any, any, any, any, any>
@@ -343,7 +343,7 @@ describe('decompression() decoding request bodies', () => {
 
   it("decodes only the route's own codings", async () => {
     const gzipOnly = new Router('/only')
-      .config(decompress('gzip'))
+      .config({ decompression: { encodings: ['gzip'] } })
       .post('/')
       .handler(ctx => ctx.req.body())
     const res = await (await serve(gzipOnly)).request(...post('br', brotliCompressSync('{}'), '/only'))
@@ -352,10 +352,27 @@ describe('decompression() decoding request bodies', () => {
     expect(res.headers.get('accept-encoding')).toBe('gzip')
   })
 
-  it('hands a route with decompress(false) the coded bytes as they came', async () => {
+  it("restores the plugin's codings for a route's decompression: {}, over its router's", async () => {
+    const kept = new Router('/kept')
+      .config({ decompression: { encodings: ['br'] } })
+      .post('/')
+      .config({ decompression: {} })
+      .handler(ctx => ctx.req.body())
+    const app = await serveWith(d => d.encodings('gzip'), kept)
+
+    const refused = await app.request(...post('br', brotliCompressSync('{"a":1}'), '/kept'))
+    expect(refused.status).toBe(415)
+    expect(refused.headers.get('accept-encoding')).toBe('gzip')
+
+    const decoded = await app.request(...post('gzip', gzipSync('{"a":1}'), '/kept'))
+    expect(decoded.status).toBe(200)
+    expect(await decoded.text()).toBe('{"a":1}')
+  })
+
+  it('hands a route with decompression: false the coded bytes as they came', async () => {
     const coded = gzipSync('{"a":1}')
     const raw = new Router('/raw')
-      .config(decompress(false))
+      .config({ decompression: false })
       .post('/')
       .extend(bodyAsBuffer())
       .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
@@ -630,27 +647,27 @@ describe('decompression() refusing settings at start-up', () => {
     )
   })
 
-  it("refuses a route's decompress(...) that lists no coding", async () => {
+  it("refuses a route's decompression option that lists no coding", async () => {
     const route = new Router('/r')
-      .config(decompress([]))
+      .config({ decompression: { encodings: [] } })
       .post('/')
       .handler(() => 'r')
 
-    expect(await refusal(() => serve(route))).toBe('Cannot serve "POST /r": "decompress" lists no coding')
+    expect(await refusal(() => serve(route))).toBe('Cannot serve "POST /r": "encodings" lists no coding')
   })
 
-  it("refuses a route's decompress(...) with an unknown coding", async () => {
+  it("refuses a route's decompression option with an unknown coding", async () => {
     const route = new Router('/r')
-      .config(decompress(['lzma'] as never))
+      .config({ decompression: { encodings: ['lzma'] } } as never)
       .post('/')
       .handler(() => 'r')
 
     expect(await refusal(() => serve(route))).toBe('Cannot serve "POST /r": "lzma" is not a content coding')
   })
 
-  it("tells a route's decompress(...) that is not a list how to write one", async () => {
+  it("tells a route's decompression option that is not an object how to write one", async () => {
     const route = new Router('/r')
-      .config(decompress(5 as never))
+      .config({ decompression: 5 } as never)
       .post('/')
       .handler(() => 'r')
     const failure = await serve(route).then(
@@ -659,7 +676,20 @@ describe('decompression() refusing settings at start-up', () => {
     )
 
     expect(failure).toBeInstanceOf(ErrConfiguration)
-    expect(failure!.message.split('\n')[0]).toBe('Cannot serve "POST /r": "decompress" must be a list of codings')
-    expect(failure!.message.split('\n')).toContain("  - Write decompress(['gzip', 'br']) or decompress(false)")
+    expect(failure!.message.split('\n')[0]).toBe(
+      'Cannot serve "POST /r": its decompression setting must be an object or false',
+    )
+    expect(failure!.message.split('\n')).toContain(
+      `  - Write "decompression: { encodings: ['gzip', 'br'] }" or "decompression: false"`,
+    )
+  })
+
+  it("refuses a route's decompression option naming a member that is not a setting", async () => {
+    const route = new Router('/r')
+      .config({ decompression: { codings: ['gzip'] } } as never)
+      .post('/')
+      .handler(() => 'r')
+
+    expect(await refusal(() => serve(route))).toBe('Cannot serve "POST /r": "codings" is not a decompression setting')
   })
 })

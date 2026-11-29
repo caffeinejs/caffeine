@@ -14,7 +14,6 @@ import {
   ErrHTTPUnauthorized,
   Post,
   bodyAsBuffer,
-  csrfExempt,
   type IContext,
   Router,
 } from '../../../index.js'
@@ -225,12 +224,12 @@ describe('csrf() in front of a webhook receiver', () => {
       },
     ],
     [
-      'csrfExempt() on its router',
+      'csrf: { exempt: true } on its router',
       '/webhooks/partner',
       () =>
         createWebApplication({ adapter: node() })
           .use(csrf())
-          .mount(new Router('/webhooks/partner').config(csrfExempt()).post('/', ok)),
+          .mount(new Router('/webhooks/partner').config({ csrf: { exempt: true } }).post('/', ok)),
     ],
     [
       'exclude() of its path',
@@ -277,7 +276,12 @@ describe('csrf() in front of a webhook receiver', () => {
     const exempt = await ready(
       createWebApplication({ adapter: node() })
         .use(csrf())
-        .mount(new Router('/payments').post('/return').config(csrfExempt()).handler(ok)),
+        .mount(
+          new Router('/payments')
+            .post('/return')
+            .config({ csrf: { exempt: true } })
+            .handler(ok),
+        ),
     )
 
     expect((await deliver(exempt, '/payments/return', payment, THREE_DS_RETURN)).status).toBe(200)
@@ -302,7 +306,7 @@ describe('csrf() in front of a webhook receiver', () => {
     const wide = await ready(
       createWebApplication({ adapter: node() })
         .use(csrf(c => c.exclude('/webhooks')))
-        .mount(github([]), settings(new Router('/webhooks/settings').config(csrfExempt(false)))),
+        .mount(github([]), settings(new Router('/webhooks/settings').config({ csrf: { exempt: false } }))),
     )
 
     expect((await deliver(wide, '/webhooks/github', body, delivery)).status).toBe(200)

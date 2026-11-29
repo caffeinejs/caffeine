@@ -1,6 +1,6 @@
 import { expectTypeOf } from 'vitest'
 
-import { Controller, cors, csrfExempt, Get, RouteOptions, Router, type IContext, type IRoute } from '../../index.js'
+import { Controller, Get, RouteOptions, Router, type IContext, type IRoute } from '../../index.js'
 
 // A plugin that declares its field without `?` must not make it required on every route, nor present on a route that
 // never set it.
@@ -17,10 +17,10 @@ declare module './options.js' {
 
 new Router('/a')
   .get('/')
-  .config(cors(false), csrfExempt())
+  .config({ cors: false }, { csrf: { exempt: true } })
   .handler(() => 'a')
 
-new Router('/a').config(cors({ origins: ['https://example.com'] }), { csrf: { exempt: true } })
+new Router('/a').config({ cors: { origins: ['https://example.com'] } }, { csrf: { exempt: true } })
 
 // @ts-expect-error a declared field takes its declared type
 new Router('/a').get('/').config({ cors: 1 })
@@ -34,13 +34,13 @@ new Router('/a').configType<{ greeting: string }>().config((o, { config }) => {
 })
 
 // The `Router.config` example, as written there.
-new Router('/hooks').configType<{ webhooks: { strict: boolean } }>().config(cors(false), (o, { config }) => {
+new Router('/hooks').configType<{ webhooks: { strict: boolean } }>().config({ cors: false }, (o, { config }) => {
   o.csrf = { exempt: !config.webhooks.strict }
 })
 
 // The `@RouteOptions` example, as written there.
 @Controller('/hooks')
-@RouteOptions<{ webhooks: { strict: boolean } }>(cors(false), (o, { config }) => {
+@RouteOptions<{ webhooks: { strict: boolean } }>({ cors: false }, (o, { config }) => {
   o.csrf = { exempt: !config.webhooks.strict }
 })
 class Hooks {}
@@ -53,7 +53,7 @@ new Router('/a').config({ cors: false }).get('/', (ctx: IContext) => {
 })
 
 // @ts-expect-error a configurer writes the options it is handed: a returned object would be dropped
-new Router('/a').config(() => cors(false))
+new Router('/a').config(() => ({ cors: false }))
 
 // @ts-expect-error a configurer is synchronous: nothing waits on a promise
 new Router('/a').config(async () => undefined)

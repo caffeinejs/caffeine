@@ -4,7 +4,7 @@ Package: `@caffeinejs/http`. One application, `createWebApplication()` from `@ca
 web-standards engine, and a server adapter runs it on a runtime. `adapter: node()`, from `@caffeinejs/http-node`,
 listens on a node:http, node:https or node:http2 server. `adapter: bun()`, from `@caffeinejs/http/bun`, listens with
 `Bun.serve`. With no adapter the application has no socket of its own: the runtime calls `app.fetch`, as Deno and
-workers do. `authentication()`, `csrf()`, `cors()`, `corsPolicy()`, `healthProbes()`, cookies and error handling are
+workers do. `authentication()`, `csrf()`, `cors()`, `healthProbes()`, cookies and error handling are
 imported from `@caffeinejs/http` and run under every adapter. `compression()`, `decompression()` and their
 decorators are imported from `@caffeinejs/http/compress`.
 
@@ -311,7 +311,7 @@ class WebhooksController {
 }
 
 // On a controller, @CSRFExempt() exempts every method, one added later included; @CSRFExempt(false) keeps one checked
-new Router('/hooks').config(csrfExempt()) // the programmatic form; csrfExempt(false) puts one route back under it
+new Router('/hooks').config({ csrf: { exempt: true } }) // without decorators; { exempt: false } puts one route back under it
 ```
 
 - `GET`, `HEAD`, `OPTIONS`, `TRACE` and `QUERY` are never checked: a safe method changes nothing, so an application
@@ -335,9 +335,9 @@ new Router('/hooks').config(csrfExempt()) // the programmatic form; csrfExempt(f
   application knows no peer address and takes `true` alone.
 - `c.exclude('/webhooks')` leaves the routes registered under that prefix alone, whole segments only: `/webhooks`
   and `/webhooks/stripe`, not `/webhooks-old`, judged by the path a route was registered under, never the URL
-  requested. For a route the application cannot mark; its own take `@CSRFExempt()` or `csrfExempt()`. A URL no route
-  matched stays a 404.
-- A route's own mark wins over a path: `csrfExempt(false)` keeps a route under an excluded prefix protected.
+  requested. For a route the application cannot mark; its own take `@CSRFExempt()` or
+  `.config({ csrf: { exempt: true } })`. A URL no route matched stays a 404.
+- A route's own mark wins over a path: `csrf: { exempt: false }` keeps a route under an excluded prefix protected.
   `c.exclude('/')`, which would cover every route, is refused at start-up; so is a prefix written from the base path,
   `c.exclude('~/webhooks')`; `c.enabled(false)` turns the check off.
 - The check is a root `onRequest` hook of the server it is registered on, ahead of body parsing, where
@@ -403,7 +403,7 @@ Limitations:
   Serve over HTTPS, with HSTS, and name the proxy in `trustProxy`.
 - A proxy or an extension that strips both headers makes a browser's request look like a non-browser client's,
   which passes. The cookie scheme's `SameSite=lax` is the second layer.
-- An origin `corsPolicy()` allows is not trusted here: list it in `trustedOrigins(...)` as well.
+- An origin `cors()` allows is not trusted here: list it in `trustedOrigins(...)` as well.
 - A middleware or a plugin written ahead of `.use(csrf())` that answers a request answers it unchecked, and one that
   rewrites the request's method there decides which method is checked.
 - A URL no route matched is the not-found handler's, which is never checked: it must not change state.
@@ -473,11 +473,12 @@ app.mount(pets) // before app.bootstrap()
   is refused at start-up.
 - Route names default to method + path (`get_pets_id`) and are what the OpenAPI operationId is built from.
   `.name('find')` pins one.
-- `.config(...)` on a route or a router sets the options a plugin reads for it:
-  `cors(options)`, `csrfExempt()`, `compress(options)`, `decompress(codings)`, `version(v)`, `constraint(name, value)`
-  and, from the caching package, `cacheControl(options)` and `cacheInvalidate(options)`. Each is the same
-  implementation as its decorator, and `@RouteOptions(...)` sets them on a controller or a method. A route's
-  constraints add to its router's by name; `.config({ constraints: null })` drops every one it inherits.
+- `.config(...)` on a route or a router sets the options a plugin reads for it, each under the plugin's own key:
+  `{ cors: ... }`, `{ csrf: { exempt: true } }`, `{ compression: ... }`, `{ decompression: { encodings: [...] } }` and,
+  from the caching package, `{ cache: ... }` and `{ cacheInvalidate: { tags: [...] } }`. `version(v)` and
+  `constraint(name, value)` build the constraint options. Each decorator sets the same key, and
+  `@RouteOptions(...)` sets them on a controller or a method. A route's constraints add to its router's by name;
+  `.config({ constraints: null })` drops every one it inherits.
 - `.extend(ext, ...)` applies the other extensions — how a package configures a route it does not own. http ships
   `bodyAsBuffer()` and `bodyAsStream()`; openapi ships `operation(detail)` and `apiGroup(detail)`.
   Each is the same implementation as its decorator.
@@ -628,22 +629,22 @@ app.use(
   `br({ quality })` (0 to 11, default 4), `zstd({ level })` (1 to 19, default 3) and `compressible(type => ...)`.
   `config(config.app.compression)` reads them from the configuration tree; a fluent
   setter wins over it. A bad setting fails start-up with `ErrConfiguration`.
-- Per route: `compress({ ... })` or `@Compress({ ... })` sets members over the plugin's, `compress(false)` turns it
-  off, `compress(true)` turns it back on under a group's `false`. `@Gzip()`, `@Brotli()`, `@Zstd()` and `@Deflate()`
-  offer that coding alone, identity otherwise, and take its level or quality: `@Gzip({ level: 9 })`. One coding
-  decorator per method; for several, `@Compress({ encodings: [...] })`.
-- Register it once, where it covers the routes it should, and tune a route with `compress(...)`: two over one route
-  both run, and the inner one finds the answer already coded.
+- Per route: `.config({ compression: { ... } })` or `@Compress({ ... })` sets members over the plugin's,
+  `compression: false` turns it off, `compression: true` turns it back on under a group's `false`. `@Gzip()`,
+  `@Brotli()`, `@Zstd()` and `@Deflate()` offer that coding alone, identity otherwise, and take its level or quality:
+  `@Gzip({ level: 9 })`. One coding decorator per method; for several, `@Compress({ encodings: [...] })`.
+- Register it once, where it covers the routes it should, and tune a route with `.config({ compression: ... })`: two
+  over one route both run, and the inner one finds the answer already coded.
 - Order: its hooks run after a route's own and after those of plugins registered before it in its scope or in an
   outer scope. Register `HTTPCaching` before it in the same scope, or in an outer one, so the cache stores identity
   bytes; under it on a router, the cache stores none of the answers it coded, unless the route's key varies on
   `Accept-Encoding`.
 - A static mount's routes nest under the scope `staticFiles()` is registered in and take its route options: on a
-  router, `.config(compress(false))` reaches its files. On the server's `.use(...)`, nothing reaches them: register
+  router, `.config({ compression: false })` reaches its files. On the server's `.use(...)`, nothing reaches them: register
   `compression()` on the routers that should compress to keep a mount's files identity. A variant the build wrote
   goes out as it is.
 - Compressing a secret beside input the request reflects lets an attacker who sees response sizes guess the secret
-  (BREACH). Turn such a route off with `compress(false)`.
+  (BREACH). Turn such a route off with `.config({ compression: false })`.
 
 ## Request decompression
 
@@ -663,9 +664,10 @@ app.use(decompression(d => d.encodings('gzip', 'br')))
 - Settings: `encodings(...codings)`, every coding (`zstd`, `br`, `gzip`, `deflate`) by default.
   `config(config.app.decompression)` reads them from the configuration tree. An empty list or an unknown coding fails
   start-up with `ErrConfiguration`.
-- Per route: `decompress('gzip')` or `@Decompress('gzip')` sets a route's own list, `decompress(false)` decodes
-  nothing, and a method's list replaces its controller's.
-- Register it once, where it covers the routes it should, and tune a route with `decompress(...)`.
+- Per route: `.config({ decompression: { encodings: ['gzip'] } })` or `@Decompress('gzip')` sets a route's own list,
+  `decompression: false` decodes nothing, `decompression: {}` keeps the plugin's, and a method's list replaces its
+  controller's.
+- Register it once, where it covers the routes it should, and tune a route with `.config({ decompression: ... })`.
 
 ## Plugins
 
@@ -701,8 +703,8 @@ new Router('/api').use(metrics()) // that router alone: /api/metrics
 `app.useFn(({ config }) => rateLimit(config.app.limits))`: the factory runs once per place at start-up and returns a
 middleware, a plugin or nothing.
 
-A path or `{ hook }` applies to a middleware's `handle`. A plugin takes neither, and `app.use('/public', corsPolicy())`
-does not compile: use the plugin on a router mounted at that path, `app.mount(new Router('/public').use(corsPolicy(c => c.origins('https://app.example'))))`.
+A path or `{ hook }` applies to a middleware's `handle`. A plugin takes neither, and `app.use('/public', cors())`
+does not compile: use the plugin on a router mounted at that path, `app.mount(new Router('/public').use(cors(c => c.origins('https://app.example'))))`.
 An object with both takes them for its `handle`, while its `register` covers the whole place.
 
 Within one place, everything `.use(...)`, `.useFn(...)` and `.hook(...)` add runs in the order written, middleware and
@@ -728,14 +730,14 @@ cover its routes and the scopes nested in it, never a sibling's.
   middleware runs in front of the controller's routes alone, a path relative to the controller and its `@Prefix`, and
   what it mounts nests under the controller, starting from its declarations.
 
-Register a plugin once, where it covers the routes it should, and tune a route through its options (`compress(...)`,
-`cors(...)`, `.config({ html: ... })`): two copies over one route both run, each as it registered: no check refuses a
-second copy of a plugin; two `authentication()` gates under one label over one route are refused, as which one
-authenticates would be ambiguous. `corsPolicy()` answers a preflight from the
-settings of the route it lands on, and on a server one no `OPTIONS` route takes from its own; a `cors(...)` sets a
-preflight only where it covers that `OPTIONS` route; on a router or a controller it serves `OPTIONS /` and `OPTIONS /*`
-under that path, so an `OPTIONS` route of the application's at either path, or a second policy on a router at the same
-path, fails start-up with `ErrRouteConflict`.
+Register a plugin once, where it covers the routes it should, and tune a route through its options
+(`.config({ compression: ... })`, `.config({ cors: ... })`, `.config({ html: ... })`): two copies over one route both
+run, each as it registered: no check refuses a second copy of a plugin; two `authentication()` gates under one label
+over one route are refused, as which one authenticates would be ambiguous. `cors()` answers a preflight from the
+settings of the route it lands on, and on a server one no `OPTIONS` route takes from its own; a route's `cors` option
+sets a preflight only where it covers that `OPTIONS` route; on a router or a controller it serves `OPTIONS /` and
+`OPTIONS /*` under that path, so an `OPTIONS` route of the application's at either path, or a second policy on a router
+at the same path, fails start-up with `ErrRouteConflict`.
 
 - Mounted routes compile as `app.mount(...)` compiles them: guards, authorization and the fallback policy, CSRF
   marks, routers' own `.use(...)` and the start-up checks. Mark a group the application does not own

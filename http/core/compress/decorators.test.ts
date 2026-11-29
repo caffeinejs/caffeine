@@ -9,6 +9,7 @@ import { Controller } from '../../decorators/controller.js'
 import { Args, BodyAsBuffer } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
 import type { HTTPPlugin } from '../../plugin.js'
+import { ErrConfiguration } from '../error/common.js'
 import { $p } from '../routing/picker.js'
 import { compression } from './compress.js'
 import { decompression } from './decompression.js'
@@ -305,5 +306,28 @@ describe('@Decompress', () => {
     })
 
     expect(await res.json()).toEqual({ size: coded.byteLength })
+  })
+
+  // Last in the file: the controller it registers refuses every later start-up.
+  it("refuses @Decompress() called with no coding at start-up, rather than decoding the plugin's codings", async () => {
+    @Controller('/d-missing')
+    class Missing {
+      @Decompress(undefined as never)
+      @Post('/')
+      post(): string {
+        return 'missing'
+      }
+    }
+    void Missing
+
+    const failure = await serve(decompression()).then(
+      () => undefined,
+      (err: unknown) => err as Error,
+    )
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect(failure!.message.split('\n')[0]).toBe(
+      'Cannot serve "POST /d-missing": "encodings" must be a list of codings',
+    )
   })
 })

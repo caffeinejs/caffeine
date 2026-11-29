@@ -5,7 +5,6 @@ import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../p
 import { appendVary } from '../../vary.js'
 import type { ErrConfiguration } from '../error/common.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
-import type { RouteOptions } from '../routing/options.js'
 import type { Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
 import { isOptions } from '../server/settings.js'
@@ -15,7 +14,7 @@ import { isCompressible, selectEncoding } from './negotiate.js'
 /** A content coding the server compresses with or decodes (RFC 9110 §8.4.1). */
 export type ContentCoding = 'zstd' | 'br' | 'gzip' | 'deflate'
 
-/** One `compression()`'s settings, or what a route's `compress({...})` sets over them, member by member. */
+/** One `compression()`'s settings, or what a route's `compression` option sets over them, member by member. */
 export interface CompressionConfig {
   /** The codings offered, in the order the server prefers them. Default `['zstd', 'br', 'gzip', 'deflate']`. */
   encodings?: readonly ContentCoding[]
@@ -38,7 +37,10 @@ export interface CompressionConfig {
 
 declare module '../routing/options.js' {
   interface RouteOptions {
-    /** Read by `compression()`: this route's settings over the plugin's, `false` to turn compression off for it. */
+    /**
+     * Read by `compression()`: this route's settings over the plugin's, member by member; `true` keeps the plugin's
+     * settings and `false` turns compression off for it.
+     */
     compression?: CompressionConfig | boolean
   }
 }
@@ -142,14 +144,14 @@ export class CompressionBuilder {
  * `HTTPCaching` stores only when caching is registered before it in the same scope, or in an outer one; registered
  * after it, caching stores none of the answers it coded, unless the route's key varies on `Accept-Encoding`. Only the
  * routes of its scope are covered: a 404 for a path no route matches is not compressed. Register it once, where it
- * covers the routes it should, and tune a route with `compress(...)`: two over one route both run, and the inner one
- * finds the answer already coded.
+ * covers the routes it should, and tune a route with `.config({ compression: { ... } })`: two over one route both
+ * run, and the inner one finds the answer already coded.
  *
  * Compressing a secret beside input the request reflects lets an attacker who sees the sizes guess the secret
- * (BREACH): turn such a route off with `compress(false)`.
+ * (BREACH): turn such a route off with `.config({ compression: false })`.
  *
  * @throws ErrConfiguration at start-up for a setting that is not one, an unknown or repeated coding, an empty
- * `encodings`, a threshold that is not a size, a level out of its range, and a route's `compress(...)` that is
+ * `encodings`, a threshold that is not a size, a level out of its range, and a route's `compression` option that is
  * neither an object nor a boolean.
  */
 export function compression<C = unknown>(configure?: HTTPPluginConfigurer<CompressionBuilder, C>): HTTPPlugin<C> {
@@ -164,18 +166,10 @@ export function compression<C = unknown>(configure?: HTTPPluginConfigurer<Compre
   }
 }
 
-/**
- * Sets a route's compression, or every route's of a group, over `compression()`'s, member by member: `false` turns
- * it off for the route, `true` keeps the plugin's settings. The programmatic form of `@Compress(...)`.
- */
-export function compress(options: CompressionConfig | boolean): Partial<RouteOptions> {
-  return { compression: options }
-}
-
 /** Every coding, in the order the server prefers them by default. */
 export const CODINGS: readonly ContentCoding[] = ['zstd', 'br', 'gzip', 'deflate']
 const DEFAULT_THRESHOLD: ByteSize = 1 * KiB
-/** What `compression()` and a route's `compress({...})` may set. */
+/** What `compression()` and a route's `compression` option may set. */
 const SETTINGS: ReadonlySet<string> = new Set([
   'encodings',
   'threshold',
@@ -203,7 +197,7 @@ interface ResolvedCompression {
 }
 
 class CompressionPlugin implements HTTPPlugin {
-  // What a route's `compress({...})` is written over.
+  // What a route's `compression` option is written over.
   readonly #options: CompressionConfig
   readonly #own: ResolvedCompression
 
@@ -227,7 +221,7 @@ class CompressionPlugin implements HTTPPlugin {
   }
 }
 
-// What a route's `compress(...)` makes of the plugin's policy: `undefined` for off.
+// What a route's `compression` option makes of the plugin's policy: `undefined` for off.
 function routePolicy(
   value: unknown,
   own: ResolvedCompression,
@@ -246,7 +240,7 @@ function routePolicy(
     throw refusal(
       where,
       'its compression setting must be an object or a boolean',
-      'Write "compress({ ... })" or "compress(false)"',
+      'Write "compression: { ... }" or "compression: false"',
     )
   }
 
@@ -420,7 +414,7 @@ function belowThreshold(ctx: IContext, payload: SendPayload, threshold: ByteSize
   return Number.isInteger(length) && length >= 0 && length < threshold
 }
 
-// The settings a policy was resolved from, as a route's `compress({...})` is written over them.
+// The settings a policy was resolved from, as a route's `compression` option is written over them.
 function settingsOf(policy: ResolvedCompression): CompressionConfig {
   return {
     encodings: policy.encodings,
@@ -456,7 +450,7 @@ function resolve(config: CompressionConfig, where: string, route: boolean): Reso
       where,
       '"encodings" lists no coding',
       ...(route
-        ? ['Write compress(false) to turn compression off for the route']
+        ? ['Write "compression: false" to turn compression off for the route']
         : ["List at least one coding, such as encodings: ['gzip']", 'Remove compression() to compress nothing']),
     )
   }

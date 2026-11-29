@@ -30,6 +30,13 @@ import type { CacheBypassReason, CacheMissReason, CacheObserver } from './observ
 import type { HTTPCacheEntry, HTTPCacheStore } from './store.js'
 import { withStoreSignal } from './store_signal.js'
 
+declare module '@caffeinejs/http' {
+  interface RouteOptions {
+    /** Read by the caching plugin: this route's cache settings, or `false` to turn caching off for it. */
+    cache?: CacheControlOptions | false
+  }
+}
+
 const DEFAULT_METHODS = ['GET', 'HEAD']
 const DEFAULT_STATUS_CODES = [200]
 

@@ -12,7 +12,7 @@ import { AuthenticateResult, AuthenticationTicket } from '../security/auth/ticke
 import { Claim, Identity, Principal } from '../security/identity.js'
 import { authentication } from '../security/security.js'
 import { csrf, type CSRFBuilder } from './csrf.js'
-import { CSRFExempt, csrfExempt } from './route.js'
+import { CSRFExempt } from './route.js'
 
 let app: { close(): Promise<void> } | undefined
 
@@ -32,10 +32,10 @@ function routes(): Router<any, any, any, any, any> {
     .post('/hooks/x')
     .handler(() => 'ok')
     .post('/hooks/y')
-    .config(csrfExempt(false))
+    .config({ csrf: { exempt: false } })
     .handler(() => 'ok')
     .post('/exempt')
-    .config(csrfExempt())
+    .config({ csrf: { exempt: true } })
     .handler(() => 'ok')
 }
 
@@ -110,7 +110,7 @@ describe('csrf() on the engine', () => {
     expect((await app.request('/exempt', post(CROSS_SITE))).status).toBe(200)
   })
 
-  // A route's own mark is the more specific word: `csrfExempt(false)` keeps it under an excluded prefix.
+  // A route's own mark is the more specific word: `csrf: { exempt: false }` keeps it under an excluded prefix.
   it('leaves a path under exclude(...) alone, unless its route is marked protected', async () => {
     const { app } = await protectedApp(c => c.exclude('/hooks'))
 

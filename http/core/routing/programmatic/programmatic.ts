@@ -151,7 +151,7 @@ export class Router<
    * ```ts
    * new Router('/hooks')
    *   .configType<{ webhooks: { strict: boolean } }>()
-   *   .config(cors(false), (o, { config }) => {
+   *   .config({ cors: false }, (o, { config }) => {
    *     o.csrf = { exempt: !config.webhooks.strict }
    *   })
    * ```

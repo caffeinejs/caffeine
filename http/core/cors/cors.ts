@@ -8,7 +8,6 @@ import { originProblem } from '../csrf/origin.js'
 import type { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPNotFound } from '../error/http.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
-import type { RouteOptions } from '../routing/options.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../security/exempt.js'
 import { configurationError } from '../server/error.js'
@@ -16,9 +15,14 @@ import { HEADER_NAME } from '../server/settings.js'
 
 declare module '../routing/options.js' {
   interface RouteOptions {
-    /** Read by `corsPolicy()`: this route's CORS settings over the policy's, or `false` to turn CORS off for it. */
+    /**
+     * Read by `cors()`: this route's CORS settings over the policy's, member by member, or `false` to turn CORS off
+     * for its answers. A preflight is answered from the route it lands on, so this sets a preflight only where it
+     * covers that `OPTIONS` route: a route that serves `OPTIONS`, or a router whose policy's `OPTIONS` routes inherit
+     * it.
+     */
     cors?: CORSConfig | boolean
-    /** Written by `corsPolicy()`: the policy that answers for this route, `null` where CORS is off. */
+    /** Written by `cors()`: the policy that answers for this route, `null` where CORS is off. */
     [kCORSPolicy]?: ResolvedCORS | null
   }
 }
@@ -27,7 +31,7 @@ const kCORSPolicy: unique symbol = Symbol('caffeine.http.cors.policy')
 
 export const kBuild: unique symbol = Symbol('caffeine.http.cors.build')
 
-/** One `corsPolicy()`'s settings, and what a route's `cors(...)` overrides, member by member. */
+/** One `cors()`'s settings, and what a route's `cors` option overrides, member by member. */
 export interface CORSConfig {
   /** Exact origins, `scheme://host[:port]`, or `['*']` for any. */
   origins?: readonly string[]
@@ -42,7 +46,7 @@ export interface CORSConfig {
 }
 
 /**
- * Authors one `corsPolicy()`'s settings. The callback runs while the plugin registers, handed the same
+ * Authors one `cors()`'s settings. The callback runs while the plugin registers, handed the same
  * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
  *
  * A list method adds to its list. What a fluent method sets replaces the same member of what
@@ -97,18 +101,18 @@ export class CORSBuilder {
 }
 
 /**
- * Cross-origin resource sharing: `.use(corsPolicy(c => c.origins('https://app.example')))`.
+ * Cross-origin resource sharing: `.use(cors(c => c.origins('https://app.example')))`.
  *
  * It names the origins a browser may call this server from. An answer to one of them says so with
  * `Access-Control-Allow-Origin`; an answer to any other carries nothing, and the browser keeps it from the page. A
  * preflight, an `OPTIONS` request carrying `Origin` and `Access-Control-Request-Method`, is answered 204 when granted,
  * from the settings of the route it lands on: the policy's own `OPTIONS` routes, an `OPTIONS` route of the
- * application's, or, on a server, none, which gets the plugin's own. A `cors(...)` or `@CORS(...)` replaces the
- * plugin's settings member by member, and `cors(false)` turns them off, for the answers of the routes it covers; it
+ * application's, or, on a server, none, which gets the plugin's own. A route's `cors` option or `@CORS(...)` replaces
+ * the plugin's settings member by member, and `cors: false` turns them off, for the answers of the routes it covers; it
  * sets a preflight only where it covers the `OPTIONS` route the preflight lands on. A preflight it grants lets the
  * browser send the request, which runs whether or not its answer carries CORS headers: to keep an origin from a route
- * in the policy's reach, declare an `OPTIONS` route at its path carrying the route's own `cors(...)`, or `cors(false)`.
- * A preflight it does not grant goes on to the path's own `OPTIONS` route, or a 404.
+ * in the policy's reach, declare an `OPTIONS` route at its path carrying the route's own `cors` option, or
+ * `cors: false`. A preflight it does not grant goes on to the path's own `OPTIONS` route, or a 404.
  *
  * No origin is allowed unless named: `'*'` is written, alone, and never with `credentials()`. Unless the policy is
  * `'*'`, every answer it covers varies on `Origin`. A preflight is allowed the one method it asks for, and the headers
@@ -122,7 +126,7 @@ export class CORSBuilder {
  * `OPTIONS /*` answers a plain `OPTIONS` request under the path before a broader route of the application's would. An
  * `OPTIONS` route of the application's in its scope still has its preflights answered by the policy first; one outside
  * it, such as a sibling router's, answers them itself. Register it once, where it covers the routes it should, and tune
- * a route with `cors(...)`; of two over one route, the first registered decides its settings.
+ * a route with `.config({ cors: { ... } })`; of two over one route, the first registered decides its settings.
  *
  * The headers of an answer are set as it goes out, so a refusal by `authentication()` carries them too. When a
  * protected route declares `OPTIONS` itself, register the policy before `authentication()` in the gate's scope or an
@@ -133,7 +137,7 @@ export class CORSBuilder {
  * @throws ErrRouteConflict at start-up, on a router or a controller, beside an `OPTIONS` route of the application's at
  * its path, or a second policy on a router at the same path.
  */
-export function corsPolicy<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPlugin<C> {
+export function cors<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPlugin<C> {
   return {
     register(context) {
       const builder = new CORSBuilder()
@@ -143,16 +147,6 @@ export function corsPolicy<C = unknown>(configure?: HTTPPluginConfigurer<CORSBui
       return new CORSPolicy(builder[kBuild]()).register(context)
     },
   }
-}
-
-/**
- * Sets a route's CORS settings, or every route's of a group, over `corsPolicy()`'s, member by member; `false` turns
- * CORS off for the route's answers. A preflight is answered from the route it lands on, so these set a preflight only
- * where they cover that `OPTIONS` route: a route that serves `OPTIONS`, or a router whose policy's `OPTIONS` routes
- * inherit them. The programmatic form of `@CORS(...)`.
- */
-export function cors(options: CORSConfig | boolean): Partial<RouteOptions> {
-  return { cors: options }
 }
 
 const MEMBERS: ReadonlySet<string> = new Set(['origins', 'credentials', 'allowedHeaders', 'exposedHeaders', 'maxAge'])
@@ -177,7 +171,7 @@ class CORSPolicy implements HTTPPlugin {
 
   constructor(config: CORSConfig) {
     this.#config = config
-    this.#own = resolve(config, 'build corsPolicy()')
+    this.#own = resolve(config, 'build cors()')
   }
 
   register(context: HTTPSetupContext): void {
@@ -223,7 +217,7 @@ class CORSPolicy implements HTTPPlugin {
         throw refusal(
           where,
           'its CORS setting must be an object or a boolean',
-          'Write "cors({ origins: [...] })" or "cors(false)"',
+          'Write "cors: { origins: [...] }" or "cors: false"',
         )
       }
     })
@@ -322,7 +316,7 @@ function overlay(base: CORSConfig, over: object): CORSConfig {
 /**
  * Checks `config` and reads it into a policy.
  *
- * @throws ErrConfiguration naming `where`, as `build corsPolicy()` or `serve "GET /x"`, for settings no browser can be
+ * @throws ErrConfiguration naming `where`, as `build cors()` or `serve "GET /x"`, for settings no browser can be
  * answered from.
  */
 function resolve(config: CORSConfig, where: string): ResolvedCORS {

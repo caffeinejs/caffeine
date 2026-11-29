@@ -1,16 +1,16 @@
 import { RouteOptions } from '../routing/options.js'
-import { compress, type CompressionConfig, type ContentCoding } from './compress.js'
-import { decompress } from './decompression.js'
+import type { CompressionConfig, ContentCoding } from './compress.js'
 
 /**
  * Sets a route's compression, or every route's of a controller, over `compression()`'s, member by member: `false`
  * turns it off, `true` keeps the plugin's settings.
  *
  * On a controller it sets every method, one added later included; on a method it decides for that method whatever the
- * controller declared. It needs `compression()` over the route. The programmatic form is {@link compress}.
+ * controller declared. It needs `compression()` over the route. It is the decorator form of
+ * `.config({ compression: ... })`.
  */
 export function Compress(options: CompressionConfig | boolean) {
-  return RouteOptions(compress(options))
+  return RouteOptions({ compression: options })
 }
 
 /**
@@ -21,34 +21,39 @@ export function Compress(options: CompressionConfig | boolean) {
  * over the route.
  */
 export function Gzip(options?: { level?: number }) {
-  return RouteOptions(
-    compress(options === undefined ? { encodings: ['gzip'] } : { encodings: ['gzip'], gzip: options }),
-  )
+  return RouteOptions({
+    compression: options === undefined ? { encodings: ['gzip'] } : { encodings: ['gzip'], gzip: options },
+  })
 }
 
 /** Compresses with deflate alone; `options` sets its level, 1 to 9. See {@link Gzip}. */
 export function Deflate(options?: { level?: number }) {
-  return RouteOptions(
-    compress(options === undefined ? { encodings: ['deflate'] } : { encodings: ['deflate'], deflate: options }),
-  )
+  return RouteOptions({
+    compression: options === undefined ? { encodings: ['deflate'] } : { encodings: ['deflate'], deflate: options },
+  })
 }
 
 /** Compresses with Brotli alone; `options` sets its quality, 0 to 11. See {@link Gzip}. */
 export function Brotli(options?: { quality?: number }) {
-  return RouteOptions(compress(options === undefined ? { encodings: ['br'] } : { encodings: ['br'], br: options }))
+  return RouteOptions({
+    compression: options === undefined ? { encodings: ['br'] } : { encodings: ['br'], br: options },
+  })
 }
 
 /** Compresses with zstd alone; `options` sets its level, 1 to 19. See {@link Gzip}. */
 export function Zstd(options?: { level?: number }) {
-  return RouteOptions(
-    compress(options === undefined ? { encodings: ['zstd'] } : { encodings: ['zstd'], zstd: options }),
-  )
+  return RouteOptions({
+    compression: options === undefined ? { encodings: ['zstd'] } : { encodings: ['zstd'], zstd: options },
+  })
 }
 
 /**
  * The request codings a route decodes, or every route's of a controller, in place of `decompression()`'s; `false`
- * decodes none. A method's list replaces its controller's. The programmatic form is {@link decompress}.
+ * decodes none. A method's list replaces its controller's. It is the decorator form of
+ * `.config({ decompression: ... })`.
  */
 export function Decompress(encodings: ContentCoding | readonly ContentCoding[] | false) {
-  return RouteOptions(decompress(encodings))
+  return RouteOptions({
+    decompression: encodings === false ? false : { encodings: typeof encodings === 'string' ? [encodings] : encodings },
+  })
 }

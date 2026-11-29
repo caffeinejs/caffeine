@@ -68,7 +68,7 @@ export type RouteOptionsInput<C = unknown> = Partial<RouteOptions> | RouteOption
  * @example
  * ```ts
  * @Controller('/hooks')
- * @RouteOptions<{ webhooks: { strict: boolean } }>(cors(false), (o, { config }) => {
+ * @RouteOptions<{ webhooks: { strict: boolean } }>({ cors: false }, (o, { config }) => {
  *   o.csrf = { exempt: !config.webhooks.strict }
  * })
  * class Hooks {}

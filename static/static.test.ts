@@ -433,7 +433,7 @@ describe('staticFiles', () => {
     expect(firstLine(err)).toContain(header)
   })
 
-  // A plugin such as corsPolicy() writes Vary: Origin first; replacing it lets a shared cache hand one origin's
+  // A plugin such as cors() writes Vary: Origin first; replacing it lets a shared cache hand one origin's
   // Access-Control-Allow-Origin to another.
   it('keeps a Vary written before it, adding Accept-Encoding', async () => {
     const varying = plugin(app => {

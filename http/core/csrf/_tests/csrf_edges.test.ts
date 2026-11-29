@@ -5,9 +5,9 @@ import { connect } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
-import { csrfExempt, type OriginPredicate, type WebApplication, Router } from '../../../index.js'
+import { type OriginPredicate, type WebApplication, Router } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { corsPolicy } from '../../cors/cors.js'
+import { cors } from '../../cors/cors.js'
 import { csrf } from '../csrf.js'
 
 /**
@@ -292,7 +292,7 @@ describe('csrf() at the edges', () => {
 
   describe('with CORS', () => {
     const fromFront = { origin: 'https://front.example', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors' }
-    const cors = corsPolicy(c => void c.origins('https://front.example').credentials(true))
+    const policy = cors(c => void c.origins('https://front.example').credentials(true))
 
     // An origin CORS allows is not trusted here. CORS writes its headers as the answer goes out, so the front end reads
     // the 403 whichever of the two was registered first.
@@ -302,8 +302,8 @@ describe('csrf() at the edges', () => {
     ])('carries the CORS headers on a refusal, with %s', async (_order, corsFirst) => {
       const app = await ready(
         corsFirst
-          ? createWebApplication({ adapter: node() }).use(cors).use(csrf()).mount(echo())
-          : createWebApplication({ adapter: node() }).use(csrf()).use(cors).mount(echo()),
+          ? createWebApplication({ adapter: node() }).use(policy).use(csrf()).mount(echo())
+          : createWebApplication({ adapter: node() }).use(csrf()).use(policy).mount(echo()),
       )
       const refused = await post(app, '/echo', fromFront)
 
@@ -312,7 +312,7 @@ describe('csrf() at the edges', () => {
     })
 
     it('never refuses a preflight', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(cors).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: node() }).use(policy).use(csrf()).mount(echo()))
       const res = await app.request('/echo', {
         method: 'OPTIONS',
         headers: { ...fromFront, 'access-control-request-method': 'POST' },
@@ -329,7 +329,7 @@ describe('csrf() at the edges', () => {
         .use(csrf(c => c.name('admin').exclude('/admin/hooks')))
         .post('/hooks', ok)
         .post('/marked')
-        .config(csrfExempt())
+        .config({ csrf: { exempt: true } })
         .handler(ok)
 
       const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(admin))

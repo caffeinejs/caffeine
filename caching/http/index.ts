@@ -12,7 +12,6 @@ export type {
 export type { HTTPCachingOptions } from './options.js'
 export { HTTPCachingOptionsBuilder } from './options_builder.js'
 export { CacheControl, CacheInvalidate } from './decorators/index.js'
-export { cacheControl, cacheInvalidate } from './helpers/index.js'
 export { HTTPCaching, cachePlugin, type HTTPCachingConfigurer } from './plugin.js'
 export { ErrCacheStoreTimeout } from './store_signal.js'
 export {

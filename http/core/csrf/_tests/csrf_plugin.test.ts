@@ -19,7 +19,6 @@ import {
   Identity,
   Post,
   Principal,
-  csrfExempt,
   type ActionResult,
   type IContext,
   type CSRFBuilder,
@@ -506,8 +505,12 @@ describe('csrf()', () => {
 
     // A route's own mark is the more specific word: an application route under a prefix excluded for somebody
     // else's routes stays protected when it says so.
-    it('keeps a route marked csrfExempt(false) protected under an excluded prefix', async () => {
-      const hooks = new Router('/hooks').post('/provider', ok).post('/settings').config(csrfExempt(false)).handler(ok)
+    it('keeps a route marked csrf: { exempt: false } protected under an excluded prefix', async () => {
+      const hooks = new Router('/hooks')
+        .post('/provider', ok)
+        .post('/settings')
+        .config({ csrf: { exempt: false } })
+        .handler(ok)
 
       const app = await ready(
         createWebApplication({ adapter: node() })
@@ -519,12 +522,12 @@ describe('csrf()', () => {
       expect((await post(app, '/hooks/settings', CROSS_SITE)).status).toBe(403)
     })
 
-    it('takes csrfExempt() on a router, and csrfExempt(false) on one of its routes', async () => {
+    it('takes csrf: { exempt: true } on a router, and csrf: { exempt: false } on one of its routes', async () => {
       const hooks = new Router('/hooks')
-        .config(csrfExempt())
+        .config({ csrf: { exempt: true } })
         .post('/open', ok)
         .post('/closed')
-        .config(csrfExempt(false))
+        .config({ csrf: { exempt: false } })
         .handler(ok)
 
       const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(hooks, echo()))
@@ -592,7 +595,7 @@ describe('csrf()', () => {
           )
           .mount(
             echo(),
-            new Router('/hooks').config(csrfExempt()).post('/', ok),
+            new Router('/hooks').config({ csrf: { exempt: true } }).post('/', ok),
             new Router('/excluded').post('/', ok),
           ),
       )

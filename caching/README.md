@@ -56,18 +56,18 @@ requests for a response that is not stored yet run the handler once, not once ea
 decorators, as route options set with `.config(...)`:
 
 ```ts
-import { cacheControl, cacheInvalidate } from '@caffeinejs/caching/http'
+import '@caffeinejs/caching/http' // declares the `cache` and `cacheInvalidate` route options
 import { Router } from '@caffeinejs/http'
 import { Minute } from '@caffeinejs/std/duration'
 
 const pets = new Router('/pets')
 pets
   .get('/')
-  .config(cacheControl({ ttl: 5 * Minute, tags: ['pets'] }))
+  .config({ cache: { ttl: 5 * Minute, tags: ['pets'] } })
   .handler(() => petStore.all())
 pets
   .post('/')
-  .config(cacheInvalidate({ tags: ['pets'] }))
+  .config({ cacheInvalidate: { tags: ['pets'] } })
   .handler(() => ({ created: true }))
 ```
 

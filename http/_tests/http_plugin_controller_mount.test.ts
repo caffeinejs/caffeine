@@ -2,7 +2,7 @@ import { Injectable } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { corsPolicy } from '../core/cors/cors.js'
+import { cors } from '../core/cors/cors.js'
 import {
   Controller,
   Get,
@@ -57,7 +57,7 @@ class GuardedController {
   }
 }
 
-@Use(corsPolicy(c => c.origins('https://app.example')))
+@Use(cors(c => c.origins('https://app.example')))
 @Controller('/cors')
 class CORSController {
   @Get('/')

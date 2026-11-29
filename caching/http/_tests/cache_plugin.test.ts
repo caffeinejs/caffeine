@@ -5,7 +5,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { HTTPCaching, cacheControl } from '../index.js'
+import { HTTPCaching } from '../index.js'
 
 /** Where the plugin installs: once per context, the root or a route group, each install with its own store. */
 describe('cache plugin wiring', () => {
@@ -24,7 +24,7 @@ describe('cache plugin wiring', () => {
     const router = new Router('/group-install').use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     router
       .get('/data')
-      .config(cacheControl({ ttl: 60 * Second }))
+      .config({ cache: { ttl: 60 * Second } })
       .handler(() => ({ ok: true }))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) }).mount(
@@ -45,7 +45,7 @@ describe('cache plugin wiring', () => {
       const router = new Router(`/group-own-${name}`).use(HTTPCaching(b => b.store(stores[name])))
       router
         .get('/data')
-        .config(cacheControl({ ttl: 60 * Second, key: () => 'data' }))
+        .config({ cache: { ttl: 60 * Second, key: () => 'data' } })
         .handler(() => ({ name }))
 
       return router
@@ -72,14 +72,14 @@ describe('cache plugin wiring', () => {
     const served = new Router('/group-served').use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     served
       .get('/data')
-      .config(cacheControl({ ttl: 60 * Second }))
+      .config({ cache: { ttl: 60 * Second } })
       .handler(() => ({ ok: true }))
 
     let calls = 0
     const uncovered = new Router('/group-uncovered')
     uncovered
       .get('/data')
-      .config(cacheControl({ ttl: 60 * Second }))
+      .config({ cache: { ttl: 60 * Second } })
       .handler(() => ({ calls: ++calls }))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })

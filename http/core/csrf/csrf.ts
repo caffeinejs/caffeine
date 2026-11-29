@@ -64,7 +64,8 @@ export class CSRFBuilder {
    * Registered route paths the check leaves alone, each a prefix of whole segments: `/webhooks` covers `/webhooks`
    * and `/webhooks/stripe`, not `/webhooks-old`. Judged by the path a route was registered under, never the URL
    * requested. For a route the application cannot mark itself; its own are marked with `@CSRFExempt()` or
-   * `csrfExempt()`, and a route's own mark wins: `csrfExempt(false)` keeps it protected under an excluded prefix.
+   * `.config({ csrf: { exempt: true } })`, and a route's own mark wins: `csrf: { exempt: false }` keeps it protected
+   * under an excluded prefix.
    *
    * A missing leading `/` is added.
    *
@@ -148,9 +149,9 @@ export class CSRFBuilder {
  * a request the rules refused, and neither lets through `Origin: null`, a malformed origin, or an `http:` origin on a
  * request known to be HTTPS. A check that throws or rejects fails the request.
  *
- * A route is left alone when it is marked with `@CSRFExempt()` or `csrfExempt()`, or, unmarked, when its registered
- * path is under `.exclude(...)`. A URL no route matched is the not-found answer's. A listener is covered by its own
- * `.listener(name, l => l.use(csrf()))`, a route group by `router.use(csrf())`.
+ * A route is left alone when it is marked with `@CSRFExempt()` or `.config({ csrf: { exempt: true } })`, or, unmarked,
+ * when its registered path is under `.exclude(...)`. A URL no route matched is the not-found answer's. A listener is
+ * covered by its own `.listener(name, l => l.use(csrf()))`, a route group by `router.use(csrf())`.
  *
  * @throws ErrCSRFConfiguration at start-up for a trusted origin that is not one, or an excluded path that is `/`
  * itself or starts with `~/`.
@@ -208,7 +209,7 @@ class CSRFProtection implements HTTPPlugin {
     context.server.hook('onRoute', route => {
       route.options[kCSRFCovers] = [...(route.options[kCSRFCovers] ?? []), options.exclude]
 
-      // A route's own mark is the more specific word: `csrfExempt(false)` keeps it under an excluded prefix.
+      // A route's own mark is the more specific word: `csrf: { exempt: false }` keeps it under an excluded prefix.
       const mark = route.options.csrf?.exempt
       if (mark === true || (mark === undefined && isExcluded(route.url, options.exclude))) {
         exempt.add(route)

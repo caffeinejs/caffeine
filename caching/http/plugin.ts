@@ -37,8 +37,8 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * `router.use(...)` / `@Use(...)` — each with its own settings. Register it once where it covers the routes that
  * declare caching: two over one route both run, each with its own store.
  *
- * Per-route behavior is the `@CacheControl` / `@CacheInvalidate` decorators or the `cacheControl()` /
- * `cacheInvalidate()` route options, set with `.config(...)`. Wherever it is installed, its hooks run after every
+ * Per-route behavior is the `@CacheControl` / `@CacheInvalidate` decorators or the `cache` /
+ * `cacheInvalidate` route options, set with `.config(...)`. Wherever it is installed, its hooks run after every
  * hook of the server, its routers and the route's guards, so a request the authentication gate or a guard refuses is
  * never served from the store. A payload an earlier `onSend` hook turned into a stream is neither hashed nor stored.
  */

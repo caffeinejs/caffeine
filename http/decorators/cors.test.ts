@@ -2,7 +2,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { corsPolicy } from '../core/cors/cors.js'
+import { cors } from '../core/cors/cors.js'
 import { Controller } from './controller.js'
 import { CORS } from './cors.js'
 import { Get } from './verbs.js'
@@ -30,7 +30,7 @@ describe('@CORS', () => {
     }
     void Partnered
 
-    const built = createWebApplication({ container: new CaffeineIoC() }).use(corsPolicy(c => c.origins(A)))
+    const built = createWebApplication({ container: new CaffeineIoC() }).use(cors(c => c.origins(A)))
     app = built
     await built.bootstrap()
 
@@ -58,7 +58,7 @@ describe('@CORS', () => {
     }
     void Mixed
 
-    const built = createWebApplication({ container: new CaffeineIoC() }).use(corsPolicy(c => c.origins(A)))
+    const built = createWebApplication({ container: new CaffeineIoC() }).use(cors(c => c.origins(A)))
     app = built
     await built.bootstrap()
 

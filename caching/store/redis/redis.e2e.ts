@@ -18,7 +18,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { createClient, createCluster } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { HTTPCaching, cacheControl, cacheInvalidate } from '../../http/index.js'
+import { HTTPCaching } from '../../http/index.js'
 import { describeHTTPCacheStoreContract } from '../../http/store.testkit.js'
 import { RedisHTTPCacheStore, type RedisHTTPCacheClient } from './index.js'
 
@@ -231,11 +231,11 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       const pets = new Router('/pets')
       pets
         .get('/')
-        .config(cacheControl({ ttl: 60 * Second, tags: ['pets'] }))
+        .config({ cache: { ttl: 60 * Second, tags: ['pets'] } })
         .handler(() => ({ calls: ++calls }))
       pets
         .post('/')
-        .config(cacheInvalidate({ tags: ['pets'] }))
+        .config({ cacheInvalidate: { tags: ['pets'] } })
         .handler(() => ({ created: true }))
 
       const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })

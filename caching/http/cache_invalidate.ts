@@ -5,6 +5,16 @@ import { assertTags } from './_util.js'
 import type { CacheDeps } from './cache_control.js'
 import { withStoreSignal } from './store_signal.js'
 
+declare module '@caffeinejs/http' {
+  interface RouteOptions {
+    /**
+     * Read by the caching plugin: the tags this route evicts after a successful mutating request. Set it on the route
+     * that mutates: under a router's `.config(...)` it covers every route of the router, and a read evicts too.
+     */
+    cacheInvalidate?: CacheInvalidateOptions | false
+  }
+}
+
 export interface CacheInvalidateOptions {
   /**
    * The tags to evict once the request is answered with a `2xx` or a `3xx`: every entry stored under any of

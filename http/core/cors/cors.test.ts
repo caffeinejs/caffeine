@@ -15,7 +15,7 @@ import { BaseAuthenticationHandler } from '../security/auth/handler.js'
 import { AuthenticateResult, AuthenticationTicket } from '../security/auth/ticket.js'
 import { Claim, Identity, Principal } from '../security/identity.js'
 import { authentication } from '../security/security.js'
-import { cors, corsPolicy, type CORSBuilder } from './cors.js'
+import { cors, type CORSBuilder } from './cors.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
 type AnyRouter = Router<any, any, any, any, any>
@@ -62,14 +62,14 @@ const r = () =>
     .handler(() => 'p')
 const off = () =>
   new Router('/off')
-    .config(cors(false))
+    .config({ cors: false })
     .get('/')
     .handler(() => 'off')
 
 /** The fetch application with `/r` and `/off`, under a policy allowing `A`, or the one `configure` writes. */
 async function serve(configure: (c: CORSBuilder) => CORSBuilder = c => c.origins(A), ...routers: AnyRouter[]) {
   const built = createWebApplication()
-    .use(corsPolicy(configure))
+    .use(cors(configure))
     .mount(r(), off(), ...routers)
   app = built
   await built.bootstrap()
@@ -86,7 +86,7 @@ function corsHeaders(res: Response): Record<string, string> {
   return Object.fromEntries([...res.headers].filter(([name]) => name.startsWith('access-control-')))
 }
 
-describe('corsPolicy() on an actual request', () => {
+describe('cors() on an actual request', () => {
   it('allows a listed origin, and varies on Origin', async () => {
     const res = await (await serve()).request('/r', { headers: { origin: A } })
 
@@ -111,7 +111,7 @@ describe('corsPolicy() on an actual request', () => {
     expect(res.headers.get('vary')).toBe('Origin')
   })
 
-  it('leaves a route marked cors(false) alone', async () => {
+  it('leaves a route marked cors: false alone', async () => {
     const res = await (await serve()).request('/off', { headers: { origin: A } })
 
     expect(res.status).toBe(200)
@@ -119,9 +119,9 @@ describe('corsPolicy() on an actual request', () => {
     expect(res.headers.get('vary')).toBe(null)
   })
 
-  it("lets a route's cors(...) name origins of its own for its answers, not its preflight", async () => {
+  it("lets a route's cors option name origins of its own for its answers, not its preflight", async () => {
     const wide = new Router('/wide')
-      .config(cors({ origins: [PARTNER] }))
+      .config({ cors: { origins: [PARTNER] } })
       .get('/')
       .handler(() => 'w')
     const built = await serve(undefined, wide)
@@ -178,10 +178,10 @@ describe('corsPolicy() on an actual request', () => {
 
   it.each([
     ['authentication() first', true],
-    ['corsPolicy() first', false],
+    ['cors() first', false],
   ])("answers the gate's refusal, with %s", async (_order, gateFirst) => {
     const gate = authentication()
-    const policy = corsPolicy(c => c.origins(A))
+    const policy = cors(c => c.origins(A))
     const built = createWebApplication()
       .install(Authentication(a => a.addStrategy('A', new HeaderScheme('A', 'x-a')).default('A')))
       .use(gateFirst ? gate : policy)
@@ -203,9 +203,7 @@ describe('corsPolicy() on an actual request', () => {
 
   it('answers on a listener its own policy, and leaves the application alone', async () => {
     const built = createWebApplication()
-      .listener('admin', l =>
-        l.use(corsPolicy(c => c.origins(A))).mount(new Router('/jobs').get('/').handler(() => 'jobs')),
-      )
+      .listener('admin', l => l.use(cors(c => c.origins(A))).mount(new Router('/jobs').get('/').handler(() => 'jobs')))
       .mount(new Router('/own').get('/').handler(() => 'own'))
     app = built
     await built.bootstrap()
@@ -220,7 +218,7 @@ describe('corsPolicy() on an actual request', () => {
   })
 })
 
-describe('corsPolicy() on a preflight', () => {
+describe('cors() on a preflight', () => {
   it('grants the method a route serves, reflecting the headers asked for', async () => {
     const res = await (
       await serve()
@@ -294,7 +292,7 @@ describe('corsPolicy() on a preflight', () => {
   // With a constrained route a preflight to a path no route serves still lands on none, and gets the policy's own.
   it('grants a preflight to a path no route serves beside a constrained route', async () => {
     const built = createWebApplication()
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(
         new Router('/v')
           .config(version('1.0.0'))
@@ -313,10 +311,10 @@ describe('corsPolicy() on a preflight', () => {
   // router that no route serves.
   it('grants a preflight under a router with a policy of its own from the server policy', async () => {
     const built = createWebApplication()
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(
         new Router('/s')
-          .use(corsPolicy(c => c.origins('https://b.example')))
+          .use(cors(c => c.origins('https://b.example')))
           .get('/x')
           .handler(() => 's'),
       )
@@ -337,9 +335,9 @@ describe('corsPolicy() on a preflight', () => {
     expect(res.headers.get('vary')).toBe('Accept')
   })
 
-  it('grants the preflight of a route marked cors(true) from the policy', async () => {
+  it('grants the preflight of a route marked cors: true from the policy', async () => {
     const on = new Router('/on')
-      .config(cors(true))
+      .config({ cors: true })
       .get('/')
       .handler(() => 'on')
     const res = await (await serve(undefined, on)).request('/on', preflight(A, 'GET'))
@@ -359,7 +357,7 @@ describe('corsPolicy() on a preflight', () => {
       'GET',
       async () => {
         const built = createWebApplication()
-          .use(corsPolicy(c => c.origins(A)))
+          .use(cors(c => c.origins(A)))
           .mount(
             new Router('/v')
               .config(version('1.0.0'))
@@ -377,7 +375,7 @@ describe('corsPolicy() on a preflight', () => {
     expect([res.status, corsHeaders(res)]).toEqual([400, {}])
   })
 
-  it('grants the preflight to a route marked cors(false), and leaves its answer without CORS headers', async () => {
+  it('grants the preflight to a route marked cors: false, and leaves its answer without CORS headers', async () => {
     const built = await serve()
 
     const pre = await built.request('/off', preflight(A, 'GET'))
@@ -387,12 +385,12 @@ describe('corsPolicy() on a preflight', () => {
     expect(corsHeaders(actual)).toEqual({})
   })
 
-  it('refuses the preflight that lands on an OPTIONS route marked cors(false)', async () => {
+  it('refuses the preflight that lands on an OPTIONS route marked cors: false', async () => {
     const built = await serve(
       undefined,
       new Router()
         .options('/admin')
-        .config(cors(false))
+        .config({ cors: false })
         .handler(() => 'own')
         .delete('/admin')
         .handler(() => 'gone'),
@@ -428,7 +426,7 @@ describe('corsPolicy() on a preflight', () => {
     const warn = vi.fn()
     const built = createWebApplication()
       .logger(b => b.use({ ...newNoopLogger(), warn }))
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(
         new Router('/v')
           .config(version('1.0.0'))
@@ -436,7 +434,7 @@ describe('corsPolicy() on a preflight', () => {
           .handler(() => 'v1'),
         new Router('/v')
           .name('V2')
-          .config(version('2.0.0'), cors(false))
+          .config(version('2.0.0'), { cors: false })
           .get('/')
           .handler(() => 'v2'),
       )
@@ -476,7 +474,7 @@ describe('corsPolicy() on a preflight', () => {
   it("answers a preflight under a matcher of the application's own as under the default one", async () => {
     const built = createWebApplication()
       .server(() => ({ matcher: strategies => findMyWayMatcher(strategies) }))
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(
         new Router('/v')
           .config(version('1.0.0'))
@@ -493,7 +491,7 @@ describe('corsPolicy() on a preflight', () => {
 
   it('answers on the Node application the same way', async () => {
     const built = createWebApplication({ adapter: node() })
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(r())
     app = built
     await built.bootstrap()
@@ -510,7 +508,7 @@ describe('corsPolicy() on a preflight', () => {
   })
 })
 
-describe('corsPolicy() refusals at start-up', () => {
+describe('cors() refusals at start-up', () => {
   const x = (...inputs: Parameters<AnyRouter['config']>) =>
     new Router('/x')
       .config(...inputs)
@@ -518,66 +516,66 @@ describe('corsPolicy() refusals at start-up', () => {
       .handler(() => 'x')
 
   it.each<[string, (c: CORSBuilder) => CORSBuilder, AnyRouter | undefined, string]>([
-    ['no origin', c => c, undefined, 'Cannot build corsPolicy(): it names no origin'],
+    ['no origin', c => c, undefined, 'Cannot build cors(): it names no origin'],
     [
       '"*" beside an origin',
       c => c.origins('*', A),
       undefined,
-      'Cannot build corsPolicy(): "*" stands alone, with no other origin',
+      'Cannot build cors(): "*" stands alone, with no other origin',
     ],
     [
       '"*" with credentials',
       c => c.origins('*').credentials(),
       undefined,
-      'Cannot build corsPolicy(): a browser refuses credentials for every origin ("*")',
+      'Cannot build cors(): a browser refuses credentials for every origin ("*")',
     ],
     [
       'an origin with a path',
       c => c.origins('https://app.example/x'),
       undefined,
-      'Cannot build corsPolicy(): "https://app.example/x" is not an origin: an origin is a scheme, a host and a port',
+      'Cannot build cors(): "https://app.example/x" is not an origin: an origin is a scheme, a host and a port',
     ],
     [
       'an allowed header that is not a header name',
       c => c.origins(A).allowedHeaders('bad header'),
       undefined,
-      'Cannot build corsPolicy(): "bad header" is not a header name',
+      'Cannot build cors(): "bad header" is not a header name',
     ],
     [
       'an exposed header that is not a header name',
       c => c.origins(A).exposedHeaders('bad header'),
       undefined,
-      'Cannot build corsPolicy(): "bad header" is not a header name',
+      'Cannot build cors(): "bad header" is not a header name',
     ],
     [
       'a maxAge under a second',
       c => c.origins(A).maxAge(500 * Millisecond),
       undefined,
-      'Cannot build corsPolicy(): maxAge "500ms" is under a second',
+      'Cannot build cors(): maxAge "500ms" is under a second',
     ],
     [
       'a route allowing "*" under credentials',
       c => c.origins(A).credentials(),
-      x(cors({ origins: ['*'] })),
+      x({ cors: { origins: ['*'] } }),
       'Cannot serve "GET /x": a browser refuses credentials for every origin ("*")',
     ],
     [
       'a route naming a member that is not a setting',
       c => c.origins(A),
-      x(cors({ origin: '*' } as never)),
+      x({ cors: { origin: '*' } } as never),
       'Cannot serve "GET /x": "origin" is not a CORS setting',
     ],
     [
       'a credentials setting that is not a boolean',
       c => c.config({ origins: [A], credentials: 'true' as never }),
       undefined,
-      'Cannot build corsPolicy(): "credentials" must be true or false',
+      'Cannot build cors(): "credentials" must be true or false',
     ],
     [
       'a maxAge that is not a duration',
       c => c.config({ origins: [A], maxAge: '10m' as never }),
       undefined,
-      'Cannot build corsPolicy(): "maxAge" must be a duration',
+      'Cannot build cors(): "maxAge" must be a duration',
     ],
     [
       'a route whose setting is neither an object nor a boolean',
@@ -589,7 +587,7 @@ describe('corsPolicy() refusals at start-up', () => {
       'Cannot serve "GET /x": its CORS setting must be an object or a boolean',
     ],
   ])('refuses %s', async (_what, configure, router, message) => {
-    const built = createWebApplication().use(corsPolicy(configure))
+    const built = createWebApplication().use(cors(configure))
     if (router !== undefined) {
       built.mount(router)
     }
@@ -605,7 +603,7 @@ describe('corsPolicy() refusals at start-up', () => {
   // still answered first.
   it("keeps an application's own OPTIONS route under a server's policy", async () => {
     const built = createWebApplication()
-      .use(corsPolicy(c => c.origins(A)))
+      .use(cors(c => c.origins(A)))
       .mount(
         new Router()
           .options('/')
@@ -625,8 +623,8 @@ describe('corsPolicy() refusals at start-up', () => {
   // a preflight.
   it('starts two policies on one server, and answers a preflight with the first', async () => {
     const built = createWebApplication()
-      .use(corsPolicy(c => c.origins(A)))
-      .use(corsPolicy(c => c.origins(PARTNER)))
+      .use(cors(c => c.origins(A)))
+      .use(cors(c => c.origins(PARTNER)))
       .mount(new Router('/two').get('/', () => 'two'))
     app = built
     await built.bootstrap()
@@ -637,11 +635,11 @@ describe('corsPolicy() refusals at start-up', () => {
   })
 })
 
-describe('corsPolicy() on a router', () => {
+describe('cors() on a router', () => {
   async function routed() {
     const built = createWebApplication().mount(
       new Router('/s')
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/x')
         .handler(() => 's'),
       new Router('/plain').get('/').handler(() => 'plain'),
@@ -685,7 +683,7 @@ describe('corsPolicy() on a router', () => {
   it('answers a preflight under its path from its settings, whichever scope serves the route', async () => {
     const built = createWebApplication().mount(
       new Router('/api')
-        .use(corsPolicy(c => c.origins(A).credentials(true)))
+        .use(cors(c => c.origins(A).credentials(true)))
         .get('/x')
         .handler(() => 'x'),
       new Router('/api/admin').delete('/users/:id').handler(() => 'gone'),
@@ -706,11 +704,11 @@ describe('corsPolicy() on a router', () => {
   it('refuses two policies on routers at the same path at start-up', async () => {
     const built = createWebApplication().mount(
       new Router('/api')
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/a')
         .handler(() => 'a'),
       new Router('/api')
-        .use(corsPolicy(c => c.origins(PARTNER)))
+        .use(cors(c => c.origins(PARTNER)))
         .get('/b')
         .handler(() => 'b'),
     )
@@ -725,7 +723,7 @@ describe('corsPolicy() on a router', () => {
     const built = createWebApplication()
       .mount(
         new Router('/api')
-          .use(corsPolicy(c => c.origins(A)))
+          .use(cors(c => c.origins(A)))
           .get('/data')
           .handler(() => 'data'),
       )
@@ -749,7 +747,7 @@ describe('corsPolicy() on a router', () => {
   ])('answers preflights under a router at %s', async (path, route, urls) => {
     const built = createWebApplication().mount(
       new Router(path)
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get(route)
         .handler(() => 'ok'),
     )
@@ -768,7 +766,7 @@ describe('corsPolicy() on a router', () => {
         .extend((group: { prefix(prefix: string): unknown }) => {
           group.prefix('/tenants/:id')
         })
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/', () => 'root'),
     )
     app = built
@@ -783,7 +781,7 @@ describe('corsPolicy() on a router', () => {
   it("leaves a preflight to a sibling router's OPTIONS route to that route", async () => {
     const built = createWebApplication().mount(
       new Router('/api')
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/task')
         .handler(() => 'task'),
       new Router('/api').options('/task', () => 'sibling'),
@@ -802,7 +800,7 @@ describe('corsPolicy() on a router', () => {
     const built = createWebApplication().mount(
       new Router('/api')
         .config(version('1.0.0'))
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .options('/', () => 'own'),
     )
     app = built
@@ -816,7 +814,7 @@ describe('corsPolicy() on a router', () => {
   // An `OPTIONS` route of the application's at the policy's own path holds the route the policy serves there.
   it("refuses an unconstrained OPTIONS route of the application's at the policy's path at start-up", async () => {
     const built = createWebApplication().mount(
-      new Router('/api').use(corsPolicy(c => c.origins(A))).options('/', () => 'own'),
+      new Router('/api').use(cors(c => c.origins(A))).options('/', () => 'own'),
     )
     app = built
 
@@ -828,7 +826,7 @@ describe('corsPolicy() on a router', () => {
   it("answers the preflights of an OPTIONS route of the application's under its path, and leaves it the rest", async () => {
     const built = createWebApplication().mount(
       new Router('/api')
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .options('/task', () => 'own')
         .get('/task', () => 'task'),
     )
@@ -851,7 +849,7 @@ describe('corsPolicy() on a router', () => {
     const built = createWebApplication().mount(
       new Router('/ver')
         .config(version('1.0.0'))
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/x')
         .handler(() => 'x'),
     )
@@ -871,7 +869,7 @@ describe('corsPolicy() on a router', () => {
     const built = createWebApplication().mount(
       new Router('/s')
         .config(options)
-        .use(corsPolicy(c => c.origins(A)))
+        .use(cors(c => c.origins(A)))
         .get('/x')
         .handler(() => 's'),
     )

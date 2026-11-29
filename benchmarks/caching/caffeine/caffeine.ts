@@ -1,4 +1,4 @@
-import { HTTPCaching, cacheControl } from '@caffeinejs/caching/http'
+import { HTTPCaching } from '@caffeinejs/caching/http'
 import { MemoryHTTPCacheStore } from '@caffeinejs/caching/store/memory'
 import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
@@ -14,7 +14,7 @@ api.get('/health', () => ({ ok: true }))
 
 const products = api.get('/api/products')
 if (cached) {
-  products.config(cacheControl({ ttl: TTL_SECONDS * Second }))
+  products.config({ cache: { ttl: TTL_SECONDS * Second } })
 }
 products.handler(() => PRODUCTS)
 

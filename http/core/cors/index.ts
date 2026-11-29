@@ -1,1 +1,1 @@
-export { CORSBuilder, cors, corsPolicy, type CORSConfig } from './cors.js'
+export { CORSBuilder, cors, type CORSConfig } from './cors.js'

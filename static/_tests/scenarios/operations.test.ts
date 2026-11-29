@@ -1,6 +1,6 @@
 import {
   Catch,
-  corsPolicy,
+  cors,
   ErrHTTPNotFound,
   healthProbes,
   type HTTPPlugin,
@@ -86,7 +86,7 @@ describe('a single-page application next to the plugins an application runs in p
 
   it('coexists with a CORS plugin', async () => {
     app = isolated()
-      .use(corsPolicy(c => c.origins('https://app.example')))
+      .use(cors(c => c.origins('https://app.example')))
       .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()

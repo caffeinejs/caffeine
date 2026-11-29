@@ -12,4 +12,4 @@ export {
   type OriginVerdict,
 } from './origin.js'
 export { CSRFBuilder, csrf } from './csrf.js'
-export { CSRFExempt, csrfExempt, type CSRFRouteConfig } from './route.js'
+export { CSRFExempt, type CSRFRouteConfig } from './route.js'

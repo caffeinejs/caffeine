@@ -12,7 +12,7 @@ import { Second, Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { HTTPCaching, cacheControl, type CacheControlOptions } from '../index.js'
+import { HTTPCaching, type CacheControlOptions } from '../index.js'
 
 // Programmatic routes on a container that reads no decorators: the controller registry is global, and another
 // test's controller is not part of what is being refused here.
@@ -30,7 +30,7 @@ describe('what a route may ask of the cache, checked while it registers', () => 
     const router = new Router('/attach')
     router
       .get('/data')
-      .config(cacheControl(options))
+      .config({ cache: options })
       .handler(() => ({ ok: true }))
 
     const app = newApp()
@@ -109,12 +109,12 @@ describe('constrained routes that share a URL', () => {
     pets
       .get('/')
       .name('v1')
-      .config(version('1.0.0'), cacheControl(v1))
+      .config(version('1.0.0'), { cache: v1 })
       .handler(() => ({ v: 1 }))
     pets
       .get('/')
       .name('v2')
-      .config(version('2.0.0'), cacheControl(v2))
+      .config(version('2.0.0'), { cache: v2 })
       .handler(() => ({ v: 2 }))
 
     return pets
@@ -183,7 +183,7 @@ describe('constrained routes that share a URL', () => {
       const router = new Router('/tenant-data')
       router
         .get('/')
-        .config(constraint('tenant', 'acme'), cacheControl(options))
+        .config(constraint('tenant', 'acme'), { cache: options })
         .handler(() => ({ tenant: 'acme' }))
 
       const app = newApp()

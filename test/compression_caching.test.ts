@@ -1,6 +1,6 @@
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 
-import { HTTPCaching, cacheControl } from '@caffeinejs/caching/http'
+import { HTTPCaching } from '@caffeinejs/caching/http'
 import { MemoryHTTPCacheStore } from '@caffeinejs/caching/store/memory'
 import { CaffeineIoC } from '@caffeinejs/di'
 import { Router, createWebApplication } from '@caffeinejs/http'
@@ -30,7 +30,7 @@ function report(): Router<any, any, any, any, any> {
   const router = new Router('/report')
   router
     .get('/')
-    .config(cacheControl({ ttl: 10 * Minute }))
+    .config({ cache: { ttl: 10 * Minute } })
     .handler(ctx => {
       runs++
       ctx.header('x-runs', String(runs))
@@ -128,7 +128,7 @@ describe('compression() on the server with HTTPCaching on a router, the order it
     const router = new Router('/flaky')
     router
       .get('/')
-      .config(cacheControl({ ttl: 1 * Minute, staleIfError: 5 * Minute }))
+      .config({ cache: { ttl: 1 * Minute, staleIfError: 5 * Minute } })
       .handler(ctx => {
         if (failing) {
           ctx.status(503).header('content-type', 'text/plain')

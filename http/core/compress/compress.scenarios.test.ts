@@ -9,7 +9,7 @@ import { node } from '../../platform/node.testkit.js'
 import { Attachment } from '../attachment/attachment.js'
 import { ErrHTTPNotFound } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { compress, compression } from './compress.js'
+import { compression } from './compress.js'
 import { decodeAs, send, type WireReply } from './compress.testkit.js'
 import { isCompressible } from './negotiate.js'
 
@@ -215,13 +215,13 @@ describe('feeds under compression()', () => {
 })
 
 describe('routers that decide for themselves', () => {
-  it('compresses /api, leaves /health alone with compress(false), and leaves a router outside the plugin alone', async () => {
+  it('compresses /api, leaves /health alone with compression: false, and leaves a router outside the plugin alone', async () => {
     const BODY = { items: 'x'.repeat(4 * KiB) }
     const api = new Router('/api').use(compression())
     api.get('/').handler(() => BODY)
     api
       .get('/health')
-      .config(compress(false))
+      .config({ compression: false })
       .handler(() => BODY)
     const assets = new Router('/assets').get('/').handler(() => BODY)
     const origin = await listen(app(), api, assets)

@@ -5,8 +5,6 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   ErrCacheStoreTimeout,
   HTTPCaching,
-  cacheControl,
-  cacheInvalidate,
   type CacheErrorEvent,
   type CacheHitEvent,
   type CacheInvalidateEvent,
@@ -79,11 +77,11 @@ function routes(calls: { n: number }) {
   const pets = new Router('/pets')
   pets
     .get('/')
-    .config(cacheControl({ ttl: 60 * Second, tags: ['pets'], staleWhileRevalidate: 30 * Second }))
+    .config({ cache: { ttl: 60 * Second, tags: ['pets'], staleWhileRevalidate: 30 * Second } })
     .handler(() => ({ calls: ++calls.n }))
   pets
     .put('/:id')
-    .config(cacheInvalidate({ tags: ['pets'] }))
+    .config({ cacheInvalidate: { tags: ['pets'] } })
     .handler(() => ({ ok: true }))
 
   const plain = new Router('/plain')

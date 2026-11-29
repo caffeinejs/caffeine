@@ -12,7 +12,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HTTPCachingConfigSchema } from './_spectypes/index.js'
 import {
   HTTPCaching,
-  cacheControl,
   type HTTPCacheEntry,
   type HTTPCacheGetOptions,
   type HTTPCacheStore,
@@ -77,7 +76,7 @@ async function start(
   const router = new Router('/cfg')
   router
     .get('/data')
-    .config(cacheControl({ ttl: 60 * Second }))
+    .config({ cache: { ttl: 60 * Second } })
     .handler(options?.handler ?? (() => options?.body ?? 'payload'))
 
   const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }), config: conf })

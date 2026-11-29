@@ -147,7 +147,7 @@ export class RouteChain<
    * context and its start-up configuration.
    *
    * ```ts
-   * pets.post('/import').config(cors(false), csrfExempt())
+   * pets.post('/import').config({ cors: false }, { csrf: { exempt: true } })
    * ```
    */
   config(...inputs: RouteOptionsInput<C>[]): this {

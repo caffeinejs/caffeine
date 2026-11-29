@@ -3,7 +3,6 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { ErrHTTPUnsupportedMediaType } from '../error/http.js'
-import type { RouteOptions } from '../routing/options.js'
 import { BODY_METHODS } from '../server/body.js'
 import { kDecodeBody, type BodyDecoder, type Context } from '../server/context.js'
 import { isOptions } from '../server/settings.js'
@@ -20,10 +19,10 @@ export interface DecompressionConfig {
 declare module '../routing/options.js' {
   interface RouteOptions {
     /**
-     * Read by `decompression()`: `false`, or the request codings this route decodes. A method's list replaces its
-     * controller's.
+     * Read by `decompression()`: `false`, or this route's settings in place of the plugin's. Its `encodings` replace
+     * the plugin's list, and `{}` keeps it. A method's setting replaces its controller's.
      */
-    decompression?: false | { codings: readonly ContentCoding[] }
+    decompression?: DecompressionConfig | false
   }
 }
 
@@ -64,11 +63,12 @@ export class DecompressionBuilder {
  * body reaches the parser as it is.
  *
  * Only the routes of its scope are covered. Register it once, where it covers the routes it should, and tune a route
- * with `decompress(...)`: two over one route both run, the outer one first, so a coding the outer one does not decode
- * is refused before the inner one sees it.
+ * with `.config({ decompression: { encodings: ['gzip'] } })`: two over one route both run, the outer one first, so a
+ * coding the outer one does not decode is refused before the inner one sees it.
  *
  * @throws ErrConfiguration at start-up for a setting that is not one, an unknown or repeated coding, an empty list of
- * codings, and a route's `decompress(...)` that lists none.
+ * codings, and a route's `decompression` option that is neither an object nor `false`, names a member other than
+ * `encodings`, or lists no coding.
  */
 export function decompression<C = unknown>(configure?: HTTPPluginConfigurer<DecompressionBuilder, C>): HTTPPlugin<C> {
   return {
@@ -79,16 +79,6 @@ export function decompression<C = unknown>(configure?: HTTPPluginConfigurer<Deco
       // Resolved as the plugin registers: a bad setting fails start-up where it was written.
       return new DecompressionPlugin(builder[kBuild]()).register(context)
     },
-  }
-}
-
-/**
- * The request codings a route decodes, or every route's of a group, in place of `decompression()`'s; `false` decodes
- * none. The programmatic form of `@Decompress(...)`.
- */
-export function decompress(encodings: ContentCoding | readonly ContentCoding[] | false): Partial<RouteOptions> {
-  return {
-    decompression: encodings === false ? false : { codings: typeof encodings === 'string' ? [encodings] : encodings },
   }
 }
 
@@ -122,7 +112,7 @@ class DecompressionPlugin implements HTTPPlugin {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 
       const decoding = route.options.decompression
-      const codings = decoding === undefined ? own : routeCodings(decoding, where)
+      const codings = decoding === undefined ? own : routeCodings(decoding, own, where)
       // A route that takes no body never decodes one.
       if (codings.length > 0 && route.methods.some(method => BODY_METHODS.has(method))) {
         route.hook('onRequest', ctx => decodeRequest(ctx, codings))
@@ -131,24 +121,34 @@ class DecompressionPlugin implements HTTPPlugin {
   }
 }
 
-// What a route's `decompress(...)` decodes.
-function routeCodings(value: unknown, where: string): readonly ContentCoding[] {
+// What a route's `decompression` option decodes.
+function routeCodings(value: unknown, own: readonly ContentCoding[], where: string): readonly ContentCoding[] {
   if (value === false) {
     return []
   }
 
-  const listed = isOptions(value) ? (value as { codings?: unknown }).codings : undefined
-  if (!Array.isArray(listed)) {
+  if (!isOptions(value)) {
     throw refusal(
       where,
-      '"decompress" must be a list of codings',
-      "Write decompress(['gzip', 'br']) or decompress(false)",
+      'its decompression setting must be an object or false',
+      `Write "decompression: { encodings: ['gzip', 'br'] }" or "decompression: false"`,
     )
   }
 
-  const codings = codingsOf(listed, 'decompress', where)
+  for (const key of Object.keys(value)) {
+    if (key !== 'encodings') {
+      throw refusal(where, `"${key}" is not a decompression setting`, 'Use encodings')
+    }
+  }
+
+  // `{}` keeps the plugin's codings; an `encodings` that is there must be a list, `undefined` included.
+  if (!Object.hasOwn(value, 'encodings')) {
+    return own
+  }
+
+  const codings = codingsOf((value as DecompressionConfig).encodings, 'encodings', where)
   if (codings.length === 0) {
-    throw refusal(where, '"decompress" lists no coding', 'Write decompress(false) to decode nothing on the route')
+    throw refusal(where, '"encodings" lists no coding', 'Write "decompression: false" to decode nothing on the route')
   }
   return codings
 }

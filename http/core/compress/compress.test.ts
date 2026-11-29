@@ -10,7 +10,7 @@ import { node } from '../../platform/node.testkit.js'
 import { type HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { compress, compression, type CompressionBuilder, type ContentCoding } from './compress.js'
+import { compression, type CompressionBuilder, type ContentCoding } from './compress.js'
 import { DECODE, decodeAs, send } from './compress.testkit.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
@@ -332,9 +332,9 @@ describe('compression() on a stream', () => {
 describe('compression() per route', () => {
   const small = () => new Router('/small').get('/').handler(() => 'a'.repeat(100))
 
-  it('leaves a route with compress(false) alone, without varying', async () => {
+  it('leaves a route with compression: false alone, without varying', async () => {
     const off = new Router('/off')
-      .config(compress(false))
+      .config({ compression: false })
       .get('/')
       .handler(() => PETS)
     const res = await (await serve(undefined, off)).request('/off', { headers: { 'accept-encoding': 'gzip' } })
@@ -345,7 +345,7 @@ describe('compression() per route', () => {
 
   it("writes a route's settings over the plugin's", async () => {
     const zero = new Router('/zero')
-      .config(compress({ threshold: 0 }))
+      .config({ compression: { threshold: 0 } })
       .get('/')
       .handler(() => 'a'.repeat(100))
     const res = await (
@@ -360,7 +360,7 @@ describe('compression() per route', () => {
 
   it('offers only the codings a route lists', async () => {
     const only = new Router('/only')
-      .config(compress({ encodings: ['gzip'] }))
+      .config({ compression: { encodings: ['gzip'] } })
       .get('/')
       .handler(() => PETS)
     const res = await (await serve(undefined, only)).request('/only', { headers: { 'accept-encoding': 'br, gzip' } })
@@ -368,12 +368,12 @@ describe('compression() per route', () => {
     expect(res.headers.get('content-encoding')).toBe('gzip')
   })
 
-  it("lets a route's compress(true) turn compression back on under its router's compress(false)", async () => {
-    const router = new Router('/mixed').config(compress(false))
+  it("lets a route's compression: true turn compression back on under its router's compression: false", async () => {
+    const router = new Router('/mixed').config({ compression: false })
     router.get('/off').handler(() => PETS)
     router
       .get('/on')
-      .config(compress(true))
+      .config({ compression: true })
       .handler(() => PETS)
     const app = await serve(undefined, router)
 
@@ -497,14 +497,14 @@ describe('compression() reading its settings once', () => {
     expect(res.headers.get('content-encoding')).toBe(null)
   })
 
-  // A later plugin's factory runs before routes are compiled, where a route's compress({...}) is resolved.
-  it("resolves a route's compress({...}) against the settings it was built with, not a list changed later", async () => {
+  // A later plugin's factory runs before routes are compiled, where a route's compression option is resolved.
+  it("resolves a route's compression option against the settings it was built with, not a list changed later", async () => {
     class Noop implements HTTPPlugin {
       register(): void {}
     }
     const list: ContentCoding[] = ['gzip']
     const zero = new Router('/zero')
-      .config(compress({ threshold: 0 }))
+      .config({ compression: { threshold: 0 } })
       .get('/')
       .handler(() => 'a'.repeat(100))
     const app = createWebApplication()
@@ -549,9 +549,9 @@ describe('compression() refusing settings at start-up', () => {
     expect(await refusal(() => serve(configure))).toBe(`Cannot build compression(): ${reason}`)
   })
 
-  it("refuses a route's compress({ encodings: [] }), and tells it to turn compression off instead", async () => {
+  it("refuses a route's compression: { encodings: [] }, and tells it to turn compression off instead", async () => {
     const route = new Router('/r')
-      .config(compress({ encodings: [] }))
+      .config({ compression: { encodings: [] } })
       .get('/')
       .handler(() => 'r')
     const failure = await serve(undefined, route).then(
@@ -561,7 +561,7 @@ describe('compression() refusing settings at start-up', () => {
 
     expect(failure).toBeInstanceOf(ErrConfiguration)
     expect(failure!.message.split('\n')[0]).toBe('Cannot serve "GET /r": "encodings" lists no coding')
-    expect(failure!.message).toContain('Write compress(false) to turn compression off for the route')
+    expect(failure!.message).toContain('Write "compression: false" to turn compression off for the route')
   })
 
   it('refuses encodings() called with no coding after one with codings: the call empties the list', async () => {
@@ -590,7 +590,7 @@ describe('compression() refusing settings at start-up', () => {
 
   it("names only a route's own settings when refusing an unknown one on a route", async () => {
     const route = new Router('/r')
-      .config(compress({ levle: 9 } as never))
+      .config({ compression: { levle: 9 } } as never)
       .get('/')
       .handler(() => 'r')
     const failure = await serve(undefined, route).then(
@@ -605,9 +605,9 @@ describe('compression() refusing settings at start-up', () => {
     )
   })
 
-  it("refuses a route's compress(...) that is neither an object nor a boolean", async () => {
+  it("refuses a route's compression option that is neither an object nor a boolean", async () => {
     const route = new Router('/r')
-      .config(compress('gzip' as never))
+      .config({ compression: 'gzip' } as never)
       .get('/')
       .handler(() => 'r')
 
@@ -618,7 +618,7 @@ describe('compression() refusing settings at start-up', () => {
 
   it("refuses a route's settings out of range", async () => {
     const route = new Router('/r')
-      .config(compress({ gzip: { level: 12 } }))
+      .config({ compression: { gzip: { level: 12 } } })
       .get('/')
       .handler(() => 'r')
 

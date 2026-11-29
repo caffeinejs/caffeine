@@ -66,7 +66,7 @@ export function isExcluded(path: string, excluded: readonly LiteralPrefix[]): bo
 // What to do instead of excluding a prefix that covers every route.
 const COVERS_EVERY_ROUTE = [
   'Turn the check off with enabled(false)',
-  'Mark the route itself with @CSRFExempt() or csrfExempt()',
+  'Mark the route itself with @CSRFExempt() or .config({ csrf: { exempt: true } })',
 ] as const
 
 // A prefix is a run of whole segments, written with or without its trailing slash: the path itself, and what is under
