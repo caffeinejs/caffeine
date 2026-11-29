@@ -22,7 +22,7 @@ export type BunAdapter = ServerAdapter<BunServerSettings, BunServer | undefined,
 export function bun(): BunAdapter {
   return {
     [kHosting]: settings => {
-      // Before anything else: a runtime that is not Bun is refused before any plugin factory has run.
+      // Before anything else: a runtime that is not Bun is refused before any plugin has registered.
       const serve = bunRuntime()
       const resolved = resolveBunServerSettings(settings)
 

@@ -7,7 +7,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
-import { HTTPPlugin, type HTTPSetupContext, Router } from '../../../index.js'
+import { type HTTPPlugin, type HTTPSetupContext, Router } from '../../../index.js'
 import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
 import { healthProbes } from '../../health/index.js'
 
@@ -120,7 +120,7 @@ describe('the lifecycle of a listener', () => {
 
   it("keeps a listener answering while the application's own server drains, its readiness turning 503", async () => {
     app = createWebApplication({ adapter: node() })
-      .listener('admin', l => l.server(() => ({ listen: listener })).with(healthProbes()))
+      .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
       .shutdown(s => s.drainDelay(300)) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.run()
@@ -228,9 +228,9 @@ describe('the lifecycle of a listener', () => {
   describe('a server that cannot close', () => {
     /** A plugin whose server fails to close with `failure`, once it has stopped listening. */
     const failingToClose = (failure: Error) => () =>
-      new (class extends HTTPPlugin {
-        register({ app }: HTTPSetupContext): void {
-          app.hook('onClose', () => {
+      new (class implements HTTPPlugin {
+        register({ server }: HTTPSetupContext): void {
+          server.hook('onClose', () => {
             throw failure
           })
         }
@@ -243,7 +243,7 @@ describe('the lifecycle of a listener', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(failingToClose(failure))
+            .useFn(failingToClose(failure))
             .mount(jobs()),
         )
         .server(() => ({ listen: listener })) as WebApplication<never, never, unknown, NodeAdapter>
@@ -268,11 +268,11 @@ describe('the lifecycle of a listener', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(failingToClose(adminFailure))
+            .useFn(failingToClose(adminFailure))
             .mount(jobs()),
         )
         .server(() => ({ listen: listener }))
-        .with(failingToClose(ownFailure)) as WebApplication<never, never, unknown, NodeAdapter>
+        .useFn(failingToClose(ownFailure)) as WebApplication<never, never, unknown, NodeAdapter>
 
       await app.run()
 

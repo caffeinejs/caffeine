@@ -16,7 +16,7 @@ import {
   ErrAuthenticationCookies,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../exempt.js'
@@ -58,11 +58,9 @@ class BrokenScheme extends BaseAuthenticationHandler<object> {
 const ok = () => ({ ok: true })
 
 /** Routes a plugin mounts from its own slot, one of them exempt from access control. */
-class PlainRoutes extends HTTPPlugin {
-  override readonly name = 'plain-routes'
-
-  register({ app }: HTTPSetupContext): void {
-    app.mount(
+class PlainRoutes implements HTTPPlugin {
+  register({ server }: HTTPSetupContext): void {
+    server.mount(
       new Router().get('/admin-ui/users', ok).get('/assets/app.js', ok).get('/assets-but-not-really', ok),
       new Router('/metrics').config(accessControlExempt()).get('/', ctx => ({ user: ctx.user })),
     )
@@ -91,8 +89,8 @@ describe('the authentication gate and routes a plugin mounted', () => {
     const app = await ready(
       createWebApplication({ adapter: node() })
         .install(Authentication(auth => auth.addStrategy('Header', new HeaderScheme())))
-        .with(authentication())
-        .with(() => new PlainRoutes()),
+        .use(authentication())
+        .useFn(() => new PlainRoutes()),
     )
 
     expect((await app.request('/admin-ui/users')).status).toBe(200)
@@ -103,10 +101,10 @@ describe('the authentication gate and routes a plugin mounted', () => {
       return ready(
         createWebApplication({ adapter: node() })
           .install(Authentication(auth => auth.addStrategy('Header', new HeaderScheme())))
-          .with(authentication())
+          .use(authentication())
           .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
-          .with(healthProbes())
-          .with(() => new PlainRoutes())
+          .use(healthProbes())
+          .useFn(() => new PlainRoutes())
           .mount(new Router('/compiled').get('/', ok)),
       )
     }
@@ -150,8 +148,8 @@ describe('the authentication gate and routes a plugin mounted', () => {
     const app = await ready(
       createWebApplication({ adapter: node() })
         .install(Authentication(auth => auth.addStrategy('Broken', new BrokenScheme())))
-        .with(authentication())
-        .with(healthProbes())
+        .use(authentication())
+        .use(healthProbes())
         .mount(new Router('/compiled').get('/', ok)),
     )
 
@@ -196,7 +194,7 @@ describe('the challenge of a route that names several schemes', () => {
               .default('Bearer'),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/named').authorize({ schemes }).get('/', ok)),
     )
   }
@@ -252,7 +250,7 @@ describe('an application whose scheme reads cookies', () => {
   it('starts with nothing registered by the application', async () => {
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
-      .with(authentication())
+      .use(authentication())
 
     await expect(app.bootstrap()).resolves.toBeUndefined()
     await app.close()
@@ -260,18 +258,16 @@ describe('an application whose scheme reads cookies', () => {
 
   it('parses the cookies of a request reaching a route registered before authentication', async () => {
     const app = createWebApplication({ adapter: node() })
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
-            override readonly name = 'early-route'
-
-            register({ app }: HTTPSetupContext): void {
-              app.mount(new Router().get('/seen', ctx => ({ seen: ctx.req.cookie('probe') ?? null })))
+          new (class implements HTTPPlugin {
+            register({ server }: HTTPSetupContext): void {
+              server.mount(new Router().get('/seen', ctx => ({ seen: ctx.req.cookie('probe') ?? null })))
             }
           })(),
       )
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
-      .with(authentication())
+      .use(authentication())
 
     await app.bootstrap()
 
@@ -286,7 +282,7 @@ describe('an application whose scheme reads cookies', () => {
     const app = createWebApplication({ adapter: node() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
-      .with(authentication())
+      .use(authentication())
 
     await expect(app.bootstrap()).rejects.toMatchObject({
       name: 'ErrAuthenticationCookies',
@@ -303,7 +299,7 @@ describe('an application whose scheme reads cookies', () => {
     const app = createWebApplication({ adapter: node() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addStrategy('session', handler)))
-      .with(authentication())
+      .use(authentication())
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrAuthenticationCookies)
     await app.close()
@@ -313,7 +309,7 @@ describe('an application whose scheme reads cookies', () => {
     const app = createWebApplication({ adapter: node() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addBasic(b => b.validate(() => null))))
-      .with(authentication())
+      .use(authentication())
 
     await expect(app.bootstrap()).resolves.toBeUndefined()
     await app.close()

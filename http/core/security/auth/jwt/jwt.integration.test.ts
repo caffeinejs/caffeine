@@ -61,7 +61,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -88,7 +88,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -113,7 +113,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -139,7 +139,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -173,7 +173,7 @@ describe('JWTBearerHandler', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -207,7 +207,7 @@ describe('JWTBearerHandler', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -235,7 +235,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -264,7 +264,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -291,7 +291,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -330,7 +330,7 @@ describe('JWTBearerHandler', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -372,7 +372,7 @@ describe('JWTBearerHandler', () => {
           ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -402,7 +402,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -436,7 +436,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -467,7 +467,7 @@ describe('JWTBearerHandler', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     const app = builder
     await app.bootstrap()
 

@@ -83,7 +83,7 @@ export interface RunInfoEntry {
 
 /**
  * Where features report what they run, for {@link RunInfo.contrib}. The application binds one: a feature pushes from
- * its bootstrap hook, `kit.container.get(RunInfoContrib).push(...)`, and a plugin factory or a service that injects
+ * its bootstrap hook, `kit.container.get(RunInfoContrib).push(...)`, and a plugin or a service that injects
  * it pushes from wherever it learns what it reports. What is pushed once {@link Application.run} has resolved is not
  * in the info it resolved to.
  */

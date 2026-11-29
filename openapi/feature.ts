@@ -14,12 +14,12 @@ class OpenAPIFeature<C> implements Feature<C> {
 
 /**
  * Binds {@link OpenAPIProvider}, which holds the documents `openapi()` plugins generate. Install it before
- * registering any `.with(openapi(...))`:
+ * registering any `.use(openapi(...))`:
  *
  * ```ts
  * createWebApplication()
  *   .install(OpenAPI())
- *   .with(openapi(o => o.info({ title: 'Shop', version: '1.0.0' })))
+ *   .use(openapi(o => o.info({ title: 'Shop', version: '1.0.0' })))
  * ```
  */
 export function OpenAPI<C = unknown>(): Feature<C> {

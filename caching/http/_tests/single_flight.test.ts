@@ -63,7 +63,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -138,7 +138,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore(new FailingWrites())
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b =>
         b
           .store(store)
@@ -198,7 +198,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore(new HungWrites())
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b =>
         b
           .store(store)
@@ -250,7 +250,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -286,7 +286,7 @@ describe('concurrent misses for one key', () => {
     }
     void [OICController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -324,7 +324,7 @@ describe('concurrent misses for one key', () => {
     void [OffController]
 
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
     )
     close = () => app.close()
@@ -368,7 +368,7 @@ describe('concurrent misses for one key', () => {
     }
     void [DownController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new Down())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new Down())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -409,7 +409,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore(new Forgetful())
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -449,7 +449,7 @@ describe('concurrent misses for one key', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -509,7 +509,7 @@ describe('concurrent misses for one key', () => {
     const store = new WatchedStore(new FailsOnReread())
     const recording = new Recording()
     const errors: { operation: string; error: unknown }[] = []
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer({ ...recording.observer, onError: event => errors.push(event) })),
     )
     close = () => app.close()
@@ -559,7 +559,7 @@ describe('a HEAD and the flight', () => {
     void [HeadLeadsController]
 
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
     )
     close = () => app.close()
@@ -593,7 +593,7 @@ describe('a HEAD and the flight', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -632,7 +632,7 @@ describe('a HEAD and the flight', () => {
     }
     void [OwnHeadController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -669,7 +669,7 @@ describe('a handler run its leader does not report back on in time', () => {
       .handler(ctx => (options.handler === undefined ? Promise.resolve({ ok: true }) : options.handler(ctx)))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -843,7 +843,7 @@ describe('a follower whose request is over', () => {
       .handler(() => (options.handler === undefined ? { ok: true } : options.handler()))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -931,7 +931,7 @@ describe('a follower whose request is over', () => {
       })
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 1 * Second }))
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -1005,7 +1005,7 @@ describe('a request whose store read outlives it', () => {
       .handler(handler)
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 50 * Millisecond }))
-      .with(() =>
+      .useFn(() =>
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -1084,7 +1084,7 @@ describe('lockTimeout', () => {
   })
 
   it.each([0, 'never'])('is refused when it is not a positive duration: %s', async value => {
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).lockTimeout(value as number)),
     )
     close = () => app.close()

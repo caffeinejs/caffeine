@@ -42,8 +42,8 @@ describe('a route schema with hide: true', () => {
   async function boot(): Promise<WebApplication<never, never, unknown, NodeAdapter>> {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.docs(false)))
-      .with(openapi('internal', o => o.docs(false)))
+      .use(openapi(o => o.docs(false)))
+      .use(openapi('internal', o => o.docs(false)))
       .mount(drafts()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
     return app

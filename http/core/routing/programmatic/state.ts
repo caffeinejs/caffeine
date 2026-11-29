@@ -1,6 +1,6 @@
 import type { ObjectInjectionSpec } from '@caffeinejs/di'
 
-import type { HTTPPluginFactory } from '../../../plugin.js'
+import type { UseEntry } from '../../middleware/use_list.js'
 import type { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteInvoker } from '../spec.js'
 
@@ -22,13 +22,16 @@ export interface RouteState {
 /** The authored state of one group: its own config, its routes, and the groups nested under it. */
 export interface RouterState {
   readonly builder: RouteGroupBuilder
+  /** Its path as mounted: the path given to `mount(path, ...)`, then its own. */
   readonly path: string
+  /** The path given to `mount(path, ...)`: where it is mounted under its parent, ahead of its group prefix. */
+  readonly at?: string
   name?: string
   injection?: ObjectInjectionSpec
   readonly routes: RouteState[]
   readonly children: RouterState[]
-  /** The factories `.with(...)` registered on this router, in the order they were written. */
-  readonly plugins: HTTPPluginFactory[]
+  /** Its `use(...)` and `useFn(...)` entries, in the order they were written. */
+  readonly uses: UseEntry[]
 }
 
 // Kept off the classes so nothing internal shows up on the public type, and so `flatten` can read a whole tree

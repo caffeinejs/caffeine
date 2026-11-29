@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { newConfiguration } from '@caffeinejs/application'
+import { ErrApplicationStarted, newConfiguration } from '@caffeinejs/application'
 import type { InferConfig } from '@caffeinejs/application/config'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
@@ -12,19 +12,20 @@ import {
   type IContext,
   Controller,
   ErrHTTPForbidden,
-  ErrPipelineSealed,
   Get,
   type HTTPSetupContext,
   type Middleware,
   type MiddlewareFn,
+  type MiddlewareOptions,
   type WebApplication,
   type Next,
   Router,
   kMiddlewareHook,
-  HTTPPlugin,
+  type HTTPPlugin,
   type RequestHookName,
 } from '../../index.js'
 import { node as nodeAdapter } from '../../platform/node.testkit.js'
+import { parseUse } from './middleware.js'
 
 @Controller('/mw')
 class MiddlewareController {
@@ -111,13 +112,13 @@ describe('middleware pipeline', () => {
     const app = createWebApplication({ adapter: nodeAdapter(), container: new CaffeineIoC(), config: conf })
     const seen: string[] = []
 
-    app.useFn('*', ({ config }) => ({
+    app.useFn(({ config }) => ({
       handle(ctx, next) {
         ctx.header('x-tag', config.middleware.tag)
         next()
       },
     }))
-    app.use('*', (ctx, next) => {
+    app.use((ctx, next) => {
       seen.push(`caffeine:${ctx.req.url}`)
       next()
     })
@@ -250,11 +251,9 @@ describe('middleware pipeline', () => {
   // the chain asks the context too; otherwise `next()` would run the handler, and its send over the first.
   it('ends the chain at a middleware that answered and still called next, under an onSend hook that awaits', async () => {
     let runs = 0
-    class SlowSend extends HTTPPlugin {
-      override readonly name = 'slow-send'
-
-      register({ app }: HTTPSetupContext): void {
-        app.hook('onSend', async (_ctx, payload) => {
+    class SlowSend implements HTTPPlugin {
+      register({ server }: HTTPSetupContext): void {
+        server.hook('onSend', async (_ctx, payload) => {
           runs++
           await sleep(20)
           return payload
@@ -263,7 +262,7 @@ describe('middleware pipeline', () => {
     }
     const reached: string[] = []
 
-    const app = newApp().with(() => new SlowSend())
+    const app = newApp().useFn(() => new SlowSend())
     app.use((ctx, next) => {
       ctx.status(418).body({ answered: 'early' })
       next()
@@ -287,7 +286,18 @@ describe('middleware pipeline', () => {
     const app = newApp()
     await app.bootstrap()
 
-    expect(() => app.use((_ctx, next) => next())).toThrow(ErrPipelineSealed)
+    expect(() => app.use((_ctx, next) => next())).toThrow(ErrApplicationStarted)
+    await app.close()
+  })
+
+  // A string token is a string at run time: options left undefined do not turn it into a path.
+  it('runs a middleware used by a string key with undefined options', async () => {
+    const options: MiddlewareOptions | undefined = undefined
+    const app = newApp(c => c.bind(stringKey, t => t.toValue(new Tagger(new Tag('string'))))).use(stringKey, options)
+    await app.bootstrap()
+
+    const res = await app.request('/mw/echo')
+    expect(res.headers.get('x-tag')).toBe('string')
     await app.close()
   })
 
@@ -493,11 +503,11 @@ describe('application middleware registration with a path', () => {
       seen.push(`array:${ctx.req.url}`)
       next()
     })
-    server.use('/api/orders/:id', (ctx, next) => {
+    server.use('/api/orders', (ctx, next) => {
       seen.push(`parameter:${ctx.req.url}`)
       next()
     })
-    server.use('*', (ctx, next) => {
+    server.use((ctx, next) => {
       seen.push(`global:${ctx.req.url}`)
       next()
     })
@@ -536,7 +546,7 @@ describe('application middleware registration with a path', () => {
       await barrier.promise
       next()
     }
-    server.use('/tenants/:tenant', tenancy)
+    server.use('/tenants', tenancy)
     server.mount(
       new Router().vars<State>().get('/tenants/:tenant/orders', ctx => ({
         tenant: ctx.state.get('tenant'),
@@ -637,5 +647,48 @@ describe('application middleware registration with a path', () => {
     expect(response.status).toBe(401)
     expect(await response.text()).toBe('blocked')
     expect(reached).toEqual([])
+  })
+
+  // The router, the middleware and the handler read one path, so no spelling of a guarded path reaches its route
+  // without its middleware.
+  it('gives the route, every middleware path and ctx.req.path one path', async () => {
+    const server = newPathApp()
+    server.use('/admin', (ctx, next) => {
+      ctx.header('x-admin', '1')
+      next()
+    })
+    server.mount(new Router().get('/admin/:x', ctx => ctx.req.path))
+    await server.bootstrap()
+
+    const response = await server.request('/%61dmin/b%2Fc')
+
+    expect([response.status, response.headers.get('x-admin'), await response.text()]).toEqual([
+      200,
+      '1',
+      '/admin/b%2Fc',
+    ])
+  })
+})
+
+describe('parseUse', () => {
+  // A plugin instance is not a `{ hook }` object: the string before it stays a path, so start-up can refuse it.
+  it('reads a path before a plugin instance as a path', () => {
+    expect(
+      parseUse(
+        '/a',
+        new (class {
+          register(): void {}
+        })() as never,
+        undefined,
+      ).path,
+    ).toBe('/a')
+  })
+
+  it('reads a string key followed by undefined options as a key', () => {
+    expect(parseUse(stringKey, undefined, undefined)).toEqual({
+      path: undefined,
+      target: stringKey,
+      hook: undefined,
+    })
   })
 })

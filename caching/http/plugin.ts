@@ -1,12 +1,6 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import { isValidKey, type Container, type InjectionToken } from '@caffeinejs/di'
-import {
-  ErrConfiguration,
-  HTTPPlugin,
-  type HTTPPluginFactory,
-  type HTTPPluginConfigurer,
-  type HTTPSetupContext,
-} from '@caffeinejs/http'
+import { ErrConfiguration, type HTTPPlugin, type HTTPPluginConfigurer, type HTTPSetupContext } from '@caffeinejs/http'
 import { type ByteSize, formatBytes } from '@caffeinejs/std/bytes'
 import { type Duration, formatDuration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -24,7 +18,7 @@ import type { HTTPCacheStore } from './store.js'
 export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachingOptionsBuilder, C>
 
 /**
- * HTTP response caching, as a plugin factory: `.with(HTTPCaching())`.
+ * HTTP response caching, as a plugin: `.use(HTTPCaching())`.
  *
  * Takes an options object or a builder callback. Neither binds anything into the container — `store`,
  * `etagGenerator` and `observer` are resolved once as the plugin registers, from the option given. An omitted
@@ -39,37 +33,37 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * Concurrent misses for one key run the handler once: the first request leads, the others wait, up to
  * `lockTimeout`, for what it stores. The wait is in this process alone.
  *
- * Being a plain plugin factory rather than a feature, it installs once per context — the root, or one route
- * group with `router.with(...)` / `@Use(...)` — each with its own settings.
- * Installed on a server and again on a router or a controller under it, it is refused at start-up.
+ * Being a plain plugin rather than a feature, it installs per scope — a server, or one route group with
+ * `router.use(...)` / `@Use(...)` — each with its own settings. Register it once where it covers the routes that
+ * declare caching: two over one route both run, each with its own store.
  *
  * Per-route behavior is the `@CacheControl` / `@CacheInvalidate` decorators or the `cacheControl()` /
  * `cacheInvalidate()` route options, set with `.config(...)`. Wherever it is installed, its hooks run after every
  * hook of the server, its routers and the route's guards, so a request the authentication gate or a guard refuses is
  * never served from the store. A payload an earlier `onSend` hook turned into a stream is neither hashed nor stored.
  */
-export function HTTPCaching<C = unknown>(
-  options?: HTTPCachingOptions | HTTPCachingConfigurer<C>,
-): HTTPPluginFactory<C> {
-  return context => {
-    const { container, logger } = context
-    const resolved = typeof options === 'function' ? build(options, context) : (options ?? {})
+export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCachingConfigurer<C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const { container, logger } = context
+      const resolved = typeof options === 'function' ? build(options, context) : (options ?? {})
 
-    const store = resolveCache(resolved.store, container)
-    const observer = resolveObserver(resolved.observer, container)
+      const store = resolveCache(resolved.store, container)
+      const observer = resolveObserver(resolved.observer, container)
 
-    return cachePlugin({
-      store,
-      etagGenerator: resolveETagGenerator(resolved.etagGenerator, container),
-      statusHeader: resolved.statusHeader ?? DEFAULT_STATUS_HEADER,
-      observer: guardObserver(withStoreErrorLogger(observer, logger), logger),
-      storeTimeout: resolveTimeout('storeTimeout', resolved.storeTimeout, DEFAULT_STORE_TIMEOUT),
-      // One table per install: a root install and a group install have stores of their own, and flights too.
-      flights: new Map() as FlightTable,
-      lockTimeout: resolveTimeout('lockTimeout', resolved.lockTimeout, DEFAULT_LOCK_TIMEOUT),
-      varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
-      maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
-    })
+      return cachePlugin({
+        store,
+        etagGenerator: resolveETagGenerator(resolved.etagGenerator, container),
+        statusHeader: resolved.statusHeader ?? DEFAULT_STATUS_HEADER,
+        observer: guardObserver(withStoreErrorLogger(observer, logger), logger),
+        storeTimeout: resolveTimeout('storeTimeout', resolved.storeTimeout, DEFAULT_STORE_TIMEOUT),
+        // One table per install: a root install and a group install have stores of their own, and flights too.
+        flights: new Map() as FlightTable,
+        lockTimeout: resolveTimeout('lockTimeout', resolved.lockTimeout, DEFAULT_LOCK_TIMEOUT),
+        varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
+        maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
+      }).register(context)
+    },
   }
 }
 
@@ -217,20 +211,17 @@ function resolveETagGenerator(
   return value as ETagGenerator
 }
 
-class CachingPlugin extends HTTPPlugin {
-  // What refuses two installs in one slot, and how the server finds them.
-  override readonly name = '@caffeinejs/caching'
+class CachingPlugin implements HTTPPlugin {
   readonly #deps: CacheDeps
 
   constructor(deps: CacheDeps) {
-    super()
     this.#deps = deps
   }
 
   register(context: HTTPSetupContext): void {
     const deps = this.#deps
 
-    context.app.hook('onRoute', route => {
+    context.server.hook('onRoute', route => {
       const cacheOpts = route.options.cache
       if (cacheOpts !== undefined) {
         attachCacheHooks(route, cacheOpts, deps)
@@ -254,8 +245,7 @@ class CachingPlugin extends HTTPPlugin {
  * The hooks land behind the ones the server already runs, `@UseGuards` included, so a guard runs on a cache hit as
  * well as on a miss.
  *
- * Installs once per slot, the server's or one router's or controller's; a second install over the same route is
- * refused.
+ * Register it once where it covers the routes that declare caching: two over one route both run.
  */
 export function cachePlugin(deps: CacheDeps): HTTPPlugin {
   return new CachingPlugin(deps)

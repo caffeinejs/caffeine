@@ -84,8 +84,8 @@ describe('the cache on a protected route', () => {
   async function start() {
     const app = createWebApplication({ adapter: node() })
       .install(Authentication(auth => auth.addStrategy('session', new SessionCookieHandler()).default('session')))
-      .with(authentication())
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(authentication())
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
     return app

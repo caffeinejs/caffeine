@@ -47,6 +47,6 @@ const app = createWebApplication({ adapter: node() })
       ),
     ),
   )
-  .with(authentication())
+  .use(authentication())
 
 await app.run({ port: PORT, host: '0.0.0.0' })

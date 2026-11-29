@@ -58,7 +58,7 @@ afterEach(async () => {
 
 async function start(observer: CacheObserver, options: { store?: HTTPCacheStore; logger?: Logger } = {}) {
   const store = options.store ?? new MemoryHTTPCacheStore()
-  const app = createWebApplication({ adapter: node(), logger: options.logger }).with(
+  const app = createWebApplication({ adapter: node(), logger: options.logger }).use(
     HTTPCaching(b => b.store(store).observer(observer)),
   )
   close = () => app.close()

@@ -32,7 +32,7 @@ describe('uploads under decompression()', () => {
   const echo = () => new Router('/upload').post('/').handler(ctx => ({ received: ctx.req.body() }))
 
   it('reads a gzip upload with a Content-Length and a chunked br one alike', async () => {
-    const origin = await listen(app().with(decompression()), echo())
+    const origin = await listen(app().use(decompression()), echo())
     const json = JSON.stringify({ name: 'Rex' })
 
     const sized = await send(origin, '/upload', {
@@ -53,7 +53,7 @@ describe('uploads under decompression()', () => {
   })
 
   it('refuses a decompression bomb with a 413 and keeps serving', async () => {
-    const origin = await listen(app().with(decompression()), echo())
+    const origin = await listen(app().use(decompression()), echo())
     const bomb = zstdCompressSync(new Uint8Array(64 * MiB))
 
     const refused = await send(origin, '/upload', {
@@ -74,7 +74,7 @@ describe('uploads under decompression()', () => {
   })
 
   it('answers a corrupt upload with a 400', async () => {
-    const origin = await listen(app().with(decompression()), echo())
+    const origin = await listen(app().use(decompression()), echo())
 
     const res = await send(origin, '/upload', {
       method: 'POST',

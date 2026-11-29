@@ -4,11 +4,11 @@ import type { Ctor, InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { HTTPPluginFactory } from '../../plugin.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
+import type { UseEntry } from '../middleware/use_list.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
 
 /**
@@ -35,8 +35,8 @@ export interface RouteGroupSpec<R> {
   errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   catchBy?: ErrorHandlerRef[]
   guards?: InjectionToken<Guard>[]
-  /** A controller's `@Use(...)` factories, in the order written. */
-  plugins?: HTTPPluginFactory[]
+  /** A controller's `@Use(...)` entries, in the order written. */
+  uses?: UseEntry[]
   /** Hooks covering every route of the group, in the order written. */
   hooks?: AuthoredHooks
   /** A controller's methods that are hooks, `@OnRequest()` and its siblings, with the point each runs at. */

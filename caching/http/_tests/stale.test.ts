@@ -81,7 +81,7 @@ describe('stale-while-revalidate, served by the store', () => {
     void [FollowersController]
 
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
     )
     close = () => app.close()
@@ -134,7 +134,7 @@ describe('stale-while-revalidate, served by the store', () => {
     }
     void [UnlockedController]
 
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
     close = () => app.close()
     await app.bootstrap()
 
@@ -185,7 +185,7 @@ describe('stale-while-revalidate, served by the store', () => {
     const spy = new RetentionSpy()
     const store = new WatchedStore(spy)
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -251,7 +251,7 @@ describe('stale-while-revalidate, served by the store', () => {
 
     const spy = new RetentionSpy()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(spy).observer(recording.observer)),
     )
     close = () => app.close()
@@ -300,7 +300,7 @@ describe('stale-while-revalidate, served by the store', () => {
 
     const spy = new RetentionSpy()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(spy).observer(recording.observer)),
     )
     close = () => app.close()
@@ -352,7 +352,7 @@ describe('stale-while-revalidate, served by the store', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()
@@ -425,7 +425,7 @@ describe('max-stale, asked for by the client', () => {
     void [MaxStaleController]
 
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
     )
     close = () => app.close()
@@ -530,7 +530,7 @@ describe('stale-if-error, served by the store', () => {
 
   async function start() {
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
     )
     close = () => app.close()
@@ -657,7 +657,7 @@ describe('stale-if-error, served by the store', () => {
 
     const store = new WatchedStore()
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(store).observer(recording.observer)),
     )
     close = () => app.close()

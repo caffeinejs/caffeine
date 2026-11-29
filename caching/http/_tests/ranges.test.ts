@@ -53,7 +53,7 @@ describe('a cached route that serves ranges', () => {
   })
 
   async function start(observer?: CacheObserver) {
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => {
         b.store(new MemoryHTTPCacheStore())
         if (observer !== undefined) {

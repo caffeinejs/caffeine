@@ -35,26 +35,32 @@ describe('caching is opt-in', () => {
     expect(res.headers.get('x-cache')).toBeNull()
   })
 
-  it('fails at bootstrap() when a route is decorated but the plugin is not installed', async () => {
+  // The decorator is the route's setting for the plugin: with no plugin to read it, the route answers uncached.
+  it('serves a decorated route uncached when the plugin is not installed', async () => {
+    let calls = 0
     @Controller('/optin-missing')
     class MissingController {
       @CacheControl({ ttl: 60 * Second })
       @Get('/data')
       data() {
-        return { ok: true }
+        return { calls: ++calls }
       }
     }
     void [MissingController]
 
     const app = createWebApplication({ adapter: node() })
     close = () => app.close()
+    await app.bootstrap()
 
-    await expect(app.bootstrap()).rejects.toThrow(ErrConfiguration)
+    await app.request('/optin-missing/data')
+    const second = await app.request('/optin-missing/data')
+
+    expect([second.headers.get('x-cache'), await second.json()]).toEqual([null, { calls: 2 }])
   })
 
   // A generator someone named and forgot to bind is a mistake, not a request for the default one.
   it('throws ErrConfiguration when the etagGenerator token resolves to nothing', async () => {
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
     )
     close = () => app.close()
@@ -67,7 +73,7 @@ describe('caching is opt-in', () => {
   // A token someone named and bound nothing to is a mistake to surface, not a reason to run without a store.
   it('throws ErrConfiguration when the store token resolves to nothing', async () => {
     const kStore = token<HTTPCacheStore>(Symbol('optin.unbound-store'))
-    const app = createWebApplication({ adapter: node() }).with(HTTPCaching(b => b.store(kStore)))
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(kStore)))
     close = () => app.close()
 
     await expect(app.bootstrap()).rejects.toThrow(
@@ -80,7 +86,7 @@ describe('caching is opt-in', () => {
     ['no options', () => HTTPCaching()],
     ['a builder that names no store', () => HTTPCaching(b => b.statusHeader('X-Cache'))],
   ])('throws ErrConfiguration when installed with %s', async (_form, install) => {
-    const app = createWebApplication({ adapter: node() }).with(install())
+    const app = createWebApplication({ adapter: node() }).use(install())
     close = () => app.close()
 
     const booting = app.bootstrap()
@@ -100,7 +106,7 @@ describe('caching is opt-in', () => {
     }
     void [HeaderController]
 
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).statusHeader('X-Edge')),
     )
     close = () => app.close()

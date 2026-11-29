@@ -71,7 +71,7 @@ export class ErrOpenAPIDocumentNotFound extends ErrCaffeineWebApplication {
       errMessage(`Cannot find the OpenAPI document "${name}": no openapi() plugin has registered it`)
         .solutions(
           registered.length === 0
-            ? `Register it with .with(${plugin}) on the application`
+            ? `Register it with .use(${plugin}) on the application`
             : `Ask for one of the registered documents: ${names}`,
           'Read it after await app.bootstrap() or app.run() resolves, once every plugin has registered its document',
         )

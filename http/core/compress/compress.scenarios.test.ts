@@ -63,7 +63,7 @@ describe('a JSON API under compression()', () => {
   }
 
   it('compresses the list, and leaves the small answers identity while still varying on Accept-Encoding', async () => {
-    const origin = await listen(app().with(compression()), api())
+    const origin = await listen(app().use(compression()), api())
     const headers = { 'accept-encoding': 'br, gzip' }
 
     const list = await send(origin, '/pets', { headers })
@@ -101,7 +101,7 @@ describe('a download under compression()', () => {
   }
 
   it('compresses the whole file, and resumes from identity bytes', async () => {
-    const origin = await listen(app().with(compression()), download())
+    const origin = await listen(app().use(compression()), download())
 
     const whole = await send(origin, '/report.txt', { headers: { 'accept-encoding': 'gzip' } })
     const resumed = await send(origin, '/report.txt', { headers: { 'accept-encoding': 'gzip', range: 'bytes=1000-' } })
@@ -117,7 +117,7 @@ describe('a download under compression()', () => {
   })
 
   it("resumes from identity bytes on the route's tag", async () => {
-    const origin = await listen(app().with(compression()), download())
+    const origin = await listen(app().use(compression()), download())
 
     const res = await send(origin, '/report.txt', {
       headers: { 'accept-encoding': 'gzip', range: 'bytes=1000-', 'if-range': '"r1"' },
@@ -129,7 +129,7 @@ describe('a download under compression()', () => {
   })
 
   it("revalidates the compressed answer with a 304 that carries the route's tag and the 200's Vary", async () => {
-    const origin = await listen(app().with(compression()), download())
+    const origin = await listen(app().use(compression()), download())
 
     const first = await send(origin, '/report.txt', { headers: { 'accept-encoding': 'br' } })
     const again = await send(origin, '/report.txt', {
@@ -166,7 +166,7 @@ describe('feeds under compression()', () => {
       })
     })
     const origin = await listen(
-      app().with(
+      app().use(
         compression(c => c.compressible(type => isCompressible(type) || type.startsWith('application/x-ndjson'))),
       ),
       feed,
@@ -205,7 +205,7 @@ describe('feeds under compression()', () => {
       ctx.header('content-type', 'text/event-stream')
       return new Response(new Blob(['data: one\n\n', 'data: two\n\n']).stream())
     })
-    const origin = await listen(app().with(compression()), events)
+    const origin = await listen(app().use(compression()), events)
 
     const res = await send(origin, '/events', { headers: { 'accept-encoding': 'gzip' } })
 
@@ -217,7 +217,7 @@ describe('feeds under compression()', () => {
 describe('routers that decide for themselves', () => {
   it('compresses /api, leaves /health alone with compress(false), and leaves a router outside the plugin alone', async () => {
     const BODY = { items: 'x'.repeat(4 * KiB) }
-    const api = new Router('/api').with(compression())
+    const api = new Router('/api').use(compression())
     api.get('/').handler(() => BODY)
     api
       .get('/health')
@@ -238,7 +238,7 @@ describe('many requests at once', () => {
     const BIG = { rows: Array.from({ length: 1200 }, (_, i) => ({ i, text: `row ${i} of the report` })) }
     const json = JSON.stringify(BIG)
     const big = new Router('/big').get('/').handler(() => BIG)
-    const origin = await listen(app().with(compression()), big)
+    const origin = await listen(app().use(compression()), big)
     const codings = ['zstd', 'br', 'gzip', 'deflate'] as const
 
     expect(Buffer.byteLength(json)).toBeGreaterThan(16 * KiB)

@@ -13,6 +13,7 @@ import {
   Claim,
   Identity,
   Principal,
+  Router,
   type IContext,
   createWebApplication,
   type WebApplication,
@@ -330,7 +331,7 @@ describe('devtools', () => {
     it("serves the devtools on the server it is registered on, under that server's gate", async () => {
       app = createWebApplication({ adapter: node(), logger: false })
         .server(() => ({ listen: loopback }))
-        .with(devTools()) as WebApplication<never, never, unknown, NodeAdapter>
+        .use(devTools()) as WebApplication<never, never, unknown, NodeAdapter>
       await app.run()
       const devtools = brewer<DevToolsRoutes>(`${app.address!.origin}/devtools`)
 
@@ -340,10 +341,23 @@ describe('devtools', () => {
       expect((await res.json()).runtime.pid).toBe(process.pid)
     })
 
+    // Under a router the tools serve at the router's path, and the index links to them there.
+    it("links each tool's routes under the router it is registered on", async () => {
+      app = createWebApplication({ adapter: node(), logger: false })
+        .server(() => ({ listen: loopback }))
+        .mount(new Router('/ops').use(devTools())) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.run()
+      const devtools = brewer<DevToolsRoutes>(`${app.address!.origin}/ops/devtools`)
+
+      const { tools } = await (await devtools.get()).json()
+
+      expect(tools.find(tool => tool.id === 'info')!.links).toEqual([{ method: 'GET', href: '/ops/devtools/info' }])
+    })
+
     it('takes what to show and mask, as DevTools() does', async () => {
       app = createWebApplication({ adapter: node(), config: conf, logger: false })
         .server(() => ({ listen: loopback }))
-        .with(devTools(d => d.showConfigValues().redact('app.pool'))) as WebApplication<
+        .use(devTools(d => d.showConfigValues().redact('app.pool'))) as WebApplication<
         never,
         never,
         unknown,
@@ -360,7 +374,7 @@ describe('devtools', () => {
 
     it('refuses to start where NODE_ENV is production, pointing at a server of their own', async () => {
       vi.stubEnv('NODE_ENV', 'production')
-      app = createWebApplication({ adapter: node() }).with(devTools()) as WebApplication<
+      app = createWebApplication({ adapter: node() }).use(devTools()) as WebApplication<
         never,
         never,
         unknown,
@@ -374,7 +388,7 @@ describe('devtools', () => {
     })
 
     it('refuses a change sent as anything but JSON, which a cross-site form could send', async () => {
-      app = createWebApplication({ adapter: node() }).with(devTools()) as WebApplication<
+      app = createWebApplication({ adapter: node() }).use(devTools()) as WebApplication<
         never,
         never,
         unknown,

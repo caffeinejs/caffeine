@@ -14,7 +14,7 @@ const routes = new Router()
 const app = createWebApplication({ adapter: node() })
   // `/livez` on the public port as well: Watt's own `/status` also fails whenever readiness does, so a liveness
   // probe that must not restart the pod over a dependency points here instead.
-  .with(healthProbes())
+  .use(healthProbes())
   .mount(routes)
   // Served under the `application.basePath` this application's `watt.json` names, `/shop`: Watt hands it over as
   // `/shop/`, and the trailing slash is dropped. Watt types a missing one as `null`, which `.basePath(...)` takes

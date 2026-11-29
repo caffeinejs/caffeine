@@ -11,11 +11,11 @@ import {
   type IContext,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { HTTPPlugin, type HTTPPluginFactory, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin, type HTTPPluginFactory, type HTTPSetupContext } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
 /**
- * Where the authentication gate sits among the plugins, which is wherever `.with(authentication())` was
+ * Where the authentication gate sits among the plugins, which is wherever `.use(authentication())` was
  * written.
  *
  * There is no band putting it behind everything any more, and that is the point: the two constraints pull
@@ -41,11 +41,9 @@ class NeverAuthenticates extends BaseAuthenticationHandler<object> {
 /** Stands in for `@caffeinejs/cors`: stamps a header from an `onRequest` hook, and records that it ran. */
 function stamping(name: string, ran: string[]): HTTPPluginFactory {
   return () =>
-    new (class extends HTTPPlugin {
-      override readonly name = name
-
-      register({ app }: HTTPSetupContext): void {
-        app.hook('onRequest', ctx => {
+    new (class implements HTTPPlugin {
+      register({ server }: HTTPSetupContext): void {
+        server.hook('onRequest', ctx => {
           ran.push(name)
           ctx.header(`x-${name}`, 'yes')
         })
@@ -66,9 +64,9 @@ void [GuardedController]
 function guardedApp(ran: string[]) {
   return createWebApplication({ adapter: node() })
     .install(Authentication(auth => auth.addStrategy('Never', new NeverAuthenticates()).default('Never')))
-    .with(stamping('before', ran))
-    .with(authentication())
-    .with(stamping('after', ran))
+    .useFn(stamping('before', ran))
+    .use(authentication())
+    .useFn(stamping('after', ran))
 }
 
 describe('the authentication gate registers where it was written', () => {

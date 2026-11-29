@@ -15,7 +15,7 @@ classes — see [Entities](#entities).
 ```ts
 import { $repository, TypeORM } from '@caffeinejs/typeorm'
 
-const app = createApplication().with(
+const app = createApplication().install(
   TypeORM(t => t.dataSource({ type: 'postgres', url: process.env.DATABASE_URL, entities: [UserEntity] })),
 )
 

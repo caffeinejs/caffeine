@@ -100,7 +100,7 @@ async function start(
   configure?: (health: HealthProbesBuilder) => void,
   ...indicators: Array<Ctor<HealthIndicator> | HealthIndicator>
 ): Promise<WebApplication> {
-  const app = createWebApplication({ adapter: node() }).with(healthProbes(configure ?? (() => {})))
+  const app = createWebApplication({ adapter: node() }).use(healthProbes(configure ?? (() => {})))
 
   bindIndicators(app, ...indicators)
   await app.run()
@@ -208,7 +208,7 @@ describe('health probes', () => {
     ['mounted', true],
     ['switched off', false],
   ] as const)('rejects a non-singleton indicator at ready with the probes %s', async (_label, enabled) => {
-    const app = createWebApplication({ adapter: node() }).with(healthProbes(h => h.enabled(enabled)))
+    const app = createWebApplication({ adapter: node() }).use(healthProbes(h => h.enabled(enabled)))
     app.container.bind(DownIndicator, t => t.toSelf().lifetime(Scopes.TRANSIENT).extends(HealthIndicator))
 
     try {
@@ -241,7 +241,7 @@ describe('health probes', () => {
   it('applies its budgets to every caller of the application health', async () => {
     const app = createWebApplication({ adapter: node() })
       .install(Health(h => h.indicatorTimeout(20)))
-      .with(healthProbes())
+      .use(healthProbes())
     bindIndicators(app, SlowIndicator)
     await app.run()
 
@@ -259,7 +259,7 @@ describe('health probes', () => {
   it('applies its budgets with the probes switched off', async () => {
     const app = createWebApplication({ adapter: node() })
       .install(Health(h => h.indicatorTimeout(20)))
-      .with(healthProbes(p => p.enabled(false)))
+      .use(healthProbes(p => p.enabled(false)))
     bindIndicators(app, SlowIndicator)
     await app.run()
 
@@ -370,8 +370,8 @@ describe('health probes', () => {
           auth.addJWTBearer(o => o.secret('a-very-long-development-secret-value').allowAnyIssuer().allowAnyAudience()),
         ),
       )
-      .with(authentication())
-      .with(healthProbes())
+      .use(authentication())
+      .use(healthProbes())
 
     await app.run()
 

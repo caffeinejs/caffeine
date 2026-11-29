@@ -536,10 +536,10 @@ describe('devtools UI over devtools that require credentials', () => {
       .server(() => ({ listen: listener }))
       .install(Authentication(a => a.addStrategy('Bearer', new BearerScheme())))
       .install(DevTools(d => d.port(0).authorize({ roles: ['ops'] })))
-      .with(authentication())
-      .with(csrf())
+      .use(authentication())
+      .use(csrf())
       // Exempt from authentication.
-      .with(healthProbes(h => h.enabled(true)))
+      .use(healthProbes(h => h.enabled(true)))
       .mount(
         new Router('/pets')
           .authorize({ roles: ['keeper'] })

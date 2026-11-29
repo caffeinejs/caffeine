@@ -1,9 +1,17 @@
 import { expectTypeOf } from 'vitest'
 
-import { type AnyRouter, type ContextPlatform, Router, type SendPayload } from '../../../index.js'
+import {
+  type AnyRouter,
+  type ContextPlatform,
+  type HTTPSetupContext,
+  type IContext,
+  type Next,
+  Router,
+  type SendPayload,
+} from '../../../index.js'
 
 /**
- * `AnyRouter` is what a plugin's `context.app.mount` and the test client take: a router stays one whatever its path,
+ * `AnyRouter` is what a plugin's `context.server.mount` and the test client take: a router stays one whatever its path,
  * routes and dependencies type it as. Nothing at run time checks it, so `npm run test:typecheck` is the test.
  */
 
@@ -44,5 +52,42 @@ new Router('/hooks')
 // @ts-expect-error -- onRoute is a server hook: it is added on an application, a listener or a plugin
 new Router('/hooks').hook('onRoute', () => undefined)
 
-// @ts-expect-error A plugin factory returns an HTTPPlugin.
-new Router('/u').with(() => ({}))
+// @ts-expect-error A function given to use() takes (ctx, next)
+new Router('/u').use((_context: HTTPSetupContext) => undefined)
+
+class Audit {
+  register(_context: HTTPSetupContext<{ audit: { on: boolean } }>): void {
+    return undefined
+  }
+  handle(_ctx: IContext, next: Next): void {
+    next()
+  }
+}
+class Both {
+  register(_context: HTTPSetupContext): void {
+    return undefined
+  }
+  handle(_ctx: IContext, next: Next): void {
+    next()
+  }
+}
+
+// An object with both members is typed as both; a router's plugin sees the configuration as `unknown`.
+new Router().use({
+  register() {
+    return undefined
+  },
+  handle(_ctx, next) {
+    next()
+  },
+})
+new Router().use(new Both())
+
+// @ts-expect-error A register typed for another configuration
+new Router().use(new Audit())
+// @ts-expect-error A register typed for another configuration
+new Router().use('/a', new Audit())
+// @ts-expect-error A register typed for another configuration
+new Router().use(Audit)
+// @ts-expect-error A register typed for another configuration
+new Router().useFn(() => new Audit())

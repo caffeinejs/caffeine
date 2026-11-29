@@ -45,8 +45,8 @@ const newApp = () => createWebApplication({ adapter: node(), container: new Caff
 describe('HTTPCaching registered before compression() in one slot', () => {
   async function start() {
     const app = newApp()
-      .with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
-      .with(compression())
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .use(compression())
       .mount(report())
     close = () => app.close()
     await app.bootstrap()
@@ -108,8 +108,8 @@ describe('HTTPCaching registered before compression() in one slot', () => {
 // Not refused at start-up: the compressor on the server runs before a cache on a router, whatever the order written.
 describe('compression() on the server with HTTPCaching on a router, the order its documentation warns against', () => {
   it('stores nothing compression coded, so a client asking for identity gets identity', async () => {
-    const router = report().with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
-    const app = newApp().with(compression()).mount(router)
+    const router = report().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const app = newApp().use(compression()).mount(router)
     close = () => app.close()
     await app.bootstrap()
 
@@ -137,8 +137,8 @@ describe('compression() on the server with HTTPCaching on a router, the order it
         return REPORT
       })
     const app = newApp()
-      .with(compression())
-      .mount(router.with(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()))))
+      .use(compression())
+      .mount(router.use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()))))
     close = () => app.close()
     await app.bootstrap()
     vi.useFakeTimers({ toFake: ['Date'] })

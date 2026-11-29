@@ -52,12 +52,12 @@ export function buildApp(options: BuildAppOptions = {}) {
       // Refuses DNS rebinding on any address, since behind a container's published port requests are not on loopback.
       .useFn(({ config }) => allowedHosts(config.allowedHosts))
       // The refresh forms change something in the application the UI reads: no other site may post them.
-      .with(csrf())
+      .use(csrf())
       // `/livez`, `/readyz` and `/startupz`, for an orchestrator: they say whether the UI serves, whatever the devtools
       // it reads answer.
-      .with(healthProbes())
-      .with(html())
-      .with(staticFiles(s => s.serve(join(root, 'public'), { prefix: '/static' })))
+      .use(healthProbes())
+      .use(html())
+      .use(staticFiles(s => s.serve(join(root, 'public'), { prefix: '/static' })))
       .mount(
         homeRouter,
         infoRouter,
@@ -82,7 +82,7 @@ function allowedHosts(names: readonly string[]): MiddlewareFn {
     const host = ctx.req.host
     const name = hostname(host)
 
-    if (!isLoopback(name) && !allowed.has(name) && !PROBES.has(ctx.req.url.split('?', 1)[0]!)) {
+    if (!isLoopback(name) && !allowed.has(name) && !PROBES.has(ctx.req.path)) {
       throw new ErrHTTPMisdirectedRequest(
         `Cannot answer for host "${host}": this UI answers loopback names and those ${ALLOWED_HOSTS_VARIABLE} lists alone`,
       )

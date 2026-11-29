@@ -239,7 +239,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
         .handler(() => ({ created: true }))
 
       const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-        .with(HTTPCaching(b => b.store(store)))
+        .use(HTTPCaching(b => b.store(store)))
         .mount(pets)
       await app.bootstrap()
 

@@ -50,7 +50,7 @@ describe('sendFile', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
 
   const start = async (configure: StaticConfigurer, routes?: Router<any, any, any, any, any>) => {
-    app = createWebApplication({ adapter: node() }).with(staticFiles(configure)) as WebApplication<
+    app = createWebApplication({ adapter: node() }).use(staticFiles(configure)) as WebApplication<
       never,
       never,
       unknown,
@@ -121,6 +121,21 @@ describe('sendFile', () => {
     expect(await (await started.request('/url')).text()).toBe('second mount file\n')
     // `other.txt` is the second mount's, and the first is asked without a root.
     expect((await started.request('/missing')).status).toBe(404)
+  })
+
+  // Two registrations are the user's to make: a handler reaches the mounts of both, by root.
+  it('finds the mount of either of two staticFiles(...) by its root', async () => {
+    app = createWebApplication({ adapter: node() })
+      .use(staticFiles(s => s.serve(fixtures, { prefix: '/a' })))
+      .use(staticFiles(s => s.serve(other, { prefix: '/b' })))
+      .mount(
+        new Router()
+          .get('/first', ctx => sendFile(ctx, 'hello.txt', fixtures))
+          .get('/second', ctx => sendFile(ctx, 'other.txt', other)),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+    await app.bootstrap()
+
+    expect([(await app.request('/first')).status, (await app.request('/second')).status]).toEqual([200, 200])
   })
 
   it('sends a file unrouted keeps off the router', async () => {
@@ -305,7 +320,7 @@ describe('sendFile', () => {
       await buildStatic({ root })
       app = createWebApplication({ adapter: node() })
         .server(() => ({ handlerTimeout: 30 * Millisecond }))
-        .with(staticFiles(s => s.serve(root, { unrouted: ['**'] }))) as WebApplication<
+        .use(staticFiles(s => s.serve(root, { unrouted: ['**'] }))) as WebApplication<
         never,
         never,
         unknown,
@@ -376,7 +391,7 @@ describe('sendFile', () => {
     }
 
     app = createWebApplication({ adapter: node() })
-      .with(staticFiles(s => s.serve(fixtures)))
+      .use(staticFiles(s => s.serve(fixtures)))
       .errorHandling(e => e.globalHandlers(MissHandler)) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 

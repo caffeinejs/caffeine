@@ -226,7 +226,7 @@ export class OpenAPIOptionsBuilder {
    * Describes only the routes `fn` accepts, which is how one server's routes are split across several documents:
    *
    * ```ts
-   * .with(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
+   * .use(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
    * ```
    *
    * `path` is the route's path as the document lists it, without the base path and in Fastify syntax

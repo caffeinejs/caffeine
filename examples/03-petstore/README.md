@@ -23,7 +23,7 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
   `DATABASE_URL` is Prisma's: the CLI reads it from `prisma.config.ts`, and the client reads it through the
   driver adapter.
 - **Structured logging** with pino, at a level the configuration chooses.
-- **Kubernetes probes** via `.with(healthProbes())`: `/livez`, `/readyz`, `/startupz`, and a database readiness indicator.
+- **Kubernetes probes** via `.use(healthProbes())`: `/livez`, `/readyz`, `/startupz`, and a database readiness indicator.
 - **Devtools** via `.install(DevTools())`, on a port of their own (`127.0.0.1:9090`): bindings and the dependency
   graph, configuration with secrets masked, every route and what protects it, health and more. See
   [Devtools](#devtools).
@@ -178,9 +178,9 @@ Two schemes, deliberately segregated:
 A route accepts **only** the schemes it names. So a signed-in GitHub session does not open the documentation, and
 Basic credentials do not authenticate the API — which is what makes the split real rather than cosmetic.
 
-`.install(Authentication(...))` binds the schemes; the gate is `.with(authentication())`, written **first** among
-the plugins in `app.ts` because it has no reserved slot: it registers exactly where that call appears, so any
-plugin registered after it runs only for a request the gate let through.
+`.install(Authentication(...))` binds the schemes; the gate is `.use(authentication())`, written **first** among
+the `use` calls in `app.ts` because it has no reserved slot: it runs exactly where that call appears, so anything
+used after it runs only for a request the gate let through.
 
 The two schemes also challenge differently, because they are obtained differently. Basic answers `401` with
 `WWW-Authenticate: Basic`, and the browser prompts. GitHub is a round trip to github.com that ends in a session
@@ -295,9 +295,8 @@ capabilities. The following are **not** implemented:
 
 Notes:
 
-- Trailing slashes are **not** ignored: `GET /pets/` does not list pets. It is matched as `/pets/:id` with an
-  empty `id`, which fails the parameter schema and answers `400`. That is the router's default, and this example does
-  not override it with `router: { ignoreTrailingSlash: true }` in `.server(...)`.
+- `GET /pets/` lists pets as `GET /pets` does, and `/pets/1/` is `/pets/1`: a trailing slash never makes another
+  route.
 - Passwords are stored in clear text to keep the example small — **never** do this in production; hash with
   argon2/bcrypt.
 - The Order model follows the specification's `#/components/schemas/Order` (id, petId, userId, status,

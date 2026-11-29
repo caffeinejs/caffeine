@@ -4,7 +4,7 @@ import { createWebApplication } from '../application.js'
 import {
   Controller,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   type HTTPSetupContext,
   type MiddlewareFn,
   Prefix,
@@ -26,31 +26,26 @@ function stamp(header: string): MiddlewareFn {
   }
 }
 
-class Marking extends HTTPPlugin {
-  override readonly name: string
-
+class Marking implements HTTPPlugin {
   constructor(
     private readonly header: string,
     private readonly value = 'yes',
-  ) {
-    super()
-    this.name = `marking:${header}`
-  }
+  ) {}
 
-  register({ app }: HTTPSetupContext): void {
-    app.hook('onRequest', ctx => void ctx.header(this.header, this.value))
+  register({ server }: HTTPSetupContext): void {
+    server.hook('onRequest', ctx => void ctx.header(this.header, this.value))
   }
 }
 
-class Stamping extends HTTPPlugin {
-  register({ app }: HTTPSetupContext): void {
-    app.use(stamp('x-all'))
-    app.use('/sub', stamp('x-sub'))
+class Stamping implements HTTPPlugin {
+  register({ server }: HTTPSetupContext): void {
+    server.use(stamp('x-all'))
+    server.use('/sub', stamp('x-sub'))
   }
 }
 
-@Use(() => new Marking('x-marking'))
-@Use(() => new Stamping())
+@Use(new Marking('x-marking'))
+@Use(new Stamping())
 @Controller('/ctl')
 class StampedController {
   @Get('/sub')
@@ -64,7 +59,7 @@ class StampedController {
   }
 }
 
-@Use(() => new Stamping())
+@Use(new Stamping())
 @Prefix('/v1')
 @Controller('/prefixed')
 class PrefixedController {

@@ -4,7 +4,7 @@ import { newNoopLogger, type LogFn, type Logger } from '@caffeinejs/application/
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { HTTPPlugin, Responder, type HTTPSetupContext, type IContext, Router } from '../index.js'
+import { type HTTPPlugin, Responder, type HTTPSetupContext, type IContext, Router } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /**
@@ -52,15 +52,11 @@ function alreadySent(logged: LogEntry[]): LogEntry[] {
 }
 
 /** An `onSend` hook that awaits, the position `@caffeinejs/caching` occupies. */
-class SlowSend extends HTTPPlugin {
-  override readonly name = 'slow-send'
+class SlowSend implements HTTPPlugin {
+  constructor(private readonly runs: { n: number }) {}
 
-  constructor(private readonly runs: { n: number }) {
-    super()
-  }
-
-  register({ app }: HTTPSetupContext): void {
-    app.hook('onSend', async (_ctx, payload) => {
+  register({ server }: HTTPSetupContext): void {
+    server.hook('onSend', async (_ctx, payload) => {
       this.runs.n++
       await sleep(20)
       return payload
@@ -196,7 +192,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(
           new Router('/held').get('/', async ctx => {
             await sleep(1)
@@ -221,7 +217,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(new Router('/held-sync').get('/', ctx => void ctx.body({ ok: true })))
       await app.bootstrap()
 
@@ -242,7 +238,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(
           new Router('/held-empty').get('/', async () => {
             await sleep(1)
@@ -267,7 +263,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(
           new Router('/held-value').get('/', async ctx => {
             await sleep(1)
@@ -294,7 +290,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(
           new Router('/held-sync-value').get('/', ctx => {
             ctx.body('first')
@@ -326,7 +322,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(
           new Router('/held-responder').get('/', async ctx => {
             await sleep(1)
@@ -359,7 +355,7 @@ describe('under an onSend hook that awaits', () => {
 
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
-        .with(() => new SlowSend(runs))
+        .useFn(() => new SlowSend(runs))
         .mount(new Router('/held-async-responder').get('/', () => new Rendered()))
       await app.bootstrap()
 
@@ -379,7 +375,7 @@ describe('under an onSend hook that awaits', () => {
     const runs = { n: 0 }
 
     const app = createWebApplication({ adapter: node() })
-      .with(() => new SlowSend(runs))
+      .useFn(() => new SlowSend(runs))
       .mount(
         new Router('/record').get('/', ctx => {
           ctx.body({ ok: true })

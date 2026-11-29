@@ -14,7 +14,7 @@ import { healthProbes } from '../../health/index.js'
 import { authentication } from '../../security/security.js'
 
 /**
- * Health probes on a listener. The probes know nothing about servers: registered on one with `l.with(...)`, they
+ * Health probes on a listener. The probes know nothing about servers: registered on one with `l.use(...)`, they
  * are raw routes there, exempt from authentication, and a server that did not register them does not serve them.
  */
 
@@ -45,7 +45,7 @@ describe('health probes on a listener', () => {
 
   it("serves the three probes on the server that registered them, and not on the application's own", async () => {
     app = createWebApplication({ adapter: node() })
-      .listener('admin', l => l.server(() => ({ listen: listener })).with(healthProbes()))
+      .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
       .server(() => ({ listen: listener })) as WebApplication
 
     await app.run()
@@ -62,8 +62,8 @@ describe('health probes on a listener', () => {
     const probes = healthProbes()
 
     app = createWebApplication({ adapter: node() })
-      .listener('admin', l => l.server(() => ({ listen: listener })).with(probes))
-      .with(probes)
+      .listener('admin', l => l.server(() => ({ listen: listener })).use(probes))
+      .use(probes)
       .server(() => ({ listen: listener })) as WebApplication
 
     await app.run()
@@ -79,8 +79,8 @@ describe('health probes on a listener', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .with(authentication())
-          .with(healthProbes())
+          .use(authentication())
+          .use(healthProbes())
           .mount(new Router('/jobs').get('/', () => ({}))),
       ) as WebApplication
 
@@ -93,7 +93,7 @@ describe('health probes on a listener', () => {
 
   it('checks probe paths only against the routes of the server serving them', async () => {
     app = createWebApplication({ adapter: node() })
-      .listener('admin', l => l.server(() => ({ listen: listener })).with(healthProbes()))
+      .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
       .server(() => ({ listen: listener }))
       .mount(new Router().get('/livez', () => ({ mine: true }))) as WebApplication
 
@@ -107,7 +107,7 @@ describe('health probes on a listener', () => {
     app = createWebApplication({ adapter: node() }).listener('admin', l =>
       l
         .server(() => ({ listen: listener }))
-        .with(healthProbes())
+        .use(healthProbes())
         .mount(new Router().get('/readyz', () => ({}))),
     ) as WebApplication
 

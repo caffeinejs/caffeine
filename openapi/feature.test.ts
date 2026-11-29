@@ -20,7 +20,7 @@ describe('OpenAPI()', () => {
   it('gives every application a provider of its own', async () => {
     const first = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'First', version: '1.0.0' }).docs(false))) as WebApplication<
+      .use(openapi(o => o.info({ title: 'First', version: '1.0.0' }).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -28,7 +28,7 @@ describe('OpenAPI()', () => {
     >
     const second = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Second', version: '1.0.0' }).docs(false))) as WebApplication<
+      .use(openapi(o => o.info({ title: 'Second', version: '1.0.0' }).docs(false))) as WebApplication<
       never,
       never,
       unknown,
@@ -50,12 +50,7 @@ describe('OpenAPI()', () => {
   // A plugin with nowhere to register its document fails at start-up, naming the fix, rather than serving a
   // document no other component can reach.
   it('is required by openapi()', async () => {
-    app = createWebApplication({ adapter: node() }).with(openapi()) as WebApplication<
-      never,
-      never,
-      unknown,
-      NodeAdapter
-    >
+    app = createWebApplication({ adapter: node() }).use(openapi()) as WebApplication<never, never, unknown, NodeAdapter>
 
     const failure = await app.bootstrap().catch((error: unknown) => error)
     app = undefined
@@ -78,8 +73,8 @@ describe('OpenAPI()', () => {
     const provider = app.container.get(OpenAPIProvider)
 
     expect(() => provider.docs()).toThrow(ErrOpenAPIDocumentNotFound)
-    expect(() => provider.docs()).toThrow('Register it with .with(openapi()) on the application')
-    expect(() => provider.docs('admin')).toThrow('Register it with .with(openapi("admin")) on the application')
+    expect(() => provider.docs()).toThrow('Register it with .use(openapi()) on the application')
+    expect(() => provider.docs('admin')).toThrow('Register it with .use(openapi("admin")) on the application')
     // Asked before the plugins have run, the document only looks missing.
     expect(() => provider.docs()).toThrow('Read it after await app.bootstrap() or app.run() resolves')
   })

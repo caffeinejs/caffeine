@@ -40,7 +40,7 @@ describe('scheme negotiation (Forward, application)', () => {
             .default('Forward'),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     return builder
   }
 

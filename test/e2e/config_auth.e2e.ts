@@ -42,7 +42,7 @@ function start(env: Record<string, string>) {
       app
         // Named in lower case: an environment variable cannot address a scheme called `Bearer`.
         .install(Authentication((auth, { config }) => auth.config(config.auth).addJWTBearer('jwt', localJWT)))
-        .with(authentication())
+        .use(authentication())
         .mount(new Router('/whoami').authorize().get('/', () => ({ ok: true }))),
     { config: configuredFrom(env) },
   )
@@ -97,7 +97,7 @@ describe('authentication options set from the environment', () => {
                 ),
             ),
           )
-          .with(authentication()),
+          .use(authentication()),
       {
         config: configuredFrom({
           AUTH__SCHEMES__OAUTH__CLIENT_ID: 'env-client',

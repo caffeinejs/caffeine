@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { HTTPPlugin, type HTTPSetupContext, type NodeContextPlatform } from '@caffeinejs/http'
+import type { IContext, Middleware, Next, NodeContextPlatform } from '@caffeinejs/http'
 import helmet from 'helmet'
 
 /**
@@ -34,28 +34,19 @@ const headers = helmet({
  * exactly like CORS. Cross-origin protection, on the other hand, is the framework's own `csrf()`, registered in
  * `app.ts`.
  *
- * It runs from an `onRequest` hook rather than through `app.use(...)`: the authentication gate is a plugin's
- * `onRequest` hook too, plugin hooks run in the order the plugins are installed, and every one of them runs before
- * the middleware chain. Installed **before** `.with(authentication())` in `app.ts`, the headers are written ahead
- * of the gate, which is what puts them on a 401.
+ * It is the first `use` in `app.ts`, and everything there runs in the order written, so its headers are written
+ * before the authentication gate runs: that is what puts them on a 401.
  */
-export class SecurityHeaders extends HTTPPlugin {
-  override readonly name = 'security-headers'
+export class SecurityHeaders implements Middleware {
+  handle(ctx: IContext, next: Next): void {
+    const platform = ctx.platform as { name: string }
+    if (platform.name !== 'node') {
+      next()
+      return
+    }
 
-  register({ app }: HTTPSetupContext): void {
-    app.hook('onRequest', ctx => {
-      const platform = ctx.platform as { name: string }
-      if (platform.name !== 'node') {
-        return
-      }
-
-      const { incoming, outgoing } = platform as NodeContextPlatform
-      // helmet types the HTTP/1 classes, and only calls `setHeader`, which HTTP/2's compatibility response has too.
-      headers(incoming as IncomingMessage, outgoing as ServerResponse, err => {
-        if (err) {
-          throw err
-        }
-      })
-    })
+    const { incoming, outgoing } = platform as NodeContextPlatform
+    // helmet types the HTTP/1 classes, and only calls `setHeader`, which HTTP/2's compatibility response has too.
+    headers(incoming as IncomingMessage, outgoing as ServerResponse, err => (err ? next(err as Error) : next()))
   }
 }

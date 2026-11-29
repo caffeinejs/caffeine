@@ -37,8 +37,8 @@ name, name theirs otherwise: `DevTools(d => d.listener('ops'))`.
 Or mount them on a server that already exists: the application's own server, or a listener's:
 
 ```ts
-createWebApplication().with(devTools())
-createWebApplication().listener('admin', l => l.with(devTools()))
+createWebApplication().use(devTools())
+createWebApplication().listener('admin', l => l.use(devTools()))
 ```
 
 ## Security

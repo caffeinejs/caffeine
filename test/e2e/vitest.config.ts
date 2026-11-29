@@ -49,7 +49,7 @@ export default defineConfig({
         new URL('../../distlock/backend/redis/index.ts', import.meta.url),
       ),
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
-      // One copy of HTTPPlugin: from dist, StaticFiles would extend another copy than the server checks with instanceof.
+      // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
       '@caffeinejs/static/build': fileURLToPath(new URL('../../static/build/index.ts', import.meta.url)),
       '@caffeinejs/static': fileURLToPath(new URL('../../static/index.ts', import.meta.url)),
     },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { accessControlExempt, isAccessControlExempt } from './exempt.js'
 
@@ -24,11 +24,11 @@ describe('accessControlExempt', () => {
   it('marks every route of a router with the framework value', async () => {
     const seen: boolean[] = []
     const app = createWebApplication()
-      .with(
+      .useFn(
         () =>
-          new (class extends HTTPPlugin {
-            register({ app }: HTTPSetupContext): void {
-              app.hook('onRoute', route => {
+          new (class implements HTTPPlugin {
+            register({ server }: HTTPSetupContext): void {
+              server.hook('onRoute', route => {
                 seen.push(isAccessControlExempt(route.options))
               })
             }

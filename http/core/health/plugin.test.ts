@@ -54,7 +54,7 @@ function track<A extends { close(): Promise<void> }>(app: A): A {
 
 describe('healthProbes', () => {
   it('answers each probe with ok, as plain text no cache keeps', async () => {
-    const app = track(createWebApplication().with(healthProbes(h => h.enabled(true))))
+    const app = track(createWebApplication().use(healthProbes(h => h.enabled(true))))
     await app.run()
 
     for (const path of ['/livez', '/readyz', '/startupz']) {
@@ -68,7 +68,7 @@ describe('healthProbes', () => {
   })
 
   it('answers HEAD with no body', async () => {
-    const app = track(createWebApplication().with(healthProbes(h => h.enabled(true))))
+    const app = track(createWebApplication().use(healthProbes(h => h.enabled(true))))
     await app.run()
 
     const res = await app.request('/readyz', { method: 'HEAD' })
@@ -78,24 +78,66 @@ describe('healthProbes', () => {
   })
 
   it('moves a probe to the path configured', async () => {
-    const app = track(createWebApplication().with(healthProbes(h => h.enabled(true).paths({ ready: '/health/ready' }))))
+    const app = track(createWebApplication().use(healthProbes(h => h.enabled(true).paths({ ready: '/health/ready' }))))
     await app.run()
 
     expect((await app.request('/health/ready')).status).toBe(200)
     expect((await app.request('/readyz')).status).toBe(404)
   })
 
+  // A probe path is a declared path: a missing leading "/" is added, as on every other.
+  it('answers probe paths given without a leading slash', async () => {
+    const app = track(createWebApplication().use(healthProbes(h => h.enabled(true).paths({ live: 'live' }))))
+    await app.run()
+
+    expect((await app.request('/live')).status).toBe(200)
+  })
+
   it('mounts nothing when turned off', async () => {
-    const app = track(createWebApplication().with(healthProbes(h => h.enabled(false))))
+    const app = track(createWebApplication().use(healthProbes(h => h.enabled(false))))
     await app.bootstrap()
 
     expect((await app.request('/readyz')).status).toBe(404)
   })
 
+  // Under a router the probes serve at the router's path: a route of that router at a probe's path is the one refused.
+  it("refuses to start when a route of the router already owns a probe path under the router's path", async () => {
+    const app = track(
+      createWebApplication().mount(
+        new Router('/ops')
+          .use(healthProbes(h => h.enabled(true)))
+          .post('/readyz')
+          .handler(() => 'x'),
+      ),
+    )
+
+    const booting = app.bootstrap()
+
+    await expect(booting).rejects.toThrow(ErrHealthConfiguration)
+    await expect(booting).rejects.toThrow('already registered at "/ops/readyz"')
+  })
+
+  // A probe at "/" under a router serves at the router's path, where a route of the router is refused too.
+  it("refuses to start when a route of the router owns the router's path and a probe is at '/'", async () => {
+    const app = track(
+      createWebApplication().mount(
+        new Router('/ops')
+          .use(healthProbes(h => h.enabled(true).paths({ ready: '/' })))
+          .post('/')
+          .handler(() => 'x'),
+      ),
+    )
+
+    const booting = app.bootstrap()
+
+    await expect(booting).rejects.toThrow(ErrHealthConfiguration)
+    await expect(booting).rejects.toThrow('already registered at "/ops"')
+  })
+
   it('refuses to start when a route already owns a probe path', async () => {
     const app = track(
       createWebApplication()
-        .with(healthProbes(h => h.enabled(true)))
+        .use(healthProbes(h => h.enabled(true)))
         .mount(new Router().get('/readyz').handler(() => 'x')),
     )
 
@@ -110,7 +152,7 @@ describe('healthProbes', () => {
     const app = track(
       createWebApplication()
         .install(Guards(g => g.global(DenyAll)))
-        .with(healthProbes(h => h.enabled(true)))
+        .use(healthProbes(h => h.enabled(true)))
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
     app.container.bind(DenyAll, t => t.toSelf())
@@ -125,7 +167,7 @@ describe('healthProbes', () => {
       createWebApplication()
         .install(Authentication(a => a.addStrategy('Nobody', new NobodyScheme())))
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
-        .with(healthProbes(h => h.enabled(true))),
+        .use(healthProbes(h => h.enabled(true))),
     )
     await app.run()
 
@@ -139,7 +181,7 @@ describe('healthProbes', () => {
         .hook('onRequest', () => {
           count++
         })
-        .with(healthProbes(h => h.enabled(true))),
+        .use(healthProbes(h => h.enabled(true))),
     )
     await app.run()
 
@@ -148,17 +190,16 @@ describe('healthProbes', () => {
     expect(count).toBe(1)
   })
 
-  it('refuses the plugin twice on one server', async () => {
-    const app = track(createWebApplication().with(healthProbes()).with(healthProbes()))
+  // Both register, as any plugin does twice; their routes claim the same paths.
+  it('fails start-up with a route conflict when registered twice on one server', async () => {
+    const app = track(createWebApplication().use(healthProbes()).use(healthProbes()))
 
-    await expect(app.bootstrap()).rejects.toThrow(
-      'Cannot register plugin "caffeine-health-probes" twice on the application\'s own server',
-    )
+    await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_ROUTE_CONFLICT' })
   })
 
   describe('?verbose', () => {
     it('is ignored unless enabled', async () => {
-      const app = track(createWebApplication().with(healthProbes(h => h.enabled(true))))
+      const app = track(createWebApplication().use(healthProbes(h => h.enabled(true))))
       app.container.bind(UpIndicator, t => t.toSelf().extends(HealthIndicator))
       await app.run()
 
@@ -166,7 +207,7 @@ describe('healthProbes', () => {
     })
 
     it('lists each check when enabled', async () => {
-      const app = track(createWebApplication().with(healthProbes(h => h.enabled(true).verbose())))
+      const app = track(createWebApplication().use(healthProbes(h => h.enabled(true).verbose())))
       app.container.bind(UpIndicator, t => t.toSelf().extends(HealthIndicator))
       await app.run()
 
@@ -182,7 +223,7 @@ describe('healthProbes', () => {
       const app = track(
         createWebApplication({ adapter: node() })
           .install(Guards(g => g.global(DenyAll)))
-          .with(healthProbes(h => h.enabled(true))),
+          .use(healthProbes(h => h.enabled(true))),
       )
       app.container.bind(DenyAll, t => t.toSelf())
       await app.run()
@@ -197,7 +238,7 @@ describe('healthProbes', () => {
           .hook('onRequest', () => {
             count++
           })
-          .with(healthProbes(h => h.enabled(true))),
+          .use(healthProbes(h => h.enabled(true))),
       )
       await app.run()
 

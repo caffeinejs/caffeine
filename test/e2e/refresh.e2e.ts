@@ -136,7 +136,7 @@ describe.skipIf(!up)('refresh tokens held in Redis', () => {
                 ),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { container },
     )

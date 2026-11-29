@@ -113,7 +113,7 @@ describe.skipIf(!up)('durable remember-me held in Redis', () => {
                 .addCredentials(),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(routes()),
       { container },
     )

@@ -3,14 +3,17 @@ import type { Ctor, InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { HTTPPluginFactory } from '../../plugin.js'
+import type { HTTPPlugin } from '../../plugin.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
 import { assertHookName, REQUEST_HOOK_NAMES, type RequestHookName, type RequestHooks } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
+import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../middleware/middleware.js'
+import { useEntry, type UseEntry } from '../middleware/use_list.js'
 import { mergeValue } from './_merge.js'
 import { foldAuthz } from './inherit.js'
-import type { RouteOptionsInput } from './options.js'
+import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
+import { normalizeGroupPath, normalizeRoutePath } from './paths.js'
 import type {
   BodyMode,
   RouteAuthz,
@@ -34,11 +37,14 @@ export class RouteGroupBuilder {
   #timeout?: Duration
   #authorize?: RouteAuthz
   #options?: RouteOptionsInput[]
+  // One level for every spec built from the same options: the compiler resolves a level once, so a configurer runs once
+  // however often the group is built.
+  #levels?: RouteOptionsLevel[]
   #detail?: RouteGroupDetail
   #errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   #catchBy?: ErrorHandlerRef[]
   #guards?: InjectionToken<Guard>[]
-  #plugins?: HTTPPluginFactory[]
+  #uses?: UseEntry[]
   #labels?: Map<symbol, unknown>
   #hooks?: Hooks
   #methodHooks?: Array<[RequestHookName, string | symbol]>
@@ -110,14 +116,20 @@ export class RouteGroupBuilder {
   }
 
   /**
-   * Puts a plugin factory ahead of those already added. Only a controller's group reads it; a router takes plugins
-   * with `router.with(...)`.
+   * Puts a middleware or a plugin ahead of those already added. Only a controller's group reads it; a router takes
+   * them with `router.use(...)`.
+   *
+   * @throws ErrConfiguration when the target is a feature or no target at all.
    */
-  plugin(factory: HTTPPluginFactory): this {
+  use(target: HTTPPlugin): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(target: UsedMiddlewareFn<V, Conf, R>): this
+  use(target: InjectionToken<HTTPPlugin> | MiddlewareResolvable): this
+  use(target: MiddlewareTarget): this {
+    const entry = useEntry(undefined, target, undefined, false)
     // Decorators apply bottom-up, so the list comes out in the order a reader sees the decorators only if it
     // is reversed. Prepending keeps the written order.
-    this.#plugins ??= []
-    this.#plugins.unshift(factory)
+    this.#uses ??= []
+    this.#uses.unshift(entry)
     return this
   }
 
@@ -147,6 +159,7 @@ export class RouteGroupBuilder {
   /** Adds route options covering every route of the group, after those already added. */
   options<C = unknown>(...inputs: RouteOptionsInput<C>[]): this {
     this.#options = [...(this.#options ?? []), ...(inputs as RouteOptionsInput[])]
+    this.#levels = undefined
     return this
   }
 
@@ -168,9 +181,13 @@ export class RouteGroupBuilder {
   }
 
   toRouteGroup<R>(): RouteGroupSpec<R> {
+    if (this.#options !== undefined) {
+      this.#levels ??= [{ inputs: this.#options }]
+    }
+
     return {
       path: normalizeGroupPath(this.#path ?? ''),
-      prefix: this.#prefix,
+      prefix: this.#prefix === undefined ? undefined : normalizeGroupPath(this.#prefix),
       routes: (this.#routes ?? []).map(route => route.toRoute<R>()),
       header: this.#header,
       accept: [...(this.#consumes ?? [])],
@@ -178,12 +195,12 @@ export class RouteGroupBuilder {
       bodyLimit: this.#bodyLimit,
       timeout: this.#timeout,
       authz: this.#authorize,
-      options: this.#options === undefined ? undefined : [{ inputs: [...this.#options] }],
+      options: this.#levels,
       detail: this.#detail,
       errorHandlers: this.#errorHandlers,
       catchBy: this.#catchBy,
       guards: this.#guards,
-      plugins: this.#plugins,
+      uses: this.#uses,
       labels: this.#labels,
       hooks: copyHooks(this.#hooks),
       methodHooks: this.#methodHooks === undefined ? undefined : [...this.#methodHooks],
@@ -391,20 +408,4 @@ function copyHooks(hooks: Hooks | undefined): AuthoredHooks | undefined {
   }
 
   return copy
-}
-
-export function normalizeGroupPath(prefix: string): string {
-  // A loop, not `/\/+$/`: that backtracks quadratically over a long run of slashes followed by anything else.
-  let end = prefix.length
-  while (end > 0 && prefix[end - 1] === '/') {
-    end--
-  }
-
-  return prefix.slice(0, end)
-}
-
-export function normalizeRoutePath(path: string): string {
-  const withLeading = path.startsWith('/') ? path : `/${path}`
-  const collapsed = withLeading.replace(/\/+/g, '/')
-  return collapsed.length > 1 ? collapsed.replace(/\/$/, '') : collapsed
 }

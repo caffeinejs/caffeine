@@ -9,7 +9,7 @@ import { decompression } from './decompression.js'
 const CODINGS = ['zstd', 'br', 'gzip', 'deflate'] as const
 
 const app = createWebApplication()
-  .with(decompression())
+  .use(decompression())
   .mount(
     // Wrapped: a body of `""` or `null` returned bare is an empty text answer, not JSON.
     new Router('/echo').post('/').handler(ctx => ({ value: ctx.req.body() })),

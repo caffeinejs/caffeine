@@ -3,7 +3,7 @@ import {
   corsPolicy,
   ErrHTTPNotFound,
   healthProbes,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type ActionResult,
   type HTTPPluginFactory,
@@ -32,9 +32,9 @@ const pages = () =>
 
 function mounting(router: AnyRouter): HTTPPluginFactory {
   return () =>
-    new (class extends HTTPPlugin {
-      register({ app }: HTTPSetupContext) {
-        app.mount(router)
+    new (class implements HTTPPlugin {
+      register({ server }: HTTPSetupContext) {
+        server.mount(router)
       }
     })()
 }
@@ -56,7 +56,7 @@ describe('a single-page application next to the plugins an application runs in p
   })
 
   it('leaves the health probes to the health plugin', async () => {
-    app = isolated().with(healthProbes()).with(files()).mount(api(), pages()) as WebApplication<
+    app = isolated().use(healthProbes()).use(files()).mount(api(), pages()) as WebApplication<
       never,
       never,
       unknown,
@@ -76,8 +76,8 @@ describe('a single-page application next to the plugins an application runs in p
   // A probe is not a browser: a disabled probe path is a 404 the orchestrator can act on, not a page.
   it('does not answer a disabled probe with the shell', async () => {
     app = isolated()
-      .with(healthProbes(h => h.enabled(false)))
-      .with(files())
+      .use(healthProbes(h => h.enabled(false)))
+      .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -86,8 +86,8 @@ describe('a single-page application next to the plugins an application runs in p
 
   it('coexists with a CORS plugin', async () => {
     app = isolated()
-      .with(corsPolicy(c => c.origins('https://app.example')))
-      .with(files())
+      .use(corsPolicy(c => c.origins('https://app.example')))
+      .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -108,7 +108,7 @@ describe('a single-page application next to the plugins an application runs in p
     // Decorators on, so `@Catch` registers the handler; this module declares no controller to route.
     app = createWebApplication({ adapter: node() })
       .errorHandling(e => e.globalHandlers(MissHandler))
-      .with(files())
+      .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 
@@ -122,8 +122,8 @@ describe('a single-page application next to the plugins an application runs in p
   // Installed before the static plugin on purpose: a raw route needs to declare nothing to be respected.
   it('respects a route a plugin mounted before it', async () => {
     app = isolated()
-      .with(mounting(new Router().get('/metrics').handler(() => 'up 1')))
-      .with(files())
+      .useFn(mounting(new Router().get('/metrics').handler(() => 'up 1')))
+      .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 

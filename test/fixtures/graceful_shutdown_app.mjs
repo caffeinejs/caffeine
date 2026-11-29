@@ -19,7 +19,7 @@ container.bind(ShutdownMarker, t => t.toSelf())
 
 const app = createWebApplication({ adapter: node(), container })
   .server(() => ({ listen: { port: 0, host: '127.0.0.1' } }))
-  .with(healthProbes())
+  .use(healthProbes())
   .shutdown(s => s.drainDelay(drainDelay).signals(['SIGTERM', 'SIGINT']))
 
 await app.run()

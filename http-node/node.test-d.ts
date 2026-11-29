@@ -5,6 +5,7 @@ import type { ConfigDefinition, ConfigSnapshot } from '@caffeinejs/application/c
 import {
   type ContextPlatform,
   createWebApplication,
+  type HTTPSetupContext,
   listenersOf,
   type NodeContextPlatform,
   Router,
@@ -51,8 +52,8 @@ app.serverCallback((_, server) => {
   server.setTimeout(1)
 })
 
-// @ts-expect-error A plugin factory returns an HTTPPlugin.
-app.with(() => ({}))
+// @ts-expect-error A function given to use() takes (ctx, next)
+app.use((_context: HTTPSetupContext) => undefined)
 
 // @ts-expect-error A middleware runs at a request hook point.
 app.use((_ctx, next) => next(), { hook: 'before' })

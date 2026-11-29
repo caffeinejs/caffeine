@@ -22,7 +22,7 @@ export interface GatedRoute {
   authorizer?: AuthzRouteService
 }
 
-/** One gate's settings, resolved once its factory runs. */
+/** One gate's settings, resolved as the gate registers. */
 export interface ResolvedGate {
   readonly label: string
   /** The gate's `defaultScheme(...)`, when it set one. */
@@ -36,7 +36,7 @@ export interface ResolvedGate {
 }
 
 /**
- * Resolves a gate's options against the container, as its factory runs.
+ * Resolves a gate's options against the container, as the gate registers.
  *
  * @throws ErrFeatureNotInstalled when `Authentication(...)` is not installed.
  * @throws ErrAuthSchemeNotFound when the gate's `defaultScheme(...)` names an unregistered scheme.
@@ -47,7 +47,7 @@ export function resolveGate(
 ): ResolvedGate {
   const { label, defaultScheme: override, oidcRoutes } = options
 
-  // Factories run at start-up: a gate registered without the feature is a boot failure naming the fix,
+  // Plugins register at start-up: a gate registered without the feature is a boot failure naming the fix,
   // never a server that quietly authenticates nobody.
   if (!context.hasFeature('auth')) {
     throw new ErrFeatureNotInstalled(
@@ -76,7 +76,7 @@ export function resolveGate(
 
 /** A scheme that keeps its session in a cookie, or `undefined` when none does. */
 function cookieSchemeOf(container: Container): string | undefined {
-  // Bound by the `auth` feature, which the factory has already found installed.
+  // Bound by the `auth` feature, which `resolveGate` has already found installed.
   for (const [name, descriptor] of container.get(kAuthSchemeDescriptors)) {
     if (descriptor.in === 'cookie') {
       return name
@@ -111,8 +111,15 @@ export interface GateEntry {
   readonly labels: ReadonlyMap<string, symbol>
 }
 
-// Keyed by the definition, one per route and server: a GET's automatic HEAD route shares it.
-const OWNERS = new WeakMap<RouteDefinition, GateEntry>()
+/** Where a route's gate entry lives: on its definition's options, one per route and server. */
+const kGateEntry: unique symbol = Symbol('caffeine.http.gate')
+
+declare module '../routing/options.js' {
+  interface RouteOptions {
+    /** Written by the gates covering the route in `onRoute`: the one that authenticates it, and every one by label. */
+    [kGateEntry]?: GateEntry
+  }
+}
 
 /**
  * Records gate `id` as the owner of `route`. Hooks run outermost first, so the innermost gate's `onRoute` runs last
@@ -121,7 +128,7 @@ const OWNERS = new WeakMap<RouteDefinition, GateEntry>()
  * @throws ErrConfiguration when another gate under the same label covered the route already.
  */
 export function ownRoute(route: RouteDefinition, id: symbol, label: string): void {
-  const previous = OWNERS.get(route)
+  const previous = route.options[kGateEntry]
   const holder = previous?.labels.get(label)
 
   if (holder !== undefined && holder !== id) {
@@ -140,12 +147,12 @@ export function ownRoute(route: RouteDefinition, id: symbol, label: string): voi
   labels.set(label, id)
   // What the route declares does not change from one covering gate to the next.
   const { skip, gated } = previous ?? gatedRouteOf(route.route)
-  OWNERS.set(route, { id, label, labels, skip, gated })
+  route.options[kGateEntry] = { id, label, labels, skip, gated }
 }
 
 /** The gate that owns `route`, or `undefined` when no gate covers it. */
 export function gateOf(route: RouteDefinition): GateEntry | undefined {
-  return OWNERS.get(route)
+  return route.options[kGateEntry]
 }
 
 /**
@@ -162,7 +169,7 @@ export function assertGated(
   }[],
 ): void {
   const ungated = routes
-    .filter(({ definition }) => definition.route.authorization.authorizer != null && !OWNERS.has(definition))
+    .filter(({ definition }) => definition.route.authorization.authorizer != null && gateOf(definition) === undefined)
     .map(({ methods, url }) => `${methods.join('|')} ${url}`)
 
   if (ungated.length > 0) {

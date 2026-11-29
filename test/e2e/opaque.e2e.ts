@@ -40,13 +40,13 @@ describe.skipIf(!up)('opaque bearer tokens held in Redis', () => {
     bearer = await startApp(app =>
       app
         .install(Authentication(auth => auth.addOpaqueToken(o => o.store(store).realm('api'))))
-        .with(authentication())
+        .use(authentication())
         .mount(routes()),
     )
     custom = await startApp(app =>
       app
         .install(Authentication(auth => auth.addOpaqueToken(o => o.store(store).scheme('Token'))))
-        .with(authentication())
+        .use(authentication())
         .mount(routes()),
     )
   })

@@ -23,7 +23,7 @@ export interface CookieOptions {
 /**
  * Configures the cookies every application gets.
  *
- * The feature is registered unconditionally and installs ahead of everything `.with(...)` registers, on the
+ * The feature is registered unconditionally and installs ahead of everything `.use(...)` registers, on the
  * application's server and on every listener, each with a signer of its own resolved once as the server starts.
  * Cookies are parsed when first read, so no plugin reading one — the authentication gate included — has an order to
  * get right. The `Set-Cookie` writer runs ahead of every later plugin's `onSend` hook.
@@ -105,7 +105,7 @@ export class CookieBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
-    // What the engine builds each server's cookie support from, ahead of everything `.with(...)` registers.
+    // What the engine builds each server's cookie support from, ahead of everything `.use(...)` registers.
     kit.container.bind(kCookieSettings, t => t.toValue(this.#settings()).lifetime(Scopes.SINGLETON).internal())
   }
 

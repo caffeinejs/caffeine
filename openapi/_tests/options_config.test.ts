@@ -94,9 +94,12 @@ describe('openapi() configured from the tree', () => {
 
     app = createWebApplication({ adapter: node(), config: conf })
       .install(OpenAPI())
-      .with(
-        openapi<InferConfig<typeof schema>>((o, { config }) => o.config(config.openapi).public()),
-      ) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(openapi<InferConfig<typeof schema>>((o, { config }) => o.config(config.openapi).public())) as WebApplication<
+      never,
+      never,
+      unknown,
+      NodeAdapter
+    >
     await app.bootstrap()
 
     const document = (await (await app.request('/spec.json')).json()) as OpenAPIDocument

@@ -9,7 +9,7 @@ import {
   Authorization,
   BaseAuthenticationHandler,
   csrf,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   RouteInventory,
   type Guard,
@@ -49,13 +49,13 @@ describe('RouteInventory', () => {
   })
 
   it('refuses a read while servers are still being built', async () => {
-    class ReadsTooEarly extends HTTPPlugin {
+    class ReadsTooEarly implements HTTPPlugin {
       register(context: HTTPSetupContext): void {
         void context.container.get(RouteInventory).servers
       }
     }
 
-    app = createWebApplication({ adapter: node() }).with(() => new ReadsTooEarly()) as WebApplication
+    app = createWebApplication({ adapter: node() }).useFn(() => new ReadsTooEarly()) as WebApplication
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_APPLICATION_NOT_READY' })
   })
@@ -150,7 +150,7 @@ describe('routeRecord on the fetch application', () => {
 
     it('names the gate of a protected route', async () => {
       const security = await recordsOf(a =>
-        a.with(authentication()).mount(
+        a.use(authentication()).mount(
           new Router('/p')
             .authorize({ roles: [] })
             .get('/')
@@ -167,7 +167,7 @@ describe('routeRecord on the fetch application', () => {
       const security = await recordsOf(a =>
         a
           .install(Authorization(z => z.requireAuthenticatedByDefault()))
-          .with(authentication())
+          .use(authentication())
           .mount(new Router('/u').get('/').handler(() => 'x')),
       )
 
@@ -177,7 +177,7 @@ describe('routeRecord on the fetch application', () => {
 
     it('reports a route under exclude(...) as excluded, and any other unsafe one as protected', async () => {
       const security = await recordsOf(a =>
-        a.with(csrf(c => c.exclude('/hooks'))).mount(
+        a.use(csrf(c => c.exclude('/hooks'))).mount(
           new Router()
             .post('/hooks/x')
             .handler(() => 'x')
@@ -225,14 +225,14 @@ describe('route inventory across listeners', () => {
   })
 
   it('lists the routes a plugin mounted on a listener under that listener', async () => {
-    class Metrics extends HTTPPlugin {
+    class Metrics implements HTTPPlugin {
       register(context: HTTPSetupContext): void {
-        context.app.mount(new Router('/metrics').get('/', () => 'up'))
+        context.server.mount(new Router('/metrics').get('/', () => 'up'))
       }
     }
 
     app = createWebApplication({ adapter: node() }).listener('admin', l =>
-      l.with(() => new Metrics()),
+      l.useFn(() => new Metrics()),
     ) as WebApplication
 
     await app.bootstrap()

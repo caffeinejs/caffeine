@@ -30,8 +30,8 @@ const signer = new JWTService({ secret: SECRET, issuer: ISSUER, audience: AUDIEN
 function publicSPA(): WebApplication<never, never, unknown, NodeAdapter> {
   return isolated()
     .install(Authentication(a => a.addJWTBearer(j => j.secret(SECRET).issuer(ISSUER).audience(AUDIENCE))))
-    .with(authentication())
-    .with(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
+    .use(authentication())
+    .use(staticFiles(s => s.serve(dist, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
     .mount(
       new Router('/api')
         .authorize()

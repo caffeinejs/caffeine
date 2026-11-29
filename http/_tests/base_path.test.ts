@@ -9,7 +9,7 @@ import {
   Controller,
   ErrConfiguration,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type HTTPSetupContext,
   type WebApplication,
@@ -17,7 +17,7 @@ import {
 import { node } from '../platform/node.testkit.js'
 
 /** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin extends HTTPPlugin {
+class NoopPlugin implements HTTPPlugin {
   register(): void {}
 }
 
@@ -57,11 +57,9 @@ function echo(path = '/pets') {
 }
 
 /** A plugin mounting a router of its own, as `@caffeinejs/openapi` does for its own endpoints. */
-class LateRoute extends HTTPPlugin {
-  override readonly name = 'late-route'
-
-  register({ app }: HTTPSetupContext): void {
-    app.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
+class LateRoute implements HTTPPlugin {
+  register({ server }: HTTPSetupContext): void {
+    server.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
   }
 }
 
@@ -102,8 +100,8 @@ describe('an application under a base path', () => {
       let seen: string | undefined
 
       app = createWebApplication({ adapter: node() })
-        .with(context => {
-          seen = context.app.server?.basePath
+        .useFn(context => {
+          seen = context.server.basePath
           return new NoopPlugin()
         })
         .basePath(value)
@@ -123,13 +121,15 @@ describe('an application under a base path', () => {
       expect(await get(app, '/api/pets')).toMatchObject({ status: 200, body: { basePath: '/api' } })
     })
 
-    it('hands a callback the context a plugin factory gets, typed by the configuration', async () => {
+    // The base path describes the server, so its callback runs before the server exists: the setup context,
+    // less the server.
+    it('hands a callback the setup context but the server, typed by the configuration', async () => {
       const conf = newConfiguration(schema).build().config
       let factoryContext: unknown
       let basePathContext: unknown
 
       app = createWebApplication({ adapter: node(), config: conf })
-        .with(context => {
+        .useFn(context => {
           factoryContext = context
           return new NoopPlugin()
         })
@@ -141,14 +141,17 @@ describe('an application under a base path', () => {
         .mount(echo()) as WebApplication
       await app.bootstrap()
 
-      expect(basePathContext).toBe(factoryContext)
+      const { server, ...shared } = factoryContext as { server: unknown }
+      expect(server).not.toBe(undefined)
+      expect(basePathContext).toEqual(shared)
+      expect('server' in (basePathContext as object)).toBe(false)
       expect(await get(app, '/gateway/pets')).toMatchObject({ status: 200, body: { basePath: '/gateway' } })
     })
 
     it.each([
-      ['api', 'does not start with "/"'],
       ['/api?x', 'contains "?"'],
       ['/api#x', 'contains "#"'],
+      ['//evil.example', 'starts with "//"'],
     ])('fails start-up on %s, given directly or by a callback', async (value, reason) => {
       for (const basePath of [value, () => value]) {
         const ready = createWebApplication({ adapter: node() }).basePath(basePath).bootstrap()
@@ -158,12 +161,12 @@ describe('an application under a base path', () => {
       }
     })
 
-    it('fails start-up with what the callback threw, before any plugin factory has run', async () => {
+    it('fails start-up with what the callback threw, before any plugin has registered', async () => {
       const boom = new Error('no base path today')
       let factoryRan = false
 
       const failing = createWebApplication({ adapter: node() })
-        .with(() => {
+        .useFn(() => {
           factoryRan = true
           return new NoopPlugin()
         })
@@ -175,11 +178,11 @@ describe('an application under a base path', () => {
       expect(factoryRan).toBe(false)
     })
 
-    it('is resolved after the server settings and before the plugin factories', async () => {
+    it('is resolved after the server settings and before the plugins register', async () => {
       const order: string[] = []
 
       app = createWebApplication({ adapter: node() })
-        .with(() => {
+        .useFn(() => {
           order.push('factory')
           return new NoopPlugin()
         })
@@ -281,11 +284,8 @@ describe('an application under a base path', () => {
       })
     })
 
-    it("applies the server's router options to the path left once the base is off", async () => {
-      app = createWebApplication({ adapter: node() })
-        .basePath('/api')
-        .server(() => ({ router: { ignoreTrailingSlash: true } }))
-        .mount(echo()) as WebApplication
+    it('ignores a trailing slash in the path left once the base is off', async () => {
+      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect((await get(app, '/api/pets/')).status).toBe(200)
@@ -319,8 +319,8 @@ describe('an application under a base path', () => {
     function everySource(): WebApplication {
       return createWebApplication({ adapter: node() })
         .basePath('/api')
-        .with(() => new LateRoute())
-        .with(healthProbes())
+        .useFn(() => new LateRoute())
+        .use(healthProbes())
         .mount(new Router('/router').get('/hello', () => ({ source: 'router' }))) as WebApplication
     }
 
@@ -401,7 +401,7 @@ describe('an application under a base path', () => {
     it('still refuses a route that takes a probe path, both being relative to the application', async () => {
       const failing = createWebApplication({ adapter: node() })
         .basePath('/api')
-        .with(healthProbes())
+        .use(healthProbes())
         .mount(echo('/livez'))
 
       await expect(failing.bootstrap()).rejects.toThrow(/already registered at "\/livez"/)

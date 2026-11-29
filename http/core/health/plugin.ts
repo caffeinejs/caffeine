@@ -2,7 +2,8 @@ import { ApplicationHealth, type ProbeOptions, type ProbeResult } from '@caffein
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import { routeURL } from '../routing/paths.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../security/exempt.js'
 import { ErrHealthConfiguration } from './errors.js'
@@ -26,7 +27,7 @@ interface ProbeRequestQuery {
 
 /**
  * The Kubernetes probes (`/livez`, `/readyz`, `/startupz`), answering from the application's `ApplicationHealth`:
- * `.with(healthProbes())`.
+ * `.use(healthProbes())`.
  *
  * Registering it is the opt-in for the routes — on by default from there, unless `.k8s()` gates that default on
  * `KUBERNETES_SERVICE_HOST`, or `.enabled(false)` / a configured `enabled` turns them off outright. The budgets the
@@ -38,23 +39,21 @@ interface ProbeRequestQuery {
  *
  * @throws ErrHealthConfiguration at start-up when another route is registered at a probe path.
  */
-export function healthProbes<C = unknown>(
-  configure?: HTTPPluginConfigurer<HealthProbesBuilder, C>,
-): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new HealthProbesBuilder()
-    configure?.(builder, context)
+export function healthProbes<C = unknown>(configure?: HTTPPluginConfigurer<HealthProbesBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new HealthProbesBuilder()
+      configure?.(builder, context)
 
-    return new HealthProbes(builder.resolve())
+      return new HealthProbes(builder.resolve()).register(context)
+    },
   }
 }
 
-class HealthProbes extends HTTPPlugin {
-  override readonly name = 'caffeine-health-probes'
+class HealthProbes implements HTTPPlugin {
   readonly #options: HealthOptions
 
   constructor(options: HealthOptions) {
-    super()
     this.#options = options
   }
 
@@ -69,9 +68,11 @@ class HealthProbes extends HTTPPlugin {
     }
 
     const { live, ready, startup } = options.paths
-    const taken = new Set([live, ready, startup])
+    // Where the probes serve: under the scope's path, as what it mounts nests there, joined as a route's path is.
+    const prefix = context.server.prefix
+    const taken = new Set([live, ready, startup].map(path => routeURL(undefined, prefix, path)))
 
-    context.app.hook('onRoute', route => {
+    context.server.hook('onRoute', route => {
       if (!taken.has(route.url) || route.options.healthProbe === PROBE) {
         return
       }
@@ -84,7 +85,7 @@ class HealthProbes extends HTTPPlugin {
       )
     })
 
-    context.app.mount(
+    context.server.mount(
       new Router()
         .detail('http', { internal: true })
         .config(accessControlExempt(), { healthProbe: PROBE })

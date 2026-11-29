@@ -60,7 +60,7 @@ export class ErrAuthenticationRequired extends ErrCaffeineWebApplication {
     super(
       errMessage(
         'Cannot start application: routes are protected but authentication is not configured: call ' +
-          '".install(Authentication(auth => ...))" and ".with(authentication())" on the application',
+          '".install(Authentication(auth => ...))" and ".use(authentication())" on the application',
       )
         .reference('@caffeinejs/http', ErrAuthenticationRequired)
         .build(),
@@ -95,8 +95,8 @@ export class ErrAuthenticationCookies extends ErrCaffeineWebApplication {
  * gate covers it.
  *
  * Installing `Authentication(...)` binds what a gate runs on, but only a gate authenticates a request: one
- * registered with `.with(authentication())` covers every route of the application's own server, one registered on
- * a listener with `l.with(authentication())` covers every route of that listener, and one registered on a router
+ * registered with `.use(authentication())` covers every route of the application's own server, one registered on
+ * a listener with `l.use(authentication())` covers every route of that listener, and one registered on a router
  * covers that router's routes. Served with none, a protected route would answer anyone, so the application does not
  * start.
  */
@@ -116,10 +116,10 @@ export class ErrAuthenticationGateRequired extends ErrCaffeineWebApplication {
       )
         .solutions(
           'Register the gate on the application, where it covers every route of its own server: ' +
-            '".with(authentication())"',
+            '".use(authentication())"',
           'Or, for a route a listener serves, register one on that listener: ' +
-            '".listener(name, l => l.with(authentication()))"',
-          'Or register one on the router holding the route: "router.with(authentication())"',
+            '".listener(name, l => l.use(authentication()))"',
+          'Or register one on the router holding the route: "router.use(authentication())"',
           'Or open the route to anyone: "@AllowAnonymous()" or ".authorize({ allowAnonymous: true })" where it ' +
             'is declared',
           ...solutions,

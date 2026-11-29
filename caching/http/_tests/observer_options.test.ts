@@ -37,7 +37,7 @@ describe('HTTPCaching observer option', () => {
     const container = new CaffeineIoC()
     container.bind(MissCounter, t => t.toClass(MissCounter))
 
-    const app = createWebApplication({ adapter: node(), container }).with(
+    const app = createWebApplication({ adapter: node(), container }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(MissCounter)),
     )
     close = () => app.close()
@@ -55,7 +55,7 @@ describe('HTTPCaching observer option', () => {
       onMiss(): void {}
     }
 
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).with(
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).use(
       HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(UnboundObserver)),
     )
     close = () => app.close()
@@ -80,7 +80,7 @@ describe('HTTPCaching observer option', () => {
     void [ObjectController]
 
     const observer = new MissCounter()
-    const app = createWebApplication({ adapter: node() }).with(
+    const app = createWebApplication({ adapter: node() }).use(
       HTTPCaching({ store: new MemoryHTTPCacheStore(), observer }),
     )
     close = () => app.close()

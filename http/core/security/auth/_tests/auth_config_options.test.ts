@@ -115,7 +115,7 @@ describe('authentication options set from the tree', () => {
           a.config(config.auth).addCookie(b => b.sessionSecret(SESSION_SECRET).secure(false).rememberMe()),
         ),
       )
-      .with(authentication())
+      .use(authentication())
       .mount(
         new Router('/session')
           .authorize({ allowAnonymous: true })
@@ -168,7 +168,7 @@ describe('authentication options set from the tree', () => {
               ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(protectedRoute)
       await app.bootstrap()
 
@@ -208,7 +208,7 @@ describe('authentication options set from the tree', () => {
               ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(protectedRoute)
       await app.bootstrap()
 
@@ -266,7 +266,7 @@ describe('authentication options set from the tree', () => {
               .addOIDC('oidc', o => o.clientSecret(provider.clientSecret).sessionSecret(SESSION_SECRET).issuer(ISSUER)),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(protectedRoute)
 
     it('asks that provider, under that client, to come back to that callback', async () => {
@@ -346,7 +346,7 @@ describe('authentication options set from the tree', () => {
                 ),
             ),
           )
-          .with(authentication())
+          .use(authentication())
           .mount(protectedRoute)
 
       await expect(manual({}).bootstrap()).rejects.toThrow(/provide discoveryURL or all of/)
@@ -388,7 +388,7 @@ describe('authentication options set from the tree', () => {
               ),
           ),
         )
-        .with(authentication())
+        .use(authentication())
         .mount(
           new Router('/session')
             .authorize({ allowAnonymous: true })
@@ -424,7 +424,7 @@ describe('authentication options set from the tree', () => {
           a.config(config.auth).addCookie(b => b.sessionSecret(SESSION_SECRET).secure(false).loginPath('/login')),
         ),
       )
-      .with(authentication())
+      .use(authentication())
       .mount(new Router('/reports').authorize().get('/', () => ({ ok: true })))
     await app.bootstrap()
 
@@ -476,7 +476,7 @@ describe('authentication options set from the tree', () => {
             ),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     await app.bootstrap()
 
     // A whole round trip: the sign-in route hands out the state and its cookie, the callback spends them.
@@ -519,7 +519,7 @@ describe('authentication options set from the tree', () => {
             .addRefreshTokens(o => o.resolve(() => ada())),
         ),
       )
-      .with(authentication())
+      .use(authentication())
     await app.bootstrap()
 
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -558,7 +558,7 @@ describe('authentication options set from the tree', () => {
             .addRefreshTokens(o => o.resolve(() => ada())),
         ),
       )
-      .with(authentication())
+      .use(authentication())
       .mount(new Router('/reports').authorize().get('/', () => ({ ok: true })))
     await app.bootstrap()
 
@@ -603,7 +603,7 @@ describe('authentication options set from the tree', () => {
               .addCredentials({ scheme: 'FromCode' }),
           ),
         )
-        .with(authentication())
+        .use(authentication())
     }
 
     // The role claim type decides what `isInRole` reads. Configured and not applied, every role check of a

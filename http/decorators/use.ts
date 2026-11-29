@@ -1,27 +1,38 @@
-import type { HTTPPluginFactory } from '../plugin.js'
+import type { InjectionToken } from '@caffeinejs/di'
+
+import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../core/middleware/middleware.js'
+import type { HTTPPlugin } from '../plugin.js'
 import { configureRouteGroup } from './registrar/registrar.js'
 
 /**
- * Installs a plugin in front of this controller's routes and nowhere else.
+ * Uses a middleware or a plugin in front of this controller's routes and nowhere else: the controller counterpart of
+ * `router.use(...)`, taking one target with no path and no `{ hook }`.
  *
- * The controller counterpart of `router.with(...)`. The factory is resolved once, during start-up, with the same
- * context the application's `.with(...)` factories get.
+ * Several run in the order written, top to bottom. A function is always a middleware, `(ctx, next)`; an object is read
+ * by its members, `handle` for a middleware and `register` for a plugin; a class or a container key is resolved and
+ * read the same way. A plugin registers during start-up on the server serving the controller, after that server's
+ * routers' plugins, with `context.server` scoped to the controller: what it adds runs in front of this controller's
+ * routes, a path relative to the controller, and what it mounts nests under the controller.
  *
- * The factory returns an `HTTPPlugin`: its middleware, added with `context.app.use(...)`, runs in front of this
- * controller's routes, a path relative to the controller. It cannot mount routers: a class has no children to
- * nest them under.
- *
- * A controller is declared without knowing which application it will be resolved into, so the configuration
- * there is typed `unknown`. Reach for a container binding when a controller-scoped plugin needs settings of its own.
+ * A controller is declared without knowing which application it will be resolved into, so the configuration there is
+ * typed `unknown`. An inline plugin is written as an object: `@Use({ register(context) { ... } })`.
  *
  * ```ts
  * @Use(authentication(g => g.name('admin')))
  * @Controller('/admin')
  * class AdminController {}
  * ```
+ *
+ * @throws ErrConfiguration when the target is a feature or no target at all.
  */
-export function Use(factory: HTTPPluginFactory): (target: Function, context: ClassDecoratorContext) => void {
-  return function (target: Function, context: ClassDecoratorContext): void {
-    configureRouteGroup(context, target, spec => spec.plugin(factory))
-  }
+export function Use(target: HTTPPlugin): (cls: Function, context: ClassDecoratorContext) => void
+export function Use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
+  target: UsedMiddlewareFn<V, Conf, R>,
+): (cls: Function, context: ClassDecoratorContext) => void
+export function Use(
+  target: InjectionToken<HTTPPlugin> | MiddlewareResolvable,
+): (cls: Function, context: ClassDecoratorContext) => void
+export function Use(target: MiddlewareTarget): (cls: Function, context: ClassDecoratorContext) => void {
+  // The builder's overloads are Use's own, and an overload list takes no union: Use's overloads checked target.
+  return (cls, context) => configureRouteGroup(context, cls, spec => spec.use(target as never))
 }

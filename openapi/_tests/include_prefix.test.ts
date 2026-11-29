@@ -34,8 +34,8 @@ describe('include on a prefixed controller', () => {
   it('selects routes by the path the document publishes, prefix included', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi('storefront', o => o.docs(false).include(isStorefront)))
-      .with(openapi('back-office', o => o.docs(false).include(isAdmin)))
+      .use(openapi('storefront', o => o.docs(false).include(isStorefront)))
+      .use(openapi('back-office', o => o.docs(false).include(isAdmin)))
       .mount(catalog()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 

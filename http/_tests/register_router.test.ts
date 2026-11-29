@@ -101,7 +101,7 @@ describe('registerRouteGroup', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     builder.install(new ProgrammaticService({ schemes: ['Bearer'] }))
     app = builder
     await app.bootstrap()
@@ -123,7 +123,7 @@ describe('registerRouteGroup', () => {
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
       )
-      .with(authentication())
+      .use(authentication())
     builder.install(new ProgrammaticService({ roles: ['ops'] }))
     app = builder
     await app.bootstrap()

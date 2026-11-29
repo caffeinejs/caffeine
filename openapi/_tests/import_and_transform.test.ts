@@ -8,7 +8,7 @@ import {
   Controller,
   Get,
   Header,
-  HTTPPlugin,
+  type HTTPPlugin,
   Produces,
   Router,
   Schema,
@@ -52,7 +52,7 @@ const HAND_WRITTEN: OpenAPIDocument = {
 function build(configure: (o: OpenAPIOptionsBuilder) => void): WebApplication<never, never, unknown, NodeAdapter> {
   return createWebApplication({ adapter: node() })
     .install(OpenAPI())
-    .with(
+    .use(
       openapi(o => {
         o.docs(false).public()
         configure(o)
@@ -333,7 +333,7 @@ describe('openapi without authentication', () => {
     const warnings = await warningsDuring(async () => {
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
-        .with(openapi(o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
+        .use(openapi(o => o.docs(false))) as WebApplication<never, never, unknown, NodeAdapter>
       await app.bootstrap()
     })
 
@@ -345,7 +345,7 @@ describe('openapi without authentication', () => {
   it('refuses to secure the document, pointing at Authentication(...)', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.docs(false).secure('Basic'))) as WebApplication<never, never, unknown, NodeAdapter>
+      .use(openapi(o => o.docs(false).secure('Basic'))) as WebApplication<never, never, unknown, NodeAdapter>
 
     const failure = await app.bootstrap().catch((error: unknown) => error)
     app = undefined
@@ -362,8 +362,8 @@ describe('openapi without authentication', () => {
     const warnings = await warningsDuring(async () => {
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
-        .with(openapi(o => o.docs(false)))
-        .with(
+        .use(openapi(o => o.docs(false)))
+        .useFn(
           mounting(
             new Router('/search')
               .name('search')
@@ -381,9 +381,9 @@ describe('openapi without authentication', () => {
 /** A plugin that mounts `router`: the way a plugin adds routes of its own. */
 function mounting(router: AnyRouter): () => HTTPPlugin {
   return () =>
-    new (class extends HTTPPlugin {
-      register({ app }: HTTPSetupContext): void {
-        app.mount(router)
+    new (class implements HTTPPlugin {
+      register({ server }: HTTPSetupContext): void {
+        server.mount(router)
       }
     })()
 }

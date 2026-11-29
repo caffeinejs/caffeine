@@ -75,7 +75,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       })
 
       // --- The authentication feature binds schemes and services into the container; where the `.install(...)`
-      // sits makes no difference. The gate — `.with(authentication())` below — is what takes a slot: it lands
+      // sits makes no difference. The gate — `.use(authentication())` below — is what takes a slot: it lands
       // exactly where it is written, first among the plugins, so nothing reading `req.user` registers ahead of it.
       .install(
         Authentication((auth, { config }) =>
@@ -146,16 +146,16 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(DevTools((d, { config }) => d.config(config.devtools).showConfigValues()))
       // Holds the generated documents, so a component other than the HTTP endpoints can read them.
       .install(OpenAPI())
-      .with(authentication())
+      .use(authentication())
       // JSX server-side rendering. Registering it is optional — `HTML(...)` renders without it — and what it
       // configures is whether the markup is prefixed with a doctype.
-      .with(html())
-      .with(staticFiles(s => s.serve(publicRoot, { prefix: '/static' })))
+      .use(html())
+      .use(staticFiles(s => s.serve(publicRoot, { prefix: '/static' })))
       // The document is generated from the routes themselves — @Schema, @Status, @Authorize, the $p pickers and
       // the routers' own `.schema()` are the source, and @APIGroup/@Operation (with their `apiGroup()` and
       // `operation()` twins) add only what those cannot say. 3.2.0 because QUERY /pets needs it: a 3.1 path item
       // has no field for a method outside the fixed set.
-      .with(
+      .use(
         openapi(o =>
           o
             .version('3.2.0')
@@ -180,7 +180,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
         ),
       )
       // Kubernetes probes: /livez, /readyz, /startupz.
-      .with(healthProbes())
+      .use(healthProbes())
       // The two features written as routers rather than controllers. Mounting is what carries their route types
       // onto the application, which is what a typed client reads back.
       .mount(ordersRouter, inventoriesRouter)

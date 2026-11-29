@@ -30,8 +30,8 @@ import {
 function adminSite(authenticateByDefault: boolean): WebApplication<never, never, unknown, NodeAdapter> {
   const app = isolated()
     .install(Authentication(a => a.addStrategy('header', new HeaderAuthenticationHandler())))
-    .with(authentication())
-    .with(staticFiles(s => s.serve(dist, { unrouted: ['**'] })))
+    .use(authentication())
+    .use(staticFiles(s => s.serve(dist, { unrouted: ['**'] })))
     .mount(
       new Router('/api').authorize({ roles: ['admin'] }).get('/report', () => ({ rows: [] })),
       new Router()
@@ -39,7 +39,7 @@ function adminSite(authenticateByDefault: boolean): WebApplication<never, never,
         .authorize({ roles: ['admin'] })
         .get('/', shellOf(dist))
         .get('/index.html', shellOf(dist))
-        .get('/assets/*', ctx => sendFile(ctx, ctx.req.url.split('?', 1)[0]!, dist))
+        .get('/assets/*', ctx => sendFile(ctx, ctx.req.path, dist))
         .get('/*', clientRouteOf(dist)),
     ) as WebApplication<never, never, unknown, NodeAdapter>
 

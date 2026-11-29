@@ -11,8 +11,8 @@ import { bun } from '../../../dist/platform/bun/index.js'
 const PETS = { pets: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `pet number ${i}` })) }
 
 const app = createWebApplication({ adapter: bun() })
-  .with(compression())
-  .with(decompression())
+  .use(compression())
+  .use(decompression())
   .mount(
     new Router('/pets').get('/').handler(() => PETS),
     new Router('/stream').get('/').handler(ctx => {

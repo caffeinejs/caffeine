@@ -60,7 +60,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
         }),
       )
       // Kubernetes probes: /livez, /readyz, /startupz.
-      .with(healthProbes())
+      .use(healthProbes())
   )
 }
 

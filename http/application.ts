@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
   type RunInfo,
 } from '@caffeinejs/application'
-import type { ContextKey } from '@caffeinejs/di'
+import type { ContextKey, InjectionToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { CookieBuilder } from './core/cookie/cookie.js'
@@ -17,18 +17,18 @@ import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/l
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import {
+  parseUse,
   type MiddlewareFactory,
-  type MiddlewareFn,
   type MiddlewareOptions,
   type MiddlewarePath,
   type MiddlewareResolvable,
   type MiddlewareTarget,
-} from './core/middleware/index.js'
-import { parseUse } from './core/middleware/middleware.js'
+  type UsedMiddlewareFn,
+} from './core/middleware/middleware.js'
+import { useEntry } from './core/middleware/use_list.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
 import { buildRouting, RouteInventory, type RouteSource } from './core/routing/index.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
-import { ScopedPlugins } from './core/routing/programmatic/scoped_plugins.js'
 import { FluentRouteSource } from './core/routing/programmatic/source.js'
 import type { RoutesOf } from './core/routing/programmatic/types.js'
 import type { IRouteGroup } from './core/routing/route.js'
@@ -47,14 +47,10 @@ import {
   type AdapterListen,
   type AdapterSettings,
 } from './core/server/hosting.js'
-import { getRouteGroup } from './decorators/registrar/registrar.js'
-import type { HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
-import { assertPluginFactory } from './plugin_factory.js'
-import { closedApplicationOps } from './plugin_slot.js'
+import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
 import type { IServer, ServerAddress, ServerConfigurer, ServerCustomizer } from './server.js'
 import { ServerDefinition, type BasePathConfigurer } from './server_definition.js'
 import { ServerSet } from './servers.js'
-import { Keys } from './symbols.js'
 
 /** {@link RunInfo} widened with where the HTTP server bound. */
 export interface WebRunInfo extends RunInfo {
@@ -90,14 +86,14 @@ export interface WebApplicationOptions<
  * `Application` handles the container, features, and lifecycle hooks.
  *
  * Configures fluently, and is itself the running instance — there is no separate builder. Features (container
- * binders) are installed with `.install(...)`, in any order; server plugins are registered with `.with(...)`,
+ * binders) are installed with `.install(...)`, in any order; middleware and server plugins are used with `.use(...)`,
  * in the order that matters:
  *
  * ```ts
  * createWebApplication()
  *   .install(Authentication(auth => auth.addJWTBearer(b => b.secret(SECRET))))
- *   .with(authentication())
- *   .with(staticFiles(s => s.serve('public')))
+ *   .use(authentication())
+ *   .use(staticFiles(s => s.serve('public')))
  * ```
  */
 export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends AnyServerAdapter = AnyServerAdapter>
@@ -128,8 +124,6 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   #listenerServers: ReadonlyMap<string, IServer> | undefined
   #routeGroups: IRouteGroup<Context>[] = []
   #built = false
-  /** What routers and controllers registered for themselves, resolved once during start-up. */
-  readonly #plugins = new ScopedPlugins()
   /** Every server's routes, filled as each is built. */
   readonly #inventory = new RouteInventory()
 
@@ -154,7 +148,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 
     // Installed unconditionally, so their names are dedupe-protected and `hasFeature` answers for them. The
     // order here is configure order only: each binds what its server half runs on, and the engine installs those
-    // halves ahead of everything `.with(...)` registers, error handling first, then cookies. Cookies are read lazily,
+    // halves ahead of everything `.use(...)` registers, error handling first, then cookies. Cookies are read lazily,
     // so no plugin that reads one has an order to get right, and the cookie writer's `onSend` hook leads every
     // later plugin's.
     this.install(this.#errorHandling)
@@ -202,7 +196,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 
   /**
    * Every route group the application declared, compiled, whichever server serves it: the mounted routers' and the
-   * controllers'. What a plugin adds, with `context.app.mount(...)` or `$route`, is not among them.
+   * controllers'. What a plugin adds, with `context.server.mount(...)` or `$route`, is not among them.
    *
    * @throws ErrApplicationNotReady before {@link ready} has built them.
    */
@@ -240,107 +234,97 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a middleware to the request pipeline. Order matters, and it is the order these calls are written
-   * in — within a hook.
+   * Adds a middleware or a plugin to the application's own server. Everything `use`, `useFn` and `hook` add runs in
+   * the order these calls are written, middleware and plugins alike, at each hook point, after the framework's own
+   * head slots (error handling, cookies).
    *
-   * The first argument may be a path (`string` or `string[]`); `'*'` means every request. The path only decides
-   * whether the middleware runs: `ctx.req.url` reads the same as anywhere else in the request. The middleware may
-   * be a `(ctx, next)` function, an instance, a class, or a container key.
+   * A function is always a middleware, `(ctx, next)`: answer the request with `ctx.body()` and do not call `next`. An
+   * object is read by its members: `handle(ctx, next)` makes it a middleware, and an object, a class or a resolved key
+   * with a `register` method has it called at start-up with the setup context, once, as a plugin. A class or a
+   * container key is resolved by the container and read the same way; a key carries no arguments, so a class takes its
+   * settings by injection and a package's plugin takes them at the call, `use(csrf(c => ...))`.
    *
-   * `{ hook }` is a request hook point (`onRequest`, `preHandler`, `onSend`, `onResponse`, `onError`); `onRequest` by
-   * default. A middleware may hint a different hook with {@link kMiddlewareHook}; `{ hook }` on this call overrides
-   * that hint. Answer the request with `ctx.body()` and do not call `next`.
+   * A path or `{ hook }` applies to a middleware's `handle`: a plugin takes neither, so use it on a router mounted at
+   * that path, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
+   * (`string` or `string[]`) is a literal prefix on whole segments, matched case-sensitively, so `/admin` covers
+   * `/admin` and `/admin/users`, not `/adminx` or `/ADMIN`; a parameter, `*`, a regex, `?` or `#` is refused.
+   * The path only decides whether the middleware runs: it is compared with `ctx.req.path`. `{ hook }` is a request hook
+   * point (`onRequest`, `preHandler`, `onSend`, `onResponse`, `onError`); `onRequest` by default. A middleware may hint
+   * a different hook with {@link kMiddlewareHook}; `{ hook }` on this call overrides that hint.
    *
    * ```ts
    * app.use(RequestLogger)
    * app.use('/admin', kRateLimiter, { hook: 'preHandler' })
+   * app.use(authentication())
    * ```
    *
    * A middleware naming the variables it writes is taken at its word: the routers it ends up in front of are
-   * declared elsewhere, so nothing here checks that they declare the same ones.
+   * declared elsewhere, so nothing here checks that they declare the same ones. Nothing is deduplicated: used twice, a
+   * plugin registers twice. A feature is not a plugin: install it with {@link Application.install}.
    *
-   * The pipeline runs on the application's own server alone. A listener has its own:
-   * `.listener(name, l => l.use(...))`.
+   * It covers the application's own server alone. A listener has its own: `.listener(name, l => l.use(...))`.
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  use<V = Record<never, never>, Conf = Record<never, never>>(
-    target: MiddlewareFn<V, Conf>,
+  use(target: HTTPPlugin<C>): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(target: MiddlewareResolvable, options?: MiddlewareOptions): this
-  use<V = Record<never, never>, Conf = Record<never, never>>(
+  use(target: InjectionToken<HTTPPlugin<C>>): this
+  use(target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
     path: MiddlewarePath,
-    target: MiddlewareFn<V, Conf>,
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable, options?: MiddlewareOptions): this
+  use(path: MiddlewarePath, target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
   use(
     pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
     targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#own.middlewares.add(parsed.path, parsed.target, parsed.hook)
+    this.assertConfigurable()
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, false))
     return this
   }
 
   /**
-   * Adds a factory that builds middleware once at start-up from the configuration, container and logger.
+   * Adds a factory run once at start-up with the setup context, the configuration, container and logger, at its
+   * position among the {@link use} calls. It may mount and add with `context.server`, and returns a plugin, a
+   * middleware or nothing; a factory that returns nothing installs no middleware. With a path or `{ hook }` it returns
+   * a middleware.
    *
-   * This is separate from {@link use} because both a factory and a middleware are functions. The distinct
-   * method keeps the factory's setup context inferred without weakening inference for `use`'s middleware signatures.
+   * This is separate from {@link use} because both a factory and a middleware are functions: a function given to
+   * {@link use} is always a middleware.
    *
    * ```ts
-   * app.useFn('*', ({ config }) => rateLimit(config.limits))
+   * app.useFn('/api', ({ config }) => rateLimit(config.limits))
    * ```
    *
    * Like {@link use}, it reaches the application's own server and no listener.
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
+  useFn(target: HTTPPluginFactory<C>): this
   useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareFactory<C>,
-    targetOrOptions?: MiddlewareFactory<C> | MiddlewareOptions,
+    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
+    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#own.middlewares.addFactory(parsed.path, parsed.target, parsed.hook)
-    return this
-  }
-
-  /**
-   * Registers a server plugin from a factory that returns an `HTTPPlugin`. Plugins install on the application's own
-   * server, in the order these calls are written, after the framework's own head slots (error handling, cookies):
-   *
-   * ```ts
-   * createWebApplication()
-   *   .with(staticFiles(s => s.serve('public')))
-   *   .with(corsPolicy(c => c.origins('https://app.example')))
-   *   .with(HTTPCaching(cache => cache.statusHeader('X-Edge')))
-   * ```
-   *
-   * A listener installs none of them. It has its own: `.listener(name, l => l.with(...))`.
-   *
-   * A factory is never deduplicated — two calls register two plugins. A plugin `name` already on that server is
-   * refused at start-up, and so is a factory that returns anything but an `HTTPPlugin`.
-   *
-   * The plugin's `register` runs in this slot. A factory may mount routers on this server and add middleware to its
-   * pipeline with `context.app`.
-   *
-   * A feature is not a plugin: install it with {@link Application.install}, at any position in the chain — a
-   * feature binds into the container before any factory here runs, so only `.with(...)` order matters.
-   *
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
-   */
-  with(factory: HTTPPluginFactory<C>): this {
     this.assertConfigurable()
-    assertPluginFactory(factory)
-
-    this.#own.plugins.push(factory)
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
     return this
   }
 
   /**
-   * Adds a hook to the application's own server, in its place among the `.with(...)` plugins: a request hook covers
+   * Adds a hook to the application's own server, at its place among the `.use(...)` calls: a request hook covers
    * every route the server serves, a server hook runs once. A listener takes its own, `.listener(name, l =>
    * l.hook(...))`. Unlike {@link use}'s middleware, a hook has no path and no `next`: it runs at its point, answers
    * with `ctx.body(...)`, and fails by throwing.
@@ -359,7 +343,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.assertConfigurable()
     assertHookName(name, HOOK_NAMES, 'with app.hook')
 
-    this.#own.plugins.push(() => new HookRegistration(name, fn as HookFn<HookName>))
+    this.#own.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
     return this
   }
 
@@ -369,14 +353,14 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * and closes after it.
    *
    * The name is taken at once. `configure` runs at start-up, once the container has initialized, with the builder
-   * and the context a plugin factory gets, so it reads the configuration:
+   * and the setup context, so it reads the configuration:
    *
    * ```ts
    * createWebApplication({ config })
    *   .listener('admin', (l, { config }) =>
    *     l
    *       .server(() => ({ bodyLimit: config.app.adminBodyLimit }))
-   *       .with(healthProbes())
+   *       .use(healthProbes())
    *       .mount(new Router('/jobs').get('/', () => listJobs())),
    *   )
    * ```
@@ -413,7 +397,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Configures the server the application builds at {@link ready}: its own. A listener takes its settings from
    * `.listener(name, l => l.server(...))`.
    *
-   * `configure` resolves against the same context a plugin factory gets and returns the application's settings, and
+   * `configure` resolves against the setup context and returns the application's settings, and
    * what its adapter takes besides: under `node()`, `listen` and Node's `http`, `https` or `http2` options.
    *
    * Calls accumulate: the settings shallow-merge section by section in call order. A configuration node handed
@@ -469,9 +453,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    *
    * The server takes the base off a request's path before routing, so everything the application declares stays
    * written as if it were served from the root: routes from any source, plugin routes such as the health probes,
-   * `app.use(path, …)` paths and fallback-policy exceptions. `ctx.req.url` is that path, and `ctx.req.basePath`
-   * is what was taken off. The redirects this package builds — a sign-in challenge, its return URL, a denied
-   * access — add the base back; one a handler builds itself writes `ctx.req.basePath + '/somewhere'`.
+   * `app.use(path, …)` paths and fallback-policy exceptions. `ctx.req.path` is that path, `ctx.req.url` that path with
+   * its query, and `ctx.req.basePath` is what was taken off. The redirects this package builds — a sign-in challenge,
+   * its return URL, a denied access — add the base back; one a handler builds itself writes
+   * `ctx.req.basePath + '/somewhere'`.
    *
    * A request without the base is routed as it is, and its `ctx.req.basePath` is `''`. The base must end on a
    * segment boundary (`/api` matches `/api/pets`, never `/apix`) and is compared with the path as sent:
@@ -486,8 +471,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * ```
    *
    * @throws ErrApplicationStarted when {@link ready} has already started.
-   * @throws ErrConfiguration from {@link ready}, when the base path does not start with a single "/" (never "//"
-   *   or "/\"), or holds a "?", a "#" or a control character.
+   * @throws ErrConfiguration from {@link ready}, when the base path starts with "//" or "/\" once rooted, or holds a
+   *   control character.
    */
   basePath(basePath: string | BasePathConfigurer<C>): this {
     this.assertConfigurable()
@@ -535,16 +520,6 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     return this
   }
 
-  /** Resolves what each controller's `@Use(...)` asked for, keyed by its class. */
-  async #controllerPlugins(context: HTTPSetupContext): Promise<void> {
-    // Registered when the container compiled, so every controller the application can resolve is already known here.
-    for (const { key } of this.container.getBindingsByLabel(Keys.CONTROLLER)) {
-      if (typeof key === 'function') {
-        await this.#plugins.resolveController(key, getRouteGroup(key)?.toRouteGroup().plugins ?? [], context)
-      }
-    }
-  }
-
   /**
    * Mounts programmatic routers, whose routes are then compiled and registered exactly like a controller's.
    *
@@ -565,7 +540,10 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     if (this.#built) {
       throw new ErrConfiguration(
         errMessage('Cannot mount a router: routing has already been built')
-          .solutions('Call "mount()" before the application is started')
+          .solutions(
+            'Call "mount()" before the application is started',
+            'From a plugin, mount it on the server the plugin registers on: "context.server.mount(...)"',
+          )
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )
@@ -594,39 +572,31 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   protected override async setup(): Promise<void> {
-    // One context for everything built from here on. `log` is the configured logger by now. Its `app` is closed:
-    // each plugin slot hands its plugins an `app` of its own.
-    const context: HTTPSetupContext = {
+    // One context for everything built from here on. `log` is the configured logger by now. It has no `server`: each
+    // server hands its plugins one of its own, scoped to where they are registered.
+    const context: Omit<HTTPSetupContext, 'server'> = {
       container: this.container,
       config: this.configSnapshot,
       store: this.configStore,
       logger: this.log,
       hasFeature: name => this.hasFeature(name),
-      app: closedApplicationOps(),
     }
 
-    // Before routing is built: a router's plugins may nest the routers it is built from.
-    await resolveMounted(this.#plugins, [this.#own], context)
-    await this.#controllerPlugins(context)
+    // The application's own server first, then each listener.
+    const definitions = [this.#own, ...this.#listeners.build(context as Omit<HTTPSetupContext<C>, 'server'>)]
 
-    // The application's own server first, then each listener. A listener's callback runs once every plugin above has,
-    // and the routers it mounts have their plugins run in turn.
-    const definitions = [this.#own, ...this.#listeners.build(context as HTTPSetupContext<C>)]
-    await resolveMounted(this.#plugins, definitions, context)
-
-    const routing = buildRouting<Context>(routeSources(definitions, this.#plugins.childrenOf), context)
+    const routing = buildRouting<Context>(routeSources(definitions), context)
     const servers = new ServerSet(definitions as unknown as ServerDefinition[])
     this.#servers = servers
 
-    // Every group compiles here, before any server is built, so a route that cannot compile fails before anything
-    // has started. Each server serves the routers mounted on it and the controllers bound to it; the application's
-    // own, the unbound controllers too.
+    // Every declared group compiles here, before any server is built, so a route that cannot compile fails before
+    // anything has started; what a plugin mounts compiles as its server is built. Each server serves the routers
+    // mounted on it and the controllers bound to it; the application's own, the unbound controllers too.
     this.#routeGroups = servers.select(routing)
     this.#built = true
 
     await servers.setup({
       context,
-      plugins: this.#plugins,
       compileRouteGroup: routing.compileRouteGroup,
       inventory: this.#inventory,
       contextKey: this.#contextKey,
@@ -718,35 +688,12 @@ export function createWebApplication<TConfig, A extends AnyServerAdapter>(
  * Where routes come from: the controllers, and what each server in `definitions` has mounted. A route declared any
  * way is compiled the same and registered the same.
  */
-function routeSources<C>(
-  definitions: readonly ServerDefinition<C>[],
-  childrenOf: ScopedPlugins['childrenOf'],
-): RouteSource<Context>[] {
+function routeSources<C>(definitions: readonly ServerDefinition<C>[]): RouteSource<Context>[] {
   return [
     new ControllerRouteSource<Context>(),
-    ...definitions.map(definition => new FluentRouteSource<Context>(definition.routers, childrenOf, definition.name)),
+    ...definitions.map(
+      definition =>
+        new FluentRouteSource<Context>(definition.routers, { server: definition.name, levels: definition.levels }),
+    ),
   ]
-}
-
-/**
- * Runs the plugins of every router mounted on `definitions` that has not run them yet. A plugin may mount more routers,
- * on any of them, whose plugins run in turn: each list is read live, and all are read again while one grew.
- */
-async function resolveMounted<C>(
-  plugins: ScopedPlugins,
-  definitions: readonly ServerDefinition<C>[],
-  context: HTTPSetupContext,
-): Promise<void> {
-  let mounted: number
-  do {
-    mounted = countRouters(definitions)
-    for (const definition of definitions) {
-      await plugins.resolveRouters(definition.routers, context)
-    }
-  } while (countRouters(definitions) !== mounted)
-}
-
-/** How many routers `definitions` hold between them. */
-function countRouters<C>(definitions: readonly ServerDefinition<C>[]): number {
-  return definitions.reduce((count, definition) => count + definition.routers.length, 0)
 }

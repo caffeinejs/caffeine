@@ -43,7 +43,7 @@ async function bootstrap(root: string): Promise<{ time: number; heap: number }> 
   globalThis.gc!()
   const before = process.memoryUsage().heapUsed
   const started = performance.now()
-  const app = createWebApplication({ adapter: node(), logger: false }).with(
+  const app = createWebApplication({ adapter: node(), logger: false }).use(
     staticFiles(s => s.serve(root, { anonymous: true })),
   )
   await app.bootstrap()

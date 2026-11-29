@@ -30,7 +30,7 @@ describe('@CORS', () => {
     }
     void Partnered
 
-    const built = createWebApplication({ container: new CaffeineIoC() }).with(corsPolicy(c => c.origins(A)))
+    const built = createWebApplication({ container: new CaffeineIoC() }).use(corsPolicy(c => c.origins(A)))
     app = built
     await built.bootstrap()
 
@@ -58,7 +58,7 @@ describe('@CORS', () => {
     }
     void Mixed
 
-    const built = createWebApplication({ container: new CaffeineIoC() }).with(corsPolicy(c => c.origins(A)))
+    const built = createWebApplication({ container: new CaffeineIoC() }).use(corsPolicy(c => c.origins(A)))
     app = built
     await built.bootstrap()
 

@@ -101,7 +101,7 @@ describe('a listener with authentication and authorization', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .with(authentication())
+          .use(authentication())
           .mount(protectedMetrics()),
       )
       .server(() => ({ listen: listener }))
@@ -128,10 +128,10 @@ describe('a listener with authentication and authorization', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .with(authentication())
+          .use(authentication())
           .mount(metrics()),
       )
-      .with(authentication())
+      .use(authentication())
       .server(() => ({ listen: listener }))
       .mount(api()) as WebApplication
 
@@ -154,14 +154,14 @@ describe('a listener with authentication and authorization', () => {
 
       expect(error).toMatchObject({ code: 'ERR_AUTHENTICATION_GATE_REQUIRED' })
       expect((error as Error).message).toContain('/metrics')
-      expect((error as Error).message).toContain('.listener(name, l => l.with(authentication()))')
+      expect((error as Error).message).toContain('.listener(name, l => l.use(authentication()))')
     })
 
     it("refuses it with the application's own server gated", async () => {
       app = createWebApplication({ adapter: node() })
         .install(schemes())
         .listener('admin', l => l.server(() => ({ listen: listener })).mount(protectedMetrics()))
-        .with(authentication())
+        .use(authentication())
         .mount(api()) as WebApplication
 
       await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_AUTHENTICATION_GATE_REQUIRED' })
@@ -172,7 +172,7 @@ describe('a listener with authentication and authorization', () => {
         .install(schemes())
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
         .listener('admin', l => l.server(() => ({ listen: listener })).mount(metrics()))
-        .with(authentication())
+        .use(authentication())
         .mount(api()) as WebApplication
 
       await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_AUTHENTICATION_GATE_REQUIRED' })
@@ -202,10 +202,10 @@ describe('a listener with authentication and authorization', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(authentication())
+            .use(authentication())
             .mount(metrics()),
         )
-        .with(authentication())
+        .use(authentication())
         .server(() => ({ listen: listener })) as WebApplication
 
       await app.run()
@@ -220,7 +220,7 @@ describe('a listener with authentication and authorization', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(authentication())
+            .use(authentication())
             .mount(metrics()),
         )
         .server(() => ({ listen: listener })) as WebApplication
@@ -237,7 +237,7 @@ describe('a listener with authentication and authorization', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(authentication(g => g.oidcRoutes(false)))
+            .use(authentication(g => g.oidcRoutes(false)))
             .mount(metrics()),
         ) as WebApplication
 
@@ -260,7 +260,7 @@ describe('a listener with authentication and authorization', () => {
       app = createWebApplication({ adapter: node() }).listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .with(authentication())
+          .use(authentication())
           .mount(metrics()),
       ) as WebApplication
 
@@ -276,7 +276,7 @@ describe('a listener with authentication and authorization', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .with(authentication())
+            .use(authentication())
             .mount(new Router('/metrics').authorize({ schemes: ['Missing'] }).get('/', () => ({ metrics: true }))),
         ) as WebApplication
 

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { node } from '../../platform/node.testkit.js'
-import { HTTPPlugin } from '../../plugin.js'
+import { type HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { compress, compression, type CompressionBuilder, type ContentCoding } from './compress.js'
@@ -33,7 +33,7 @@ function pets(): AnyRouter {
 
 async function serve(configure: ((c: CompressionBuilder) => CompressionBuilder) | undefined, ...routers: AnyRouter[]) {
   const built = createWebApplication()
-    .with(compression(configure))
+    .use(compression(configure))
     .mount(pets(), ...routers)
   apps.push(built)
   await built.bootstrap()
@@ -385,7 +385,7 @@ describe('compression() per route', () => {
   })
 
   it("compresses only a router's routes when registered on the router", async () => {
-    const api = new Router('/api').with(compression())
+    const api = new Router('/api').use(compression())
     api.get('/').handler(() => PETS)
     const outside = new Router('/outside').get('/').handler(() => PETS)
     const built = createWebApplication().mount(api, outside)
@@ -418,65 +418,36 @@ describe('compression() per route', () => {
   })
 })
 
-describe('two compression() over one route', () => {
+describe('compression() on a router beside one on the server', () => {
   async function nested(api: AnyRouter, ...routers: AnyRouter[]) {
     const built = createWebApplication()
-      .with(compression(c => c.encodings('br')))
+      .use(compression(c => c.encodings('br')))
       .mount(api, ...routers)
     apps.push(built)
     await built.bootstrap()
     return built
   }
 
-  it("lets the router's, the innermost, choose the coding", async () => {
-    const api = new Router('/api').with(compression(c => c.encodings('gzip')))
+  // Two over one route both run, the server's first: it codes the answer, and the router's finds it coded.
+  it("codes a router's route once, by the server's, the one that runs first", async () => {
+    const api = new Router('/api').use(compression(c => c.encodings('gzip')))
     api.get('/').handler(() => PETS)
     const built = await nested(api)
 
     const res = await built.request('/api', { headers: { 'accept-encoding': 'gzip, br' } })
 
-    expect(res.headers.get('content-encoding')).toBe('gzip')
-    expect(res.headers.get('vary')).toBe('Accept-Encoding')
+    expect(res.headers.get('content-encoding')).toBe('br')
     expect(await decoded(res)).toBe(PETS_JSON)
   })
 
-  it("leaves alone what the innermost leaves alone, whatever the server's would do", async () => {
-    const api = new Router('/api').with(compression(c => c.threshold(8 * KiB)))
-    api.get('/').handler(ctx => {
-      ctx.header('content-type', 'text/plain')
-      return 'a'.repeat(4 * KiB)
-    })
-    const built = await nested(api)
-
-    const res = await built.request('/api', { headers: { 'accept-encoding': 'gzip, br' } })
-
-    expect(res.headers.get('content-encoding')).toBe(null)
-    expect(res.headers.get('vary')).toBe(null)
-    expect(await res.text()).toBe('a'.repeat(4 * KiB))
-  })
-
   it("keeps the server's for a router without one of its own", async () => {
-    const api = new Router('/api').with(compression(c => c.encodings('gzip')))
+    const api = new Router('/api').use(compression(c => c.encodings('gzip')))
     api.get('/').handler(() => PETS)
     const built = await nested(api, pets())
 
     const res = await built.request('/pets', { headers: { 'accept-encoding': 'gzip, br' } })
 
     expect(res.headers.get('content-encoding')).toBe('br')
-  })
-
-  it('refuses a second compression() in one slot', async () => {
-    const built = createWebApplication().with(compression()).with(compression()).mount(pets())
-    apps.push(built)
-    const failure = await built.bootstrap().then(
-      () => undefined,
-      (err: unknown) => err as Error,
-    )
-
-    expect(failure).toBeInstanceOf(ErrConfiguration)
-    expect(failure!.message.split('\n')[0]).toBe(
-      `Cannot register plugin "caffeine-compression" twice on the application's own server`,
-    )
   })
 })
 
@@ -528,7 +499,7 @@ describe('compression() reading its settings once', () => {
 
   // A later plugin's factory runs before routes are compiled, where a route's compress({...}) is resolved.
   it("resolves a route's compress({...}) against the settings it was built with, not a list changed later", async () => {
-    class Noop extends HTTPPlugin {
+    class Noop implements HTTPPlugin {
       register(): void {}
     }
     const list: ContentCoding[] = ['gzip']
@@ -537,8 +508,8 @@ describe('compression() reading its settings once', () => {
       .get('/')
       .handler(() => 'a'.repeat(100))
     const app = createWebApplication()
-      .with(compression(c => c.config({ encodings: list })))
-      .with(() => {
+      .use(compression(c => c.config({ encodings: list })))
+      .useFn(() => {
         list.splice(0, list.length, 'br')
         return new Noop()
       })
@@ -660,7 +631,7 @@ describe('compression() refusing settings at start-up', () => {
 describe('compression() under node()', () => {
   async function listen(...routers: AnyRouter[]): Promise<string> {
     const built = createWebApplication({ adapter: node() })
-      .with(compression())
+      .use(compression())
       .mount(pets(), ...routers)
     apps.push(built)
     const { address } = await built.run({ host: '127.0.0.1', port: 0 })

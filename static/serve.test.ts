@@ -260,7 +260,7 @@ describe('a file served by a route and by sendFile', () => {
     await cp(spa, site, { recursive: true })
     await buildStatic({ root: site })
     app = createWebApplication({ adapter: node() })
-      .with(staticFiles(s => s.serve(site, { anonymous: true })))
+      .use(staticFiles(s => s.serve(site, { anonymous: true })))
       .mount(new Router().get('/sent', ctx => sendFile(ctx, 'index.html'))) as WebApplication<
       never,
       never,

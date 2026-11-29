@@ -5,17 +5,15 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
-import type { HookBatch } from '../lifecycle/batch.js'
-import { findMyWayMatcher } from '../matcher/find_my_way.js'
-import type { RouterFlags } from '../matcher/matcher.js'
-import { rebaseMiddlewares } from '../middleware/path.js'
-import type { MiddlewarePipeline, ResolvedMiddleware } from '../middleware/pipeline.js'
+import { HookBatch } from '../lifecycle/batch.js'
+import { placeMiddlewares } from '../middleware/path.js'
 import type { RouteRecord } from '../routing/inventory.js'
 import type { IRouteGroup, RouteGroupScope } from '../routing/route.js'
 import { assertAuthorizationConfigured } from '../security/authz/index.js'
 import { assertAuthenticationConfigured, assertRouteSchemesResolve } from '../security/security.js'
 import { Context } from './context.js'
 import { fetchPlatform } from './fetch.js'
+import { levelInput, type LevelStep } from './hooks.js'
 import { requestInProcess } from './in_process.js'
 import { HTTPServer } from './server.js'
 import { resolveServerSettings, type ResolvedServerSettings, type ServerSettings } from './settings.js'
@@ -164,22 +162,18 @@ export interface EngineInput {
   readonly routeGroups: IRouteGroup<Context>[]
   /** The server's own context; its `container` and `logger` are the engine's. */
   readonly context: HTTPSetupContext
-  readonly middlewares: MiddlewarePipeline
-  /** The server's own `.with(...)` and `.hook(...)` entries, in the order written. */
-  readonly root: readonly HookBatch[]
+  /** What the server's own `use`, `useFn` and `hook` calls run, in the order written. */
+  readonly root: readonly LevelStep[]
   /** What routers and controllers installed in front of their own routes. */
   readonly scoped: {
-    batchesOf(scope: object): readonly HookBatch[]
-    middlewaresOf(scope: object): readonly ResolvedMiddleware[]
+    /** What the place `scopes[0..at]` runs, in the order written, with paths relative to it. */
+    stepsOf(scopes: readonly RouteGroupScope[], at: number): readonly LevelStep[]
+    /** Every scope's hooks. */
+    readonly batches: Iterable<HookBatch>
   }
   readonly basePath: string | undefined
   readonly settings: ResolvedServerSettings
   recordRoutes(routes: readonly RouteRecord[]): void
-}
-
-/** The router flags of an engine whose settings are `settings`, when it matches with find-my-way. */
-export function findMyWayFlags(settings: ResolvedServerSettings): RouterFlags | undefined {
-  return settings.matcher === findMyWayMatcher ? settings.router : undefined
 }
 
 /**
@@ -209,11 +203,10 @@ export function bindContext(container: Container): ContextKey<Context> {
 export function buildEngine(input: EngineInput): HTTPServer {
   const { container } = input.context
   const levels = {
-    root: { batches: input.root, middlewares: input.middlewares.resolve(input.context) },
-    of: (scope: RouteGroupScope) => ({
-      batches: input.scoped.batchesOf(scope.key),
-      middlewares: rebaseMiddlewares(scope.path, input.scoped.middlewaresOf(scope.key)),
-    }),
+    root: levelInput(input.root),
+    scoped: input.scoped.batches,
+    of: (scopes: readonly RouteGroupScope[], at: number) =>
+      levelInput(placeSteps(scopes[at]!.path, input.scoped.stepsOf(scopes, at))),
   }
 
   assertAuthenticationConfigured(container, input.routeGroups)
@@ -233,6 +226,11 @@ export function buildEngine(input: EngineInput): HTTPServer {
   input.recordRoutes(server.routes)
 
   return server
+}
+
+/** A scope's steps with each middleware's path joined to `base`, every step at its position. */
+function placeSteps(base: string, steps: readonly LevelStep[]): readonly LevelStep[] {
+  return steps.map(step => (step instanceof HookBatch ? step : placeMiddlewares(base, [step])[0]!))
 }
 
 /** One server under no adapter: no socket of its own, answering what the runtime hands `fetch`. */

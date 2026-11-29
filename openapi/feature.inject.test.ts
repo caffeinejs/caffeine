@@ -30,7 +30,7 @@ describe('OpenAPI() and constructor injection', () => {
   it('injects OpenAPIProvider by its class', async () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
-      .with(openapi(o => o.info({ title: 'Shop', version: '1.0.0' }).docs(false))) as WebApplication<
+      .use(openapi(o => o.info({ title: 'Shop', version: '1.0.0' }).docs(false))) as WebApplication<
       never,
       never,
       unknown,

@@ -65,7 +65,7 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
     void [OpaqueOkController]
 
     const builder = opaqueBuilder()
-    builder.install(Authentication(auth => auth.addOpaqueToken())).with(authentication())
+    builder.install(Authentication(auth => auth.addOpaqueToken())).use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -88,7 +88,7 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
     void [OpaqueNoneController]
 
     const builder = opaqueBuilder()
-    builder.install(Authentication(auth => auth.addOpaqueToken())).with(authentication())
+    builder.install(Authentication(auth => auth.addOpaqueToken())).use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -108,7 +108,7 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
     void [OpaqueBadController]
 
     const builder = opaqueBuilder()
-    builder.install(Authentication(auth => auth.addOpaqueToken())).with(authentication())
+    builder.install(Authentication(auth => auth.addOpaqueToken())).use(authentication())
     const app = builder
     await app.bootstrap()
 
@@ -128,7 +128,7 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
     void [OpaqueScopeController]
 
     const builder = opaqueBuilder()
-    builder.install(Authentication(auth => auth.addOpaqueToken())).with(authentication())
+    builder.install(Authentication(auth => auth.addOpaqueToken())).use(authentication())
     const app = builder
     await app.bootstrap()
 

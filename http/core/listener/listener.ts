@@ -1,8 +1,8 @@
 import { ErrApplicationStarted, type FeatureConfigureKit } from '@caffeinejs/application'
+import type { InjectionToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { HTTPPluginFactory, HTTPSetupContext } from '../../plugin.js'
-import { assertPluginFactory } from '../../plugin_factory.js'
+import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from '../../plugin.js'
 import type { ServerConfigurer } from '../../server.js'
 import { ServerDefinition } from '../../server_definition.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -11,12 +11,13 @@ import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from '../lifec
 import {
   parseUse,
   type MiddlewareFactory,
-  type MiddlewareFn,
   type MiddlewareOptions,
   type MiddlewarePath,
   type MiddlewareResolvable,
   type MiddlewareTarget,
+  type UsedMiddlewareFn,
 } from '../middleware/middleware.js'
+import { useEntry } from '../middleware/use_list.js'
 import type { AnyRouter } from '../routing/programmatic/programmatic.js'
 import type { ServerSettings } from '../server/settings.js'
 
@@ -27,14 +28,14 @@ import type { ServerSettings } from '../server/settings.js'
  *
  * The application builds it the way it builds its own server — the same request context, error handling, cookies
  * and start-up checks — and starts it after its own, closing it after its own. Its plugins and middleware are
- * its own, registered here with `with(...)`, `use(...)` and `useFn(...)`: nothing the application registers on its
+ * its own, added here with `use(...)`, `useFn(...)` and `hook(...)`: nothing the application registers on its
  * own server reaches it, an authentication gate included, and neither do the base path and the server callbacks. A
- * router's own plugins and guards, `router.with(...)` or `@Use(...)` and `router.guards(...)` or
+ * router's own plugins and guards, `router.use(...)` or `@Use(...)` and `router.guards(...)` or
  * `@UseGuards(...)`, go wherever the router does.
  *
  * What a route on it requires is what its router or controller declares, `router.authorize(...)` or
  * `@Authorize(...)`, exactly as on the application's own server. Authenticating takes a gate registered here,
- * `with(authentication())`.
+ * `use(authentication())`.
  */
 export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
   readonly #definition: ServerDefinition<C>
@@ -47,7 +48,7 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
    * Configures the server, the way `.server(...)` configures the application's own. The settings are what the
    * application's adapter takes: `ServerSettings` under none, `NodeServerSettings` under `node()`, with `listen` for
    * where it listens and `http`, `https` or `http2` for Node's own options. Resolved once, at start-up, against the
-   * same context a plugin factory gets; several calls shallow-merge section by section, in call order. Under `node()`:
+   * setup context; several calls shallow-merge section by section, in call order. Under `node()`:
    *
    * ```ts
    * .listener('admin', (l, { config }) => l.server(() => ({ listen: config.app.admin })))
@@ -74,90 +75,89 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
   }
 
   /**
-   * Registers a server plugin on this server from a factory, the way the application's `.with(...)` registers one on
-   * its own: after the framework's head slots (error handling, cookies), in the order these calls are written. What
-   * its plugin mounts or adds with `context.app` lands on this server.
-   *
-   * ```ts
-   * .listener('admin', l => l.with(authentication()).with(healthProbes()))
-   * ```
-   */
-  with(factory: HTTPPluginFactory<C>): this {
-    assertPluginFactory(factory)
-    this.#definition.plugins.push(factory)
-    return this
-  }
-
-  /**
-   * Adds a hook to this server, in its place among its `.with(...)` plugins, as the application's `.hook(...)` adds one
+   * Adds a hook to this server, at its place among its `.use(...)` calls, as the application's `.hook(...)` adds one
    * to its own: nothing the application adds there reaches this server.
    *
    * @throws ErrConfiguration for a point that is not a hook.
+   * @throws ErrPipelineSealed once this server is built.
    */
   hook<K extends HookName>(name: K, fn: HookFn<K, C>): this {
     assertHookName(name, HOOK_NAMES, 'with listener.hook')
-    this.#definition.plugins.push(() => new HookRegistration(name, fn as HookFn<HookName>))
+    this.#definition.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
     return this
   }
 
   /**
-   * Adds a middleware to this server's request pipeline. It takes what `app.use(...)` takes, a path or none, the
-   * middleware, then `{ hook }`, and runs in the order these calls are written in, within a hook. A path is the
+   * Adds a middleware or a plugin to this server, taking what `app.use(...)` takes, and runs it in the order these
+   * calls are written, middleware and plugins alike, after the framework's head slots (error handling, cookies). A
+   * function is always a middleware; an object, a class or a resolved key with a `register` method has it called at
+   * start-up with the setup context. A path or `{ hook }` applies to a middleware's `handle`: a plugin takes neither,
+   * and an object with both takes them for its `handle` while its `register` covers the whole place. A path is the
    * server's own: a listener has no base path.
    *
    * ```ts
-   * .listener('admin', l => l.use(AuditLog).use('/jobs', kRateLimiter, { hook: 'preHandler' }))
+   * .listener('admin', l => l.use(authentication()).use(AuditLog).use('/jobs', kRateLimiter, { hook: 'preHandler' }))
    * ```
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
+   * @throws ErrPipelineSealed once this server is built.
    */
-  use<V = Record<never, never>, Conf = Record<never, never>>(
-    target: MiddlewareFn<V, Conf>,
+  use(target: HTTPPlugin<C>): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(target: MiddlewareResolvable, options?: MiddlewareOptions): this
-  use<V = Record<never, never>, Conf = Record<never, never>>(
+  use(target: InjectionToken<HTTPPlugin<C>>): this
+  use(target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
+  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
     path: MiddlewarePath,
-    target: MiddlewareFn<V, Conf>,
+    target: UsedMiddlewareFn<V, Conf, R>,
     options?: MiddlewareOptions,
   ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable, options?: MiddlewareOptions): this
+  use(path: MiddlewarePath, target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
   use(
     pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
     targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#definition.middlewares.add(parsed.path, parsed.target, parsed.hook)
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#definition.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, false))
     return this
   }
 
   /**
-   * Adds a factory that builds a middleware for this server's pipeline once at start-up, the way `app.useFn(...)`
-   * adds one to the application's own.
+   * Adds a factory run once at start-up with the setup context, the way `app.useFn(...)` adds one to the application's
+   * own server. A factory that returns nothing installs no middleware.
    *
    * ```ts
    * .listener('admin', l => l.useFn(({ config }) => rateLimit(config.app.adminLimits)))
    * ```
+   *
+   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
+   * @throws ErrPipelineSealed once this server is built.
    */
+  useFn(target: HTTPPluginFactory<C>): this
   useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareFactory<C>,
-    targetOrOptions?: MiddlewareFactory<C> | MiddlewareOptions,
+    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
+    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
     options?: MiddlewareOptions,
   ): this {
-    const parsed = parseUse<C>(pathOrTarget, targetOrOptions, options, arguments.length)
-    this.#definition.middlewares.addFactory(parsed.path, parsed.target, parsed.hook)
+    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
+    this.#definition.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
     return this
   }
 }
 
 /**
- * Fills a listener's builder. Runs at start-up, once the container has initialized, with the context a plugin
- * factory gets: `config`, `store`, `logger`, a container that resolves, and `hasFeature`.
+ * Fills a listener's builder. Runs at start-up, once the container has initialized, with the setup context but the
+ * server, which the builder is still describing: `config`, `store`, `logger`, a container that
+ * resolves, and `hasFeature`.
  */
 export type ListenerConfigurer<C = unknown, S extends object = ServerSettings> = (
   listener: ListenerBuilder<C, S>,
-  context: HTTPSetupContext<C>,
+  context: Omit<HTTPSetupContext<C>, 'server'>,
 ) => void
 
 /**
@@ -200,7 +200,7 @@ export class Listeners<C = unknown> implements ListenerAdder<C, object> {
   }
 
   /** Runs every listener's callback, in add order, and hands back what each server is built from. */
-  build(context: HTTPSetupContext<C>): ServerDefinition<C>[] {
+  build(context: Omit<HTTPSetupContext<C>, 'server'>): ServerDefinition<C>[] {
     this.#built = true
 
     return this.#added.map(({ definition, configure }) => {
@@ -224,7 +224,7 @@ export interface HTTPFeatureConfigureKit<C = unknown> extends FeatureConfigureKi
  * ```ts
  * protected configure(kit: FeatureConfigureKit<C>): void {
  *   listenersOf<C, NodeServerSettings>(kit).add('metrics', l =>
- *     l.server(() => ({ listen: { port: this.#port } })).with(metrics()),
+ *     l.server(() => ({ listen: { port: this.#port } })).use(metrics()),
  *   )
  * }
  * ```

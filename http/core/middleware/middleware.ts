@@ -1,7 +1,7 @@
 import type { Ctor, InjectionToken } from '@caffeinejs/di'
 
 import type { IContext } from '../../context.js'
-import type { HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from '../../plugin.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 
 /**
@@ -24,13 +24,15 @@ export const kMiddlewareHook = Symbol('@caffeinejs/http:middlewareHook')
 export type Next = (err?: Error) => void
 
 /**
- * Builds a middleware once at start-up, from the same context a plugin factory gets: the configuration, the
- * container and the logger.
+ * Builds a middleware at start-up from the setup context: the configuration, the container and the logger. What
+ * `useFn` takes with a path or `{ hook }`.
  *
  * `config` is the live handle, so `config.someSetting` reads the current tree. A later refresh does not rebuild
  * the middleware.
  */
-export type MiddlewareFactory<C = unknown> = (context: HTTPSetupContext<C>) => MiddlewareFn | Middleware
+export type MiddlewareFactory<C = unknown> = (
+  context: HTTPSetupContext<C>,
+) => MiddlewareFn | UsedMiddleware<C> | Promise<MiddlewareFn | UsedMiddleware<C>>
 
 export type MiddlewarePath = string | readonly string[]
 
@@ -81,21 +83,49 @@ export interface Middleware<V = Record<never, never>, C = Record<never, never>> 
   handle(ctx: IContext<V, C>, next: Next): void
 }
 
-/** Anything `use()` accepts as its middleware argument. */
+/**
+ * A middleware object as `use()` takes one. `C` is the configuration a `register` beside `handle` is handed, which
+ * runs at start-up as a plugin's does; `handle` keeps {@link Middleware}'s defaults.
+ */
+export type UsedMiddleware<C = unknown> = Middleware & Partial<HTTPPlugin<C>>
+
+export type MiddlewareResolvable<C = unknown> = UsedMiddleware<C> | InjectionToken<UsedMiddleware<C>>
+
+/** What the implementations of `use`, `useFn`, `@Use` and `RouteGroupBuilder.use` are handed. */
 export type MiddlewareTarget<C = unknown> =
   | MiddlewareFn
-  | Middleware
-  | InjectionToken<Middleware>
-  | MiddlewareFactory<C>
+  | MiddlewareResolvable<C>
+  | HTTPPlugin<C>
+  | InjectionToken<HTTPPlugin<C>>
+  | HTTPPluginFactory<C>
 
-export type MiddlewareResolvable = Middleware | InjectionToken<Middleware>
+// What a middleware never returns: a function handed to `use()` that returns one of these was meant for `useFn()`.
+type SetupResult = { register: unknown } | { handle: unknown } | ((...args: never[]) => unknown)
+// `any` is what an untyped library returns: taken as a middleware's, as `void` takes it.
+type ReturnsSetupResult<R> = 0 extends 1 & R
+  ? false
+  : [R] extends [never]
+    ? false
+    : R extends SetupResult
+      ? true
+      : false
+
+/**
+ * A `(ctx, next)` function as `use()` takes one. A function that returns a plugin, a middleware or a function is
+ * refused by the compiler: `use()` takes a function as a middleware, and `useFn()` builds from the setup context.
+ */
+export type UsedMiddlewareFn<V, C, R> = ((ctx: IContext<V, C>, next: Next) => R) &
+  (true extends ReturnsSetupResult<Awaited<R>>
+    ? 'This function returns a plugin or a middleware: use() takes a function as a middleware. Build from the setup context with useFn()'
+    : unknown)
 
 /** Whether `value` is a `{ hook }` options object rather than a middleware. */
 export function isMiddlewareOptions(value: unknown): value is MiddlewareOptions {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return false
   }
-  if (isMiddlewareInstance(value)) {
+  // `register` first: a plugin's `handle` may be a getter that needs it to have run.
+  if (isPluginInstance(value) || isMiddlewareInstance(value)) {
     return false
   }
   const keys = Object.keys(value)
@@ -105,18 +135,16 @@ export function isMiddlewareOptions(value: unknown): value is MiddlewareOptions 
 /**
  * Reads what a `use(...)` or `useFn(...)` call was given: a path or none, then the middleware, then `{ hook }`.
  *
- * @param argCount - How many arguments the call was given: a string no middleware follows is a container key, not
- *   a path.
+ * A string no middleware follows is a container key, not a path.
  */
-export function parseUse<C>(
-  pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
-  targetOrOptions: MiddlewareTarget<C> | MiddlewareOptions | undefined,
+export function parseUse(
+  pathOrTarget: unknown,
+  targetOrOptions: unknown,
   options: MiddlewareOptions | undefined,
-  argCount: number,
 ): { path: MiddlewarePath | undefined; target: unknown; hook?: RequestHookName } {
   const asPath =
     Array.isArray(pathOrTarget) ||
-    (typeof pathOrTarget === 'string' && argCount >= 2 && !isMiddlewareOptions(targetOrOptions))
+    (typeof pathOrTarget === 'string' && targetOrOptions !== undefined && !isMiddlewareOptions(targetOrOptions))
 
   if (asPath) {
     return {
@@ -143,4 +171,9 @@ export function isMiddlewareClass(ref: unknown): ref is Ctor<Middleware> {
 /** Whether `ref` is an already-constructed middleware. */
 export function isMiddlewareInstance(ref: unknown): ref is Middleware {
   return typeof ref === 'object' && ref !== null && typeof (ref as Middleware).handle === 'function'
+}
+
+/** Whether `ref` is an object with a `register` method: a plugin, whatever else it is. */
+export function isPluginInstance(ref: unknown): ref is HTTPPlugin {
+  return typeof ref === 'object' && ref !== null && typeof (ref as HTTPPlugin).register === 'function'
 }

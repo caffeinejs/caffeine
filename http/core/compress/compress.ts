@@ -1,11 +1,10 @@
 import { KiB, type ByteSize } from '@caffeinejs/std/bytes'
 
 import type { IContext } from '../../context.js'
-import { HTTPPlugin, type HTTPPluginConfigurer, type HTTPPluginFactory, type HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { appendVary } from '../../vary.js'
 import type { ErrConfiguration } from '../error/common.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
-import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import type { RouteOptions } from '../routing/options.js'
 import type { Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
@@ -55,8 +54,8 @@ export interface ResolvedCodecs {
 }
 
 /**
- * Authors one `compression()`'s settings. The callback runs while the factory builds the plugin, handed the same
- * `HTTPSetupContext` the factory gets, so a setting can come from the configuration.
+ * Authors one `compression()`'s settings. The callback runs while the plugin registers, handed the same
+ * `HTTPSetupContext` the plugin gets, so a setting can come from the configuration.
  *
  * A list method adds to its list; called with nothing, it sets the list empty. What a fluent method sets replaces the
  * same member of what {@link CompressionBuilder.config} handed over.
@@ -127,7 +126,7 @@ export class CompressionBuilder {
 }
 
 /**
- * HTTP compression: `.with(compression())`, imported from `@caffeinejs/http/compress`.
+ * HTTP compression: `.use(compression())`, imported from `@caffeinejs/http/compress`.
  *
  * It compresses an answer in the coding the client prefers among those offered (RFC 9110 §12.5.3). An answer is
  * compressed when its `Content-Type` is compressible and its size, when known, is at least the threshold; it then
@@ -139,12 +138,12 @@ export class CompressionBuilder {
  * coding, `identity;q=0` included, sends identity rather than a 406, since the handler has run.
  *
  * Its hooks run on each route after the server's, the scopes', the group's and the route's own, and after the hooks
- * that plugins in outer slots, or registered before it in its slot, add to the route. So it compresses what
- * `HTTPCaching` stores only when caching is registered before it in the same slot, or in an outer one; registered
+ * that plugins in outer scopes, or registered before it in its scope, add to the route. So it compresses what
+ * `HTTPCaching` stores only when caching is registered before it in the same scope, or in an outer one; registered
  * after it, caching stores none of the answers it coded, unless the route's key varies on `Accept-Encoding`. Only the
- * routes of its slot are covered: a 404 for a path no route matches is not compressed. With several over one route, a
- * server's, a router's and a controller's, the innermost one alone compresses it, by its own settings and the route's
- * `compress(...)`.
+ * routes of its scope are covered: a 404 for a path no route matches is not compressed. Register it once, where it
+ * covers the routes it should, and tune a route with `compress(...)`: two over one route both run, and the inner one
+ * finds the answer already coded.
  *
  * Compressing a secret beside input the request reflects lets an attacker who sees the sizes guess the secret
  * (BREACH): turn such a route off with `compress(false)`.
@@ -153,15 +152,15 @@ export class CompressionBuilder {
  * `encodings`, a threshold that is not a size, a level out of its range, and a route's `compress(...)` that is
  * neither an object nor a boolean.
  */
-export function compression<C = unknown>(
-  configure?: HTTPPluginConfigurer<CompressionBuilder, C>,
-): HTTPPluginFactory<C> {
-  return context => {
-    const builder = new CompressionBuilder()
-    configure?.(builder, context)
+export function compression<C = unknown>(configure?: HTTPPluginConfigurer<CompressionBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new CompressionBuilder()
+      configure?.(builder, context)
 
-    // Resolved as the factory runs: a bad setting fails start-up where it was written.
-    return new CompressionPlugin(builder[kBuild]())
+      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+      return new CompressionPlugin(builder[kBuild]()).register(context)
+    },
   }
 }
 
@@ -203,18 +202,12 @@ interface ResolvedCompression {
   readonly compressible: (type: string) => boolean
 }
 
-// The `compression()` that owns each route: the innermost over it, whose `onRoute` runs last. Keyed by the definition,
-// one per route and server.
-const OWNERS = new WeakMap<RouteDefinition, CompressionPlugin>()
-
-class CompressionPlugin extends HTTPPlugin {
-  override readonly name = 'caffeine-compression'
+class CompressionPlugin implements HTTPPlugin {
   // What a route's `compress({...})` is written over.
   readonly #options: CompressionConfig
   readonly #own: ResolvedCompression
 
   constructor(config: CompressionConfig) {
-    super()
     this.#own = resolve(config, 'build compression()', false)
     this.#options = settingsOf(this.#own)
   }
@@ -223,13 +216,12 @@ class CompressionPlugin extends HTTPPlugin {
     const own = this.#own
     const options = this.#options
 
-    context.app.hook('onRoute', route => {
-      OWNERS.set(route, this)
+    context.server.hook('onRoute', route => {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 
       const policy = routePolicy(route.options.compression, own, options, where)
       if (policy !== undefined) {
-        route.hook('onSend', (ctx, payload) => (OWNERS.get(route) === this ? encode(ctx, payload, policy) : undefined))
+        route.hook('onSend', (ctx, payload) => encode(ctx, payload, policy))
       }
     })
   }

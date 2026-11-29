@@ -12,7 +12,7 @@ declare module '@caffeinejs/http' {
 /**
  * Caches the route's response, or turns caching off for it with `false`.
  *
- * Needs the caching plugin installed (`.with(HTTPCaching())`); this is the per-route half of it, applied with
+ * Needs the caching plugin installed (`.use(HTTPCaching())`); this is the per-route half of it, applied with
  * `.config(cacheControl(...))` on a route or a router. The decorator form is {@link CacheControl}.
  */
 export function cacheControl(options: CacheControlOptions | false = {}): Partial<RouteOptions> {

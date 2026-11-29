@@ -121,10 +121,10 @@ const auth = () =>
 
 function application(): WebApplication<never, never, unknown, NodeAdapter> {
   return createWebApplication({ adapter: node() })
-    .with(healthProbes())
-    .with(staticFiles(s => s.serve(DIST, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
+    .use(healthProbes())
+    .use(staticFiles(s => s.serve(DIST, { unrouted: ['index.html'], anonymous: true, immutable: ['assets/**'] })))
     .install(Authentication(a => a.addCookie(o => o.sessionSecret(SECRET).secure(false).loginPath('/login'))))
-    .with(authentication())
+    .use(authentication())
     .install(Authorization(z => z.requireAuthenticatedByDefault()))
     .mount(auth(), apiMisses(), publicPages(), memberPages(), adminPages()) as WebApplication<
     never,

@@ -4,7 +4,7 @@ import { createWebApplication } from '../application.js'
 import {
   Controller,
   Get,
-  HTTPPlugin,
+  type HTTPPlugin,
   Router,
   type HTTPSetupContext,
   type IRoute,
@@ -36,15 +36,11 @@ interface Seen {
 }
 
 /** Records every route registered after it, with the route and group it was compiled from. */
-class Observer extends HTTPPlugin {
-  override readonly name = 'observer'
+class Observer implements HTTPPlugin {
+  constructor(private readonly seen: Seen[]) {}
 
-  constructor(private readonly seen: Seen[]) {
-    super()
-  }
-
-  register({ app }: HTTPSetupContext): void {
-    app.hook('onRoute', route => {
+  register({ server }: HTTPSetupContext): void {
+    server.hook('onRoute', route => {
       this.seen.push({ methods: route.methods, url: route.url, route: route.route, group: route.group })
     })
   }
@@ -67,7 +63,7 @@ describe('route metadata on onRoute', () => {
   it('reaches onRoute for decorated and programmatic routes', async () => {
     const seen: Seen[] = []
     app = createWebApplication({ adapter: node() })
-      .with(() => new Observer(seen))
+      .useFn(() => new Observer(seen))
       .mount(routerWithOneRoute()) as WebApplication
     await app.bootstrap()
 

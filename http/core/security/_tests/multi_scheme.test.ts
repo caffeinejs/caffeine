@@ -78,7 +78,7 @@ function buildApp(): WebApplication {
           .default('Default'),
       ),
     )
-    .with(authentication())
+    .use(authentication())
 
   return builder as WebApplication
 }

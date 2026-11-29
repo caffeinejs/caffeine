@@ -19,7 +19,7 @@ describe('health probe path collisions', () => {
 
     void [CollidingController]
 
-    const app = createWebApplication({ adapter: node() }).with(healthProbes())
+    const app = createWebApplication({ adapter: node() }).use(healthProbes())
 
     await expect(app.bootstrap()).rejects.toThrow(/already registered at "\/readyz"/)
   })
