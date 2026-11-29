@@ -5,9 +5,10 @@ import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
+import { UseResponseConverter } from '../decorators/response_converter.js'
 import { UseResponseHandler } from '../decorators/response_handler.js'
 import { GET } from '../decorators/verbs.js'
-import { ErrFetchyConnectionLost, ErrFetchyInvalidRoute } from '../errors.js'
+import { ErrFetchyConnectionLost, ErrFetchyConversion, ErrFetchyInvalidRoute } from '../errors.js'
 import { noop } from '../noop.js'
 import { RawResponseConverter } from '../response_converter.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
@@ -177,8 +178,8 @@ describe('the invoker a client builds for an operation', () => {
     )
   })
 
-  // A body the transport cannot finish reading fails after the interceptor chain returned, with the transport's own
-  // error. The caller sees it as the transport failure it is.
+  // A body the transport cannot finish reading fails after the interceptor chain returned. The caller sees it as the
+  // transport failure its code names, or as ErrFetchyConversion around the failure.
   describe('when the response body cannot be read', () => {
     function callAnswering(response: Response): () => Promise<unknown> {
       @API()
@@ -217,21 +218,68 @@ describe('the invoker a client builds for an operation', () => {
       expect((error as ErrFetchyConnectionLost).transportCode).toBe('UND_ERR_SOCKET')
     })
 
-    // The body arrived whole and is wrong: no transport failed, so the caller keeps the parser's own error.
-    it('leaves a body that is not JSON as a SyntaxError', async () => {
+    // The body arrived whole and is wrong: the caller learns which request it was, with the parser's error as the cause.
+    it('rejects a 200 whose body is not JSON with ErrFetchyConversion naming the request', async () => {
       const call = callAnswering(
         new Response('not json', { status: 200, headers: { 'content-type': 'application/json' } }),
       )
 
-      await expect(call()).rejects.toBeInstanceOf(SyntaxError)
+      const error = await call().catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).code).toBe('ERR_FETCHY_CONVERSION')
+      expect((error as ErrFetchyConversion).status).toBe(200)
+      expect((error as ErrFetchyConversion).cause).toBeInstanceOf(SyntaxError)
+      expect((error as ErrFetchyConversion).message.split('\n')[0]).toBe(
+        'Cannot convert the response to "GET http://example.test/users": its converter failed on status 200 with content-type "application/json"',
+      )
     })
 
     // Deno and browsers report no code, so nothing says the body failed for the transport's reason.
-    it("leaves a body-read failure that carries no code as the runtime reported it, as Deno's", async () => {
+    it('wraps a body-read failure that carries no code in ErrFetchyConversion, keeping it as the cause', async () => {
       const raw = new TypeError('error reading a body from connection')
       const call = callAnswering(jsonStreamFailingWith(raw))
 
-      await expect(call()).rejects.toBe(raw)
+      const error = await call().catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).cause).toBe(raw)
+      expect((error as ErrFetchyConversion).status).toBe(200)
+    })
+
+    it('wraps a body-read failure whose code names no class in ErrFetchyConversion', async () => {
+      const raw = Object.assign(new Error('read timed out'), { code: 'ETIMEDOUT' })
+      const call = callAnswering(jsonStreamFailingWith(raw))
+
+      const error = await call().catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).cause).toBe(raw)
+    })
+  })
+
+  describe('when the converter fails', () => {
+    it.each([
+      ['an Error', new Error('unsupported shape')],
+      ['a TypeError', new TypeError("Cannot read properties of undefined (reading 'id')")],
+    ])('wraps %s a converter throws in ErrFetchyConversion, keeping it as the cause', async (_name, problem) => {
+      @API()
+      class ShapeAPI {
+        @GET('/users')
+        @UseResponseConverter({ convert: () => Promise.reject(problem) })
+        list(): Promise<unknown> {
+          return noop()
+        }
+      }
+
+      const transportFactory = new TestTransportFactory()
+      const api = newClient().baseURL('http://example.test').transportFactory(transportFactory).build().create(ShapeAPI)
+      transportFactory.transports[0].willRespond(fakeJSONResponse(200, {}))
+
+      const error = await api.list().catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).cause).toBe(problem)
     })
   })
 })

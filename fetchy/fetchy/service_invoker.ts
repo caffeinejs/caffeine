@@ -1,7 +1,7 @@
 import type { CallAdapterFactory } from './call_adapter.js'
 import { ChainExecutor } from './chain.js'
 import type { MethodSpec } from './decorators/registrar/index.js'
-import { ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
+import { ErrFetchy, ErrFetchyConversion, ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
 import type { Interceptor } from './interceptor.js'
 import type { FetchyRequest } from './request.js'
 import { RequestBuilder } from './request_builder.js'
@@ -25,6 +25,18 @@ function terminalInterceptor(transport: Transport): Interceptor {
       return transport.send(chain.request())
     },
   }
+}
+
+// What a converter failure rejects with: an ErrFetchy, or any failure of an aborted call, as it is; a body-read failure
+// whose code names a transport class as that class; anything else as an ErrFetchyConversion around it.
+function conversionError(error: unknown, request: FetchyRequest, response: FetchyResponse): unknown {
+  if (error instanceof ErrFetchy || request.signal?.aborted) {
+    return error
+  }
+
+  const mapped = toBodyReadError(error, request)
+
+  return mapped === error ? new ErrFetchyConversion(request, response, error) : mapped
 }
 
 /**
@@ -59,7 +71,13 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
     try {
       const response = await send(request)
       const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
-      const value = await context.responseConverter.convert(handled)
+      let value: unknown
+
+      try {
+        value = await context.responseConverter.convert(handled)
+      } catch (error) {
+        throw conversionError(error, request, handled)
+      }
 
       return value
     } catch (error) {

@@ -14,6 +14,7 @@ export {
   ErrFetchyClientNotBuilt,
   ErrFetchyConnectionFailed,
   ErrFetchyConnectionLost,
+  ErrFetchyConversion,
   ErrFetchyEmptyClient,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,

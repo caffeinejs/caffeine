@@ -1,4 +1,4 @@
-import { MiB } from '@caffeinejs/std/bytes'
+import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, inject, it, vi } from 'vitest'
 
@@ -8,6 +8,7 @@ import {
   type Authenticator,
   ErrFetchyHTTP,
   ErrFetchyNetwork,
+  ErrFetchyResponseTooLarge,
   GET,
   newClient,
   Param,
@@ -15,7 +16,9 @@ import {
   Query,
   RawResponse,
   Signal,
+  TextResponseConverter,
   Timeout,
+  UseResponseConverter,
 } from '../index.js'
 import { Retry, type RetryEvent, RetryInterceptor } from '../retry/index.js'
 
@@ -72,6 +75,10 @@ class FixtureAPI {
 
   @GET('/echo')
   echo!: () => Promise<unknown>
+
+  @GET('/large')
+  @UseResponseConverter(TextResponseConverter)
+  large!: () => Promise<string>
 
   @GET('/auth/{id}')
   @Params([Param('id')])
@@ -324,5 +331,24 @@ describe('responses and failures', () => {
     expect(await retrying.get()).toEqual({ attempt: 2 })
     expect(events).toHaveLength(1)
     expect(events[0].error).toBeInstanceOf(ErrFetchyNetwork)
+  })
+
+  // Chromium reads a Response built from a stream with its own TypeError when the stream fails: the converter reads the
+  // stream itself, so the size error still reaches the caller.
+  it('keeps the size error of a counted body an interceptor rebuilds', async () => {
+    const rebuilding = newClient()
+      .baseURL(primary)
+      .transportFactory(new FetchTransportFactory({ maxResponseSize: 1 * KiB }))
+      .addInterceptor(async chain => {
+        const response = await chain.proceed(chain.request())
+
+        return new Response(response.body, { status: response.status, headers: response.headers })
+      })
+      .build()
+      .create(FixtureAPI)
+
+    const error = (await failureOf(rebuilding.large())) as Error
+
+    expect(error.constructor).toBe(ErrFetchyResponseTooLarge)
   })
 })

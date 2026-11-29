@@ -11,8 +11,12 @@ import { RawResponse } from './decorators/raw_response.js'
 import { GET } from './decorators/verbs.js'
 import {
   ErrFetchyConnectionFailed,
+  ErrFetchyConnectionLost,
+  ErrFetchyConversion,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,
+  ErrFetchyInvalidResponse,
+  ErrFetchyTimeout,
   ErrFetchyTooManyAuthenticationAttempts,
   ErrFetchyTransport,
 } from './errors.js'
@@ -88,10 +92,26 @@ function brokenBody(failure: Error): Response {
   )
 }
 
+// The class a failed body read ends as, for each code the `code` arbitrary lists by name.
+const EXPECTED: Record<string, new (...args: never[]) => Error> = {
+  none: ErrFetchyConversion,
+  ECONNREFUSED: ErrFetchyConversion,
+  ENOTFOUND: ErrFetchyConversion,
+  EAI_AGAIN: ErrFetchyConversion,
+  CERT_HAS_EXPIRED: ErrFetchyConversion,
+  ETIMEDOUT: ErrFetchyConversion,
+  ECONNRESET: ErrFetchyConnectionLost,
+  EPIPE: ErrFetchyConnectionLost,
+  UND_ERR_SOCKET: ErrFetchyConnectionLost,
+  UND_ERR_HEADERS_TIMEOUT: ErrFetchyTimeout,
+  UND_ERR_BODY_TIMEOUT: ErrFetchyTimeout,
+  HPE_INVALID_CHUNK: ErrFetchyInvalidResponse,
+}
+
 describe('errors (property)', () => {
   // The query string often carries credentials, and a message goes to logs, and an error serialized as JSON goes
   // wherever a logger sends it.
-  it.prop([secret, code, fc.boolean(), fc.constantFrom('transport', 'status', 'attempts', 'follow-up')])(
+  it.prop([secret, code, fc.boolean(), fc.constantFrom('transport', 'status', 'attempts', 'follow-up', 'conversion')])(
     'never puts the query string in a message or in JSON',
     async (token, transportCode, wrapped, source) => {
       const factory = new TestTransportFactory()
@@ -124,6 +144,13 @@ describe('errors (property)', () => {
           },
           arrange: transport => transport.willRespond(fakeJSONResponse(401, {})),
         },
+        conversion: {
+          expected: ErrFetchyConversion,
+          arrange: transport =>
+            transport.willRespond(
+              new Response('not json', { status: 200, headers: { 'content-type': 'application/json' } }),
+            ),
+        },
       }
       const failure = failures[source]
 
@@ -135,6 +162,33 @@ describe('errors (property)', () => {
       expect(error).toBeInstanceOf(failure.expected)
       expect((error as Error).message).not.toContain(token)
       expect(JSON.stringify(error)).not.toContain(token)
+    },
+  )
+
+  // A body that fails while it is read ends the call as the transport failure its code names, or as ErrFetchyConversion
+  // around the failure, never as the raw error.
+  it.prop([code, fc.boolean()])(
+    'ends a failed body read as a transport error, or as ErrFetchyConversion around the failure',
+    async (transportCode, wrapped) => {
+      const factory = new TestTransportFactory()
+      const api = build(factory)
+      const failure = failureOf(transportCode, wrapped)
+      factory.transports[0].willRespond(brokenBody(failure))
+
+      const error: unknown = await api.get('1', 'x').catch((thrown: unknown) => thrown)
+
+      if (error instanceof ErrFetchyConversion) {
+        expect(error.cause).toBe(failure)
+      } else {
+        expect(error).toBeInstanceOf(ErrFetchyTransport)
+        expect((error as ErrFetchyTransport).transportCode).toBe(transportCode)
+      }
+
+      const key = transportCode ?? 'none'
+
+      if (key in EXPECTED) {
+        expect((error as Error).constructor).toBe(EXPECTED[key])
+      }
     },
   )
 

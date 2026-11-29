@@ -1,5 +1,15 @@
+import { readText } from './internal/read_body.js'
 import type { FetchyResponse } from './response.js'
 
+/**
+ * Turns a response into the operation's value.
+ *
+ * What `convert` throws rejects the call as `ErrFetchyConversion`, with the error as `cause`, a body-read failure with
+ * a connection-failed code, such as `ECONNREFUSED`, included. A body that fails while it is read with a transport code
+ * naming a network, connection-lost, timeout or invalid-response failure, such as `ECONNRESET`, rejects with that
+ * transport error instead, an `ErrFetchy` as it is, and an aborted call with its signal's reason. Given an error body
+ * by `DefaultResponseHandler`, a converter that throws leaves `ErrFetchyHTTP.body` the body's text.
+ */
 export interface ResponseConverter<T = unknown> {
   convert(response: FetchyResponse): Promise<T>
 }
@@ -14,7 +24,7 @@ export const JSONResponseConverter: ResponseConverter = {
       return undefined
     }
 
-    const text = await response.text()
+    const text = await readText(response)
 
     return text === '' ? undefined : JSON.parse(text)
   },
@@ -38,6 +48,6 @@ export const TextResponseConverter: ResponseConverter<string> = {
       return ''
     }
 
-    return response.text()
+    return readText(response)
   },
 }

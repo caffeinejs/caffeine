@@ -14,6 +14,7 @@ import {
   ErrFetchyClientNotBuilt,
   ErrFetchyConnectionFailed,
   ErrFetchyConnectionLost,
+  ErrFetchyConversion,
   ErrFetchyEmptyClient,
   ErrFetchyFollowUpNotSent,
   ErrFetchyHTTP,
@@ -142,6 +143,16 @@ describe('errors', () => {
       'ErrFetchyInvalidRequest',
       () => new ErrFetchyInvalidRequest(new FetchyRequest('GET', 'http://x.test', '/users/1'), new Error('x')),
       'ERR_FETCHY_INVALID_REQUEST',
+    ],
+    [
+      'ErrFetchyConversion',
+      () =>
+        new ErrFetchyConversion(
+          new FetchyRequest('GET', 'http://x.test', '/users/1'),
+          new Response('x', { status: 200 }),
+          new Error('x'),
+        ),
+      'ERR_FETCHY_CONVERSION',
     ],
   ] as const)('%s has name and code aligned', (name, factory, code) => {
     const error = factory()
@@ -303,6 +314,27 @@ describe('errors', () => {
     })
     expect(Object.keys(error)).not.toContain('request')
     expect(Object.keys(error)).not.toContain('cause')
+  })
+
+  it("carries the response's status and headers, and leaves the request, the cause and the headers out of its JSON", () => {
+    const response = new Response('x', { status: 200, statusText: 'OK', headers: { 'set-cookie': 'session=1' } })
+    const error = new ErrFetchyConversion(
+      new FetchyRequest('GET', 'http://x.test', '/users/1?token=s3cret'),
+      response,
+      new Error('x'),
+    )
+
+    expect(error.status).toBe(200)
+    expect(error.statusText).toBe('OK')
+    expect(error.headers).toBe(response.headers)
+    expect(JSON.parse(JSON.stringify(error))).toEqual({
+      name: 'ErrFetchyConversion',
+      code: 'ERR_FETCHY_CONVERSION',
+      message: error.message,
+      status: 200,
+      statusText: 'OK',
+    })
+    expect(Object.keys(error)).not.toContain('request')
   })
 
   // A failure may carry no code, so there is none to name.

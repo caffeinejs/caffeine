@@ -135,7 +135,9 @@ export class ErrFetchyMissingAPIDecorator extends ErrFetchy {
  *
  * `request` is the request the operation built, before interceptors or an authenticator replaced
  * it. `status`, `headers` and `body` come from the response that ended the call, which may answer a
- * retry or an authentication follow-up.
+ * retry or an authentication follow-up. `body` is what the response handler's converter made of
+ * the body, the body's text when that converter cannot read it, or `undefined` when the body is
+ * empty or cannot be read.
  *
  * The message names the request without its query string, which often carries credentials.
  * `request` keeps the whole request but is not enumerable, so a logger that serializes an error's
@@ -171,6 +173,57 @@ export class ErrFetchyHTTP extends ErrFetchy {
       statusText: this.statusText,
       body: this.body,
     }
+  }
+}
+
+function conversionMessage(request: FetchyRequest, response: FetchyResponse): string {
+  const type = response.headers.get('content-type')
+  const contentType = type === null ? 'with no content-type' : `with content-type "${type}"`
+
+  return errMessage(
+    `Cannot convert the response to "${requestLabel(request)}": its converter failed on status ${response.status} ${contentType}`,
+  )
+    .solutions(
+      "Read the error's cause: it is what the converter threw, or the error its read of the body failed with",
+      'Set the converter that matches the response with @UseResponseConverter()',
+    )
+    .reference('@caffeinejs/fetchy', ErrFetchyConversion)
+    .build()
+}
+
+/**
+ * Thrown when the response converter fails on a response, such as a 200 whose body is not JSON. `cause` is what the
+ * converter threw. A body that fails while it is read with a transport code naming a network, connection-lost, timeout
+ * or invalid-response failure, such as `ECONNRESET`, rejects with that transport error instead, an `ErrFetchy` the
+ * converter throws, such as `ErrFetchyResponseTooLarge`, as it is, and an aborted call with its signal's reason. Any
+ * other failure rejects as this error: one with no code, a code no transport class names, such as `ETIMEDOUT`, or a
+ * connection-failed code, such as `ECONNREFUSED`.
+ *
+ * `request` is the request the operation built; it is not enumerable. `status`, `statusText` and `headers` come from the
+ * response the converter failed on. The message names the request without its query string, and `toJSON()` leaves
+ * `request`, `headers` and `cause` out.
+ */
+export class ErrFetchyConversion extends ErrFetchy {
+  declare readonly request: FetchyRequest
+  readonly status: number
+  readonly statusText: string
+  readonly headers: Headers
+
+  /**
+   * @param cause - The error the converter threw, kept as `cause`
+   */
+  constructor(request: FetchyRequest, response: FetchyResponse, cause: unknown) {
+    super(conversionMessage(request, response), 'ERR_FETCHY_CONVERSION', { cause })
+
+    this.name = 'ErrFetchyConversion'
+    Object.defineProperty(this, 'request', { value: request })
+    this.status = response.status
+    this.statusText = response.statusText
+    this.headers = response.headers
+  }
+
+  toJSON(): object {
+    return { name: this.name, code: this.code, message: this.message, status: this.status, statusText: this.statusText }
   }
 }
 
@@ -294,14 +347,15 @@ type TransportFailure = {
  *
  * `transportCode` is the code the failure carries, if any: undici's and Bun's on the error, fetch's on Node on its
  * cause. Deno and browsers report none. A `TypeError` with no code that `FetchTransport`'s `fetch` rejects with fails
- * as an {@link ErrFetchyNetwork}; any other failure without a code is an `ErrFetchyTransport` with no `transportCode`,
- * and a failure while its response body is read keeps the runtime's own error. A body read by an interceptor or an
- * authenticator fails as one fetchy reads. So does an error an interceptor or an authenticator throws whose transport
- * code names a network, connection-lost, timeout or invalid-response failure, such as `ECONNRESET` or `ENETUNREACH`;
- * one whose code names a connection-failed failure, such as `ECONNREFUSED`, is a connection it could not open itself,
- * and stays as it is. A failure of the request's own body stream that carries a transport code, such as a piped
- * upstream reset with `ECONNRESET`, is reported as this request's. A body read after `@RawResponse()` fails with the
- * transport's own error.
+ * as an {@link ErrFetchyNetwork}; any other failure without a code is an `ErrFetchyTransport` with no `transportCode`.
+ * A response body that fails while it is read, by the response converter, an interceptor or an authenticator, is this
+ * error or a subclass when its code names a network, connection-lost, timeout or invalid-response failure, such as
+ * `ECONNRESET` or `ENETUNREACH`. Otherwise the converter's read fails as an {@link ErrFetchyConversion}, and an
+ * interceptor's or an authenticator's with its own error. So does an error an interceptor or an authenticator throws:
+ * one whose code names such a failure is this error, and one whose code names a connection-failed failure, such as
+ * `ECONNREFUSED`, is a connection it could not open itself, and stays as it is. A failure of the request's own body
+ * stream that carries a transport code, such as a piped upstream reset with `ECONNRESET`, is reported as this
+ * request's. A body read after `@RawResponse()` fails with the transport's own error.
  */
 export class ErrFetchyTransport extends ErrFetchy {
   protected static readonly failure: TransportFailure = {
@@ -530,10 +584,10 @@ export function toTransportError(error: unknown, request: FetchyRequest): unknow
 }
 
 // What a failure inside the chain or a body read rejects with: by the converter, a response handler, an interceptor or
-// an authenticator. The signal's reason once the call is aborted, as toTransportError gives; otherwise the
-// network, connection-lost, timeout or invalid-response error its code names, or the error unchanged, as for a JSON
-// SyntaxError or an interceptor's own bug. A connection-failed code is left alone: a response already received rules
-// it out, and one an interceptor could not open is its own.
+// an authenticator. The signal's reason once the call is aborted, as toTransportError gives; otherwise the network,
+// connection-lost, timeout or invalid-response error its code names, or the error unchanged, as for an interceptor's
+// own bug, and for a converter's failure, which the invoker wraps. A connection-failed code is left alone: a response
+// already received rules it out, and one an interceptor could not open is its own.
 export function toBodyReadError(error: unknown, request: FetchyRequest): unknown {
   if (request.signal?.aborted) {
     return request.signal.reason

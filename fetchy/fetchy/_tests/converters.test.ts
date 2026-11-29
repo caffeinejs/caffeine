@@ -365,8 +365,8 @@ describe('an absent @Body()', () => {
 })
 
 describe('response handling', () => {
-  // A gateway answers an outage with an HTML page: the caller still gets the status to act on, not a SyntaxError.
-  it('throws ErrFetchyHTTP with no body for an error response that is not JSON', async () => {
+  // A gateway answers an outage with an HTML page: the caller gets the status to act on, and the page to read.
+  it('keeps the text of an error body that is not JSON', async () => {
     const transportFactory = new TestTransportFactory()
     const api = buildClient(ConverterAPI, transportFactory)
     transportFactory.transports[0].willRespond(
@@ -377,7 +377,7 @@ describe('response handling', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyHTTP)
     expect((error as ErrFetchyHTTP).status).toBe(502)
-    expect((error as ErrFetchyHTTP).body).toBeUndefined()
+    expect((error as ErrFetchyHTTP).body).toBe('<html>Bad Gateway</html>')
   })
 
   it('resolves a 204 with undefined', async () => {

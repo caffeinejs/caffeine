@@ -18,6 +18,7 @@ import {
   Body,
   ErrFetchyConnectionFailed,
   ErrFetchyConnectionLost,
+  ErrFetchyConversion,
   ErrFetchyHTTP,
   ErrFetchyInvalidFormBody,
   ErrFetchyInvalidMultipartBody,
@@ -623,8 +624,8 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
       expect((error as ErrFetchyHTTP).headers.get('x-request-id')).toBe('r-404')
     })
 
-    // A gateway answers an outage with an HTML page: the caller still gets the status to act on.
-    it('rejects an error page that is not JSON with ErrFetchyHTTP and no body', async () => {
+    // A gateway answers an outage with an HTML page: the caller gets the status to act on, and the page to read.
+    it('rejects an error page that is not JSON with ErrFetchyHTTP and its text', async () => {
       replies.push({ status: 502, headers: { 'content-type': 'text/html' }, body: '<html>Bad Gateway</html>' })
 
       const error = await clientOver(factory())
@@ -633,14 +634,20 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
         .catch((caught: unknown) => caught)
 
       expect(error).toBeInstanceOf(ErrFetchyHTTP)
-      expect(error).toMatchObject({ status: 502, body: undefined })
+      expect(error).toMatchObject({ status: 502, body: '<html>Bad Gateway</html>' })
     })
 
     // A body that claims to be JSON and is not fails loudly, rather than resolving with what the server did not send.
-    it('rejects a 200 whose body is not JSON with a SyntaxError', async () => {
+    it('rejects a 200 whose body is not JSON with ErrFetchyConversion', async () => {
       replies.push({ status: 200, headers: { 'content-type': 'application/json' }, body: '{"id":' })
 
-      await expect(clientOver(factory()).create(ItemsAPI).get('1')).rejects.toBeInstanceOf(SyntaxError)
+      const error = await clientOver(factory())
+        .create(ItemsAPI)
+        .get('1')
+        .catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).cause).toBeInstanceOf(SyntaxError)
     })
 
     // A connection dropped before any answer is the transient failure a retry exists for, and the code RetryInterceptor
