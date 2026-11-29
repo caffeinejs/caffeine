@@ -9,7 +9,7 @@ const CRLF = encoder.encode('\r\n')
 // The escapes and line breaks of the HTML multipart/form-data encoding, as fetch and undici write them, so a server
 // that takes their uploads takes these.
 function escapeQuoted(value: string): string {
-  return value.replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/"/g, '%22')
+  return value.replaceAll('\n', '%0A').replaceAll('\r', '%0D').replaceAll('"', '%22')
 }
 
 function normalizeLineBreaks(value: string): string {

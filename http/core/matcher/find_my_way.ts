@@ -210,13 +210,16 @@ export function starParameterRefusal(url: string): ErrConfiguration | undefined 
   // The router registers the full form of a terminal optional parameter with the question mark removed.
   const path = url.replace(/(\/:[^/()]*?)\?(\/?)$/, '$1$2')
 
-  for (let i = 0; i < path.length; i++) {
+  let i = 0
+
+  while (i < path.length) {
     if (path[i] !== ':') {
+      i++
       continue
     }
 
     if (path[i + 1] === ':') {
-      i++
+      i += 2
       continue
     }
 
@@ -235,7 +238,7 @@ export function starParameterRefusal(url: string): ErrConfiguration | undefined 
       )
     }
 
-    i = path[end] === '(' ? closingParenthesis(path, end) : end - 1
+    i = path[end] === '(' ? closingParenthesis(path, end) + 1 : end
   }
 
   return undefined

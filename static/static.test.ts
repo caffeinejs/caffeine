@@ -220,6 +220,14 @@ describe('staticFiles', () => {
     expect(await (await app.request('/web//public/assets/b.txt')).text()).toBe('assets/b.txt')
   })
 
+  // A prefix is read with one leading and one trailing slash, however many it is written with.
+  it.each(['web', '/web', 'web/', '//web//'])('serves the mount under /web/ for the prefix "%s"', async prefix => {
+    const root = await tree('trimmed', ['a.txt'])
+    await start(s => s.serve(root, { prefix, anonymous: true })).bootstrap()
+
+    expect(await (await app!.request('/web/a.txt')).text()).toBe('a.txt')
+  })
+
   // The router keeps "%2F" as one segment's character while matching, then decodes it in the wildcard: read as "/", it
   // would reach a file by a URL that another route, gated differently, answers.
   it('answers 404 for an encoded slash under a directory', async () => {

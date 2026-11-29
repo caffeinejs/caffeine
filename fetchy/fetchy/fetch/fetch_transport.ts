@@ -24,7 +24,7 @@ const UNDICI_FETCH = typeof process === 'object' && typeof process.versions?.und
 
 // The escapes and line breaks of the HTML multipart/form-data encoding, as undici's fetch writes them.
 function escapeQuoted(value: string): string {
-  return value.replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/"/g, '%22')
+  return value.replaceAll('\n', '%0A').replaceAll('\r', '%0D').replaceAll('"', '%22')
 }
 
 function normalizeLineBreaks(value: string): string {
@@ -239,21 +239,15 @@ export class FetchTransport implements Transport {
 // Request built first, which it would build again. It rejects with a TypeError both for a request it cannot build and
 // for a network error: only then is the request built again, to tell them apart. A network error without a code becomes
 // `ErrFetchyNetwork`; a coded one is classified further up, as is any failure of an aborted call.
-function sendThrough(
+async function sendThrough(
   send: (url: string, init: RequestInit) => Promise<Response>,
   request: FetchyRequest,
   init: RequestInit,
 ): Promise<Response> {
-  let sent: Promise<Response>
-
   // A custom fetch may throw where fetch rejects: its failure takes the same path.
   try {
-    sent = send(request.url, init)
+    return await send(request.url, init)
   } catch (error) {
-    sent = Promise.reject(error)
-  }
-
-  return sent.then(undefined, (error: unknown) => {
     if (!(error instanceof TypeError)) {
       throw error
     }
@@ -263,7 +257,7 @@ function sendThrough(
     }
 
     throw transportCodeOf(error) === undefined ? new ErrFetchyNetwork(request, error) : error
-  })
+  }
 }
 
 // Whether the platform builds a Request from `init`: the checks fetch runs before it sends anything. A body fetch reads

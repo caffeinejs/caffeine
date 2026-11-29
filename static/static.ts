@@ -305,8 +305,19 @@ function assertHeader(root: string, option: string, name: string, value: string)
  * `'/'`, or the prefix with one leading and one trailing slash, refused by the rules a file's name answers to: every
  * URL the mount registers starts with it.
  */
-function prefixOf(root: string, prefix: string | undefined): string {
-  const trimmed = (prefix ?? '/').replace(/^\/+|\/+$/g, '')
+function prefixOf(root: string, prefix = '/'): string {
+  let start = 0
+  let end = prefix.length
+
+  while (start < end && prefix[start] === '/') {
+    start++
+  }
+
+  while (end > start && prefix[end - 1] === '/') {
+    end--
+  }
+
+  const trimmed = prefix.slice(start, end)
   const normalized = trimmed === '' ? '/' : `/${trimmed}/`
   const problem = nameProblem(normalized)
 
@@ -813,7 +824,7 @@ function firstOf(target: RouteTarget): PreparedFile {
 
 /** A file as a start-up error names it: its path from the working directory. */
 function describe(mount: PreparedMount, file: PreparedFile): string {
-  return relative(process.cwd(), join(mount.root, file.path)).split('\\').join('/')
+  return relative(process.cwd(), join(mount.root, file.path)).replaceAll('\\', '/')
 }
 
 function fileHandler(file: PreparedFile, log: FileLog): () => FileResponder {
