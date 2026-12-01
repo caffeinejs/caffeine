@@ -1,4 +1,4 @@
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, ContextStorage, ExecutionContext } from '@caffeinejs/di'
 import {
   createWebApplication,
   ErrConfiguration,
@@ -13,6 +13,7 @@ import {
   context,
   diag,
   DiagLogLevel,
+  propagation,
   SpanKind,
   SpanStatusCode,
   trace,
@@ -195,6 +196,84 @@ describe('o11y()', () => {
     const spans = await h.spans(2)
     const late = spans.find(span => span.name === 'late')
     expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+  })
+
+  it('marks a 5xx answered without a throw as an error, with the status as its type', async () => {
+    const booted = build({ routers: [new Router('/x').get('/', ctx => ctx.status(503).body('busy'))] })
+    await booted.bootstrap()
+
+    expect((await booted.request('/x')).status).toBe(503)
+
+    const [span] = await h.spans(1)
+    expect(span?.status.code).toBe(SpanStatusCode.ERROR)
+    expect(span?.attributes['error.type']).toBe('503')
+    expect(span?.events.length).toBe(0)
+    const [point] = await h.points('http.server.request.duration')
+    expect(point?.attributes['error.type']).toBe('503')
+  })
+
+  it('records a thrown error with no name as _OTHER', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          throw Object.assign(new Error('x'), { name: '' })
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+
+    const [span] = await h.spans(1)
+    expect(span?.attributes['error.type']).toBe('_OTHER')
+  })
+
+  it('refuses a telemetry member that is not a boolean, naming the route', async () => {
+    const booted = build({
+      routers: [new Router('/x').config(telemetry({ tracing: 'yes' } as never)).get('/', () => 'ok')],
+    })
+
+    const failure = booted.bootstrap()
+
+    await expect(failure).rejects.toThrow(
+      'Cannot serve "GET /x": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans',
+    )
+    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  // A propagator may list the carrier's fields rather than ask for the ones it knows.
+  it('hands a propagator every request header', async () => {
+    let keys: string[] = []
+    const booted = build({
+      feature: o => {
+        h.register(o.contextManager)
+        propagation.disable()
+        propagation.setGlobalPropagator({
+          inject: () => undefined,
+          extract: (ctx, carrier, getter) => {
+            keys = getter.keys(carrier)
+            return ctx
+          },
+          fields: () => [],
+        })
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [pets()],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/pets/7', { headers: { 'x-a': '1' } })
+
+    expect(keys).toContain('x-a')
+  })
+
+  it('has no active span in a continuation no request started', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    const active = booted.container.get(ContextStorage).run(ExecutionContext.ROOT, () => trace.getActiveSpan())
+
+    expect(active).toBe(undefined)
   })
 
   it('marks a 5xx as an error and records what was thrown', async () => {

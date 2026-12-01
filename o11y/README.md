@@ -116,7 +116,7 @@ One `SERVER` span:
 | `http.request.method_original` | The method sent, only when it was recorded as `_OTHER`                                                                |
 | `http.route`                   | The route template with the base path, when a route matched                                                           |
 | `url.path`                     | The path with the base path, without the query string                                                                 |
-| `url.scheme`                   | `http` or `https`, when known                                                                                         |
+| `url.scheme`                   | `http` or `https`                                                                                                     |
 | `http.response.status_code`    | The status the answer went out with                                                                                   |
 | `error.type`                   | On a 5xx: the error's `name`, or the status when nothing was thrown                                                   |
 | Status and events              | On a 5xx: status `ERROR` and the error recorded as an exception                                                       |

@@ -1127,31 +1127,10 @@ export class CaffeineIoC implements Container {
 
       // One at a time, stopping at the first failure, as async bindings are: a singleton whose factory threw caches
       // nothing, so resolving the next binding that depends on it would run that factory again.
-      for (const [index, binding] of eager.entries()) {
-        try {
-          const created = binding.factory(binding.ctx!)
-          // Before waiting on it: its resolution may have created promises for bindings the loop reaches later.
-          this.settleCreatedPromises(eager.slice(index + 1))
-          // A sync binding's factory may still return a promise: start-up waits on it, and fails when it rejects.
-          const instance: unknown = await created
-          this.hooks.emit('onBindingInitialized', {
-            key: binding.ctx!.key,
-            binding,
-            instance,
-            async: false,
-          })
-        } catch (error) {
-          // Before the event, whose listener may throw.
-          this.settleCreatedPromises(eager.slice(index + 1))
-          this.hooks.emit('onBindingInitializationFailed', {
-            key: binding.ctx!.key,
-            binding,
-            error,
-            async: false,
-          })
-          throw error
-        }
-      }
+      await eager.reduce<Promise<void>>(
+        (previous, binding, index) => previous.then(() => this.createEager(binding, eager.slice(index + 1))),
+        Promise.resolve(),
+      )
 
       for (const [, binding] of this.sortBootstrapBindings()) {
         const instance = binding.factory(binding.ctx!)
@@ -1934,6 +1913,23 @@ export class CaffeineIoC implements Container {
         this.hooks.emit('onBindingInitializationFailed', { key, binding, error, async: true })
         throw error
       })
+  }
+
+  /** Creates one eager binding, waits on what its factory returns, and reports the outcome. */
+  private async createEager(binding: Binding, unvisited: readonly Binding[]): Promise<void> {
+    try {
+      const created = binding.factory(binding.ctx!)
+      // Before waiting on it: its resolution may have created promises for bindings created later.
+      this.settleCreatedPromises(unvisited)
+      // A sync binding's factory may still return a promise: start-up waits on it, and fails when it rejects.
+      const instance: unknown = await created
+      this.hooks.emit('onBindingInitialized', { key: binding.ctx!.key, binding, instance, async: false })
+    } catch (error) {
+      // Before the event, whose listener may throw.
+      this.settleCreatedPromises(unvisited)
+      this.hooks.emit('onBindingInitializationFailed', { key: binding.ctx!.key, binding, error, async: false })
+      throw error
+    }
   }
 
   /**

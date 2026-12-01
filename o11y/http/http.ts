@@ -274,9 +274,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
       if (method === '_OTHER') {
         attributes['http.request.method_original'] = sent
       }
-      if (ctx.req.protocol !== '') {
-        attributes['url.scheme'] = ctx.req.protocol
-      }
+      attributes['url.scheme'] = ctx.req.protocol
       if (route !== undefined) {
         attributes['http.route'] = route
       }
@@ -321,8 +319,10 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
 
     const policy = policyOf(ctx)
     const status = ctx.statusCode
-    const failed = status >= 500
-    const type = failed ? (state.error === undefined ? String(status) : errorType(state.error)) : undefined
+    let type: string | undefined
+    if (status >= 500) {
+      type = state.error === undefined ? String(status) : errorType(state.error)
+    }
 
     if (policy.metrics) {
       attempt('onResponse', () => {
@@ -333,9 +333,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
         if (state.route !== undefined) {
           attributes['http.route'] = state.route
         }
-        if (ctx.req.protocol !== '') {
-          attributes['url.scheme'] = ctx.req.protocol
-        }
+        attributes['url.scheme'] = ctx.req.protocol
         if (type !== undefined) {
           attributes['error.type'] = type
         }

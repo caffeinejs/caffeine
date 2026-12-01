@@ -113,13 +113,15 @@ function settle(span: Span, result: unknown): unknown {
     )
   }
 
-  try {
+  let observed = false
+  safely('then', () => {
     void (result as Promise<unknown>).then(
       () => end(span),
       (err: unknown) => fail(span, err),
     )
-  } catch (err) {
-    diag.error('Cannot record @Traced telemetry on "then"', err)
+    observed = true
+  })
+  if (!observed) {
     end(span)
   }
   return result

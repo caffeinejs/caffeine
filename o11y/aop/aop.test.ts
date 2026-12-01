@@ -202,6 +202,80 @@ describe('@Traced', () => {
     expect(definePrivate).toThrow(/^Cannot trace "#m": @Traced is on a private method/)
   })
 
+  it('names every call of a method, not only the first', async () => {
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+    orders.place()
+
+    expect((await h.spans(2)).map(span => span.name)).toEqual(['Orders.place', 'Orders.place'])
+  })
+
+  describe('when a span cannot be recorded', () => {
+    let error: ReturnType<typeof vi.fn<(message: string, ...args: unknown[]) => void>>
+
+    beforeEach(() => {
+      error = vi.fn<(message: string, ...args: unknown[]) => void>()
+      diag.setLogger({ error, warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }, DiagLogLevel.ERROR)
+    })
+
+    afterEach(() => {
+      diag.disable()
+    })
+
+    it('runs the method once, untraced, when the tracer cannot start a span', async () => {
+      const broken: TracerProvider = {
+        getTracer: () =>
+          ({
+            startSpan: () => {
+              throw new Error('tracer down')
+            },
+          }) as never,
+      }
+      let calls = 0
+      class Orders {
+        @Traced()
+        place(): string {
+          calls++
+          return 'placed'
+        }
+      }
+      const orders = await boot(Orders, broken)
+
+      expect(orders.place()).toBe('placed')
+      expect(calls).toBe(1)
+      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "start"')
+    })
+
+    it('returns a Promise subclass whose then throws, and ends its span', async () => {
+      class Broken<T> extends Promise<T> {
+        override then(): never {
+          throw new Error('then down')
+        }
+      }
+      const made = new Broken<string>(resolve => resolve('placed'))
+      class Orders {
+        @Traced()
+        place(): Broken<string> {
+          return made
+        }
+      }
+      const orders = await boot(Orders)
+
+      const result = orders.place()
+
+      expect(result).toBe(made)
+      expect(h.ended.length).toBe(1)
+      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "then"')
+    })
+  })
+
   it('leaves an unannotated method of the same class untraced', async () => {
     class Orders {
       list(): string[] {
