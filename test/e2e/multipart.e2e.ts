@@ -428,8 +428,9 @@ describe('multipart uploads over HTTP/2', () => {
     }
   })
 
-  // A slow upload whose handler gives up: the server answers, and resets the stream so the client stops sending.
-  it('answers 503 to a slow HTTP/2 upload and resets its stream with NO_ERROR while the client is still sending', async () => {
+  // A slow upload whose handler gives up: the server answers, reads on what the client still sends, and resets the
+  // stream once 5 s have passed so the client stops sending.
+  it('answers 503 to a slow HTTP/2 upload, reads on, and resets its stream with NO_ERROR after 5 s while the client is still sending', async () => {
     const started = Promise.withResolvers<void>()
     const timed = await startApp(app =>
       app
@@ -472,6 +473,9 @@ describe('multipart uploads over HTTP/2', () => {
 
       const [headers] = await response
       expect(headers[':status']).toBe(503)
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(stream.closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       await closed
       expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
     } finally {
