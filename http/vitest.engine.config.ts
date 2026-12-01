@@ -69,6 +69,8 @@ export default defineConfig({
       'core/security/auth/opaque/opaque.integration.test.ts',
       'core/security/auth/refresh/refresh.integration.test.ts',
       'core/security/authz/fallback_policy.test.ts',
+      'core/multipart/multipart.test.ts',
+      'core/multipart/multipart.rfc.test.ts',
     ],
     environment: 'node',
     testTimeout: 30000,

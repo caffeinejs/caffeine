@@ -3,13 +3,14 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
 import { andThen, isThenable } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import type { Context } from './context.js'
+import { kMultipartBody, type Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -26,6 +27,18 @@ export interface RouteInput {
   readonly validators: readonly (readonly [ValidationSlot, StandardSchemaV1])[]
   /** The route in failures, e.g. `POST /pets`. */
   readonly route: string
+}
+
+/**
+ * On a route's options: what `multipart()` writes for a route it covers. A `multipart/form-data` body is then left
+ * unread, and what this returns is kept on the request for `multipartBody(ctx)`.
+ */
+export const kMultipart: unique symbol = Symbol('caffeine.http.multipart')
+
+declare module '../routing/options.js' {
+  interface RouteOptions {
+    [kMultipart]?: (ctx: Context) => unknown
+  }
 }
 
 /**
@@ -142,6 +155,12 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
+      const multipart = ctx.options[kMultipart]
+      if (multipart !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
+        req[kMultipartBody] = multipart(ctx)
+        return
+      }
+
       const parsed = parsedMediaType(type!)
       return req.readBodyBytes().then(bytes => req.setSlot('body', parseBody(parsed, bytes)))
     }

@@ -1,0 +1,475 @@
+import { gzipSync } from 'node:zlib'
+
+import { newConfiguration } from '@caffeinejs/application'
+import { InlineConfigSource } from '@caffeinejs/application/config/inline'
+import { $t } from '@caffeinejs/application/schema'
+import { KiB } from '@caffeinejs/std/bytes'
+import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+
+import { createWebApplication, type WebApplication } from '../../application.js'
+import type { IContext } from '../../context.js'
+import { $p, Args, bodyAsStream, Controller, Post } from '../../index.js'
+import { node } from '../../platform/node.testkit.js'
+import { decompression } from '../compress/decompression.js'
+import { ErrConfiguration } from '../error/common.js'
+import { Router } from '../routing/programmatic/programmatic.js'
+import type { MultipartPart } from './body.js'
+import { ErrMultipartNotEnabled } from './errors.js'
+import { multipart, multipartBody, type MultipartBuilder, type MultipartConfig } from './multipart.js'
+import { encode, field, file, type RawPart } from './multipart.testkit.js'
+
+// Any router, as `mount` takes them: the route types each carries are not under test here.
+type AnyRouter = Router<any, any, any, any, any>
+type App = WebApplication<any, any, any, any>
+
+const BOUNDARY = 'XyZ-boundary'
+const TYPE = `multipart/form-data; boundary=${BOUNDARY}`
+
+const apps: { close(): Promise<void> }[] = []
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map(app => app.close().catch(() => undefined)))
+})
+
+/** The entries of `form` as plain data, a file as its name, type, size and text. */
+async function summary(form: FormData): Promise<unknown[]> {
+  const out: unknown[] = []
+  for (const [name, value] of form.entries() as Iterable<[string, string | File]>) {
+    out.push(
+      value instanceof File
+        ? [name, { filename: value.name, type: value.type, size: value.size, text: await value.text() }]
+        : [name, value],
+    )
+  }
+  return out
+}
+
+@Controller('/decorated')
+class UploadController {
+  @Post('/')
+  @Args([$p.context()])
+  async upload(ctx: IContext) {
+    return summary(await multipartBody(ctx).formData())
+  }
+}
+
+void [UploadController]
+
+async function serve(app: App): Promise<App> {
+  apps.push(app)
+  await app.bootstrap()
+  return app
+}
+
+function served(configure: ((m: MultipartBuilder) => MultipartBuilder) | undefined, ...routers: AnyRouter[]) {
+  return serve(
+    createWebApplication({ adapter: node() })
+      .use(multipart(configure))
+      .mount(...routers),
+  )
+}
+
+function upload(parts: readonly RawPart[], headers: Record<string, string> = {}): RequestInit {
+  return { method: 'POST', headers: { 'content-type': TYPE, ...headers }, body: encode(parts, BOUNDARY) }
+}
+
+/** `bytes` as a streamed request body, sent chunked: no length. */
+function streamed(bytes: Uint8Array): RequestInit {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 100))
+      controller.enqueue(bytes.slice(100))
+      controller.close()
+    },
+  })
+  return {
+    method: 'POST',
+    headers: { 'content-type': TYPE, 'transfer-encoding': 'chunked' },
+    body: stream,
+    duplex: 'half',
+  } as RequestInit
+}
+
+const formRoute = (path = '/form') =>
+  new Router(path).post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
+
+const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'text/plain')]
+const FORM_READ = [
+  ['title', 'Hello'],
+  ['doc', { filename: 'a.txt', type: 'text/plain', size: 9, text: 'file text' }],
+]
+
+/** A body of `length` bytes: one file, padded to that length. */
+function sized(length: number, name = 'f'): Uint8Array {
+  const overhead = encode([file(name, 'f.bin', '')], BOUNDARY).byteLength
+  return encode([file(name, 'f.bin', 'x'.repeat(length - overhead))], BOUNDARY)
+}
+
+describe('multipart()', () => {
+  it('reads the fields and a file of a programmatic route', async () => {
+    const app = await served(undefined, formRoute())
+    const res = await app.request('/form', upload(FORM))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FORM_READ)
+  })
+
+  it('reads the fields and a file of a decorated route handed the context', async () => {
+    const app = await served(undefined)
+    const res = await app.request('/decorated', upload(FORM))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FORM_READ)
+  })
+
+  it('hands the same body to every call, and leaves ctx.req.body() undefined', async () => {
+    const app = await served(
+      undefined,
+      new Router('/same').post('/').handler(ctx => ({
+        same: multipartBody(ctx) === multipartBody(ctx),
+        body: ctx.req.body() === undefined,
+      })),
+    )
+    const res = await app.request('/same', upload(FORM))
+
+    expect(await res.json()).toEqual({ same: true, body: true })
+  })
+
+  it('covers the routes of its scope only', async () => {
+    const inside = new Router('/inside').use(multipart())
+    inside.post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
+    const app = await serve(createWebApplication({ adapter: node() }).mount(inside, formRoute('/outside')))
+
+    expect((await app.request('/outside', upload(FORM))).status).toBe(415)
+    const res = await app.request('/inside', upload(FORM))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FORM_READ)
+  })
+
+  it('leaves another media type to its parser, and answers multipartBody(ctx) there with a 415', async () => {
+    const json = { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":1}' }
+    const app = await served(
+      undefined,
+      new Router('/json').post('/').handler(ctx => ctx.req.body()),
+      new Router('/read').post('/').handler(ctx => multipartBody(ctx).formData()),
+    )
+
+    const parsed = await app.request('/json', json)
+    expect(await parsed.json()).toEqual({ a: 1 })
+
+    const refused = await app.request('/read', json)
+    expect(refused.status).toBe(415)
+    expect(((await refused.json()) as { detail: string }).detail).toBe('The request body is not multipart/form-data')
+  })
+
+  it('refuses multipartBody(ctx) on a route nothing covers, naming the route', async () => {
+    const app = await serve(
+      createWebApplication({ adapter: node() }).mount(
+        new Router('/caught').post('/').handler(ctx => {
+          try {
+            multipartBody(ctx)
+            return { code: 'none' }
+          } catch (err) {
+            return { code: (err as ErrMultipartNotEnabled).code, line: (err as Error).message.split('\n')[0] }
+          }
+        }),
+        new Router('/thrown').post('/').handler(ctx => multipartBody(ctx).formData()),
+      ),
+    )
+
+    const caught = await app.request('/caught', { method: 'POST' })
+    expect(await caught.json()).toEqual({
+      code: 'ERR_MULTIPART_NOT_ENABLED',
+      line: 'Cannot read the multipart body of "POST /caught": multipart() does not cover the route',
+    })
+    expect((await app.request('/thrown', { method: 'POST' })).status).toBe(500)
+  })
+
+  it('leaves a @BodyAsStream route its raw stream', async () => {
+    const app = await served(
+      undefined,
+      new Router('/raw')
+        .post('/')
+        .extend(bodyAsStream())
+        .handler(async ctx => {
+          const body = ctx.req.body() as ReadableStream<Uint8Array>
+          return { stream: body instanceof ReadableStream, size: (await new Response(body).arrayBuffer()).byteLength }
+        }),
+    )
+    const res = await app.request('/raw', upload(FORM))
+
+    expect(await res.json()).toEqual({ stream: true, size: encode(FORM, BOUNDARY).byteLength })
+  })
+
+  it.each([
+    ['TypeBox', $t.Object({ a: $t.String() })],
+    ['Zod', z.object({ a: z.string() })],
+  ])('leaves a route whose %s body schema holds no file to its validator', async (_, body) => {
+    const app = await served(
+      undefined,
+      new Router('/typed')
+        .post('/')
+        .schema({ body })
+        .handler(ctx => ctx.req.body()),
+    )
+    const json = (value: unknown) => ({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(value),
+    })
+
+    expect((await app.request('/typed', upload([field('a', 'x')]))).status).toBe(415)
+    expect((await app.request('/typed', json({ a: 'x' }))).status).toBe(200)
+    expect((await app.request('/typed', json({}))).status).toBe(422)
+  })
+
+  it('serves a route whose body schema holds $t.File(), its other slots still validated', async () => {
+    const app = await served(
+      undefined,
+      new Router('/files')
+        .post('/:id')
+        .schema({ params: $t.Object({ id: $t.Integer() }), body: $t.Object({ doc: $t.File() }) })
+        .handler(async ctx => summary(await multipartBody(ctx).formData())),
+    )
+
+    const res = await app.request('/files/1', upload(FORM))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FORM_READ)
+    expect((await app.request('/files/abc', upload(FORM))).status).toBe(400)
+  })
+
+  it('leaves a GET route untouched', async () => {
+    const app = await served(
+      undefined,
+      new Router('/get').get('/').handler(() => ({ ok: true })),
+    )
+    const res = await app.request('/get', { headers: { 'content-type': TYPE } })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+  })
+
+  it('refuses a body with no boundary with a 400 before the handler runs', async () => {
+    let ran = 0
+    const app = await served(
+      undefined,
+      new Router('/form').post('/').handler(() => {
+        ran++
+        return 'ran'
+      }),
+    )
+    const res = await app.request('/form', {
+      method: 'POST',
+      headers: { 'content-type': 'multipart/form-data' },
+      body: encode(FORM, BOUNDARY),
+    })
+
+    expect(res.status).toBe(400)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_MULTIPART_MALFORMED')
+    expect(ran).toBe(0)
+  })
+
+  it('answers a handler that read only the first part of a larger body', async () => {
+    const app = await served(
+      undefined,
+      new Router('/first')
+        .post('/')
+        .bodyLimit(1024 * KiB)
+        .handler(async ctx => {
+          const first = await multipartBody(ctx).parts().next()
+          return { name: (first.value as MultipartPart).name }
+        }),
+    )
+    const res = await app.request('/first', upload([field('a', '1'), file('big', 'big.bin', 'x'.repeat(256 * KiB))]))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ name: 'a' })
+  })
+})
+
+describe('multipart() and bodyLimit', () => {
+  function limited(handler = formRoute) {
+    return served(undefined, handler().bodyLimit(1 * KiB))
+  }
+
+  it('refuses a declared length over the limit before the handler runs', async () => {
+    let ran = 0
+    const app = await served(
+      undefined,
+      new Router('/form')
+        .post('/')
+        .bodyLimit(1 * KiB)
+        .handler(() => {
+          ran++
+          return 'ran'
+        }),
+    )
+    const body = sized(1 * KiB + 1)
+    const res = await app.request('/form', {
+      method: 'POST',
+      headers: { 'content-type': TYPE, 'content-length': String(body.byteLength) },
+      body,
+    })
+
+    expect(body.byteLength).toBe(1 * KiB + 1)
+    expect(res.status).toBe(413)
+    expect(ran).toBe(0)
+  })
+
+  it('holds a chunked body to the limit, the epilogue counted', async () => {
+    const app = await limited()
+    const exact = sized(1 * KiB)
+    const parts = [file('f', 'f.bin', 'x'.repeat(16))]
+    const short = encode(parts, BOUNDARY).byteLength
+    const over = encode(parts, BOUNDARY, { epilogue: 'e'.repeat(1 * KiB + 1 - short) })
+
+    expect(exact.byteLength).toBe(1 * KiB)
+    expect(over.byteLength).toBe(1 * KiB + 1)
+    expect((await app.request('/form', streamed(exact))).status).toBe(200)
+    expect((await app.request('/form', streamed(over))).status).toBe(413)
+  })
+
+  it('holds several files together to the limit, each under it', async () => {
+    const app = await limited()
+    const half = 'x'.repeat(600)
+
+    expect((await app.request('/form', upload([file('a', 'a', half), file('b', 'b', half)]))).status).toBe(413)
+  })
+
+  it('holds the body to the limit across two ways of reading it', async () => {
+    const app = await limited(() =>
+      new Router('/form').post('/').handler(async ctx => {
+        const body = multipartBody(ctx)
+        await body.parts().next()
+        return summary(await body.formData())
+      }),
+    )
+    const res = await app.request('/form', upload([field('a', 'x'.repeat(600)), field('b', 'x'.repeat(600))]))
+
+    expect(res.status).toBe(413)
+  })
+
+  it("reads a body under the route's limit above the server's", async () => {
+    const app = await serve(
+      createWebApplication({ adapter: node() })
+        .server(() => ({ bodyLimit: 1 * KiB }))
+        .use(multipart())
+        .mount(formRoute().bodyLimit(64 * KiB)),
+    )
+    const res = await app.request('/form', upload([file('f', 'f.bin', 'x'.repeat(32 * KiB))]))
+
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as [string, { size: number }][])[0][1].size).toBe(32 * KiB)
+  })
+
+  it('holds the decoded bytes of a gzip body to the limit', async () => {
+    const app = await serve(
+      createWebApplication({ adapter: node() })
+        .use(decompression())
+        .use(multipart())
+        .mount(formRoute().bodyLimit(1 * KiB)),
+    )
+    const gzip = (parts: RawPart[]) => ({
+      method: 'POST',
+      headers: { 'content-type': TYPE, 'content-encoding': 'gzip' },
+      body: gzipSync(encode(parts, BOUNDARY)),
+    })
+
+    const read = await app.request('/form', gzip(FORM))
+    expect(read.status).toBe(200)
+    expect(await read.json()).toEqual(FORM_READ)
+    expect((await app.request('/form', gzip([field('a', 'x'.repeat(2 * KiB))]))).status).toBe(413)
+  })
+})
+
+describe('multipart() settings', () => {
+  const two = [file('a', 'a', 'A'), file('b', 'b', 'B')]
+
+  it('holds a body to the limits its builder set', async () => {
+    const app = await served(m => m.maxFiles(1), formRoute())
+    const res = await app.request('/form', upload(two))
+
+    expect(res.status).toBe(413)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_MULTIPART_LIMIT')
+  })
+
+  // A profile form: the handler keeps the avatar and skips whatever else came.
+  it('answers 413 ERR_MULTIPART_LIMIT to a file over maxFileSize that the handler skips', async () => {
+    const profile = new Router('/profile').post('/').handler(async ctx => {
+      let avatar = 0
+      for await (const part of multipartBody(ctx).parts()) {
+        if (part.kind === 'file' && part.name === 'avatar') {
+          avatar = (await new Response(part.stream).arrayBuffer()).byteLength
+        }
+      }
+      return { avatar }
+    })
+    const app = await served(m => m.maxFileSize(1 * KiB), profile)
+    const form = (attachment: number) => {
+      const body = new FormData()
+      body.append('avatar', new File(['a'.repeat(512)], 'me.png', { type: 'image/png' }))
+      body.append('attachment', new File(['x'.repeat(attachment)], 'notes.bin'))
+      return { method: 'POST', body }
+    }
+
+    const kept = await app.request('/profile', form(1 * KiB))
+    expect(kept.status).toBe(200)
+    expect(await kept.json()).toEqual({ avatar: 512 })
+
+    const refused = await app.request('/profile', form(1 * KiB + 1))
+    expect(refused.status).toBe(413)
+    expect(((await refused.json()) as { code: string }).code).toBe('ERR_MULTIPART_LIMIT')
+  })
+
+  it('lets a setter replace what config() handed over', async () => {
+    const app = await served(m => m.config({ maxFiles: 5 }).maxFiles(1), formRoute())
+
+    expect((await app.request('/form', upload(two))).status).toBe(413)
+  })
+
+  it('applies the settings read from the configuration in its callback', async () => {
+    const schema = $t.Object({
+      app: $t.Object({ multipart: $t.Object({ maxFiles: $t.Optional($t.Integer({ minimum: 0 })) }) }),
+    })
+    const config = newConfiguration(schema)
+      .source(new InlineConfigSource({ app: { multipart: { maxFiles: 1 } } }))
+      .build().config
+    const app = await serve(
+      createWebApplication({ adapter: node(), config })
+        .use(multipart((m, { config: c }) => m.config(c.app.multipart)))
+        .mount(formRoute()),
+    )
+
+    expect((await app.request('/form', upload([file('a', 'a', 'A')]))).status).toBe(200)
+    expect((await app.request('/form', upload(two))).status).toBe(413)
+  })
+
+  it('holds a route to the innermost multipart() over it', async () => {
+    const inner = new Router('/form').use(multipart(m => m.maxFiles(2)))
+    inner.post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
+    const app = await served(m => m.maxFiles(1), inner)
+
+    expect((await app.request('/form', upload(two))).status).toBe(200)
+  })
+
+  it.each([
+    [{ maxSize: 1 }, 'Cannot build multipart(): "maxSize" is not a multipart setting'],
+    [{ maxFileSize: 0 }, 'Cannot build multipart(): "maxFileSize" is not a whole number of bytes above 0'],
+    [{ maxFieldSize: -1 }, 'Cannot build multipart(): "maxFieldSize" is not a whole number of bytes above 0'],
+    [{ maxFiles: 1.5 }, 'Cannot build multipart(): "maxFiles" is not a whole number of 0 or more'],
+    [{ maxFields: -1 }, 'Cannot build multipart(): "maxFields" is not a whole number of 0 or more'],
+  ])('refuses %o at start-up', async (config, line) => {
+    const app = createWebApplication({ adapter: node() })
+      .use(multipart(m => m.config(config as MultipartConfig)))
+      .mount(formRoute())
+    apps.push(app)
+
+    const failure = await app.bootstrap().then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message.split('\n')[0]).toBe(line)
+  })
+})

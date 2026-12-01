@@ -22,6 +22,7 @@ const picks = {
   file: (name: string): ParameterPickOptions<unknown> => ({ type: 'multipart:file', name }),
   files: (): ParameterPickOptions<unknown> => ({ type: 'multipart:files' }),
   formData: (): ParameterPickOptions<unknown> => ({ type: 'multipart:formdata' }),
+  parts: (): ParameterPickOptions<unknown> => ({ type: 'multipart:parts' }),
 }
 
 describe('generateDocument', () => {
@@ -161,7 +162,8 @@ describe('generateDocument', () => {
     expect(Object.keys(operation?.responses ?? {})).toContain('201')
   })
 
-  it('synthesizes a multipart body from file pickers', () => {
+  // The picker yields `undefined` when the file is absent: a client may leave it out.
+  it('synthesizes a multipart body from file pickers, the file optional as the picker allows', () => {
     const router = fixtureRouter('/pets', r =>
       r.routes([fixtureRoute('POST', '/:id/images', 'upload').parameters([$p.param('id'), picks.file('file')])]),
     )
@@ -172,7 +174,6 @@ describe('generateDocument', () => {
     expect(body?.content['multipart/form-data'].schema).toEqual({
       type: 'object',
       properties: { file: { type: 'string', format: 'binary' } },
-      required: ['file'],
     })
   })
 
@@ -1022,10 +1023,15 @@ describe('request bodies', () => {
         schema: {
           type: 'object',
           properties: { avatar: { type: 'string', format: 'binary' } },
-          required: ['avatar'],
           additionalProperties: true,
         },
       },
+    })
+  })
+
+  it('documents an open multipart object for a route that streams its parts', () => {
+    expect(bodyOf(fixtureRoute('POST', '/', 'create').parameters([picks.parts()]))?.content).toEqual({
+      'multipart/form-data': { schema: { type: 'object', additionalProperties: true } },
     })
   })
 })

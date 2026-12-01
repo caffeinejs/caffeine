@@ -15,7 +15,8 @@ export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly Request
  * Everything the route declares is read before `onRoute` runs, so changing `route` or `group` here changes nothing the
  * server does; `route.detail` may be enriched for readers that come later, such as a generated document. What the
  * server itself reads off the options, such as access-control exemption and constraints, it read when the route
- * compiled, before any hook writes. What a hook adds for this route alone goes through {@link hook}, and what it
+ * compiled, before any hook writes. The key `multipart()` writes is the exception: the server reads it as it serves a
+ * request. What a hook adds for this route alone goes through {@link hook}, and what it
  * records for it through {@link options}.
  */
 export interface RouteDefinition<R = unknown> {

@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MultipartConfigSchema",
+  "type": "object",
+  "properties": {
+    "maxFileSize": {
+      "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+      "type": "string"
+    },
+    "maxFieldSize": {
+      "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+      "type": "string"
+    },
+    "maxFiles": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "maxFields": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  }
+}

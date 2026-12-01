@@ -89,7 +89,7 @@ export function parseBytes(text: string): ByteSize {
  *
  * @example
  * // A third-party option in bytes
- * multipart(() => ({ limits: { fileSize: bytes('10mb') } }))
+ * new LRUCache({ maxSize: bytes('64mb'), sizeCalculation: value => value.byteLength })
  *
  * @throws {@link ErrInvalidByteSize} if the text is outside the grammar, or the size is not a whole number of bytes
  * from 0 to `Number.MAX_SAFE_INTEGER`.

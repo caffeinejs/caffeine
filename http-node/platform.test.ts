@@ -1,7 +1,8 @@
 import assert from 'node:assert'
 import { once } from 'node:events'
+import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { connect as http2Connect, constants as http2Constants } from 'node:http2'
-import { connect as netConnect, type Socket } from 'node:net'
+import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
@@ -23,6 +24,7 @@ import {
   type WebApplication,
 } from '@caffeinejs/http'
 import { Byte, MiB } from '@caffeinejs/std/bytes'
+import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
@@ -1238,6 +1240,474 @@ describe('the request body on Node', () => {
     await closed
   })
 
+  /** Resolves once `req` can take more, has closed, or `answered` has settled; leaves no listener behind. */
+  function writable(req: ReturnType<typeof httpRequest>, answered: Promise<unknown>): Promise<void> {
+    return new Promise(resolve => {
+      const done = () => {
+        req.off('drain', done)
+        req.off('close', done)
+        resolve()
+      }
+      req.on('drain', done)
+      req.on('close', done)
+      void answered.then(done, done)
+    })
+  }
+
+  /**
+   * Sends `size` bytes chunked to `path` with `node:http`, each write waiting for the socket to drain, until the server
+   * answers; then ends the body, as a client that read the answer does. Its status and body, the socket's close, and
+   * what failed on the client after the answer: a reset shows there. Rejects when the client fails before it reads the
+   * answer. `onHead` runs once the head has arrived, before the body is read; `headers` go with the request.
+   */
+  async function sendUntilAnswered(
+    port: number,
+    path: string,
+    size: number,
+    onHead?: () => void,
+    headers: Record<string, string> = {},
+  ): Promise<{ status: number; body: string; closed: Promise<unknown>; failures: unknown[] }> {
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path,
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked', ...headers },
+    })
+    const [socket] = (await once(req, 'socket')) as [Socket]
+    const closed = new Promise(resolve => socket.once('close', resolve))
+    const response = new Promise<IncomingMessage>((resolve, reject) => {
+      req.once('response', resolve)
+      req.once('error', reject)
+    })
+
+    const chunk = new Uint8Array(64 * 1024)
+    let answered = false
+    void (async () => {
+      for (let sent = 0; sent < size; sent += chunk.byteLength) {
+        if (answered || req.destroyed) {
+          return
+        }
+        if (!req.write(chunk)) {
+          await writable(req, response)
+        }
+      }
+      // No answer before the end of the body: the server waits for it, which a test sees as a wrong status.
+      req.end()
+    })()
+
+    const res = await response
+    answered = true
+    const failures: unknown[] = []
+    req.on('error', (err: NodeJS.ErrnoException) => failures.push(err.code))
+    req.end()
+    onHead?.()
+    res.setEncoding('utf8')
+    let body = ''
+    res.on('data', (part: string) => (body += part))
+    await new Promise(resolve => {
+      res.once('end', resolve)
+      res.once('close', resolve)
+    })
+    return { status: res.statusCode!, body, closed, failures }
+  }
+
+  // RFC 9112 §9.6: closed at once under a client still sending, a connection is reset, and the client can lose the
+  // answer it has not read yet. It is half-closed instead, and what the client still sends is read and dropped.
+  it('answers a client still sending after the route cancels its read, then closes the connection', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        await reader.cancel()
+        return ctx.status(401).body('no')
+      })
+    const { port } = await serve(routes)
+
+    const { status, body, closed, failures } = await sendUntilAnswered(port, '/b/early', 32 * MiB)
+
+    expect([status, body]).toEqual([401, 'no'])
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  it('answers 413 to a client still sending a streamed body over the limit, then closes the connection', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/stream')
+      .bodyLimit(1 * MiB)
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        for await (const _ of ctx.req.body() as ReadableStream<Uint8Array>) {
+          // Read until the limit fails the read.
+        }
+        return 'read'
+      })
+    const { port } = await serve(routes)
+
+    const { status, closed, failures } = await sendUntilAnswered(port, '/b/stream', 32 * MiB)
+
+    expect(status).toBe(413)
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  it('answers 413 to a client still sending a body over the limit, then closes the connection', async () => {
+    const { port } = await serve(echo(), { settings: { bodyLimit: 1 * MiB } })
+
+    const { status, closed, failures } = await sendUntilAnswered(port, '/b/echo', 32 * MiB)
+
+    expect(status).toBe(413)
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  // The route's stream is piped through the limit, so its cancel reaches the platform only once the answer has started.
+  it('answers a client still sending after the route cancels a read it never started, then closes the connection', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        await (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
+        return ctx.status(401).body('no')
+      })
+    const { port } = await serve(routes)
+
+    const { status, body, closed, failures } = await sendUntilAnswered(port, '/b/early', 32 * MiB)
+
+    expect([status, body]).toEqual([401, 'no'])
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  it('answers a client that asked to close, still sending after the route cancels a read it never started', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        await (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
+        return ctx.status(401).body('no')
+      })
+    const { port } = await serve(routes)
+
+    const { status, body, closed, failures } = await sendUntilAnswered(port, '/b/early', 32 * MiB, undefined, {
+      connection: 'close',
+    })
+
+    expect([status, body]).toEqual([401, 'no'])
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  it("reads on a body the route cancels once its answer's head is out, then closes the connection", async () => {
+    const head = Promise.withResolvers<void>()
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .handler(ctx => {
+        const body = ctx.req.body() as ReadableStream<Uint8Array>
+        return new ReadableStream<Uint8Array>({
+          start: controller => controller.enqueue(new TextEncoder().encode('a')),
+          pull: async controller => {
+            await head.promise
+            await body.cancel()
+            controller.enqueue(new TextEncoder().encode('b'))
+            controller.close()
+          },
+        })
+      })
+    const { port } = await serve(routes)
+
+    const { status, body, closed, failures } = await sendUntilAnswered(port, '/b/early', 32 * MiB, () => head.resolve())
+
+    expect([status, body]).toEqual([200, 'ab'])
+    await closed
+    expect(failures).toEqual([])
+  })
+
+  it('reads on a body nothing read that goes over its limit after the answer, then closes the connection', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/echo')
+      .bodyLimit(1 * MiB)
+      .hook('onRequest', ctx => void ctx.status(401).body('no'))
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+    const socket = netConnect({ port, host: '127.0.0.1', allowHalfOpen: true })
+    await once(socket, 'connect')
+    const errors: unknown[] = []
+    socket.on('error', (err: NodeJS.ErrnoException) => errors.push(err.code))
+    const closed = new Promise(resolve => socket.once('close', resolve))
+    socket.setEncoding('utf8')
+
+    try {
+      const answered = receive(socket, /no$/)
+      socket.write('POST /b/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n')
+      expect((await answered).startsWith('HTTP/1.1 401')).toBe(true)
+
+      const chunk = `10000\r\n${'x'.repeat(64 * 1024)}\r\n`
+      for (let sent = 0; sent < 8 * MiB && !socket.destroyed; sent += 64 * 1024) {
+        if (!socket.write(chunk)) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              socket.off('drain', done)
+              socket.off('close', done)
+              resolve()
+            }
+            socket.on('drain', done)
+            socket.on('close', done)
+          })
+        }
+      }
+      socket.end('0\r\n\r\n')
+      await closed
+
+      expect(errors).toEqual([])
+    } finally {
+      socket.destroy()
+    }
+  })
+
+  // The engine is still reading the body when the timeout answers: the answer closes the connection under the client.
+  it('answers a client still sending when the handler times out during the body read, then closes the connection', async () => {
+    const started = Promise.withResolvers<void>()
+    const routes = new Router('/b')
+    routes
+      .post('/slow')
+      .hook('onRequest', () => started.resolve())
+      .handler(ctx => ctx.req.body())
+    const { port } = await serve(routes, { settings: { bodyLimit: 64 * MiB, handlerTimeout: 1 * Second } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const sent = sendUntilAnswered(port, '/b/slow', 1024 * MiB)
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      const { status, closed, failures } = await sent
+
+      expect(status).toBe(503)
+      await closed
+      expect(failures).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  /** A socket that stays open when the server closes its end, as a client still sending does. */
+  async function halfOpen(port: number): Promise<{ socket: Socket; closed: Promise<unknown> }> {
+    const socket = netConnect({ port, host: '127.0.0.1', allowHalfOpen: true })
+    await once(socket, 'connect')
+    // The server cuts the connection at its caps: the writes still going fail.
+    socket.on('error', () => undefined)
+    return { socket, closed: new Promise(resolve => socket.once('close', resolve)) }
+  }
+
+  it('stops reading a refused body after 64 MiB though the client keeps sending', async () => {
+    const { port } = await serve(echo(), { settings: { bodyLimit: 1 * MiB } })
+    // Only the byte cap may close the connection: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { socket, closed } = await halfOpen(port)
+    try {
+      let isClosed = false
+      void closed.then(() => (isClosed = true))
+      socket.setEncoding('utf8')
+      const answered = receive(socket, /\r\n\r\n/)
+
+      socket.write(
+        'POST /b/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 10000000000\r\n\r\n',
+      )
+      const chunk = new Uint8Array(64 * 1024)
+      let written = 0
+      // Bounded, so a server that never stops reading fails the assertion rather than the timeout.
+      while (!isClosed && written < 256 * MiB) {
+        written += chunk.byteLength
+        if (!socket.write(chunk)) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              socket.off('drain', done)
+              socket.off('close', done)
+              resolve()
+            }
+            socket.on('drain', done)
+            socket.on('close', done)
+          })
+        }
+      }
+
+      expect((await answered).startsWith('HTTP/1.1 413')).toBe(true)
+      // 64 MiB dropped, and what the sockets held on either side.
+      expect(written).toBeGreaterThan(64 * MiB)
+      expect(written).toBeLessThan(96 * MiB)
+      await closed
+    } finally {
+      socket.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  it('closes a refused connection after 5 s of a client that neither sends nor closes', async () => {
+    let server: Socket | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/watched')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        server = ctx.platform.incoming.socket as Socket
+      })
+      .handler(ctx => ctx.req.body())
+    const { port } = await serve(routes, { settings: { bodyLimit: 1 * MiB } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { socket } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const answered = receive(socket, /\r\n\r\n/)
+
+      socket.write(
+        'POST /b/watched HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 2097152\r\n\r\nping',
+      )
+      expect((await answered).startsWith('HTTP/1.1 413')).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(server?.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(server?.destroyed).toBe(true)
+    } finally {
+      socket.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // Whole by the time the answer ends, the body leaves nothing to read on: the connection closes as Node closes it.
+  it('closes a refused connection at once when the rest of its body arrived before the answer ended', async () => {
+    let server: Socket | undefined
+    let incoming: IncomingMessage | undefined
+    const answer = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const routes = new Router('/b')
+    routes
+      .post('/late')
+      .bodyLimit(6 * Byte)
+      .extend(bodyAsStream())
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        incoming = ctx.platform.incoming as IncomingMessage
+        server = incoming.socket as Socket
+      })
+      .handler(async ctx => {
+        try {
+          for await (const _ of ctx.req.body() as ReadableStream<Uint8Array>) {
+            // Read until the limit fails the read.
+          }
+        } catch {
+          // Answered below.
+        }
+        return new ReadableStream<Uint8Array>({
+          start: controller => {
+            controller.enqueue(new TextEncoder().encode('a'))
+            answer.resolve(controller)
+          },
+        })
+      })
+    const { port } = await serve(routes)
+    // Only a close that does not wait closes the connection: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { socket } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const headed = receive(socket, /\r\n\r\n/)
+      socket.write(
+        'POST /b/late HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n6\r\npongpo\r\n',
+      )
+      expect((await headed).startsWith('HTTP/1.1 200')).toBe(true)
+
+      socket.write('0\r\n\r\n')
+      while (incoming?.complete !== true) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      ;(await answer.promise).close()
+
+      await once(server!, 'close')
+    } finally {
+      socket.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // A graceful close waits for a lingering connection, as nginx does, until its client closes or its time is up.
+  it('waits for a lingering connection as the app closes, and closes once its client does', async () => {
+    let server: Socket | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/watched')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        server = ctx.platform.incoming.socket as Socket
+      })
+      .handler(ctx => ctx.req.body())
+    // Closed by the test; a test that fails first leaves it to the close after it.
+    const { app, port } = await serve(routes, { settings: { bodyLimit: 1 * MiB } })
+    const { socket } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const answered = receive(socket, /\r\n\r\n/)
+      // The server's half-close: the connection lingers from here.
+      const lingering = once(socket, 'end')
+      socket.write(
+        'POST /b/watched HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 2097152\r\n\r\nping',
+      )
+      expect((await answered).startsWith('HTTP/1.1 413')).toBe(true)
+      await lingering
+
+      let done = false
+      const closing = app.close().then(() => (done = true))
+      // Once the server has stopped listening, the close only waits on its connections.
+      while ((app.instance as NetServer).listening) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await new Promise(resolve => setImmediate(resolve))
+      expect([server?.destroyed, done]).toEqual([false, false])
+
+      socket.end()
+      await closing
+      expect(server?.destroyed).toBe(true)
+    } finally {
+      socket.destroy()
+    }
+  })
+
+  // RFC 9112 §9.6: a server that sent "close" must not process a request that follows on the connection.
+  it('serves no request sent on a connection after a refused one', async () => {
+    let hits = 0
+    const routes = echo()
+    routes.get('/hit').handler(() => {
+      hits++
+      return 'hit'
+    })
+    const { port } = await serve(routes, { settings: { bodyLimit: 1 * MiB } })
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    const closed = new Promise(resolve => socket.once('close', resolve))
+    socket.setEncoding('utf8')
+    let received = ''
+    socket.on('data', (chunk: string) => (received += chunk))
+
+    try {
+      socket.write('POST /b/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 2097152\r\n\r\n')
+      socket.write(new Uint8Array(2 * MiB))
+      socket.write('GET /b/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+      await closed
+
+      expect(received.startsWith('HTTP/1.1 413')).toBe(true)
+      expect(hits).toBe(0)
+    } finally {
+      socket.destroy()
+    }
+  })
+
   it('reads a body over HTTP/2', async () => {
     const { origin } = await serve(echo(), { settings: { http2: true } })
 
@@ -1254,6 +1724,156 @@ describe('the request body on Node', () => {
     } finally {
       session.close()
     }
+  })
+
+  // RFC 9113 §8.1: a server that answered before the whole request arrived resets the stream with NO_ERROR, the
+  // HTTP/2 counterpart of closing the connection, so a client still sending stops.
+  it('resets the HTTP/2 stream with NO_ERROR when a route cancels its read before answering', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        await reader.cancel()
+        return ctx.status(401).body('no')
+      })
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/early', 'content-type': 'text/plain' })
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+      stream.write('ping')
+
+      expect(await status).toBe(401)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.close()
+    }
+  })
+
+  // An HTTP/2 response reports `finish` only as its stream closes, which a client still sending holds open: the read
+  // must stop once the answer itself has left, and the stream is reset with NO_ERROR (RFC 9113 §8.1) so the client
+  // stops sending.
+  it.each([
+    ['buffered', false],
+    ['streamed', true],
+  ])(
+    'drops a %s read over HTTP/2 once a timeout answer has left, and resets the stream with NO_ERROR',
+    async (_, streamed) => {
+      const started = Promise.withResolvers<void>()
+      const failed = Promise.withResolvers<unknown>()
+      const routes = new Router('/b')
+      const route = routes.post('/slow')
+      ;(streamed ? route.extend(bodyAsStream()) : route)
+        .hook('onRequest', () => started.resolve())
+        .handler(async ctx => {
+          try {
+            const body = await ctx.req.body()
+            if (streamed) {
+              await readAll(body as ReadableStream<Uint8Array>)
+            }
+          } catch (err) {
+            failed.resolve(err)
+            throw err
+          }
+          return 'read'
+        })
+      const { origin } = await serve(routes, {
+        settings: { http2: true, bodyLimit: 64 * MiB, handlerTimeout: 1 * Second },
+      })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const session = http2Connect(origin)
+      session.on('error', () => undefined)
+      try {
+        const stream = session.request({ ':method': 'POST', ':path': '/b/slow', 'content-type': 'text/plain' })
+        stream.on('error', () => undefined)
+        const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+        const closed = once(stream, 'close')
+        stream.resume()
+        // The client sends a first chunk and holds its side open, as a slow upload does.
+        stream.write(new Uint8Array(64 * 1024))
+        await started.promise
+        await vi.advanceTimersByTimeAsync(1 * Second)
+
+        expect(await status).toBe(503)
+        await closed
+        expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+        if (streamed) {
+          expect(((await failed.promise) as { code?: unknown }).code).toBe('ERR_REQUEST_BODY_DISCARDED')
+        }
+      } finally {
+        session.destroy()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('answers 413 to an HTTP/2 body over the limit while the client is still sending, and resets the stream', async () => {
+    const { origin } = await serve(echo(), { settings: { http2: true, bodyLimit: 10 * Byte } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/echo', 'content-type': 'text/plain' })
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+      stream.write('x'.repeat(11))
+
+      expect(await status).toBe(413)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.close()
+    }
+  })
+
+  // What the client sent and nobody read would keep the reset stream, and with it the session, open.
+  it('closes the app after a large answer to an HTTP/2 body over the limit', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/big')
+      .bodyLimit(10 * Byte)
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        try {
+          for await (const _ of ctx.req.body() as ReadableStream<Uint8Array>) {
+            // Read until the limit fails the read.
+          }
+        } catch {
+          // Answered below.
+        }
+        return 'x'.repeat(4 * MiB)
+      })
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({ http2: true }))
+      .shutdown(s => s.shutdownTimeout(1 * Second))
+      .mount(routes)
+    // Closed by the test; a test that fails first leaves it to the close after it.
+    apps.push(app)
+    const { address } = await app.run({ host: '127.0.0.1', port: 0 })
+
+    const session = http2Connect(address.origin)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/big', 'content-type': 'text/plain' })
+      let received = 0
+      stream.on('data', (chunk: Buffer) => (received += chunk.byteLength))
+      const closed = once(stream, 'close')
+      stream.write(new Uint8Array(1 * MiB))
+      await closed
+
+      expect([received, stream.rstCode]).toEqual([4 * MiB, http2Constants.NGHTTP2_NO_ERROR])
+    } finally {
+      session.destroy()
+    }
+    await expect(app.close()).resolves.toBeUndefined()
   })
 
   // The client left: its request is cut short, not read by something before the route.

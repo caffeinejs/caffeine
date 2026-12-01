@@ -40,6 +40,9 @@ import type { ResolvedServerSettings } from './settings.js'
 /** The request's {@link BodyDecoder}, on `ContextRequest`: what `decompression()` sets to decode a coded body. */
 export const kDecodeBody = Symbol('caffeine.http.decode-body')
 
+/** The request's multipart body, on `ContextRequest`: set as a route `multipart()` covers leaves one unread. */
+export const kMultipartBody = Symbol('caffeine.http.multipart-body')
+
 /** How a request body sent with a `Content-Encoding` is decoded as the route reads it. */
 export interface BodyDecoder {
   /** The decoded bytes of `encoded`, at most `limit` of them: past it, rejects with a 413. */
@@ -766,7 +769,9 @@ export class ContextRequest implements IRequest<
    * Decodes the body as the route reads it, when set: the limit then holds the encoded bytes and the decoded ones.
    * `raw` stays the request as received.
    */
-  [kDecodeBody]: BodyDecoder | undefined
+  [kDecodeBody]: BodyDecoder | undefined;
+
+  [kMultipartBody]: unknown
 
   constructor(
     shared: ServerShared,
