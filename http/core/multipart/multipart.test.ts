@@ -186,6 +186,24 @@ describe('multipart()', () => {
     expect((await app.request('/thrown', { method: 'POST' })).status).toBe(500)
   })
 
+  it('refuses multipartBody(ctx) where no route matched, naming the request', async () => {
+    let line: string | undefined
+    const app = await serve(
+      createWebApplication({ adapter: node() })
+        .use(multipart())
+        .hook('onRequest', ctx => {
+          try {
+            multipartBody(ctx)
+          } catch (err) {
+            line = (err as Error).message.split('\n')[0]
+          }
+        }),
+    )
+
+    expect((await app.request('/nowhere', upload(FORM))).status).toBe(404)
+    expect(line).toBe('Cannot read the multipart body of "POST /nowhere": multipart() does not cover the route')
+  })
+
   it('leaves a @BodyAsStream route its raw stream', async () => {
     const app = await served(
       undefined,
@@ -386,9 +404,12 @@ describe('multipart() and bodyLimit', () => {
 describe('multipart() settings', () => {
   const two = [file('a', 'a', 'A'), file('b', 'b', 'B')]
 
-  it('holds a body to the limits its builder set', async () => {
-    const app = await served(m => m.maxFiles(1), formRoute())
-    const res = await app.request('/form', upload(two))
+  it.each([
+    ['maxFiles', (m: MultipartBuilder) => m.maxFiles(1), two],
+    ['maxFields', (m: MultipartBuilder) => m.maxFields(1), [field('a', '1'), field('b', '2')]],
+  ])('holds a body to the %s its builder set', async (_, configure, parts) => {
+    const app = await served(configure, formRoute())
+    const res = await app.request('/form', upload(parts))
 
     expect(res.status).toBe(413)
     expect(((await res.json()) as { code: string }).code).toBe('ERR_MULTIPART_LIMIT')

@@ -142,7 +142,8 @@ export class MultipartBody {
    * as the client sent it. Compare media types by type and subtype, not as whole strings.
    */
   formData(): Promise<FormData> {
-    return (this.#form ??= this.#readForm())
+    this.#form ??= this.#readForm()
+    return this.#form
   }
 
   /** The first file of `formData()`, or the first under the field `name`. Its `type` is as {@link formData} says. */
@@ -226,13 +227,12 @@ export class MultipartBody {
     const chunks: Uint8Array[] = []
     for (;;) {
       const event = await this.#take()
-      if (event === PART_END) {
+      // Its end, the only event after its bytes: a body that ends inside a file fails in `#take`.
+      if (!(event instanceof Uint8Array)) {
         // A request's bytes are never shared memory.
         return new File(chunks as Uint8Array<ArrayBuffer>[], head.filename!, { type: head.type })
       }
-      if (event instanceof Uint8Array) {
-        chunks.push(event)
-      }
+      chunks.push(event)
     }
   }
 
@@ -263,41 +263,33 @@ export class MultipartBody {
   async #pullFile(state: OpenFile): Promise<void> {
     for (;;) {
       // A stream its consumer cancelled takes nothing more: the next part drops what is left of it.
-      if (state.finished || state.cancelled || this.#file !== state) {
-        return
-      }
-      if (this.#failed) {
+      if (state.finished || state.cancelled || this.#failed || this.#file !== state) {
         return
       }
 
       let enqueued = false
-      while (this.#next < this.#queue.length) {
-        const event = this.#queue[this.#next]
-        if (event instanceof Uint8Array) {
-          this.#shift()
-          state.controller.enqueue(event)
-          enqueued = true
-        } else if (event === PART_END) {
-          this.#shift()
-          state.finished = true
-          this.#file = undefined
-          state.controller.close()
-          return
-        } else if (event instanceof Failure) {
-          this.#shift()
-          this.#fail(event.error)
-          return
-        } else {
-          // Another part's event: this file has ended, and another reader has moved on.
-          return
-        }
+      while (this.#queue[this.#next] instanceof Uint8Array) {
+        state.controller.enqueue(this.#shift() as Uint8Array)
+        enqueued = true
       }
 
-      if (enqueued) {
+      const event = this.#queue[this.#next]
+      if (event === PART_END) {
+        this.#shift()
+        state.finished = true
+        this.#file = undefined
+        state.controller.close()
         return
       }
-      if (this.#ended) {
-        // The parser queues a failure for a body that ends inside a file: not reached.
+      if (event instanceof Failure) {
+        this.#shift()
+        this.#fail(event.error)
+        return
+      }
+
+      // Bytes handed over end the pull. So would a source that has ended, or another part's event once another reader
+      // has moved on, though neither is reached: the parser queues a failure for a body that ends inside a file.
+      if (enqueued || this.#ended || event !== undefined) {
         return
       }
       await this.#read()
@@ -336,9 +328,10 @@ export class MultipartBody {
 
   // The one source read: whoever needs bytes awaits it, then looks at the state again.
   #read(): Promise<void> {
-    return (this.#reading ??= this.#readSource().finally(() => {
+    this.#reading ??= this.#readSource().finally(() => {
       this.#reading = undefined
-    }))
+    })
+    return this.#reading
   }
 
   async #readSource(): Promise<void> {
@@ -384,22 +377,18 @@ export class MultipartBody {
     }
   }
 
-  // Every later call meets `error`; the open file's stream fails with it.
+  // Every later call meets `error`; the open file's stream fails with it. Called only before the body has failed:
+  // `#take` throws, and `#pullFile` returns, once it has.
   #fail(error: unknown): void {
-    if (this.#failed) {
-      return
-    }
     this.#failed = true
     this.#failure = error
     this.#queue = []
     this.#next = 0
 
     const open = this.#file
-    if (open !== undefined && !open.finished) {
+    if (open !== undefined && !open.finished && !open.cancelled) {
       open.finished = true
-      if (!open.cancelled) {
-        open.controller.error(error)
-      }
+      open.controller.error(error)
     }
   }
 

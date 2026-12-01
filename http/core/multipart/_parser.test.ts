@@ -142,6 +142,12 @@ describe.each([
     expect(parse(encode([{ headers: [], body: 'x' }], 'boundary'), step).parts).toEqual([part('', 'x')])
   })
 
+  it('keeps a bare CR or LF in a head as part of it: only CRLF CRLF ends the head', () => {
+    const head = 'X-A: 1\r\rX-B: 2\n\nX-C: 3\r\n\n'
+
+    expect(parse(encode([{ headers: [head], body: 'x' }], 'boundary'), step).parts).toEqual([part(head, 'x')])
+  })
+
   it('drops a preamble before the first delimiter, one holding part of a delimiter included', () => {
     const read = parse(encode([field('a', '1')], 'boundary', { preamble: 'ignore me\r\n--boundar' }), step)
 

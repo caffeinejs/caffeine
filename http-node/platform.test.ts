@@ -1637,6 +1637,111 @@ describe('the request body on Node', () => {
     }
   })
 
+  it('closes a kept connection at once when a read went over its limit after the head and the body then arrived whole', async () => {
+    let server: Socket | undefined
+    let incoming: IncomingMessage | undefined
+    let failure: Promise<unknown> = Promise.resolve()
+    const answer = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .bodyLimit(6 * Byte)
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        incoming = ctx.platform.incoming as IncomingMessage
+        server = incoming.socket as Socket
+      })
+      .handler(ctx => {
+        failure = readAll(ctx.req.body() as ReadableStream<Uint8Array>).then(
+          () => undefined,
+          (err: unknown) => err,
+        )
+        // A first chunk sends the head: Node holds it until the body starts.
+        return new ReadableStream<Uint8Array>({
+          start: controller => {
+            controller.enqueue(new TextEncoder().encode('a'))
+            answer.resolve(controller)
+          },
+        })
+      })
+    const { port } = await serve(routes)
+    // Only a close that does not wait closes the connection: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { socket } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const headed = receive(socket, /\r\n\r\n/)
+      socket.write(
+        'POST /b/early HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n',
+      )
+      const received = await headed
+      expect(received.startsWith('HTTP/1.1 200')).toBe(true)
+      expect(received).toMatch(/\r\nConnection: keep-alive\r\n/i)
+
+      socket.write('6\r\npongpo\r\n0\r\n\r\n')
+      expect(await failure).toMatchObject({ code: 'ERR_HTTP_CONTENT_TOO_LARGE' })
+      while (incoming?.complete !== true) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      ;(await answer.promise).close()
+
+      await once(server!, 'close')
+    } finally {
+      socket.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // The read of `ctx.req.raw` that starts once the head is out goes over the limit, and so do the bytes dropped after.
+  it('closes a kept connection when a read that starts after the head goes over its limit, and the client sends on', async () => {
+    let request: Request | undefined
+    const answer = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>()
+    const routes = new Router('/b')
+    routes
+      .post('/late')
+      .bodyLimit(6 * Byte)
+      .hook('onRequest', ctx => {
+        request = ctx.req.raw
+        ctx.status(200).body(
+          new ReadableStream<Uint8Array>({
+            start: controller => {
+              controller.enqueue(new TextEncoder().encode('a'))
+              answer.resolve(controller)
+            },
+          }),
+        )
+      })
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+    const { socket, closed } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const headed = receive(socket, /\r\n\r\n/)
+      socket.write(
+        'POST /b/late HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n',
+      )
+      const received = await headed
+      expect(received.startsWith('HTTP/1.1 200')).toBe(true)
+      expect(received).toMatch(/\r\nConnection: keep-alive\r\n/i)
+
+      const failure = readAll(request!.body!).then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      socket.write('6\r\npongpo\r\n')
+      expect(await failure).toMatchObject({ code: 'ERR_HTTP_CONTENT_TOO_LARGE' })
+      const ended = once(socket, 'end')
+      ;(await answer.promise).close()
+      await ended
+
+      socket.end('8\r\nabcdefgh\r\n0\r\n\r\n')
+      await closed
+    } finally {
+      socket.destroy()
+    }
+  })
+
   // A graceful close waits for a lingering connection, as nginx does, until its client closes or its time is up.
   it('waits for a lingering connection as the app closes, and closes once its client does', async () => {
     let server: Socket | undefined
@@ -1674,6 +1779,38 @@ describe('the request body on Node', () => {
       socket.end()
       await closing
       expect(server?.destroyed).toBe(true)
+    } finally {
+      socket.destroy()
+    }
+  })
+
+  it('answers the plain 503 to a request with a body served in process while a lingering connection holds the close', async () => {
+    const { app, port } = await serve(echo(), { settings: { bodyLimit: 1 * MiB } })
+    const { socket } = await halfOpen(port)
+    try {
+      socket.setEncoding('utf8')
+      const answered = receive(socket, /\r\n\r\n/)
+      const lingering = once(socket, 'end')
+      socket.write(
+        'POST /b/echo HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 2097152\r\n\r\nping',
+      )
+      expect((await answered).startsWith('HTTP/1.1 413')).toBe(true)
+      await lingering
+
+      const closing = app.close()
+      while ((app.instance as NetServer).listening) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      const res = await app.request('/b/echo', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: 'ping',
+      })
+      expect(res.status).toBe(503)
+      expect(await res.text()).toBe('Service Unavailable')
+
+      socket.end()
+      await closing
     } finally {
       socket.destroy()
     }

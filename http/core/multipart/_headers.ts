@@ -29,7 +29,7 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 // RFC 2046 §5.1.1 `boundary`: 1 to 70 `bchars`, the last not a space.
 const BOUNDARY = /^[0-9A-Za-z'()+_,\-./:=? ]{0,69}[0-9A-Za-z'()+_,\-./:=?]$/
 // RFC 8187 §3.2.1 `ext-value` in UTF-8: the charset in any case, a language or none, then `value-chars`.
-const EXT_VALUE = /^utf-8'[A-Za-z0-9-]*'((?:%[0-9A-Fa-f]{2}|[A-Za-z0-9!#$&+\-.^_`|~])*)$/i
+const EXT_VALUE = /^utf-8'[a-z0-9-]*'((?:%[0-9a-f]{2}|[a-z0-9!#$&+\-.^_`|~])*)$/i
 // The three characters a browser percent-encodes in a name (WHATWG `multipart/form-data` encoding).
 const WHATWG_ESCAPE = /%(?:22|0d|0a)/gi
 

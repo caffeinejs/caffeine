@@ -137,7 +137,6 @@ export class MultipartParser {
       if (body && matched > this.#lent) {
         this.#sink.onData(delimiter.slice(this.#lent, matched))
       }
-      matched = 0
       this.#lent = 0
       start = at
     }

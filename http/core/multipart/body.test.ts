@@ -217,6 +217,18 @@ describe('MultipartBody.parts()', () => {
     expect(await last).toEqual({ done: true, value: undefined })
   })
 
+  it('drops an epilogue sent after the closing delimiter, and ends the pass once the source has ended', async () => {
+    const source = latched(encode([field('a', '1')], BOUNDARY))
+    const parts = new MultipartBody(source.stream, BOUNDARY, LIMITS).parts()
+
+    expect((await parts.next()).value).toEqual({ kind: 'field', name: 'a', value: '1', type: 'text/plain' })
+
+    const last = parts.next()
+    await source.held
+    source.release(text(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="b"\r\n\r\n2\r\n--${BOUNDARY}--\r\n`))
+    expect(await last).toEqual({ done: true, value: undefined })
+  })
+
   it('never cancels a source read whole', async () => {
     const { body, source } = bodyOf(FORM)
     await read(body.parts())
@@ -309,6 +321,17 @@ describe('MultipartBody read two ways', () => {
 
     expect((await first).value).toEqual({ kind: 'field', name: 'a', value: '1', type: 'text/plain' })
     expect([...(await form).keys()]).toEqual(['b'])
+  })
+
+  // A `for await` left with `break` returns its iterator.
+  it('ends a parts() iterator once it is returned, and leaves formData() the parts it did not read', async () => {
+    const { body } = bodyOf([field('a', '1'), field('b', '2')])
+    const parts = body.parts()
+    await parts.next()
+
+    expect(await parts.return!()).toEqual({ done: true, value: undefined })
+    expect(await parts.next()).toEqual({ done: true, value: undefined })
+    expect([...(await body.formData()).keys()]).toEqual(['b'])
   })
 })
 
@@ -551,6 +574,21 @@ describe('MultipartBody failures', () => {
 
     expect(await rejection(body.formData())).toBeInstanceOf(ErrMultipartMalformed)
     expect(source.cancelled()).toBe(true)
+  })
+
+  it('rejects with the parse failure though cancelling the source fails', async () => {
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encode([{ headers: ['X: y'], body: 'v' }], BOUNDARY))
+      },
+      cancel() {
+        throw new Error('cannot cancel')
+      },
+    })
+    const err = await rejection(new MultipartBody(source, BOUNDARY, LIMITS).formData())
+
+    expect(err).toBeInstanceOf(ErrMultipartMalformed)
+    expect((err as Error).message).toBe('Cannot read the multipart body: a part has no Content-Disposition')
   })
 
   it('answers a source that fails with a plain error as a body cut short', async () => {
