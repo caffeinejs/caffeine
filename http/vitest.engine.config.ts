@@ -71,6 +71,7 @@ export default defineConfig({
       'core/security/authz/fallback_policy.test.ts',
       'core/multipart/multipart.test.ts',
       'core/multipart/multipart.rfc.test.ts',
+      'core/multipart/decorators.test.ts',
     ],
     environment: 'node',
     testTimeout: 30000,

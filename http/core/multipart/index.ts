@@ -1,4 +1,5 @@
 export type { MultipartBody, MultipartField, MultipartFile, MultipartPart } from './body.js'
+export { Multipart } from './decorators.js'
 export {
   ErrMultipartLimit,
   ErrMultipartMalformed,

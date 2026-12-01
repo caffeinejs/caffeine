@@ -474,6 +474,143 @@ describe('multipart() settings', () => {
     expect((await app.request('/form', upload(two))).status).toBe(200)
   })
 
+  const formHandler = async (ctx: IContext) => summary(await multipartBody(ctx).formData())
+
+  async function refusedLimit(res: Response): Promise<void> {
+    expect(res.status).toBe(413)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_MULTIPART_LIMIT')
+  }
+
+  /** What booting `router` under a default `multipart()` fails with. */
+  async function startupFailure(router: AnyRouter): Promise<unknown> {
+    const app = createWebApplication({ adapter: node() }).use(multipart()).mount(router)
+    apps.push(app)
+
+    return app.bootstrap().then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+  }
+
+  it("holds a route to the settings its config() sets, over the plugin's member by member", async () => {
+    const routes = new Router('/form')
+    routes
+      .post('/one')
+      .config({ multipart: { maxFiles: 1 } })
+      .handler(formHandler)
+    routes.post('/any').handler(formHandler)
+    const app = await served(m => m.maxFiles(5).maxFields(1), routes)
+
+    await refusedLimit(await app.request('/form/one', upload(two)))
+    expect((await app.request('/form/any', upload(two))).status).toBe(200)
+    await refusedLimit(await app.request('/form/one', upload([field('a', '1'), field('b', '2')])))
+  })
+
+  it("keeps the plugin's setting for a member a route leaves undefined", async () => {
+    const routes = new Router('/form')
+      .post('/')
+      .config({ multipart: { maxFiles: undefined } })
+      .handler(formHandler)
+    const app = await served(m => m.maxFiles(1), routes)
+
+    await refusedLimit(await app.request('/form', upload(two)))
+  })
+
+  it("holds every route of a router to the settings the router's config() sets", async () => {
+    const routes = new Router('/form').config({ multipart: { maxFiles: 1 } })
+    routes.post('/').handler(formHandler)
+    const app = await served(undefined, routes)
+
+    await refusedLimit(await app.request('/form', upload(two)))
+  })
+
+  it.each([
+    [{ maxSize: 1 }, 'Cannot serve "POST /form": "maxSize" is not a multipart setting'],
+    [{ maxFiles: -1 }, 'Cannot serve "POST /form": "maxFiles" is not a whole number of 0 or more'],
+    [{ maxFileSize: 0 }, 'Cannot serve "POST /form": "maxFileSize" is not a whole number of bytes above 0'],
+    [5, 'Cannot serve "POST /form": its multipart setting must be an object'],
+  ])('refuses a route multipart setting %o at start-up', async (input: unknown, line: string) => {
+    const failure = await startupFailure(
+      new Router('/form')
+        .post('/')
+        .config({ multipart: input as never })
+        .handler(formHandler),
+    )
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message.split('\n')[0]).toBe(line)
+  })
+
+  it.each([
+    [
+      'reads its body as a stream',
+      () =>
+        new Router('/form')
+          .post('/')
+          .extend(bodyAsStream())
+          .config({ multipart: { maxFiles: 1 } })
+          .handler(() => 'ok'),
+    ],
+    [
+      'declares a parsed body',
+      () =>
+        new Router('/form')
+          .post('/')
+          .schema({ body: $t.Object({ a: $t.String() }) })
+          .config({ multipart: { maxFiles: 1 } })
+          .handler(() => 'ok'),
+    ],
+  ])('refuses at start-up multipart settings on a route that %s', async (_, route: () => AnyRouter) => {
+    const failure = await startupFailure(route())
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message.split('\n')[0]).toBe(
+      'Cannot serve "POST /form": multipart() does not cover the route, so its multipart settings never apply',
+    )
+  })
+
+  it("leaves a GET route under a router's multipart settings alone", async () => {
+    const routes = new Router('/form').config({ multipart: { maxFiles: 1 } })
+    routes.get('/').handler(() => 'ok')
+    routes.post('/up').handler(formHandler)
+    const app = await served(undefined, routes)
+
+    const res = await app.request('/form')
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+    await refusedLimit(await app.request('/form/up', upload(two)))
+  })
+
+  it('ignores the multipart settings of a route outside every multipart()', async () => {
+    const app = await serve(
+      createWebApplication({ adapter: node() }).mount(
+        new Router('/raw')
+          .post('/')
+          .extend(bodyAsStream())
+          .config({ multipart: { maxFiles: -1 } })
+          .handler(() => 'ok'),
+      ),
+    )
+
+    const res = await app.request('/raw', upload(two))
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+  })
+
+  it('reports a bad setting on a GET route as a bad setting', async () => {
+    const failure = await startupFailure(
+      new Router('/form')
+        .get('/')
+        .config({ multipart: { maxFiles: -1 } })
+        .handler(() => 'ok'),
+    )
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message.split('\n')[0]).toBe(
+      'Cannot serve "GET /form": "maxFiles" is not a whole number of 0 or more',
+    )
+  })
+
   it.each([
     [{ maxSize: 1 }, 'Cannot build multipart(): "maxSize" is not a multipart setting'],
     [{ maxFileSize: 0 }, 'Cannot build multipart(): "maxFileSize" is not a whole number of bytes above 0'],

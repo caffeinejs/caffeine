@@ -6,7 +6,7 @@ listens on a node:http, node:https or node:http2 server. `adapter: bun()`, from 
 `Bun.serve`. With no adapter the application has no socket of its own: the runtime calls `app.fetch`, as Deno and
 workers do. `authentication()`, `csrf()`, `cors()`, `healthProbes()`, cookies and error handling are
 imported from `@caffeinejs/http` and run under every adapter. `compression()`, `decompression()` and their
-decorators are imported from `@caffeinejs/http/compress`, `multipart()` and `$multipart` from
+decorators are imported from `@caffeinejs/http/compress`, `multipart()`, `@Multipart` and `$multipart` from
 `@caffeinejs/http/multipart`.
 
 ```ts
@@ -730,7 +730,10 @@ export class UploadController {
   replaces the same member. Defaults: `maxFileSize` unset (only `bodyLimit` holds a file), `maxFieldSize`
   `1 * MiB`, `maxFiles` 100, `maxFields` 1000; `0` refuses every file or field. One part's headers are capped at
   16 KiB, not configurable. A setting that is not one, a size that is not a whole number of bytes above 0 and a
-  count that is not a whole number of 0 or more fail start-up with `ErrConfiguration`.
+  count that is not a whole number of 0 or more fail start-up with `ErrConfiguration`. A route sets its own with
+  `.config({ multipart: { maxFiles: 1 } })` or `@Multipart({ maxFiles: 1 })`, laid over the plugin's member by member;
+  start-up fails where a route that carries a body sets it and the `multipart()` over it does not cover the route. A
+  route outside every `multipart()` ignores it.
 - `bodyLimit` caps the whole body, files and fields together, and the server's default is `1 * MiB`. Raise it
   on an upload route with `.bodyLimit(...)` or `@BodyLimit(...)`.
 - Answers: a body that does not parse is a `400` `ErrMultipartMalformed`, code `ERR_MULTIPART_MALFORMED`. A body over
@@ -744,7 +747,7 @@ export class UploadController {
   the client sent dropped; check the bytes where the type matters. A part header folded over two lines, and a `\"`
   escape in a quoted name, are refused as malformed.
 - Register it once, where it covers the routes it should. Over a route two `multipart()` cover, the innermost one's
-  settings hold.
+  settings hold, the route's over them.
 
 ## Plugins
 

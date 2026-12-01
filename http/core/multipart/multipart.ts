@@ -8,20 +8,32 @@ import { BODY_METHODS, isBodyLimit } from '../server/body.js'
 import { kMultipartBody, type Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
 import { kMultipart } from '../server/input.js'
+import { isOptions } from '../server/settings.js'
 import { boundaryOf } from './_headers.js'
 import { MultipartBody, type MultipartLimits } from './body.js'
 import { ErrMultipartNotEnabled } from './errors.js'
 
-/** One `multipart()`'s settings. */
+/** One `multipart()`'s settings, and what a route's `multipart` option sets over them, member by member. */
 export interface MultipartConfig {
   /** The largest file, such as `10 * MiB`. Unset, only the route's `bodyLimit` holds a file. */
   maxFileSize?: ByteSize
-  /** The largest field value. Default `1 * MiB`. */
+  /** The largest field value. `multipart()`'s default is `1 * MiB`. */
   maxFieldSize?: ByteSize
-  /** The most files in one body. Default 100. `0` refuses every file. */
+  /** The most files in one body. `multipart()`'s default is 100. `0` refuses every file. */
   maxFiles?: number
-  /** The most fields in one body. Default 1000. `0` refuses every field. */
+  /** The most fields in one body. `multipart()`'s default is 1000. `0` refuses every field. */
   maxFields?: number
+}
+
+declare module '../routing/options.js' {
+  interface RouteOptions {
+    /**
+     * Read by `multipart()`: this route's settings over the plugin's, member by member, a member left `undefined`
+     * keeping the plugin's. Start-up fails where a route that carries a body sets it, and a `multipart()` over the
+     * route does not cover it. A route outside every `multipart()` is not read.
+     */
+    multipart?: MultipartConfig
+  }
 }
 
 export const kBuild: unique symbol = Symbol('caffeine.http.multipart.build')
@@ -84,11 +96,14 @@ export class MultipartBuilder {
  * 415.
  *
  * The route's `bodyLimit`, else the server's, holds the whole body: raise it on an upload route. A bad boundary is a
- * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. Over a route two
- * `multipart()` cover, the innermost one's settings hold.
+ * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. A route's `multipart` option,
+ * set with `.config({ multipart: ... })` or `@Multipart(...)`, is laid over these settings member by member. Over a
+ * route two `multipart()` cover, the innermost one's settings hold, the route's over them.
  *
  * @throws ErrConfiguration at start-up for a setting that is not one, a size that is not a whole number of bytes above
- *   0, and a count that is not a whole number of 0 or more.
+ *   0, and a count that is not a whole number of 0 or more, on the builder or in a route's `multipart` option. Also for
+ *   a route's `multipart` option that is not an object, and for one set on a route in its scope that carries a body
+ *   and that it does not cover.
  */
 export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<MultipartBuilder, C>): HTTPPlugin<C> {
   return {
@@ -97,20 +112,36 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
       configure?.(builder, context)
 
       // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      const limits = resolveLimits(builder[kBuild]())
+      const config = builder[kBuild]()
+      const limits = resolveLimits(config, 'build multipart()')
 
       context.server.hook('onRoute', route => {
-        const schema = route.route.schema?.body
-        const covered =
-          route.methods.some(method => BODY_METHODS.has(method)) &&
-          route.route.bodyAs === undefined &&
-          (schema === undefined || hasFileSchema(schema))
+        const where = `serve "${route.methods.join('|')} ${route.url}"`
+        const value = route.options.multipart
+        // Checked wherever it is set, so a bad setting is reported as one on any route.
+        const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
 
-        if (covered) {
-          route.options[kMultipart] = ctx => {
-            const boundary = boundaryOf(ctx.req.header('content-type')!)
-            return new MultipartBody(ctx.req.bodyStream(), boundary, limits)
+        const schema = route.route.schema?.body
+        const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
+        const covered =
+          carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
+
+        if (!covered) {
+          // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
+          if (value !== undefined && carriesBody) {
+            throw refusal(
+              where,
+              'multipart() does not cover the route, so its multipart settings never apply',
+              'Remove the multipart setting from the route, or from the router or controller over it',
+              'Drop @BodyAsStream or @BodyAsBuffer, and declare no body schema or one that holds $t.File() or $t.Files()',
+            )
           }
+          return
+        }
+
+        route.options[kMultipart] = ctx => {
+          const boundary = boundaryOf(ctx.req.header('content-type')!)
+          return new MultipartBody(ctx.req.bodyStream(), boundary, own)
         }
       })
     },
@@ -140,37 +171,49 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
   throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
 }
 
-function resolveLimits(config: MultipartConfig): MultipartLimits {
+function resolveLimits(config: MultipartConfig, where: string): MultipartLimits {
   for (const key of Object.keys(config)) {
     if (!SETTINGS.has(key)) {
-      throw refusal(`"${key}" is not a multipart setting`, 'Use maxFileSize, maxFieldSize, maxFiles or maxFields')
+      throw refusal(
+        where,
+        `"${key}" is not a multipart setting`,
+        'Use maxFileSize, maxFieldSize, maxFiles or maxFields',
+      )
     }
   }
 
   return {
-    maxFileSize: size(config, 'maxFileSize'),
-    maxFieldSize: size(config, 'maxFieldSize') ?? 1 * MiB,
-    maxFiles: count(config, 'maxFiles') ?? 100,
-    maxFields: count(config, 'maxFields') ?? 1000,
+    maxFileSize: size(config, 'maxFileSize', where),
+    maxFieldSize: size(config, 'maxFieldSize', where) ?? 1 * MiB,
+    maxFiles: count(config, 'maxFiles', where) ?? 100,
+    maxFields: count(config, 'maxFields', where) ?? 1000,
   }
 }
 
-function size(config: MultipartConfig, key: 'maxFileSize' | 'maxFieldSize'): ByteSize | undefined {
+// A route's `multipart` option laid over the plugin's settings, member by member.
+function routeConfig(config: MultipartConfig, value: unknown, where: string): MultipartConfig {
+  if (!isOptions(value)) {
+    throw refusal(where, 'its multipart setting must be an object', 'Write "multipart: { maxFiles: 5 }"')
+  }
+  return { ...config, ...Object.fromEntries(Object.entries(value).filter(([, member]) => member !== undefined)) }
+}
+
+function size(config: MultipartConfig, key: 'maxFileSize' | 'maxFieldSize', where: string): ByteSize | undefined {
   const value = config[key]
   if (value !== undefined && !isBodyLimit(value)) {
-    throw refusal(`"${key}" is not a whole number of bytes above 0`, 'Write a size in bytes, such as 10 * MiB')
+    throw refusal(where, `"${key}" is not a whole number of bytes above 0`, 'Write a size in bytes, such as 10 * MiB')
   }
   return value
 }
 
-function count(config: MultipartConfig, key: 'maxFiles' | 'maxFields'): number | undefined {
+function count(config: MultipartConfig, key: 'maxFiles' | 'maxFields', where: string): number | undefined {
   const value = config[key]
   if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0)) {
-    throw refusal(`"${key}" is not a whole number of 0 or more`, 'Write a count, such as 10')
+    throw refusal(where, `"${key}" is not a whole number of 0 or more`, 'Write a count, such as 10')
   }
   return value
 }
 
-function refusal(reason: string, solution: string) {
-  return configurationError(`Cannot build multipart(): ${reason}`, solution)
+function refusal(where: string, reason: string, ...solutions: string[]) {
+  return configurationError(`Cannot ${where}: ${reason}`, ...solutions)
 }
