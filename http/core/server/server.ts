@@ -32,6 +32,7 @@ import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
 import { routeRecord, type RouteRecord } from '../routing/inventory.js'
 import { joinRoutePath } from '../routing/paths.js'
+import { assertRequirements, kRouteRequirements } from '../routing/requirement.js'
 import type { IRoute, IRouteGroup, RouteGroupScope } from '../routing/route.js'
 import { ScopeChains } from '../routing/scope_chain.js'
 import { assertGated, gateOf } from '../security/gate.js'
@@ -112,6 +113,8 @@ export class HTTPServer {
   readonly #settings: ResolvedServerSettings
   readonly #input: HTTPServerInput
   readonly #root: StoreHooks
+  // How many entries at the head of `#root.onSend` are the server's own: a hook placed first runs after them.
+  readonly #leading: number
   /** Each scope's level, by mount chain. */
   readonly #scoped = new ScopeChains<ScopeLevel>()
   /** Every batch whose server hooks run on this server: the root's, then each scope's, in the order they registered. */
@@ -170,6 +173,7 @@ export class HTTPServer {
     const root = compileLevel(input.levels.root, settings)
     const vary = this.#constraints.vary
     this.#root = vary === undefined ? root : { ...root, onSend: [vary, ...root.onSend] }
+    this.#leading = vary === undefined ? 0 : 1
     for (const batch of [...input.levels.root.batches, ...input.levels.scoped]) {
       this.#batches.add(batch)
     }
@@ -532,6 +536,7 @@ export class HTTPServer {
 
     // Once every gate's `onRoute` has run, and the HEAD twins are in `methods`.
     assertGated(registered)
+    assertRequirements(registered, this.#container.getManyOptional(kRouteRequirements))
 
     return registered.map(({ route, group, definition, methods, url }) =>
       routeRecord(route, group, methods, url, { gate: gateOf(definition)?.label, csrf: csrfCoversOf(definition) }),
@@ -591,6 +596,9 @@ export class HTTPServer {
         target,
         compiled,
         added: open.added,
+        first: open.placed.first,
+        last: open.placed.last,
+        leading: this.#leading,
       }),
       definition: open.definition as RouteDefinition,
       twin: false,
@@ -819,8 +827,9 @@ class Pipeline<N, R> {
     return isThenable(ran) ? ran.then(() => this.#afterOnRequest()) : this.#afterOnRequest()
   }
 
+  // Expired as well as answered: the timeout expires the request at once, while its 503 may still be on its way.
   #afterOnRequest(): void | PromiseLike<void> {
-    if (this.#ctx.sent) {
+    if (this.#ctx.sent || this.#ctx.expired) {
       return
     }
 
@@ -836,7 +845,7 @@ class Pipeline<N, R> {
   }
 
   #afterPreHandler(): void | PromiseLike<void> {
-    return this.#ctx.sent ? undefined : this.#handle()
+    return this.#ctx.sent || this.#ctx.expired ? undefined : this.#handle()
   }
 
   // The route's statics, then the handler and its answer.

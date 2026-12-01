@@ -103,14 +103,15 @@ export type SendEntry<X> = (ctx: X, payload: SendPayload) => SendPayload | void 
 /** One entry of `onError`. */
 export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
 
-/** What a runner stops at: a request already answered. */
+/** What a runner stops at: a request already answered, or expired by its timeout while its 503 is on its way. */
 export interface Answerable {
   readonly sent: boolean
+  readonly expired?: boolean
 }
 
 /**
  * Runs `entries` in order, staying synchronous until an entry returns a thenable, and running none once the request
- * is answered. A throw or a rejection is left to the caller.
+ * is answered or expired. A throw or a rejection is left to the caller.
  */
 export function runHooks<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X): void | Promise<void> {
   return runFrom(entries, ctx, 0)
@@ -118,7 +119,7 @@ export function runHooks<X extends Answerable>(entries: readonly HookEntry<X>[],
 
 function runFrom<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X, from: number): void | Promise<void> {
   for (let i = from; i < entries.length; i++) {
-    if (ctx.sent) {
+    if (ctx.sent || ctx.expired === true) {
       return
     }
 

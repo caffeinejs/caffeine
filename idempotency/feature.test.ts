@@ -1,0 +1,156 @@
+import { createApplication, type Application } from '@caffeinejs/application'
+import { CaffeineIoC, token } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { IdempotencyBuilder } from './builder.js'
+import { ErrIdempotencyInFlight } from './errors.js'
+import { Idempotency } from './feature.js'
+import { IdempotencyService } from './idempotency.js'
+import type { IdempotencyStore } from './store.js'
+import { MemoryIdempotencyStore } from './store/memory/memory.js'
+
+const opened: Application[] = []
+
+afterEach(async () => {
+  for (const app of opened.splice(0)) {
+    await app.close()
+  }
+})
+
+async function boot(configure: (i: IdempotencyBuilder) => void): Promise<Application> {
+  const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Idempotency(configure))
+  opened.push(app)
+  await app.bootstrap()
+  return app
+}
+
+async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await promise
+  } catch (error) {
+    return (error as { code?: string }).code
+  }
+
+  return undefined
+}
+
+/** The `retryAfter` a duplicate is told while a first call with the key is held. */
+async function retryAfterOf(service: IdempotencyService): Promise<number> {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let started!: () => void
+  const running = new Promise<void>(resolve => {
+    started = resolve
+  })
+  const first = service.run('k1', async () => {
+    started()
+    await gate
+    return 'v'
+  })
+  await running
+
+  const error = await service.run('k1', async () => 'v').catch((e: unknown) => e)
+  release()
+  await first
+
+  return (error as ErrIdempotencyInFlight).retryAfter
+}
+
+describe('Idempotency()', () => {
+  it('refuses to install without a store', async () => {
+    expect(await codeOf(boot(() => {}))).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+  })
+
+  it('refuses a store key that nothing is bound to', async () => {
+    const kStore = token<IdempotencyStore>('test:idempotency-store')
+
+    expect(await codeOf(boot(i => i.store(kStore)))).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+  })
+
+  it('binds a working IdempotencyService', async () => {
+    const app = await boot(i => i.store(new MemoryIdempotencyStore()))
+    const service = app.container.get(IdempotencyService)
+    const fn = vi.fn(async () => 'v')
+
+    await service.run('k1', fn)
+
+    expect(await service.run('k1', fn)).toEqual({ value: 'v', replayed: true })
+    expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the store bound under the key it is given', async () => {
+    const kStore = token<IdempotencyStore>('test:idempotency-store')
+    const store = new MemoryIdempotencyStore()
+    const acquire = vi.spyOn(store, 'acquire')
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      Idempotency(i => i.store(kStore)),
+    )
+    app.container.bind(kStore, t => t.toValue(store))
+    opened.push(app)
+    await app.bootstrap()
+
+    await app.container.get(IdempotencyService).run('k1', async () => 'v')
+
+    expect(acquire).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a setter win over the same setting handed through config(...)', async () => {
+    const both = await boot(i =>
+      i
+        .store(new MemoryIdempotencyStore())
+        .config({ retryAfter: 9 * Second })
+        .retryAfter(2 * Second),
+    )
+    const configOnly = await boot(i => i.store(new MemoryIdempotencyStore()).config({ retryAfter: 9 * Second }))
+
+    expect(await retryAfterOf(both.container.get(IdempotencyService))).toBe(2 * Second)
+    expect(await retryAfterOf(configOnly.container.get(IdempotencyService))).toBe(9 * Second)
+  })
+
+  it('reads lockTtl from config(...) under the setter name lockTTL', async () => {
+    const app = await boot(i => i.store(new MemoryIdempotencyStore()).config({ lockTtl: 18 * Second }))
+
+    expect(app.container.get(IdempotencyService).options.lockTTL).toBe(18 * Second)
+  })
+
+  it('refuses an encryption secret shorter than 32 characters at start-up', async () => {
+    expect(await codeOf(boot(i => i.store(new MemoryIdempotencyStore()).encryption('short')))).toBe(
+      'ERR_IDEMPOTENCY_CONFIGURATION',
+    )
+  })
+
+  it('hands a listener added with on(...) the event of a duplicate', async () => {
+    const replayed = vi.fn()
+    const app = await boot(i => i.store(new MemoryIdempotencyStore()).on('replayed', replayed))
+    const service = app.container.get(IdempotencyService)
+
+    await service.run('k1', async () => 'v')
+    await service.run('k1', async () => 'v')
+
+    expect(replayed).toHaveBeenCalledTimes(1)
+    expect(replayed.mock.calls[0]![0].outcome).toBe('value')
+  })
+
+  it('is installed under the name idempotency', async () => {
+    const app = await boot(i => i.store(new MemoryIdempotencyStore()))
+
+    expect(app.hasFeature('idempotency')).toBe(true)
+  })
+})
+
+describe('Idempotency() and http', () => {
+  // http reads it under its registered name: a route that declares idempotency and that no plugin serves fails
+  // start-up rather than running unprotected.
+  it('binds its route requirement under the name http checks', async () => {
+    const app = await boot(i => i.store(new MemoryIdempotencyStore()))
+
+    const requirements = app.container.getManyOptional(
+      token<{ declares: string }>(Symbol.for('@caffeinejs/http:route-requirements')),
+    )
+
+    expect(requirements.map(r => r.declares)).toEqual(['idempotency'])
+  })
+})

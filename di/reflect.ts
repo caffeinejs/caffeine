@@ -37,6 +37,8 @@ export interface AnnotationOptions {
   readonly targets?: readonly AnnotationTarget[]
   readonly inherit?: 'nearest' | 'own' | 'accumulate'
   readonly combine?: (outer: unknown, inner: unknown) => unknown
+  readonly static?: boolean
+  readonly private?: boolean
 }
 
 // Registered, so a second copy of this module reads what a first copy stored.
@@ -117,34 +119,68 @@ function optionsOf(key: MetadataKey): AnnotationOptions | undefined {
 }
 
 function checkTarget(context: AnyContext, key: MetadataKey, memberName: string | symbol | undefined): void {
-  const targets = optionsOf(key)?.targets
-  if (targets === undefined) {
+  const options = optionsOf(key)
+  if (options === undefined) {
     return
   }
 
-  if (memberName === undefined) {
-    if (!targets.includes(context.kind)) {
+  const targets = options.targets
+  if (targets !== undefined) {
+    if (memberName === undefined) {
+      if (!targets.includes(context.kind)) {
+        throw new ErrInvalidDecorator(
+          errMessage(
+            `Cannot apply an annotation to ${context.kind} "${String(context.name)}": it only applies to ${targets.join(', ')}`,
+          )
+            .reference('@caffeinejs/di', ErrInvalidDecorator)
+            .build(),
+        )
+      }
+    } else if (!targets.some(target => target !== 'class')) {
       throw new ErrInvalidDecorator(
         errMessage(
-          `Cannot apply an annotation to ${context.kind} "${String(context.name)}": it only applies to ${targets.join(', ')}`,
+          `Cannot apply an annotation to member "${String(memberName)}": it only applies to ${targets.join(', ')}`,
         )
           .reference('@caffeinejs/di', ErrInvalidDecorator)
           .build(),
       )
     }
-
-    return
   }
 
-  if (!targets.some(target => target !== 'class')) {
-    throw new ErrInvalidDecorator(
-      errMessage(
-        `Cannot apply an annotation to member "${String(memberName)}": it only applies to ${targets.join(', ')}`,
-      )
-        .reference('@caffeinejs/di', ErrInvalidDecorator)
-        .build(),
-    )
+  // A write that names a member is not checked: its context belongs to the decorated member.
+  if (memberName === undefined && context.kind !== 'class') {
+    checkModifiers(context, options)
   }
+}
+
+function checkModifiers(context: ClassMemberDecoratorContext, options: AnnotationOptions): void {
+  const kind = context.kind
+  const name = String(context.name)
+
+  if (options.static === false && context.static) {
+    throw refused(`static ${kind} "${name}": it only applies to instance members`, `Move it to an instance ${kind}`)
+  }
+
+  if (options.static === true && !context.static) {
+    throw refused(`instance ${kind} "${name}": it only applies to static members`, `Move it to a static ${kind}`)
+  }
+
+  if (options.private === false && context.private) {
+    throw refused(`private ${kind} "${name}": it only applies to public members`, `Make it a public ${kind}, without #`)
+  }
+
+  if (options.private === true && !context.private) {
+    throw refused(`public ${kind} "${name}": it only applies to private members`, `Make it a private ${kind}, with #`)
+  }
+}
+
+function refused(member: string, solution: string): ErrInvalidDecorator {
+  return new ErrInvalidDecorator(
+    errMessage(`Cannot apply an annotation to ${member}`)
+      .solutions(solution)
+      .reference('@caffeinejs/di', ErrInvalidDecorator)
+      .build(),
+  )
 }
 
 // Every decorator context, of every kind and under every emitter in use, carries these three.
@@ -297,7 +333,9 @@ function valuesByName(entries: (Entry | undefined)[], isStatic: boolean): Map<st
  * member. The write lands on the decorated class alone: a subclass's decorator never reaches the
  * metadata of its base class. A static member's value is kept apart from an instance member's of
  * the same name. The value is checked against the annotation's value type, and a key created with
- * `createAnnotation.on(...)` is refused outside its targets with `ErrInvalidDecorator`.
+ * `createAnnotation.on(...)` is refused outside its targets, as is a key created with `static` or
+ * `private` on a member they refuse, with `ErrInvalidDecorator`. A write that names a member is not
+ * checked against `static` or `private`.
  * @param memberName - Writes that member's slot regardless of the decorator kind
  * @param options - With `memberName`, `{ static: true }` writes the static member's slot
  */

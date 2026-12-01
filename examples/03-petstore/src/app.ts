@@ -14,6 +14,8 @@ import {
   createWebApplication,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
+import { Idempotency } from '@caffeinejs/idempotency'
+import { idempotency } from '@caffeinejs/idempotency/http'
 import { OpenAPI, openapi } from '@caffeinejs/openapi'
 import { staticFiles } from '@caffeinejs/static'
 import { Second } from '@caffeinejs/std/duration'
@@ -23,6 +25,7 @@ import { createLogger } from './app.log.js'
 import { inventoriesRouter } from './inventories/index.js'
 import { ordersRouter } from './orders/index.js'
 import { APIErrorSchema, FallbackErrorHandler, HTTPErrorHandler } from './util/errors/index.js'
+import { kIdempotencyStore } from './util/idempotency/index.js'
 
 const GITHUB_ISSUER = 'https://github.com'
 const publicRoot = fileURLToPath(new URL('../public', import.meta.url))
@@ -146,7 +149,16 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(DevTools((d, { config }) => d.config(config.devtools).showConfigValues()))
       // Holds the generated documents, so a component other than the HTTP endpoints can read them.
       .install(OpenAPI())
+      // Binds the IdempotencyService that the idempotency() plugin below runs on. The store is a container key, not an
+      // instance: the PostgreSQL store bound in util/idempotency, which a test overrides with an in-memory one.
+      .install(Idempotency(i => i.store(kIdempotencyStore)))
       .use(authentication())
+      // Claims the Idempotency-Key of every route that declares @HTTPIdempotent (POST /payments) before its handler
+      // runs, and stores the response as it goes out. The scope is the signed-in caller, whom the gate sets in its
+      // onRequest hook, before this plugin claims in preHandler: a key is one caller's, so a retry never replays
+      // another caller's payment. Nothing here compresses responses, which would keep them from being stored. A
+      // claim's value is untyped; the claim mapper above writes `sub` as a string.
+      .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
       // JSX server-side rendering. Registering it is optional — `HTML(...)` renders without it — and what it
       // configures is whether the markup is prefixed with a doctype.
       .use(html())

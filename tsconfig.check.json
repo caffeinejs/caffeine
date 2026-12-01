@@ -41,6 +41,9 @@
       "path": "./resilience"
     },
     {
+      "path": "./idempotency"
+    },
+    {
       "path": "./integrations/typeorm"
     },
     {

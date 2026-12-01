@@ -34,11 +34,23 @@ export interface RouteDefinition<R = unknown> {
   readonly options: Partial<RouteOptions>
 
   /**
-   * Adds a hook to this route alone, after every other hook of that point.
+   * Adds a hook to this route alone. Without a position it runs after the server's, the scopes' and the route's own
+   * hooks of that point, in the order `onRoute` hooks add them; `options.position` places it elsewhere.
    *
-   * @throws ErrConfiguration once `onRoute` has returned, and for a point that is not a request hook.
+   * @throws ErrConfiguration once `onRoute` has returned, for a point that is not a request hook, and for position
+   * `'first'` on a point other than `onSend`.
    */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]): this
+  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K], options?: RouteHookOptions): this
+}
+
+/** Where a hook a {@link RouteDefinition} adds runs among the others of its point. */
+export interface RouteHookOptions {
+  /**
+   * `'last'`: after every hook of that point that is not itself `'last'`, whichever plugin added it; `'last'` hooks run
+   * in the order added. `'first'`, on `onSend` only: before every hook the application and its plugins added, after
+   * the framework's own. A request-side hook that ran first would run ahead of the gates and guards.
+   */
+  position?: 'first' | 'last'
 }
 
 /** A route as a request sees it, `ctx.route`: its options are frozen, read and never written. */
@@ -49,7 +61,10 @@ export type ServedRoute<R = unknown> = Omit<RouteDefinition<R>, 'options'> & {
 /** A definition still open to `onRoute`: what its hooks added, and how to close it. */
 export interface OpenDefinition<R> {
   readonly definition: RouteDefinition<R>
+  /** The hooks added without a position. */
   readonly added: AuthoredHooks
+  /** The hooks added with one. */
+  readonly placed: { readonly first: AuthoredHooks; readonly last: AuthoredHooks }
   /** Refuses every later `hook(...)`. */
   close(): void
 }
@@ -62,6 +77,8 @@ export function openDefinition<R>(
   url: string,
 ): OpenDefinition<R> {
   const added: { [K in RequestHookName]?: RequestHooks[K][] } = {}
+  const first: { [K in RequestHookName]?: RequestHooks[K][] } = {}
+  const last: { [K in RequestHookName]?: RequestHooks[K][] } = {}
   let open = true
 
   const definition: RouteDefinition<R> = {
@@ -71,7 +88,7 @@ export function openDefinition<R>(
     group,
     // A copy: what a hook writes is this route's on this server, never the compiled route's every server shares.
     options: { ...route.options },
-    hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]) {
+    hook<K extends RequestHookName>(name: K, fn: RequestHooks[K], options?: RouteHookOptions) {
       if (!open) {
         throw new ErrConfiguration(
           errMessage(`Cannot add a hook to "${methods.join('|')} ${url}": onRoute has returned`)
@@ -82,7 +99,22 @@ export function openDefinition<R>(
       }
 
       assertHookName(name, REQUEST_HOOK_NAMES, 'from onRoute')
-      ;((added[name] ??= []) as RequestHooks[K][]).push(fn)
+      const position = options?.position
+      if (position === 'first' && name !== 'onSend') {
+        throw new ErrConfiguration(
+          errMessage(
+            `Cannot add a ${name} hook to "${methods.join('|')} ${url}" at position 'first': only onSend takes it`,
+          )
+            .solutions(
+              "Use position 'last', or no position: an earlier hook here would run ahead of the gates and guards",
+            )
+            .reference('@caffeinejs/http', ErrConfiguration)
+            .build(),
+        )
+      }
+
+      const into = position === 'first' ? first : position === 'last' ? last : added
+      ;((into[name] ??= []) as RequestHooks[K][]).push(fn)
       return this
     },
   }
@@ -90,6 +122,7 @@ export function openDefinition<R>(
   return {
     definition,
     added,
+    placed: { first, last },
     close: () => {
       open = false
       Object.freeze(definition.options)

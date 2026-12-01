@@ -1,0 +1,525 @@
+import type { Logger } from '@caffeinejs/application/logger'
+import { SAFE_METHODS, type ContextState, type IContext, type RouteDefinition } from '@caffeinejs/http'
+import { connectionFields } from '@caffeinejs/http/platform'
+import { errMessage } from '@caffeinejs/std/err'
+
+import {
+  ErrIdempotencyConfiguration,
+  ErrIdempotencyInFlight,
+  ErrIdempotencyKeyInvalid,
+  ErrIdempotencyKeyReused,
+  ErrIdempotencyLeaseLost,
+  ErrIdempotencyRecordUnreadable,
+  ErrIdempotencyStore,
+} from '../errors.js'
+import type { IdempotencyService, IdempotentAttempt, IdempotentExecution } from '../idempotency.js'
+import { resolveIdempotencyOptions } from '../options.js'
+import { responseCodec, storedHeaders, type StoredResponse } from './_response.js'
+import {
+  ErrHTTPIdempotencyKeyInFlight,
+  ErrHTTPIdempotencyKeyInvalid,
+  ErrHTTPIdempotencyKeyRequired,
+  ErrHTTPIdempotencyKeyReused,
+  ErrHTTPIdempotencyResponseUnavailable,
+  ErrHTTPIdempotencyUnavailable,
+} from './errors.js'
+import type { HTTPIdempotentExecution, HTTPIdempotentOptions, PluginSettings } from './http.js'
+
+// What one request carries between its `preHandler` and its `onSend` hooks.
+export interface RequestState {
+  execution: IdempotentExecution<StoredResponse> | undefined
+  replayed: boolean
+  http: HTTPIdempotentExecution | undefined
+  // The response `executionOf(ctx).complete` stored: what goes out, under its status, and what a retry replays.
+  completed: StoredResponse | undefined
+  // The response as the handler answered it, before any other `onSend` hook transformed it.
+  captured: StoredResponse | 'unavailable' | undefined
+  // This plugin's last `onSend` ran: it took charge of the execution, and `onResponse` leaves it alone.
+  sendRan: boolean
+}
+
+const STATE_KEY = '@caffeinejs/idempotency'
+
+type PluginState = ContextState<{ [STATE_KEY]: RequestState }>
+
+// `IContext.state` is typed by the application's own variables, which know nothing of the plugin's.
+const stateBag = (ctx: IContext): PluginState => ctx.state as unknown as PluginState
+
+export function stateOf(ctx: IContext): RequestState | undefined {
+  return stateBag(ctx).get(STATE_KEY)
+}
+
+export function setState(ctx: IContext, state: RequestState): void {
+  stateBag(ctx).set(STATE_KEY, state)
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+// The response to store, or what to do instead.
+type Decision = StoredResponse | 'release' | 'unavailable'
+
+// Claims the key before the handler runs, and stores the response as it goes out.
+export function attachIdempotencyHooks(
+  route: RouteDefinition,
+  options: HTTPIdempotentOptions,
+  plugin: PluginSettings,
+  deps: { readonly service: IdempotencyService; readonly logger: Logger },
+): void {
+  const protectedMethods = new Set(route.methods.filter(method => !SAFE_METHODS.has(method)))
+  if (protectedMethods.size === 0) {
+    return
+  }
+
+  const where = `${route.methods.join('|')} ${route.url}`
+
+  if (route.route.bodyAs === 'stream' && options.fingerprint === undefined) {
+    throw new ErrIdempotencyConfiguration(
+      errMessage(`Cannot protect "${where}": the route reads its body as a stream, which cannot be fingerprinted`)
+        .solutions(
+          'Read the body as a buffer',
+          'Give the route its own fingerprint with @HTTPIdempotent({ fingerprint: ctx => ... })',
+          'Or leave the body out with fingerprint: false',
+        )
+        .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+        .build(),
+    )
+  }
+
+  const durations = resolveIdempotencyOptions(
+    { ttl: options.ttl, lockTTL: options.lockTTL, maxLockHold: options.maxLockHold, retryAfter: options.retryAfter },
+    deps.service.options,
+  )
+  const variant = variantOf(route, where)
+  const required = options.required ?? plugin.required
+  const scopeOf = options.scope ?? plugin.scope
+  const storeIf = options.storeIf ?? plugin.storeIf
+  let warned = false
+  let warnedUnsent = false
+
+  // Last, so every access check a plugin adds runs before a replay answers, and a request one refuses claims nothing.
+  route.hook(
+    'preHandler',
+    async ctx => {
+      if (!protectedMethods.has(ctx.req.method)) {
+        return
+      }
+
+      const key = options.key === undefined ? headerKey(ctx.req.header(plugin.header)) : options.key(ctx)
+      if (key === undefined || key === '') {
+        if (required) {
+          throw new ErrHTTPIdempotencyKeyRequired(plugin.header)
+        }
+
+        return
+      }
+
+      const scope = scopeOf === false ? [] : [scopeValue(scopeOf(ctx), where)]
+      const body =
+        options.fingerprint === false ? null : options.fingerprint ? options.fingerprint(ctx) : ctx.req.body()
+
+      let attempt: IdempotentAttempt<StoredResponse>
+      try {
+        attempt = await deps.service.begin<StoredResponse>(key, {
+          scope,
+          fingerprint: [ctx.req.method, route.url, variant, ctx.req.param(), ctx.req.query(), body],
+          codec: responseCodec,
+          ...durations,
+        })
+      } catch (error) {
+        throw mapped(error)
+      }
+
+      // The handler timeout, or the client, ended the request while the claim was pending: nothing more is written, and
+      // a claim taken for nothing is handed back. The timeout aborts the request before an async `onError` hook lets
+      // its 503 out, and the engine starts the handler unless the request was answered: the abort's reason stops it.
+      if (ctx.sent || ctx.signal.aborted) {
+        if (attempt.state === 'acquired') {
+          await attempt.execution.release()
+        }
+
+        if (!ctx.sent) {
+          throw ctx.signal.reason
+        }
+
+        return
+      }
+
+      if (attempt.state === 'acquired') {
+        const execution = attempt.execution
+        const state: RequestState = {
+          execution,
+          replayed: false,
+          http: undefined,
+          completed: undefined,
+          captured: undefined,
+          sendRan: false,
+        }
+        state.http = httpExecution(execution, route, where, plugin.replayHeaders, ctx, state)
+        setState(ctx, state)
+        return
+      }
+
+      const outcome = attempt.outcome
+      if (outcome.kind !== 'value') {
+        // A response is stored as a value; an outcome of another kind is one the plugin could not store.
+        throw new ErrHTTPIdempotencyResponseUnavailable()
+      }
+
+      setState(ctx, {
+        execution: undefined,
+        replayed: true,
+        http: undefined,
+        completed: undefined,
+        captured: undefined,
+        sendRan: false,
+      })
+      const stored = outcome.value
+      for (const [name, value] of Object.entries(stored.headers)) {
+        if (ctx.hasHeader(name)) {
+          continue
+        }
+
+        if (typeof value === 'string') {
+          ctx.header(name, value)
+        } else {
+          for (const item of value) {
+            ctx.header(name, item, { append: true })
+          }
+        }
+      }
+
+      ctx.status(stored.status).header('Idempotent-Replayed', 'true').body(sentBody(stored))
+    },
+    { position: 'last' },
+  )
+
+  // What to do with the execution once the response is known. User code (`storeIf`, the headers) runs here alone,
+  // so a throw from it stores the response as unavailable instead of leaving the key locked: the handler ran.
+  const settle = (
+    ctx: IContext,
+    execution: IdempotentExecution<StoredResponse>,
+    decide: () => Decision,
+  ): Promise<void> => {
+    let decision: Decision
+    try {
+      decision = decide()
+      // A timed-out handler may still be running: the key stays reserved whatever storeIf says, so no retry runs
+      // beside it.
+      if (decision === 'release' && ctx.expired) {
+        decision = 'unavailable'
+      }
+    } catch (error) {
+      decision = 'unavailable'
+      try {
+        deps.logger.warn(
+          { err: error, keyHash: execution.keyHash },
+          `Cannot decide how to store the response of "${where}"; a retry is refused`,
+        )
+      } catch {
+        // Logging never decides how the record is settled.
+      }
+    }
+
+    switch (decision) {
+      case 'release':
+        return execution.release()
+      case 'unavailable':
+        return execution.completeWithoutOutcome()
+      default:
+        return execution.complete(decision)
+    }
+  }
+
+  // First among the onSend hooks: the response as the handler answered it, before any transform, so a replay runs
+  // every transform once, and compression codes it for each request.
+  route.hook(
+    'onSend',
+    (ctx, payload) => {
+      const state = stateOf(ctx)
+      if (state === undefined || state.replayed) {
+        return undefined
+      }
+
+      const completed = state.completed
+      if (completed !== undefined) {
+        // Under the status it was stored for, the first response sends what a retry will replay.
+        if (ctx.statusCode !== completed.status) {
+          return undefined
+        }
+
+        // The stored headers too, over the handler's own: what a retry receives is what goes out first.
+        for (const [name, value] of Object.entries(completed.headers)) {
+          const [first, ...rest] = typeof value === 'string' ? [value] : value
+          if (first === undefined) {
+            continue
+          }
+
+          ctx.header(name, first)
+          for (const item of rest) {
+            ctx.header(name, item, { append: true })
+          }
+        }
+
+        return sentBody(completed) ?? undefined
+      }
+
+      const execution = unsettledOf(ctx)
+      if (execution === undefined) {
+        return undefined
+      }
+
+      const encoding = ctx.getHeader('content-encoding')
+      if (payload instanceof ReadableStream || (encoding !== undefined && encoding.toLowerCase() !== 'identity')) {
+        if (!warned) {
+          warned = true
+          deps.logger.warn(
+            { keyHash: execution.keyHash },
+            `Cannot store the response of "${where}": the handler streamed or coded it`,
+          )
+        }
+
+        state.captured = 'unavailable'
+        return undefined
+      }
+
+      state.captured = {
+        status: ctx.statusCode,
+        headers: storedHeaders(ctx.getHeaders(), plugin.replayHeaders),
+        // A copy: a later hook may change the bytes it is handed in place.
+        body: typeof payload === 'string' ? encoder.encode(payload) : payload === null ? null : payload.slice(),
+        ...(typeof payload === 'string' ? { text: true } : {}),
+      }
+      return undefined
+    },
+    { position: 'first' },
+  )
+
+  // Last among the onSend hooks: the record is written only once every other hook took the response, so one that
+  // fails after it cannot leave a stored response the client never received.
+  route.hook(
+    'onSend',
+    async ctx => {
+      const state = stateOf(ctx)
+      if (state !== undefined) {
+        state.sendRan = true
+      }
+
+      const execution = unsettledOf(ctx)
+      if (execution === undefined || state === undefined) {
+        return
+      }
+
+      await settle(ctx, execution, () => {
+        if (storeIf?.(ctx) === false) {
+          return 'release'
+        }
+
+        const response = state.completed ?? state.captured ?? 'unavailable'
+        if (response === 'unavailable') {
+          return response
+        }
+
+        // A header the response nominated in Connection never left with it.
+        const nominated = connectionFields({ get: name => ctx.getHeader(name) ?? null })
+        return {
+          ...response,
+          headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => !nominated(name))),
+        }
+      }).catch((error: unknown) => {
+        // The response goes out as it is; the execution's state decides what a retry receives.
+        deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot store the response of "${where}"`)
+      })
+    },
+    { position: 'last' },
+  )
+
+  // Runs once for every request, whatever answered it. An answered request whose execution is still unsettled is one
+  // whose `onSend` never ran, such as when an earlier `onSend` hook threw: the handler may have run, so a retry is
+  // refused, not run again, unless `storeIf` answers false; that holds for a handler timeout, a client that left and
+  // a forced shutdown alike, once the request was answered. A request nothing answered was cut by a forced shutdown:
+  // its work may still be running, so the record is left to the lease, which lapses once the service is destroyed,
+  // and another instance runs it.
+  route.hook('onResponse', async ctx => {
+    const execution = unsettledOf(ctx)
+    if (execution === undefined || stateOf(ctx)?.sendRan === true || !ctx.sent) {
+      return
+    }
+
+    if (!warnedUnsent) {
+      warnedUnsent = true
+      deps.logger.warn(
+        { keyHash: execution.keyHash },
+        `Cannot store the response of "${where}": the onSend hooks before this one did not finish`,
+      )
+    }
+
+    try {
+      await settle(ctx, execution, () => (storeIf?.(ctx) === false ? 'release' : 'unavailable'))
+    } catch (error) {
+      deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot settle the record of "${where}"`)
+    }
+  })
+}
+
+// An execution this request claimed that nothing has settled yet; `undefined` for a replay or an unprotected request.
+function unsettledOf(ctx: IContext): IdempotentExecution<StoredResponse> | undefined {
+  const state = stateOf(ctx)
+  const execution = state?.execution
+  if (state === undefined || state.replayed || execution === undefined) {
+    return undefined
+  }
+
+  return execution.state === 'open' || execution.state === 'provisional' ? execution : undefined
+}
+
+// The constraints that select this route among others at its method and path, such as its API version: two variants
+// answer different operations, so one key must not replay across them.
+function variantOf(route: RouteDefinition, where: string): readonly (readonly [string, string, string])[] {
+  const variant: (readonly [string, string, string])[] = []
+  for (const [name, constraint] of route.options.constraints ?? []) {
+    const value = constraint.value
+    if (
+      typeof value !== 'string' &&
+      typeof value !== 'number' &&
+      typeof value !== 'boolean' &&
+      !(value instanceof RegExp)
+    ) {
+      throw new ErrIdempotencyConfiguration(
+        errMessage(`Cannot protect "${where}": constraint "${name}" has a value the fingerprint cannot tell apart`)
+          .solutions('Give the constraint a string value')
+          .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+          .build(),
+      )
+    }
+
+    // The type too: a strategy may tell 1 from '1'.
+    variant.push([name, value instanceof RegExp ? 'regexp' : typeof value, String(value)])
+  }
+
+  return variant.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+}
+
+// The body as it was first sent to the onSend hooks: text when it was text.
+function sentBody(stored: StoredResponse): string | Uint8Array | undefined {
+  if (stored.body === null) {
+    return undefined
+  }
+
+  return stored.text === true ? decoder.decode(stored.body) : stored.body
+}
+
+// Trimmed, with one pair of surrounding double quotes removed: the key may be sent as a structured field string.
+function headerKey(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined
+  }
+
+  const trimmed = raw.trim()
+  return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed
+}
+
+function scopeValue(value: string | number | bigint | undefined | null, where: string): string {
+  if (value === undefined || value === null || value === '') {
+    throw new ErrIdempotencyConfiguration(
+      errMessage(`Cannot scope the idempotency key for "${where}": the scope function returned nothing`)
+        .solutions(
+          'Return a value for every caller the route admits',
+          'Or guard the route so only identified callers reach it',
+        )
+        .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+        .build(),
+    )
+  }
+
+  return String(value)
+}
+
+function mapped(error: unknown): unknown {
+  if (error instanceof ErrIdempotencyKeyInvalid) {
+    return new ErrHTTPIdempotencyKeyInvalid(error)
+  }
+
+  if (error instanceof ErrIdempotencyKeyReused) {
+    return new ErrHTTPIdempotencyKeyReused(error)
+  }
+
+  if (error instanceof ErrIdempotencyInFlight) {
+    return new ErrHTTPIdempotencyKeyInFlight(error.retryAfter, error)
+  }
+
+  if (error instanceof ErrIdempotencyStore || error instanceof ErrIdempotencyRecordUnreadable) {
+    return new ErrHTTPIdempotencyUnavailable(error)
+  }
+
+  return error
+}
+
+function httpExecution(
+  execution: IdempotentExecution<StoredResponse>,
+  route: RouteDefinition,
+  where: string,
+  replayHeaders: readonly string[],
+  ctx: IContext,
+  state: RequestState,
+): HTTPIdempotentExecution {
+  return {
+    key: execution.key,
+    signal: execution.signal,
+    // Async, so every refusal, a body JSON cannot write included, comes back as a rejection.
+    async complete(body, options = {}) {
+      // The timeout answered the request: its 503 is on its way, and a payment committed now would contradict it.
+      if (ctx.expired) {
+        throw new ErrIdempotencyLeaseLost()
+      }
+
+      const status = options.status ?? route.route.statusCode ?? 200
+      const headers: Record<string, string> = { ...options.headers }
+      const hasType = Object.keys(headers).some(name => name.toLowerCase() === 'content-type')
+      let bytes: Uint8Array
+      if (typeof body === 'string' || body instanceof Uint8Array) {
+        if (!hasType) {
+          throw new ErrIdempotencyConfiguration(
+            errMessage(`Cannot complete "${where}" with a string or bytes: the response has no content type`)
+              .solutions("Pass headers: { 'content-type': 'text/plain; charset=utf-8' } with the body")
+              .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+              .build(),
+          )
+        }
+
+        bytes = typeof body === 'string' ? encoder.encode(body) : body
+      } else {
+        // As the route's serializer writes it for the status, so a field its schema leaves out is never stored.
+        // `undefined`, and a value JSON writes nothing for, would replay an empty body.
+        const write = ctx.serializerFor(status)
+        const json = (body === undefined || write === undefined ? JSON.stringify(body) : write(body)) as
+          | string
+          | undefined
+        if (json === undefined) {
+          throw new ErrIdempotencyConfiguration(
+            errMessage(
+              `Cannot complete "${where}": JSON writes nothing for the body, so a retry would replay an empty body`,
+            )
+              .solutions('Pass the body the response sends, or null')
+              .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+              .build(),
+          )
+        }
+
+        bytes = encoder.encode(json)
+        if (!hasType) {
+          headers['content-type'] = 'application/json; charset=utf-8'
+        }
+      }
+
+      const response: StoredResponse = {
+        status,
+        headers: storedHeaders(headers, replayHeaders),
+        body: bytes,
+        ...(body instanceof Uint8Array ? {} : { text: true }),
+      }
+      await execution.complete(response, { transaction: options.transaction })
+      state.completed = response
+    },
+  }
+}

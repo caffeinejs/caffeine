@@ -6,6 +6,7 @@ import { authModule } from './auth/auth.gen.mod.js'
 import { healthModule } from './health/health.gen.mod.js'
 import { homeModule } from './home/home.gen.mod.js'
 import { ordersModule } from './orders/orders.gen.mod.js'
+import { paymentsModule } from './payments/payments.gen.mod.js'
 import { petsModule } from './pets/pets.gen.mod.js'
 import { usersModule } from './users/users.gen.mod.js'
 import { utilModule } from './util/util.gen.mod.js'
@@ -17,6 +18,7 @@ export const rootModule: Module = mod({
     healthModule,
     homeModule,
     ordersModule,
+    paymentsModule,
     petsModule,
     usersModule,
     utilModule,

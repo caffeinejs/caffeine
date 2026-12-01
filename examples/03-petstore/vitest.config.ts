@@ -45,6 +45,16 @@ export default defineConfig({
       '@caffeinejs/http/decorators/registrar': fileURLToPath(
         new URL('../../http/decorators/registrar/index.ts', import.meta.url),
       ),
+      // Source too, so `@HTTPIdempotent` records its route options on the one copy of @caffeinejs/http below. The
+      // subpaths first, for the prefix match the note above describes.
+      '@caffeinejs/idempotency/http': fileURLToPath(new URL('../../idempotency/http/index.ts', import.meta.url)),
+      '@caffeinejs/idempotency/store/memory': fileURLToPath(
+        new URL('../../idempotency/store/memory/index.ts', import.meta.url),
+      ),
+      '@caffeinejs/idempotency/store/postgres': fileURLToPath(
+        new URL('../../idempotency/store/postgres/index.ts', import.meta.url),
+      ),
+      '@caffeinejs/idempotency': fileURLToPath(new URL('../../idempotency/index.ts', import.meta.url)),
       '@caffeinejs/http-node': fileURLToPath(new URL('../../http-node/index.ts', import.meta.url)),
       '@caffeinejs/http/platform': fileURLToPath(new URL('../../http/platform/index.ts', import.meta.url)),
       '@caffeinejs/http/compress': fileURLToPath(new URL('../../http/core/compress/index.ts', import.meta.url)),

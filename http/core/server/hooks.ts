@@ -102,7 +102,9 @@ export function compileLevel(level: LevelInput, settings: ResolvedServerSettings
 
 /**
  * A route's hooks in the program's fixed order: the server's root level, each scope outermost first, the group's own
- * `onRequest` and the guards, the route's compiled hooks, then what `onRoute` added.
+ * `onRequest` and the guards, the route's compiled hooks, then what `onRoute` added, then what it added at position
+ * `'last'`. What it added at `'first'` runs ahead of all of them on `onSend`, after the root's `leading` framework
+ * entries.
  */
 export function composeRouteHooks(input: {
   readonly root: StoreHooks
@@ -112,8 +114,12 @@ export function composeRouteHooks(input: {
   readonly target: GuardTarget
   readonly compiled: CompiledHooks<Context> | undefined
   readonly added: AuthoredHooks
+  readonly first: AuthoredHooks
+  readonly last: AuthoredHooks
+  /** How many entries at the head of the root's `onSend` are the framework's own, which `first` runs after. */
+  readonly leading: number
 }): StoreHooks {
-  const { added } = input
+  const { added, first, last } = input
 
   // Nothing of the route's own: it runs the server's hooks, shared rather than copied.
   if (
@@ -121,7 +127,7 @@ export function composeRouteHooks(input: {
     input.group.onRequest === undefined &&
     !input.guards?.length &&
     input.compiled === undefined &&
-    REQUEST_HOOK_NAMES.every(point => !added[point]?.length)
+    REQUEST_HOOK_NAMES.every(point => !added[point]?.length && !first[point]?.length && !last[point]?.length)
   ) {
     return input.root
   }
@@ -145,7 +151,15 @@ export function composeRouteHooks(input: {
 
     hooks.onRequest.push(
       callbackEntry<Context>((ctx, done) =>
-        runGuards(guards, { kind: 'http', context: ctx as unknown as GuardContext, target }, httpGuardDenial, done),
+        // A guard that settles after the route timeout expired the request hands on to no other: the stages after
+        // this one stop on the expiry too.
+        runGuards(
+          guards,
+          { kind: 'http', context: ctx as unknown as GuardContext, target },
+          httpGuardDenial,
+          done,
+          () => !ctx.expired,
+        ),
       ),
     )
   }
@@ -162,6 +176,13 @@ export function composeRouteHooks(input: {
 
   for (const point of REQUEST_HOOK_NAMES) {
     push(hooks, point, (added[point] ?? []) as readonly ((...args: never[]) => unknown)[])
+    push(hooks, point, (last[point] ?? []) as readonly ((...args: never[]) => unknown)[])
+  }
+
+  // The root's entries come first in `onSend`: its framework entries stay ahead of what was placed first.
+  const placedFirst = first.onSend ?? []
+  if (placedFirst.length > 0) {
+    ;(hooks.onSend as unknown[]).splice(input.leading, 0, ...placedFirst)
   }
 
   return hooks

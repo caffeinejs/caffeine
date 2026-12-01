@@ -19,7 +19,22 @@ interface Targets {
   setter: [target: Function, context: ClassSetterDecoratorContext]
 }
 
-type DecoratorOn<K extends AnnotationTarget> = (target: Targets[K][0], context: Targets[K][1]) => void
+interface Members<Static extends boolean, Private extends boolean> {
+  /** `false` refuses a static member; `true` takes static members only. Left out: both. */
+  readonly static?: Static
+  /** `false` refuses a `#`-private member; `true` takes `#`-private members only. Left out: both. */
+  readonly private?: Private
+}
+
+// A member's context carries the modifiers the annotation fixes; a class has none.
+type ContextOf<K extends AnnotationTarget, Static extends boolean, Private extends boolean> = K extends 'class'
+  ? Targets[K][1]
+  : Targets[K][1] & { readonly static: Static; readonly private: Private }
+
+type DecoratorOn<K extends AnnotationTarget, Static extends boolean = boolean, Private extends boolean = boolean> = (
+  target: Targets[K][0],
+  context: ContextOf<K, Static, Private>,
+) => void
 
 // `void` makes a marker; `any` does not.
 type IsMarker<V> = 0 extends 1 & V ? false : [V] extends [void] ? true : false
@@ -28,7 +43,13 @@ type Args<V> = IsMarker<V> extends true ? [] : [value: V]
 
 type Stored<V> = IsMarker<V> extends true ? true : V
 
-type Annotator<A extends unknown[], S, K extends AnnotationTarget> = ((...args: A) => DecoratorOn<K>) & Annotation<S, K>
+type Annotator<
+  A extends unknown[],
+  S,
+  K extends AnnotationTarget,
+  Static extends boolean = boolean,
+  Private extends boolean = boolean,
+> = ((...args: A) => DecoratorOn<K, Static, Private>) & Annotation<S, K>
 
 interface Repeatable {
   /** Collects every application's value, in source order, instead of refusing a second one. */
@@ -45,10 +66,20 @@ type Policy<S> =
   | { readonly inherit: 'accumulate'; readonly combine: (outer: S, inner: S) => S }
 
 interface AnnotationFactory<K extends AnnotationTarget> {
-  <V = void>(options: Repeatable & Policy<Stored<V>[]>): Annotator<Args<V>, Stored<V>[], K>
-  <V = void>(options?: Single & Policy<Stored<V>>): Annotator<Args<V>, Stored<V>, K>
-  <A extends unknown[], V>(transform: (...args: A) => V, options: Repeatable & Policy<V[]>): Annotator<A, V[], K>
-  <A extends unknown[], V>(transform: (...args: A) => V, options?: Single & Policy<V>): Annotator<A, V, K>
+  <V = void, Static extends boolean = boolean, Private extends boolean = boolean>(
+    options: Repeatable & Policy<Stored<V>[]> & Members<Static, Private>,
+  ): Annotator<Args<V>, Stored<V>[], K, Static, Private>
+  <V = void, Static extends boolean = boolean, Private extends boolean = boolean>(
+    options?: Single & Policy<Stored<V>> & Members<Static, Private>,
+  ): Annotator<Args<V>, Stored<V>, K, Static, Private>
+  <A extends unknown[], V, Static extends boolean = boolean, Private extends boolean = boolean>(
+    transform: (...args: A) => V,
+    options: Repeatable & Policy<V[]> & Members<Static, Private>,
+  ): Annotator<A, V[], K, Static, Private>
+  <A extends unknown[], V, Static extends boolean = boolean, Private extends boolean = boolean>(
+    transform: (...args: A) => V,
+    options?: Single & Policy<V> & Members<Static, Private>,
+  ): Annotator<A, V, K, Static, Private>
 }
 
 type Transform = (...args: unknown[]) => unknown
@@ -57,6 +88,8 @@ interface FactoryOptions {
   readonly repeatable?: boolean
   readonly inherit?: 'nearest' | 'own' | 'accumulate'
   readonly combine?: (outer: unknown, inner: unknown) => unknown
+  readonly static?: boolean
+  readonly private?: boolean
 }
 
 // What one application stores: the transform's result, otherwise the argument, or `true` for a marker.
@@ -140,7 +173,13 @@ function build(
     }
   }
 
-  const options: AnnotationOptions = { targets, inherit: settings.inherit, combine: settings.combine }
+  const options: AnnotationOptions = {
+    targets,
+    inherit: settings.inherit,
+    combine: settings.combine,
+    static: settings.static,
+    private: settings.private,
+  }
   Object.defineProperty(factory, kAnnotationOptions, { value: Object.freeze(options) })
 
   return factory
@@ -173,8 +212,15 @@ interface CreateAnnotation extends AnnotationFactory<AnnotationTarget> {
  * into the stored value. Applying an annotation twice to one target throws `ErrInvalidDecorator`;
  * created with `{ repeatable: true }`, it collects every application's value in source order
  * instead. A getter and a setter of the same name are one member, so an annotation goes on one of
- * them, repeatable or not. For a rule the targets cannot express, such as async methods only, write
- * the decorator by hand: see {@link Annotation}.
+ * them, repeatable or not.
+ *
+ * `static` and `private` restrict a member annotation further: `false` refuses a static or a
+ * `#`-private member, `true` takes only those, and left out both are taken; a class application is
+ * not affected. A refused member is a type error when the value type is inferred and the flag is a
+ * literal, written inline or `as const`; with an explicit value type, as in `<string>`, or a flag
+ * typed `boolean`, only the check when the class is defined applies. For a rule the targets and
+ * these cannot express, such as async methods only, write the decorator by hand: see
+ * {@link Annotation}.
  *
  * `inherit` decides how reads treat base classes: `'nearest'`, the default, takes the closest
  * declaration; `'own'` ignores base classes; `'accumulate'` folds every declaration, from the
@@ -187,6 +233,7 @@ interface CreateAnnotation extends AnnotationFactory<AnnotationTarget> {
  * const Route = createAnnotation.on('method')((path: string) => ({ path }))
  * const Tags = createAnnotation<string>({ repeatable: true })
  * const Deprecated = createAnnotation()
+ * const Command = createAnnotation.on('method')((name: string) => name, { static: false, private: false })
  *
  * @Entity({ table: 'users' })
  * @Tags('public')

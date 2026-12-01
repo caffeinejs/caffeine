@@ -9,7 +9,9 @@ import { defineConfig } from 'vitest/config'
 // (caching/store/redis/redis.e2e.ts) against the dockerized Redis and Valkey, the HTTP cache through a staged
 // Redis outage (caching.chaos.e2e.ts), and configuration against the dockerized Spring Cloud Config Server
 // (test/services/configserver), and the resilience strategies against a scripted dependency on a local socket
-// (resilience_*.e2e.ts), which needs no service. Specs skip when their service is not up, unless
+// (resilience_*.e2e.ts), which needs no service, and idempotency against the dockerized PostgreSQL
+// (test/services/postgres): its store (idempotency/store/postgres/postgres.e2e.ts) and a payments API
+// (idempotency_payments.e2e.ts). Specs skip when their service is not up, unless
 // CAFFEINE_E2E_STRICT=1, which fails them instead.
 export default defineConfig({
   plugins: [
@@ -45,6 +47,13 @@ export default defineConfig({
         ),
       ),
       '@caffeinejs/resilience': fileURLToPath(new URL('../../resilience/index.ts', import.meta.url)),
+      ...Object.fromEntries(
+        ['aop', 'http', 'store/memory', 'store/postgres', 'testing'].map(subpath => [
+          `@caffeinejs/idempotency/${subpath}`,
+          fileURLToPath(new URL(`../../idempotency/${subpath}/index.ts`, import.meta.url)),
+        ]),
+      ),
+      '@caffeinejs/idempotency': fileURLToPath(new URL('../../idempotency/index.ts', import.meta.url)),
       '@caffeinejs/distlock/backend/redis': fileURLToPath(
         new URL('../../distlock/backend/redis/index.ts', import.meta.url),
       ),

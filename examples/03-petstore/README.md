@@ -8,6 +8,9 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
 - **End-to-end type safety** from those routers to the tests, via `@caffeinejs/brewer` — no codegen and no
   schema file, because the server's type _is_ the client's contract.
 - **Persistence** via **Prisma Client** over **PostgreSQL** (no in-memory store).
+- **Idempotent payments** via `@caffeinejs/idempotency`: `@HTTPIdempotent()` on the payments controller, so a
+  retried `POST /payments` with the same `Idempotency-Key` replays the first response instead of charging again. See
+  [Payments and idempotency](#payments-and-idempotency).
 - **Two layers only**: routes → repository. Repositories own every query and the row → API-DTO mapping; routes
   own validation and status codes.
 - **One schema file per feature**, in the `$t` dialect from `@caffeinejs/application/schema`. A `$t` schema is JSON
@@ -48,10 +51,12 @@ src/<feature>/<feature>.controller.ts  @Controller(path, [Repository]) — decor
 src/<feature>/<feature>.routes.ts      new Router(path) — programmatic routes
 src/<feature>/html/*.tsx           the feature's JSX components, where it renders pages
 src/util/html/Layout.tsx           the page chrome every rendered page shares
+src/util/customer/                 customerOf(ctx): the signed-in subject that owns orders and payments
 src/util/db/                       the single PrismaClient handle and its @Provides registration
+src/util/idempotency/              the PostgreSQL idempotency store, bound under kIdempotencyStore
 src/util/errors/                   the global @Catch handlers and the error page
 src/util/testing/                  the stubbed GitHub OAuth flow the specs sign in with
-prisma/schema.prisma               Pet / User / Order models + enums
+prisma/schema.prisma               Pet / User / Order / Payment models + enums, and the idempotency table
 prisma/migrations/                 committed migration history (applied with `migrate deploy`)
 ```
 
@@ -80,8 +85,15 @@ export const ordersRouter = new Router('/orders')
   .inject({ repository: OrdersRepository })
   .authorize()
   .get('/:id')
-  .schema({ params: OrderIdParamSchema, response: { 200: OrderSchema } })
-  .handler((ctx, deps) => deps.repository.get(ctx.req.param().id))
+  .schema({ params: OrderIdParamSchema, response: { 200: OrderSchema, 404: APIErrorSchema } })
+  .handler(async (ctx, deps) => {
+    // Another customer's order reads as missing.
+    const order = await deps.repository.get(ctx.req.param().id, customerOf(ctx))
+    if (!order) {
+      throw new ErrHTTPNotFound(`The requested order with ID "${ctx.req.param().id}" was not found`)
+    }
+    return order
+  })
 ```
 
 What the chain adds is its **type**: every `.handler()` returns the group re-typed with the route just closed, so
@@ -224,6 +236,47 @@ The GitHub claim mapper grants every signed-in user the `write:pets` role that t
 means **any GitHub account can write** — fine for a demo, and stated here because it is a decision rather than an
 oversight. A real deployment would map the role from org or team membership.
 
+## Payments and idempotency
+
+`POST /payments` pays an order, for the order's amount, and approves it. A client that timed out cannot tell whether
+the order was charged, so it retries, and the retry must answer what the first request did. The controller is marked
+`@HTTPIdempotent()`, `app.ts` installs `Idempotency(...)` and uses the `idempotency()` plugin, and each payment carries
+an `Idempotency-Key` of the client's choosing:
+
+```sh
+curl -i -X POST http://localhost:3000/payments \
+  -H 'cookie: petstore_gh_session=…' -H 'content-type: application/json' \
+  -H 'Idempotency-Key: 6f1c0a52-pay-order-1' \
+  -d '{"orderId":"<order id>","method":"CARD"}'
+```
+
+The first request runs and answers `201`. A retry with the same key and body answers the stored `201` with
+`Idempotent-Replayed: true`, and nothing is charged again. A refusal is stored too: a retry of a `404` answers `404`.
+
+| Status | When                                                             |
+| ------ | ---------------------------------------------------------------- |
+| 400    | The request carries no `Idempotency-Key`                         |
+| 409    | A request with the key is still running; `Retry-After` says when |
+| 404    | The caller placed no order with that ID                          |
+| 409    | The order is already paid, under another key, or is not `PLACED` |
+| 422    | The key was first used for a different body                      |
+
+- **Scope.** Keys are scoped by the signed-in caller's GitHub `sub`, so one caller's key never replays another's
+  payment. The gate sets the caller in its `onRequest` hook, before the plugin claims the key in `preHandler`.
+- **Receipt and payment commit together.** The controller completes the idempotency record with
+  `executionOf(ctx).complete(payment, { transaction })` inside the payment's Prisma transaction, through
+  `prismaTransaction(tx)`. A process that dies after the commit leaves the receipt a retry replays; one that dies
+  before it leaves neither, and the retry runs. The unique `orderId` still refuses a second payment made under another
+  key.
+- **Payer.** An order records the `sub` of the customer who placed it, and only that customer pays it: anyone else
+  gets the `404` of an order that does not exist. A payment records its payer's `sub`, and `GET /payments/:id`
+  answers `404` to anyone else.
+- **Store.** Records live in the `idempotency_records` table of the same database, created by the Prisma migrations
+  (it is modelled with `@@ignore`, so Migrate keeps it and the client never sees it). Nothing deletes expired records
+  here: a deployment calls `PostgresIdempotencyStore.prune()` on a schedule. The tests swap in
+  `MemoryIdempotencyStore` by overriding `kIdempotencyStore`.
+- `GET /payments/:id` needs no key: a safe method is never protected.
+
 ## Pages
 
 The three rendered pages — the landing page, the post-sign-in dashboard and the error page — are JSX components
@@ -284,8 +337,9 @@ capabilities. The following are **not** implemented:
 
 - **SSE chat** (`POST /chat/completions`) — caffeine has no response-streaming/Server-Sent-Events helper yet.
 - **Webhooks / callbacks** on orders (`callbackOrder`, `orderProcessed`) — no callback machinery.
-- **Order payment** (`POST /orders/:id/payment`) — relies on polymorphic (`oneOf`/discriminator) payment sources
-  that are not modelled here.
+- **Order payment** as the specification shapes it (`POST /orders/:id/payment`) — it relies on polymorphic
+  (`oneOf`/discriminator) payment sources. `POST /payments` takes a `method` instead (see
+  [Payments and idempotency](#payments-and-idempotency)).
 - **OAuth 2.0 device flow** and the full authorization-code/scopes matrix — auth is simplified to a single GitHub
   OAuth scheme whose claim mapper grants the `write:pets` role.
 - **RFC 9457 problem+json** error bodies — this example's error handler emits `{ code, message, errors? }` (see
@@ -300,5 +354,8 @@ Notes:
 - Passwords are stored in clear text to keep the example small — **never** do this in production; hash with
   argon2/bcrypt.
 - The Order model follows the specification's `#/components/schemas/Order` (id, petId, userId, status,
-  totalAmount, currency, timestamps); `totalAmount`/`currency` default from the referenced pet when omitted on
-  create.
+  totalAmount, currency, timestamps); `totalAmount`/`currency` always come from the referenced pet, never from the
+  request, since a payment charges the order's amount. It also records `ownerSub`, the signed-in customer who placed
+  it, which the API never shows: only that customer reads, cancels or pays it. Every order is placed `PLACED`, and
+  only a payment approves it. An order placed before owners were recorded has none, and no one can read, cancel or pay
+  it.

@@ -1379,6 +1379,143 @@ describe('usage: finding annotated bindings', function () {
   })
 })
 
+// ─── usage: static and private members ───────────────────────────────────────
+
+type FieldDecorator = (target: undefined, context: ClassFieldDecoratorContext) => void
+
+// A refused member is a type error too: the cast leaves only the check made when the class is defined.
+function method(decorator: unknown): MethodDecorator {
+  return decorator as MethodDecorator
+}
+
+describe('usage: static and private members', function () {
+  it('refuses a static method when the annotation sets static: false, as the class is defined', function () {
+    const apply = method(createAnnotation.on('method')({ static: false })())
+    const define = () => {
+      class Jobs {
+        @apply
+        static run() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to static method "run": it only applies to instance members')
+  })
+
+  it('refuses an instance method when the annotation sets static: true', function () {
+    const apply = method(createAnnotation.on('method')({ static: true })())
+    const define = () => {
+      class Jobs {
+        @apply
+        run() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to instance method "run": it only applies to static members')
+  })
+
+  it('refuses a #-private method when the annotation sets private: false', function () {
+    const apply = method(createAnnotation.on('method')({ private: false })())
+    const define = () => {
+      class Jobs {
+        @apply
+        #run() {}
+
+        run() {
+          this.#run()
+        }
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to private method "#run": it only applies to public members')
+  })
+
+  it('refuses a public method when the annotation sets private: true', function () {
+    const apply = method(createAnnotation.on('method')({ private: true })())
+    const define = () => {
+      class Jobs {
+        @apply
+        run() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to public method "run": it only applies to private members')
+  })
+
+  it('checks a field like a method', function () {
+    const apply = createAnnotation.on('field')({ static: false })() as unknown as FieldDecorator
+    const define = () => {
+      class Limits {
+        @apply
+        static limit = 1
+      }
+      return Limits
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to static field "limit": it only applies to instance members')
+  })
+
+  it('takes static and instance members when the flags are left out', function () {
+    const Marker = createAnnotation.on('method')()
+
+    class Jobs {
+      @Marker()
+      static run() {}
+
+      @Marker()
+      run() {}
+    }
+
+    expect(reflect.get(Jobs, Marker, 'run', { static: true })).toBe(true)
+    expect(reflect.get(Jobs, Marker, 'run')).toBe(true)
+  })
+
+  it('leaves a class application unchecked', function () {
+    const Audited = createAnnotation.on('class', 'method')({ static: true })
+
+    @Audited()
+    class Jobs {}
+
+    expect(reflect.get(Jobs, Audited)).toBe(true)
+  })
+
+  it('checks an annotation created without targets', function () {
+    const apply = method(createAnnotation({ static: false })())
+    const define = () => {
+      class Jobs {
+        @apply
+        static run() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to static method "run": it only applies to instance members')
+  })
+
+  it('checks a static method when the class is defined, though an explicit value type lets it compile', function () {
+    const Named = createAnnotation.on('method')<string>({ static: false })
+    const define = () => {
+      class Jobs {
+        @Named('x')
+        static make() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to static method "make": it only applies to instance members')
+  })
+})
+
 // ─── usage: what does not compile ────────────────────────────────────────────
 
 /**
@@ -1520,6 +1657,47 @@ function annotationUsageTypeChecks(): void {
     reflect.annotate(context, Entity, { table: 'x' }, 'method')
   }
 
+  const Instance = createAnnotation.on('method')({ static: false, private: false })
+  const StaticOnly = createAnnotation.on('method')({ static: true })
+  const InstancePath = createAnnotation.on('method')((path: string) => path, { static: false })
+  const StaticOrClass = createAnnotation.on('class', 'method')({ static: true })
+
+  @StaticOrClass()
+  class Members {
+    @Instance()
+    @InstancePath('/x')
+    run() {
+      this.#hidden()
+    }
+
+    @StaticOnly()
+    static build() {}
+
+    // @ts-expect-error a static: false annotation does not apply to a static method
+    @Instance()
+    static make() {}
+
+    // @ts-expect-error a private: false annotation does not apply to a #-private method
+    @Instance()
+    #hidden() {}
+
+    // @ts-expect-error a static: true annotation does not apply to an instance method
+    @StaticOnly()
+    list() {}
+
+    // @ts-expect-error a transform keeps the flags: static: false does not apply to a static method
+    @InstancePath('/x')
+    static route() {}
+  }
+
+  // An explicit value type takes the flags, but leaves only the check made when the class is defined.
+  const Named = createAnnotation.on('method')<string>({ static: false })
+
+  class NamedStatic {
+    @Named('x')
+    static make() {}
+  }
+
   void [
     Placement,
     RouteOnClass,
@@ -1531,6 +1709,8 @@ function annotationUsageTypeChecks(): void {
     wrongWrites,
     wrongMemberWrite,
     RepeatableWithArray,
+    Members,
+    NamedStatic,
   ]
 }
 

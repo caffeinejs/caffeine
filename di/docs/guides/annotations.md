@@ -91,6 +91,17 @@ class Users {
 }
 ```
 
+`static` and `private` restrict a member annotation further. `false` refuses a static or a `#`-private
+member; `true` takes only those; left out, both are taken. A class application is not affected. A
+refused member is a type error when the flag is a literal, written inline or `as const`, and from
+plain JavaScript or through a cast it throws `ErrInvalidDecorator` when the class is defined. With a
+value type given explicitly, such as `createAnnotation.on('method')<string>({ static: false })`, or a
+flag typed `boolean`, only that runtime check applies.
+
+```ts
+const Command = createAnnotation.on('method')((name: string) => name, { static: false, private: false })
+```
+
 Reads follow the same rule: reading a class-only annotation at member level, or a method-only annotation
 at class level, is a type error.
 

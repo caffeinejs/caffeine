@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 
 import { createAnnotation } from '../annotations.js'
+import { ErrInvalidDecorator } from '../errors.js'
 import { reflect } from '../reflect.js'
 import { Keys } from '../symbols.js'
 import type { AnyClass } from '../types.js'
@@ -215,6 +216,23 @@ describe('reflect.annotate', function () {
     expect(reflect.get(P, key, 'x')).toBeUndefined()
     expect(reflect.get(S, key, 'x')).toBe('child')
     expect(reflect.get(S, key)).toBe('base')
+  })
+
+  // The check lives where the value is written, so a decorator written by hand cannot place the key where its
+  // annotation refuses it.
+  it('refuses a hand-written decorator that writes a static: false key on a static method', function () {
+    const Instance = createAnnotation.on('method')({ static: false })
+    const write = (_target: Function, context: ClassMethodDecoratorContext) => reflect.annotate(context, Instance, true)
+    const define = () => {
+      class Jobs {
+        @write
+        static run() {}
+      }
+      return Jobs
+    }
+
+    expect(define).toThrow(ErrInvalidDecorator)
+    expect(define).toThrow('Cannot apply an annotation to static method "run": it only applies to instance members')
   })
 })
 

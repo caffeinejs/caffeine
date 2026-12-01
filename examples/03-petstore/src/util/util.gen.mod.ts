@@ -4,6 +4,7 @@
 import { mod, type Module } from '@caffeinejs/di'
 import { PrismaConfig } from './db/prisma.config.js'
 import { FallbackErrorHandler, HTTPErrorHandler } from './errors/error.handlers.js'
+import { IdempotencyConfig } from './idempotency/idempotency.config.js'
 
 export const utilModule: Module = mod({
   name: 'util',
@@ -11,5 +12,6 @@ export const utilModule: Module = mod({
     PrismaConfig,
     FallbackErrorHandler,
     HTTPErrorHandler,
+    IdempotencyConfig,
   ],
 })

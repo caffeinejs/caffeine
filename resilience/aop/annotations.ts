@@ -3,12 +3,16 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { described, type ErrorMatcher, ErrInvalidOption } from '../errors.js'
 
-// A strategy settles a call later, so only a method that returns a promise can carry one.
+// A strategy settles a call later, so only a method that returns a promise can carry one. Only a public instance method
+// is woven.
 type AsyncMethod<This, A extends unknown[], R> = (this: This, ...args: A) => Promise<R>
 
 type AsyncMethodDecorator = <This, A extends unknown[], R>(
   target: AsyncMethod<This, A, R>,
-  context: ClassMethodDecoratorContext<This, AsyncMethod<This, A, R>>,
+  context: ClassMethodDecoratorContext<This, AsyncMethod<This, A, R>> & {
+    readonly static: false
+    readonly private: false
+  },
 ) => void
 
 // `This` must hold a method named `K` taking the error, then the decorated method's arguments, and resolving to what
@@ -19,7 +23,10 @@ type FallbackDecorator<K extends string | symbol> = <
   R,
 >(
   target: AsyncMethod<This, A, R>,
-  context: ClassMethodDecoratorContext<This, AsyncMethod<This, A, R>>,
+  context: ClassMethodDecoratorContext<This, AsyncMethod<This, A, R>> & {
+    readonly static: false
+    readonly private: false
+  },
 ) => void
 
 export interface RetryAnnotationOptions {
@@ -97,13 +104,13 @@ function nameOf(decorator: string, name: unknown): string | false {
  * method that returns a promise without `async` is not reached. A method's own annotations win, kind by kind, and
  * `@Resilient(false)` keeps the class's preset off one method.
  */
-export const Resilient = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false, options?: ResilientAnnotationOptions): ResilientAnnotation => ({
-  preset: nameOf('Resilient', preset),
-  repeatable: options?.repeatable ?? false,
-})) as unknown as ((preset: string | false, options?: ResilientAnnotationOptions) => StageDecorator) &
+export const Resilient = createAnnotation.on('class', 'method')(
+  (preset: string | false, options?: ResilientAnnotationOptions): ResilientAnnotation => ({
+    preset: nameOf('Resilient', preset),
+    repeatable: options?.repeatable ?? false,
+  }),
+  { static: false, private: false },
+) as unknown as ((preset: string | false, options?: ResilientAnnotationOptions) => StageDecorator) &
   Annotation<ResilientAnnotation, 'class' | 'method'>
 
 /**
@@ -112,62 +119,50 @@ export const Resilient = createAnnotation.on(
  *
  * Retrying a method repeats everything it does. On a class, it reaches the methods `@Resilient` on a class reaches.
  */
-export const Retry = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false, options?: RetryAnnotationOptions): RetryAnnotation => ({
-  preset: nameOf('Retry', preset),
-  repeatable: options?.repeatable ?? false,
-})) as unknown as ((preset: string | false, options?: RetryAnnotationOptions) => StageDecorator) &
+export const Retry = createAnnotation.on('class', 'method')(
+  (preset: string | false, options?: RetryAnnotationOptions): RetryAnnotation => ({
+    preset: nameOf('Retry', preset),
+    repeatable: options?.repeatable ?? false,
+  }),
+  { static: false, private: false },
+) as unknown as ((preset: string | false, options?: RetryAnnotationOptions) => StageDecorator) &
   Annotation<RetryAnnotation, 'class' | 'method'>
 
 /**
  * Guards the method with the circuit breaker of the preset of that name; `false` removes the one `@Resilient` or the
  * class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
  */
-export const CircuitBreaker = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false): string | false => nameOf('CircuitBreaker', preset)) as unknown as ((
-  preset: string | false,
-) => StageDecorator) &
-  Annotation<string | false, 'class' | 'method'>
+export const CircuitBreaker = createAnnotation.on('class', 'method')(
+  (preset: string | false): string | false => nameOf('CircuitBreaker', preset),
+  { static: false, private: false },
+) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
  * Bounds how long the method may run, with the time limiter of the preset of that name; `false` removes the one
  * `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
  */
-export const TimeLimiter = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false): string | false => nameOf('TimeLimiter', preset)) as unknown as ((
-  preset: string | false,
-) => StageDecorator) &
-  Annotation<string | false, 'class' | 'method'>
+export const TimeLimiter = createAnnotation.on('class', 'method')(
+  (preset: string | false): string | false => nameOf('TimeLimiter', preset),
+  { static: false, private: false },
+) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
  * Limits how many calls of the method run at once, with the bulkhead of the preset of that name; `false` removes the
  * one `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
  */
-export const Bulkhead = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false): string | false => nameOf('Bulkhead', preset)) as unknown as ((
-  preset: string | false,
-) => StageDecorator) &
-  Annotation<string | false, 'class' | 'method'>
+export const Bulkhead = createAnnotation.on('class', 'method')(
+  (preset: string | false): string | false => nameOf('Bulkhead', preset),
+  { static: false, private: false },
+) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
  * Limits how often the method starts, with the rate limiter of the preset of that name; `false` removes the one
  * `@Resilient` or the class would give it. On a class, it reaches the methods `@Resilient` on a class reaches.
  */
-export const RateLimiter = createAnnotation.on(
-  'class',
-  'method',
-)((preset: string | false): string | false => nameOf('RateLimiter', preset)) as unknown as ((
-  preset: string | false,
-) => StageDecorator) &
-  Annotation<string | false, 'class' | 'method'>
+export const RateLimiter = createAnnotation.on('class', 'method')(
+  (preset: string | false): string | false => nameOf('RateLimiter', preset),
+  { static: false, private: false },
+) as unknown as ((preset: string | false) => StageDecorator) & Annotation<string | false, 'class' | 'method'>
 
 /**
  * Answers a failed call with another method of the same class, called with the error first and then the original
@@ -192,10 +187,11 @@ export const Fallback = createAnnotation.on('method')(
 
     return { method, on: options?.on }
   },
+  { static: false, private: false },
 ) as unknown as (<K extends string | symbol>(method: K, options?: FallbackAnnotationOptions) => FallbackDecorator<K>) &
   Annotation<FallbackAnnotation, 'method'>
 
-// Every annotation the aspect weaves, in no particular order, with the decorator name a message gives it.
+// Every annotation the aspect weaves, in no particular order, by the decorator name a message gives it.
 export const ANNOTATIONS: ReadonlyMap<Annotation<unknown, 'method'>, string> = new Map<
   Annotation<unknown, 'method'>,
   string

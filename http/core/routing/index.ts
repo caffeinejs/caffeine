@@ -22,6 +22,7 @@ export {
 export { RouteOptions, type RouteOptionsConfigurer, type RouteOptionsInput, type RouteOptionsLevel } from './options.js'
 export * from './picker.js'
 export * from './programmatic/index.js'
+export { ErrRouteRequirementUnmet, kRouteRequirements, type RouteRequirement } from './requirement.js'
 export * from './route.js'
 export * from './routing.js'
 export type * from './spec.js'

@@ -8,6 +8,7 @@ import type { RouteOptions } from './core/routing/options.js'
 import type { AuthenticationState } from './core/security/auth/authentication_state.js'
 import { type Principal } from './core/security/identity.js'
 import type { ContextPlatform } from './core/server/platform.js'
+import type { CompiledSerializer } from './core/validation/validation.js'
 import type { IRequest } from './request.js'
 
 /** The server capabilities available to this request. */
@@ -124,6 +125,15 @@ export interface IContext<
    * answer sent in full never aborts it, so work a handler started may outlive the answer under it.
    */
   get signal(): AbortSignal
+
+  /**
+   * Whether the route's handler timeout fired, or a forced close cut the request: the answer is on its way, and what
+   * the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set it.
+   */
+  get expired(): boolean
+
+  /** The route's compiled response serializer for `status`; `undefined` when its schema declares none. */
+  serializerFor(status: number): CompiledSerializer | undefined
 
   /**
    * The request's principal. The authentication hook is the expected writer; a handler that needs a

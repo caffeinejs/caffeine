@@ -1,5 +1,6 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
@@ -955,5 +956,64 @@ describe('requestPath', () => {
 
   it.each(['/%E0%A4%A', 'http:///x'])('fails %s with a 400', target => {
     expect(() => requestPath(target)).toThrow(ErrHTTPBadRequest)
+  })
+})
+
+describe('IContext.expired and IContext.serializerFor', () => {
+  // What a handler reads off its own context once its timeout fired, or what the route's serializer writes.
+  let seen: IContext | undefined
+  let release!: () => void
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let entered!: () => void
+  const started = new Promise<void>(resolve => {
+    entered = resolve
+  })
+  const timed = new Router('/t')
+  timed
+    .get('/late')
+    .timeout(100 * Millisecond)
+    .handler(async ctx => {
+      seen = ctx
+      entered()
+      await held
+      return 'late'
+    })
+  timed
+    .post('/schema')
+    .status(201)
+    .schema({ response: { 201: $t.Object({ id: $t.Number() }) } })
+    .handler(ctx => {
+      seen = ctx
+      return { id: 1 }
+    })
+  const served = createWebApplication().mount(timed)
+
+  beforeAll(async () => {
+    await served.bootstrap()
+  })
+
+  afterAll(async () => {
+    release()
+    await served.close()
+  })
+
+  it('reads expired once the handler timeout answered the request, so late work knows it is not sent', async () => {
+    const pending = served.request('/t/late')
+    await started
+    const before = seen!.expired
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(before).toBe(false)
+    expect(seen!.expired).toBe(true)
+  })
+
+  it("hands out the route's compiled serializer per status, so a plugin writes what the route would send", async () => {
+    await served.request('/t/schema', { method: 'POST' })
+
+    expect(seen!.serializerFor(201)!({ id: 1, x: 2 })).toBe('{"id":1}')
+    expect(seen!.serializerFor(404)).toBe(undefined)
   })
 })

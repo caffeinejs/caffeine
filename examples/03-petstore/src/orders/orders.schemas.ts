@@ -6,12 +6,11 @@ const ORDER_STATUS = ['PLACED', 'APPROVED', 'SHIPPED', 'DELIVERED', 'CANCELLED']
 
 export const OrderStatusSchema = $t.UnionEnum(ORDER_STATUS)
 
+// The price is the pet's and the status PLACED, never the client's: what an order costs is what its payment charges,
+// and only a payment approves it.
 export const CreateOrderSchema = $t.Object({
   petId: $t.String({ format: 'uuid' }),
   userId: $t.Optional($t.String({ format: 'uuid' })),
-  totalAmount: $t.Optional($t.String()),
-  currency: $t.Optional($t.String({ pattern: '^[A-Z]{3}$' })),
-  status: $t.Optional(OrderStatusSchema),
 })
 
 export const OrderIdParamSchema = $t.Object({
