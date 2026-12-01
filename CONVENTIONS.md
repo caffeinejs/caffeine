@@ -32,6 +32,7 @@ Run the checks when the change is complete, and again after every fix that follo
 
 One non-md file means the task is not docs-only: TSDoc inside `.ts`, `ai/llms.txt`, YAML, JSON, and a README next to a TypeScript change all count as code. When in doubt on code scope, run `make check`.
 
+- Run `make check`, `make test` and `make test:<pkg>` with `QUIET=1` (`make check QUIET=1`): the test runners then print only failing tests and their logs. The failure report is the same; a run without it prints every passing file into your context.
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.
 - A new production dependency or required peer must carry a license in the allowlist in `tools/check-licenses.mjs`; the `license-check` workflow fails the pull request otherwise.
 - A change to `http-node/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapter; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).

@@ -8,6 +8,12 @@ CLI_ASSETS := $(shell find cli/command/scaffold/templates ai -type f)
 -include Makefile.overrides # allow user specific optional overrides
 -include .env # allow user specific optional environment variables
 
+# QUIET=1 prints only failing tests and their logs: Vitest reads AI_AGENT, bun test reads AGENT=1.
+ifeq ($(QUIET),1)
+AI_AGENT ?= quiet
+AGENT ?= 1
+endif
+
 export
 
 .PHONY: build
