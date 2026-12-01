@@ -1,0 +1,71 @@
+{
+  "name": "@caffeinejs/o11y",
+  "version": "0.0.0",
+  "description": "OpenTelemetry for CaffeineJS",
+  "license": "MIT",
+  "author": "Vitor Hugo Salgado (https://github.com/vitorsalgado)",
+  "homepage": "https://github.com/caffeinejs/caffeine/tree/main/o11y#readme",
+  "bugs": {
+    "url": "https://github.com/caffeinejs/caffeine/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/caffeinejs/caffeine.git",
+    "directory": "o11y"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./aop": {
+      "types": "./dist/aop/index.d.ts",
+      "default": "./dist/aop/index.js"
+    },
+    "./http": {
+      "types": "./dist/http/index.d.ts",
+      "default": "./dist/http/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.d.ts.map",
+    "!dist/**/_spectypes"
+  ],
+  "engines": {
+    "node": "^24.22.0 || >=26.10.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc --build tsconfig.build.json",
+    "clean:dist": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
+    "@caffeinejs/std": "0.0.0",
+    "@opentelemetry/api": "^1.10.0"
+  },
+  "peerDependenciesMeta": {
+    "@caffeinejs/http": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@caffeinejs/http": "0.0.0",
+    "@caffeinejs/http-node": "0.0.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.1.1",
+    "@opentelemetry/core": "^3.1.1",
+    "@opentelemetry/sdk-metrics": "^3.1.1",
+    "@opentelemetry/sdk-trace": "^3.1.1"
+  }
+}

@@ -1,0 +1,695 @@
+import { CaffeineIoC } from '@caffeinejs/di'
+import {
+  createWebApplication,
+  ErrConfiguration,
+  ErrHTTPNotFound,
+  Router,
+  type AnyRouter,
+  type HTTPPluginConfigurer,
+  type WebApplication,
+} from '@caffeinejs/http'
+import { node, type NodeAdapter } from '@caffeinejs/http-node'
+import {
+  context,
+  diag,
+  DiagLogLevel,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+  type DiagLogger,
+  type Tracer,
+  type TracerProvider,
+} from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
+import { hrTimeToMilliseconds } from '@opentelemetry/core'
+import { TracerProvider as SDKTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { O11y, type O11yConfigurer } from '../o11y.js'
+import { telemetryHarness, type TelemetryHarness } from '../otel.testkit.js'
+import { Telemetry } from '../telemetry.js'
+import { o11y, telemetry, traceCorrelationID, type O11yHTTPBuilder } from './http.js'
+
+type TestApp = WebApplication<never, never, unknown, NodeAdapter>
+
+interface BuildOptions {
+  /** The routers to mount. */
+  routers: AnyRouter[]
+  /** Handed to `o11y(...)`. */
+  plugin?: HTTPPluginConfigurer<O11yHTTPBuilder>
+  /** Replaces the `O11y` callback; `false` installs no `O11y` at all. */
+  feature?: O11yConfigurer | false
+  /** Applied to the application before the plugin is used: `.basePath(...)`, `.errorHandling(...)`, `.server(...)`. */
+  customize?: (app: TestApp) => TestApp
+}
+
+const TRACEPARENT = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
+
+describe('o11y()', () => {
+  let h: TelemetryHarness
+  let app: TestApp | undefined
+
+  function build(options: BuildOptions): TestApp {
+    let built = createWebApplication({
+      adapter: node(),
+      container: new CaffeineIoC({ decorators: false }),
+      logger: false,
+    }) as TestApp
+    if (options.feature !== false) {
+      const defaultFeature: O11yConfigurer = o => {
+        h.register(o.contextManager)
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      }
+      built = built.install(O11y(options.feature ?? defaultFeature)) as TestApp
+    }
+    built = options.customize?.(built) ?? built
+    built = built.use(o11y(options.plugin)).mount(...options.routers) as TestApp
+    app = built
+    return built
+  }
+
+  // The plugin's server-level `onResponse` runs ahead of a route's own, so a route's hook is a latch on the request
+  // having been recorded.
+  function leaving(): { left: PromiseWithResolvers<void>; resolve: () => void } {
+    const left = Promise.withResolvers<void>()
+    return { left, resolve: () => left.resolve() }
+  }
+
+  function serverSpan(spans: readonly ReadableSpan[]): ReadableSpan | undefined {
+    return spans.find(span => span.kind === SpanKind.SERVER)
+  }
+
+  beforeEach(() => {
+    h = telemetryHarness()
+  })
+
+  afterEach(async () => {
+    await app?.close()
+    app = undefined
+    await h.close()
+  })
+
+  const pets = (): AnyRouter => new Router('/pets').get('/:id', ctx => ctx.req.param('id') ?? '')
+
+  it('records one server span named after the method and the route template', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    await booted.request('/pets/7')
+
+    const [span] = await h.spans(1)
+    expect(span?.name).toBe('GET /pets/:id')
+    expect(span?.kind).toBe(SpanKind.SERVER)
+    expect(span?.attributes).toEqual({
+      'http.request.method': 'GET',
+      'http.route': '/pets/:id',
+      'url.path': '/pets/7',
+      'url.scheme': 'http',
+      'http.response.status_code': 200,
+    })
+    expect(span?.status.code).toBe(SpanStatusCode.UNSET)
+  })
+
+  it('puts the base path in the route and the path', async () => {
+    const booted = build({ routers: [pets()], customize: a => a.basePath('/api') as TestApp })
+    await booted.bootstrap()
+
+    await booted.request('/api/pets/7')
+
+    const [span] = await h.spans(1)
+    expect(span?.name).toBe('GET /api/pets/:id')
+    expect(span?.attributes['http.route']).toBe('/api/pets/:id')
+    expect(span?.attributes['url.path']).toBe('/api/pets/7')
+  })
+
+  it('continues the trace an incoming traceparent names', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    await booted.request('/pets/7', { headers: { traceparent: TRACEPARENT } })
+
+    const [span] = await h.spans(1)
+    expect(span?.spanContext().traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+    expect(span?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
+  })
+
+  it('makes the server span the active one in the handler, across an await', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', async () => {
+          await Promise.resolve()
+          return trace.getActiveSpan()?.spanContext().spanId ?? 'none'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x')
+
+    const [span] = await h.spans(1)
+    expect(await res.text()).toBe(span?.spanContext().spanId)
+  })
+
+  it('parents a span the handler starts', async () => {
+    let tracer!: Tracer
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          tracer.startActiveSpan('inner', s => s.end())
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+    tracer = booted.container.get(Telemetry).tracer('t')
+
+    await booted.request('/x')
+
+    const spans = await h.spans(2)
+    const inner = spans.find(span => span.name === 'inner')
+    expect(inner?.parentSpanContext?.spanId).toBe(serverSpan(spans)?.spanContext().spanId)
+  })
+
+  it('parents a span that work the request left behind starts after the answer left', async () => {
+    const held = Promise.withResolvers<void>()
+    let tracer!: Tracer
+    const task = async (): Promise<void> => {
+      await held.promise
+      tracer.startSpan('late').end()
+    }
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', ctx => {
+          ctx.server.waitUntil!(task())
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+    tracer = booted.container.get(Telemetry).tracer('t')
+
+    await booted.request('/x')
+    const [server] = await h.spans(1)
+    held.resolve()
+
+    const spans = await h.spans(2)
+    const late = spans.find(span => span.name === 'late')
+    expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+  })
+
+  it('marks a 5xx as an error and records what was thrown', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new TypeError('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x')
+
+    const [span] = await h.spans(1)
+    expect(res.status).toBe(500)
+    expect(span?.status.code).toBe(SpanStatusCode.ERROR)
+    expect(span?.attributes['error.type']).toBe('TypeError')
+    expect(span?.events.map(event => event.name)).toEqual(['exception'])
+    expect(span?.attributes['http.response.status_code']).toBe(500)
+  })
+
+  it('leaves a 4xx without an error status', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new ErrHTTPNotFound('gone')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+
+    const [span] = await h.spans(1)
+    expect(span?.attributes['http.response.status_code']).toBe(404)
+    expect(span?.status.code).toBe(SpanStatusCode.UNSET)
+    expect(span?.events).toEqual([])
+    expect('error.type' in (span?.attributes ?? {})).toBe(false)
+  })
+
+  it('names a request no route matched after its method alone', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    await booted.request('/nope')
+
+    const [span] = await h.spans(1)
+    expect(span?.name).toBe('GET')
+    expect('http.route' in (span?.attributes ?? {})).toBe(false)
+    expect(span?.attributes['http.response.status_code']).toBe(404)
+  })
+
+  it('records a method it does not know as _OTHER', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    await booted.request('/x', { method: 'PROPFIND' })
+
+    const [span] = await h.spans(1)
+    expect(span?.attributes['http.request.method']).toBe('_OTHER')
+    expect(span?.attributes['http.request.method_original']).toBe('PROPFIND')
+    expect(span?.name).toBe('HTTP')
+  })
+
+  // The span name stays within the conventions' set, so a backend groups it with every other unknown method.
+  it('names a route matched by a method it does not know HTTP and the route', async () => {
+    const booted = build({ routers: [new Router('/dav').route('PROPFIND', '/:id', () => 'ok')] })
+    await booted.bootstrap()
+
+    await booted.request('/dav/7', { method: 'PROPFIND' })
+
+    const [span] = await h.spans(1)
+    expect(span?.attributes['http.request.method']).toBe('_OTHER')
+    expect(span?.name).toBe('HTTP /dav/:id')
+  })
+
+  it('measures the request once, by method, route, scheme and status', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    await booted.request('/pets/7')
+    await h.spans(1)
+
+    const points = await h.points('http.server.request.duration')
+    expect(points.length).toBe(1)
+    expect(points[0]?.attributes).toEqual({
+      'http.request.method': 'GET',
+      'http.route': '/pets/:id',
+      'url.scheme': 'http',
+      'http.response.status_code': 200,
+    })
+    expect(points[0]?.value).toMatchObject({ count: 1 })
+  })
+
+  describe('beside a span processor that misbehaves', () => {
+    function withProcessor(processor: SpanProcessor): O11yConfigurer {
+      return o => {
+        h.register(o.contextManager)
+        o.tracerProvider(new SDKTracerProvider({ spanProcessors: [processor] })).meterProvider(h.meterProvider)
+      }
+    }
+
+    function processor(onEnd: (span: ReadableSpan) => void): SpanProcessor {
+      return { onStart: () => undefined, onEnd, forceFlush: async () => undefined, shutdown: async () => undefined }
+    }
+
+    // Time an exporter spends on a span is not time the request took.
+    it('measures the same interval as the span when the processor is slow', async () => {
+      let ended: ReadableSpan | undefined
+      const slow = processor(span => {
+        ended = span
+        const start = performance.now()
+        while (performance.now() - start < 20) {
+          // Spins: the processor's own time, which neither signal may count.
+        }
+      })
+      const { left, resolve } = leaving()
+      const booted = build({
+        feature: withProcessor(slow),
+        routers: [
+          new Router('/x')
+            .get('/')
+            .hook('onResponse', resolve)
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/x')
+      await left.promise
+
+      const points = await h.points('http.server.request.duration')
+      expect(points.length).toBe(1)
+      const measuredSum = (points[0]?.value as { sum: number } | undefined)?.sum
+      expect(measuredSum).toBeCloseTo(hrTimeToMilliseconds(ended!.duration) / 1000, 6)
+    })
+
+    it('measures the request once when the processor throws', async () => {
+      const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+      diag.setLogger(logger, DiagLogLevel.ERROR)
+      const throwing = processor(() => {
+        throw new Error('exporter down')
+      })
+      const { left, resolve } = leaving()
+
+      try {
+        const booted = build({
+          feature: withProcessor(throwing),
+          routers: [
+            new Router('/x')
+              .get('/')
+              .hook('onResponse', resolve)
+              .handler(() => 'ok'),
+          ],
+        })
+        await booted.bootstrap()
+
+        const res = await booted.request('/x')
+        await left.promise
+
+        expect(res.status).toBe(200)
+        expect((await h.points('http.server.request.duration')).length).toBe(1)
+      } finally {
+        diag.disable()
+      }
+    })
+  })
+
+  it('records nothing for a route that turned telemetry off', async () => {
+    const { left, resolve } = leaving()
+    const booted = build({
+      routers: [
+        new Router('/x')
+          .config(telemetry(false))
+          .get('/')
+          .hook('onResponse', resolve)
+          .handler(() => String(trace.getActiveSpan() === undefined)),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x')
+    await left.promise
+
+    expect(await res.text()).toBe('true')
+    expect(res.headers.has('traceresponse')).toBe(false)
+    expect(h.ended.length).toBe(0)
+    expect(await h.points('http.server.request.duration')).toEqual([])
+  })
+
+  it('lets a route turn tracing off and keep its measurement', async () => {
+    const { left, resolve } = leaving()
+    const booted = build({
+      routers: [
+        new Router('/x')
+          .config(telemetry({ tracing: false }))
+          .get('/')
+          .hook('onResponse', resolve)
+          .handler(() => 'ok'),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+    await left.promise
+
+    expect(h.ended.length).toBe(0)
+    expect((await h.points('http.server.request.duration')).length).toBe(1)
+  })
+
+  it('lets a route turn metrics off and keep its span', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x')
+          .config(telemetry({ metrics: false }))
+          .get('/')
+          .handler(() => 'ok'),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+
+    expect((await h.spans(1)).length).toBe(1)
+    expect(await h.points('http.server.request.duration')).toEqual([])
+  })
+
+  it('traces only the routes that ask when tracing is off application-wide', async () => {
+    const { left, resolve } = leaving()
+    const booted = build({
+      plugin: o => {
+        o.tracing(false)
+      },
+      routers: [
+        new Router('/a')
+          .get('/')
+          .hook('onResponse', resolve)
+          .handler(() => 'a'),
+        new Router('/b')
+          .config(telemetry({ tracing: true }))
+          .get('/')
+          .handler(() => 'b'),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/a')
+    await left.promise
+    await booted.request('/b')
+    await h.spans(1)
+
+    expect(h.ended.map(span => span.name)).toEqual(['GET /b'])
+  })
+
+  it('sends the trace id back in traceresponse', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+
+    const res = await booted.request('/pets/7')
+
+    const [span] = await h.spans(1)
+    const sc = span?.spanContext()
+    expect(res.headers.get('traceresponse')).toBe(`00-${sc?.traceId}-${sc?.spanId}-01`)
+  })
+
+  it('records one span and one measurement when a server and a router both use it', async () => {
+    const { left, resolve } = leaving()
+    const router = new Router('/x')
+      .use(o11y())
+      .get('/')
+      .hook('onResponse', resolve)
+      .handler(() => 'ok')
+    const booted = build({ routers: [router] })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+    await left.promise
+
+    const points = await h.points('http.server.request.duration')
+    expect(h.ended.length).toBe(1)
+    expect(points.length).toBe(1)
+    expect(points[0]?.value).toMatchObject({ count: 1 })
+  })
+
+  // A client and a support engineer must look up the same trace for one failure.
+  // As over a matched route, the first registration decides, even when it records nothing.
+  it('records nothing for an unmatched request when the first server registration turned both signals off', async () => {
+    // `build` uses its own `o11y()` after `customize`, so the all-off one registers first.
+    const booted = build({
+      customize: a => a.use(o11y(o => o.tracing(false).metrics(false))) as TestApp,
+      routers: [pets()],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/nope')
+
+    expect(res.status).toBe(404)
+    expect(res.headers.has('traceresponse')).toBe(false)
+    expect((await h.points('http.server.request.duration')).length).toBe(0)
+  })
+
+  it('records an unmatched request once, with one trace id, under two server registrations', async () => {
+    const booted = build({
+      customize: a => a.errorHandling(e => e.correlationID(traceCorrelationID)).use(o11y()) as TestApp,
+      routers: [pets()],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/nope')
+    const body = (await res.json()) as { correlation_id?: string }
+    const spans = await h.spans(1)
+
+    expect(spans.filter(span => span.kind === SpanKind.SERVER).length).toBe(1)
+    const points = await h.points('http.server.request.duration')
+    expect(points.map(point => (point.value as { count: number }).count)).toEqual([1])
+    expect(body.correlation_id).toBe(res.headers.get('traceresponse')?.split('-')[1])
+  })
+
+  it("puts the trace id in a problem's correlation_id", async () => {
+    const booted = build({
+      customize: a =>
+        a
+          .errorHandling(e => e.correlationID(traceCorrelationID))
+          .server(() => ({ requestIDHeader: 'x-request-id' })) as TestApp,
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new Error('boom')
+        }),
+        new Router('/off').config(telemetry(false)).get('/', () => {
+          throw new Error('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const traced = (await (await booted.request('/x')).json()) as { correlation_id?: string }
+    const [span] = await h.spans(1)
+    const untraced = (await (await booted.request('/off', { headers: { 'x-request-id': 'r-1' } })).json()) as {
+      correlation_id?: string
+    }
+
+    expect(traced.correlation_id).toBe(span?.spanContext().traceId)
+    expect(untraced.correlation_id).toBe('r-1')
+  })
+
+  describe('beside another context manager', () => {
+    const providersOnly: O11yConfigurer = o => {
+      o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+    }
+
+    it('refuses to start beside another context manager', async () => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+      const booted = build({ feature: providersOnly, routers: [pets()] })
+
+      const failure = booted.bootstrap()
+
+      await expect(failure).rejects.toThrow(
+        "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
+      )
+      await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    })
+
+    it('starts beside another context manager with tracing off', async () => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+      const booted = build({
+        feature: providersOnly,
+        plugin: o => {
+          o.tracing(false)
+        },
+        routers: [pets()],
+      })
+
+      await expect(booted.bootstrap()).resolves.toBe(undefined)
+    })
+  })
+
+  // Without a manager, a handler's spans would start traces of their own, disconnected from the request's.
+  it('refuses a tracer provider given without a context manager registered', async () => {
+    const booted = build({
+      feature: o => {
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [pets()],
+    })
+
+    const failure = booted.bootstrap()
+
+    await expect(failure).rejects.toThrow(
+      "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+    )
+    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('starts with no provider and no context manager, recording nothing', async () => {
+    const booted = build({ feature: () => undefined, routers: [pets()] })
+
+    await expect(booted.bootstrap()).resolves.toBe(undefined)
+    expect((await booted.request('/pets/7')).status).toBe(200)
+  })
+
+  it('refuses to register without the O11y feature', async () => {
+    const booted = build({ feature: false, routers: [pets()] })
+
+    await expect(booted.bootstrap()).rejects.toMatchObject({ code: 'ERR_FEATURE_NOT_INSTALLED' })
+  })
+
+  it('refuses a telemetry setting that is not one, naming the route', async () => {
+    const invalid = build({
+      routers: [new Router('/pets').config({ telemetry: 'yes' as never }).get('/:id', () => 'ok')],
+    })
+
+    const failure = invalid.bootstrap()
+
+    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    await expect(failure).rejects.toThrow(/^Cannot serve "GET \/pets\/:id": its telemetry setting/)
+  })
+
+  it('refuses a telemetry setting that is an object but not a plain one', async () => {
+    const invalid = build({
+      routers: [new Router('/pets').config({ telemetry: new Date() as never }).get('/:id', () => 'ok')],
+    })
+
+    const failure = invalid.bootstrap()
+
+    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    await expect(failure).rejects.toThrow(/^Cannot serve "GET \/pets\/:id": its telemetry setting/)
+  })
+
+  it('refuses a telemetry member it does not know, naming the route and the member', async () => {
+    const unknown = build({
+      routers: [new Router('/pets').config({ telemetry: { spans: true } as never }).get('/:id', () => 'ok')],
+    })
+    await expect(unknown.bootstrap()).rejects.toThrow(
+      /^Cannot serve "GET \/pets\/:id": "spans" is not a telemetry setting/,
+    )
+  })
+
+  it('answers the request and still measures it when the tracer throws', async () => {
+    const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+    diag.setLogger(logger, DiagLogLevel.ERROR)
+    const throwing: TracerProvider = {
+      getTracer: () =>
+        ({
+          startSpan: () => {
+            throw new Error('tracer down')
+          },
+        }) as unknown as Tracer,
+    }
+    const { left, resolve } = leaving()
+
+    try {
+      const booted = build({
+        feature: o => {
+          h.register(o.contextManager)
+          o.tracerProvider(throwing).meterProvider(h.meterProvider)
+        },
+        routers: [
+          new Router('/x')
+            .get('/')
+            .hook('onResponse', resolve)
+            .handler(() => 'body'),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+      await left.promise
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('body')
+      expect(logger.error).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(logger.error).mock.calls[0]?.[0]).toBe('Cannot record HTTP telemetry on "onRequest"')
+      expect((await h.points('http.server.request.duration')).length).toBe(1)
+    } finally {
+      diag.disable()
+    }
+  })
+
+  it('records the status an onSend hook set, once the answer has left', async () => {
+    const booted = build({
+      routers: [
+        new Router('/x')
+          .get('/')
+          .hook('onSend', ctx => {
+            ctx.status(202)
+          })
+          .handler(() => 'ok'),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+
+    const [span] = await h.spans(1)
+    expect(span?.attributes['http.response.status_code']).toBe(202)
+  })
+})

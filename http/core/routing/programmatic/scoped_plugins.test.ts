@@ -1,7 +1,8 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import type { Container } from '@caffeinejs/di'
+import { contextKey, type Container } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
+import type { IContext } from '../../../context.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
 import { PluginSlot, type SlotIdentity } from '../../../plugin_slot.js'
 import { HookBatch } from '../../lifecycle/batch.js'
@@ -11,7 +12,13 @@ import { ScopedPlugins } from './scoped_plugins.js'
 import { stateOf } from './state.js'
 
 /** The server every scope belongs to. */
-const identity: SlotIdentity = { name: undefined, basePath: '', matcher: findMyWayMatcher, address: () => undefined }
+const identity: SlotIdentity = {
+  name: undefined,
+  basePath: '',
+  matcher: findMyWayMatcher,
+  address: () => undefined,
+  contextKey: contextKey<IContext>('test'),
+}
 
 const server = new PluginSlot()
 server.forServer(identity)

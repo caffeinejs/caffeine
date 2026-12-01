@@ -1,4 +1,5 @@
 import { Injectable } from '@caffeinejs/di'
+import { Traced } from '@caffeinejs/o11y/aop'
 
 import { Prisma, type PrismaClient, type Pet as PetRow } from '../../generated/prisma/client.js'
 import { kPrisma } from '../util/db/prisma.js'
@@ -41,6 +42,7 @@ function toPetDTO(row: PetRow): PetDTO {
 export class PetsRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
+  @Traced()
   async list(filters: PetFilters): Promise<PetCollection> {
     const where: Prisma.PetWhereInput = {}
     if (filters.species) {

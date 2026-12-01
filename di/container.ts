@@ -1089,6 +1089,9 @@ export class CaffeineIoC implements Container {
    * can be used for resolution. Once every binding is resolved, runs every registered bootstrap hook (an
    * `OnBootstrap` class, `@OnLifecycle({ bootstrap })`, or `.bootstrap()`) in dependency order, forcing
    * resolution of any lazy singleton binding that registered one.
+   *
+   * Eager bindings are created in registration order, and start-up stops at the first one that fails: nothing is
+   * created after it, and no singleton factory runs twice during one start-up.
    */
   async init(): Promise<void> {
     if (this._ready) {
@@ -1103,7 +1106,8 @@ export class CaffeineIoC implements Container {
     try {
       await this.resolveAsyncBindings()
 
-      const eagerResolutions: Promise<void>[] = []
+      // Checked for every binding before an eager one is created: a missing scope fails start-up with none built.
+      const eager: Binding[] = []
       for (const [key, binding] of this.registry.entries()) {
         if (binding.async) {
           continue
@@ -1118,30 +1122,36 @@ export class CaffeineIoC implements Container {
           continue
         }
 
-        eagerResolutions.push(
-          Promise.resolve()
-            .then(() => binding.factory(binding.ctx!) as unknown)
-            .then(instance => {
-              this.hooks.emit('onBindingInitialized', {
-                key: binding.ctx!.key,
-                binding,
-                instance,
-                async: false,
-              })
-            })
-            .catch(error => {
-              this.hooks.emit('onBindingInitializationFailed', {
-                key: binding.ctx!.key,
-                binding,
-                error,
-                async: false,
-              })
-              throw error
-            }),
-        )
+        eager.push(binding)
       }
 
-      await Promise.all(eagerResolutions)
+      // One at a time, stopping at the first failure, as async bindings are: a singleton whose factory threw caches
+      // nothing, so resolving the next binding that depends on it would run that factory again.
+      for (const [index, binding] of eager.entries()) {
+        try {
+          const created = binding.factory(binding.ctx!)
+          // Before waiting on it: its resolution may have created promises for bindings the loop reaches later.
+          this.settleCreatedPromises(eager.slice(index + 1))
+          // A sync binding's factory may still return a promise: start-up waits on it, and fails when it rejects.
+          const instance: unknown = await created
+          this.hooks.emit('onBindingInitialized', {
+            key: binding.ctx!.key,
+            binding,
+            instance,
+            async: false,
+          })
+        } catch (error) {
+          // Before the event, whose listener may throw.
+          this.settleCreatedPromises(eager.slice(index + 1))
+          this.hooks.emit('onBindingInitializationFailed', {
+            key: binding.ctx!.key,
+            binding,
+            error,
+            async: false,
+          })
+          throw error
+        }
+      }
 
       for (const [, binding] of this.sortBootstrapBindings()) {
         const instance = binding.factory(binding.ctx!)
@@ -1924,6 +1934,20 @@ export class CaffeineIoC implements Container {
         this.hooks.emit('onBindingInitializationFailed', { key, binding, error, async: true })
         throw error
       })
+  }
+
+  /**
+   * Handles the rejection of every promise already cached for `unvisited` eager bindings, which an earlier binding's
+   * resolution created as its dependencies. Start-up waits on each when it reaches it; until then, or when it stops
+   * before, one that rejects would surface as an unhandled rejection.
+   */
+  private settleCreatedPromises(unvisited: readonly Binding[]): void {
+    for (const binding of unvisited) {
+      const cached: unknown = this.scopes.get(binding.scopeID)?.cachedInstance(binding)
+      if (cached instanceof Promise) {
+        cached.catch(() => undefined)
+      }
+    }
   }
 
   private async resolveAsyncBindings(): Promise<void> {

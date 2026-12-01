@@ -1,5 +1,5 @@
 import type { BootstrapKit } from '@caffeinejs/application'
-import type { Container, InjectionToken } from '@caffeinejs/di'
+import type { Container, ContextKey, InjectionToken } from '@caffeinejs/di'
 
 import type { IContext } from './context.js'
 import type { HookFn, HookName } from './core/lifecycle/lifecycle.js'
@@ -48,6 +48,14 @@ export interface ScopedServer<C = unknown> {
 
   /** Where the server listens; `undefined` until it does, and once it has closed. */
   readonly address: ServerAddress | undefined
+
+  /**
+   * The slot of a request's frame that holds its context. With the container's `ContextStorage`,
+   * `storage.getStore()?.get(server.contextKey)` is the request the current continuation belongs to: the one being
+   * served, or one already answered for work it started and left behind, a `waitUntil` task included. `undefined`
+   * in a continuation no request started.
+   */
+  readonly contextKey: ContextKey<IContext>
 
   /**
    * Serves routers, compiled as `app.mount(...)` compiles them: the same guards, authorization, start-up checks and

@@ -1,0 +1,442 @@
+import { ErrFeatureNotInstalled } from '@caffeinejs/application'
+import {
+  ErrConfiguration,
+  type CorrelationIDProvider,
+  type HTTPPlugin,
+  type HTTPPluginConfigurer,
+  type HTTPSetupContext,
+  type IContext,
+  type IRequest,
+  type RouteOptions,
+} from '@caffeinejs/http'
+import { Second } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
+import {
+  diag,
+  isSpanContextValid,
+  propagation,
+  ProxyTracer,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+  type Attributes,
+  type Context,
+  type Span,
+  type TextMapGetter,
+} from '@opentelemetry/api'
+
+import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
+import { ServerOwners } from '../server_owners.js'
+import { activeTraceID, Telemetry } from '../telemetry.js'
+
+declare module '@caffeinejs/http' {
+  interface RouteOptions {
+    /** Read by `o11y()`: this route's signals over the plugin's, or `false` to record nothing for it. */
+    telemetry?: TelemetryRouteConfig | boolean
+    /** Written by `o11y()`: what is recorded for this route, and by which registration. */
+    [kPolicy]?: RoutePolicy
+  }
+}
+
+/** What `o11y()` records, and what a route's `telemetry(...)` overrides, member by member. */
+export interface TelemetryRouteConfig {
+  /** One server span per request. */
+  tracing?: boolean
+  /** One `http.server.request.duration` measurement per request. */
+  metrics?: boolean
+}
+
+const SCOPE = '@caffeinejs/o11y'
+const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
+const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
+const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+const METHODS: ReadonlySet<string> = new Set([
+  'CONNECT',
+  'DELETE',
+  'GET',
+  'HEAD',
+  'OPTIONS',
+  'PATCH',
+  'POST',
+  'PUT',
+  'QUERY',
+  'TRACE',
+])
+const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics'])
+
+const HEADERS: TextMapGetter<IRequest> = {
+  get: (req, name) => req.header(name),
+  keys: req => Object.keys(req.header()),
+}
+
+interface OwnSettings {
+  readonly tracing: boolean
+  readonly metrics: boolean
+}
+
+interface RoutePolicy {
+  readonly tracing: boolean
+  readonly metrics: boolean
+  /** The route template without the base path; `undefined` for a request no route matched. */
+  readonly route: string | undefined
+  /** The registration that records this route: its own state map. */
+  readonly owner: object
+}
+
+interface RequestState {
+  readonly start: number
+  readonly method: string
+  /** The route template with the base path; `undefined` for a request no route matched. */
+  readonly route: string | undefined
+  span: Span | undefined
+  context: Context | undefined
+  error: Error | undefined
+}
+
+/** Settings of one `o11y()`: what it records on the routes that set nothing of their own. */
+export class O11yHTTPBuilder {
+  #tracing = true
+  #metrics = true
+
+  /** One server span per request, on unless a route says otherwise. */
+  tracing(enabled = true): this {
+    this.#tracing = enabled
+    return this
+  }
+
+  /** One `http.server.request.duration` measurement per request, on unless a route says otherwise. */
+  metrics(enabled = true): this {
+    this.#metrics = enabled
+    return this
+  }
+
+  [kBuild](): OwnSettings {
+    return { tracing: this.#tracing, metrics: this.#metrics }
+  }
+}
+
+// Instrumentation never fails a request: a throw is reported to the OpenTelemetry diagnostics logger instead.
+function attempt(point: string, fn: () => void): void {
+  try {
+    fn()
+  } catch (error) {
+    diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+  }
+}
+
+function guarded<A extends unknown[]>(point: string, fn: (...args: A) => void): (...args: A) => void {
+  return (...args) => attempt(point, () => fn(...args))
+}
+
+function errorType(err: Error): string {
+  return typeof err.name === 'string' && err.name !== '' ? err.name : '_OTHER'
+}
+
+function refusal(problem: string, solution: string): ErrConfiguration {
+  return new ErrConfiguration(
+    errMessage(problem).solutions(solution).reference('@caffeinejs/http', ErrConfiguration).build(),
+  )
+}
+
+// A route's `telemetry` setting over the plugin's own, member by member.
+function resolveSetting(where: string, value: unknown, own: OwnSettings): OwnSettings {
+  if (value === undefined) {
+    return own
+  }
+  if (typeof value === 'boolean') {
+    return { tracing: value, metrics: value }
+  }
+  if (typeof value === 'object' && value !== null && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    const unknown = Object.keys(value).find(key => !MEMBERS.has(key))
+    if (unknown !== undefined) {
+      throw refusal(`Cannot serve "${where}": "${unknown}" is not a telemetry setting`, 'Use tracing or metrics')
+    }
+
+    const { tracing, metrics } = value as Record<string, unknown>
+    if (
+      (tracing === undefined || typeof tracing === 'boolean') &&
+      (metrics === undefined || typeof metrics === 'boolean')
+    ) {
+      return { tracing: tracing ?? own.tracing, metrics: metrics ?? own.metrics }
+    }
+  }
+
+  throw refusal(
+    `Cannot serve "${where}": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans`,
+    'Write "telemetry({ tracing: false })" or "telemetry(false)"',
+  )
+}
+
+function register(own: OwnSettings, context: HTTPSetupContext): void {
+  if (!context.hasFeature('o11y')) {
+    throw new ErrFeatureNotInstalled('o11y', 'Install it with .install(O11y(...)) on the application')
+  }
+
+  const telemetry = context.container.get(Telemetry)
+  const manager = context.container.get(FrameContextManager)
+  const owners = context.container.get(ServerOwners)
+  const key = context.server.contextKey
+  const tracer = telemetry.tracer(SCOPE)
+  const duration = telemetry.meter(SCOPE).createHistogram('http.server.request.duration', {
+    unit: 's',
+    description: 'Duration of HTTP server requests',
+    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  })
+  const states = new WeakMap<IContext, RequestState>()
+
+  // The server span is the active context of every continuation its request's frame carries.
+  manager[kAddAmbient](frame => {
+    const ctx = frame.get(key)
+    return ctx === undefined ? undefined : states.get(ctx)?.context
+  })
+
+  // A registered manager that carries the probe while the feature's does not see it is another manager. With none
+  // registered the API carries nothing: that passes only while nothing records, as a `ProxyTracer` does not.
+  let checked = false
+  const requireManager = (): void => {
+    if (checked) {
+      return
+    }
+    checked = true
+
+    const { carried, ours } = probeManager(manager)
+    if (carried && !ours) {
+      throw new ErrConfiguration(
+        errMessage("Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's")
+          .solutions(
+            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
+            'Turn request tracing off with o11y(o => o.tracing(false))',
+          )
+          .reference('@caffeinejs/http', ErrConfiguration)
+          .build(),
+      )
+    }
+    if (!carried && !(tracer instanceof ProxyTracer)) {
+      throw new ErrConfiguration(
+        errMessage(
+          "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+        )
+          .solutions(
+            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
+            'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
+            'Turn request tracing off with o11y(o => o.tracing(false))',
+          )
+          .reference('@caffeinejs/http', ErrConfiguration)
+          .build(),
+      )
+    }
+  }
+
+  if (own.tracing) {
+    requireManager()
+  }
+
+  // Of two registrations over one route, the first registered records it.
+  context.server.hook('onRoute', route => {
+    if (route.options[kPolicy] !== undefined) {
+      return
+    }
+
+    const { tracing, metrics } = resolveSetting(`${route.methods.join('|')} ${route.url}`, route.options.telemetry, own)
+    if (tracing) {
+      requireManager()
+    }
+    route.options[kPolicy] = { tracing, metrics, route: route.url, owner: states }
+  })
+
+  // A request no route matched has the plugin's own.
+  const ownPolicy: RoutePolicy = { tracing: own.tracing, metrics: own.metrics, route: undefined, owner: states }
+  const policyOf = (ctx: IContext): RoutePolicy => ctx.options[kPolicy] ?? ownPolicy
+
+  const begin = (ctx: IContext, policy: RoutePolicy): RequestState => {
+    const sent = ctx.req.method
+    const method = METHODS.has(sent) ? sent : '_OTHER'
+    // A request that came without the base path has `''` there, so the route agrees with `url.path`.
+    const route = policy.route === undefined ? undefined : ctx.req.basePath + policy.route
+    // Stored before any span work, so a failing tracer costs the span and nothing else.
+    const state: RequestState = {
+      start: performance.now(),
+      method,
+      route,
+      span: undefined,
+      context: undefined,
+      error: undefined,
+    }
+    states.set(ctx, state)
+
+    if (policy.tracing) {
+      const parent = propagation.extract(ROOT_CONTEXT, ctx.req, HEADERS)
+      const attributes: Attributes = {
+        'http.request.method': method,
+        'url.path': ctx.req.basePath + ctx.req.path,
+      }
+      if (method === '_OTHER') {
+        attributes['http.request.method_original'] = sent
+      }
+      if (ctx.req.protocol !== '') {
+        attributes['url.scheme'] = ctx.req.protocol
+      }
+      if (route !== undefined) {
+        attributes['http.route'] = route
+      }
+      // A method outside the known set names the span `HTTP`, as the HTTP semantic conventions ask.
+      const token = method === '_OTHER' ? 'HTTP' : method
+      state.span = tracer.startSpan(
+        route === undefined ? token : `${token} ${route}`,
+        { kind: SpanKind.SERVER, attributes, startTime: state.start },
+        parent,
+      )
+      state.context = trace.setSpan(parent, state.span)
+    }
+
+    // Entries are never deleted: the map is weak, and work a request left behind still reads its trace.
+    return state
+  }
+
+  // A request refused before its hooks ran skips `onRequest` and reaches `onError` first, which begins it.
+  const stateOf = (ctx: IContext): RequestState | undefined => {
+    const policy = policyOf(ctx)
+    if (policy.owner !== states) {
+      return undefined
+    }
+    // A request no route matched has no route to elect its owner: the first registration on the server owns it, as it
+    // would a route, even when it records nothing.
+    if (policy === ownPolicy && !owners.claim(context.server.name, states)) {
+      return undefined
+    }
+    if (!policy.tracing && !policy.metrics) {
+      return undefined
+    }
+    return states.get(ctx) ?? begin(ctx, policy)
+  }
+
+  // Both signals cover the same interval, taken before either is recorded, and neither one's failure costs the other.
+  const finish = (ctx: IContext): void => {
+    const end = performance.now()
+    const state = states.get(ctx)
+    if (state === undefined) {
+      return
+    }
+
+    const policy = policyOf(ctx)
+    const status = ctx.statusCode
+    const failed = status >= 500
+    const type = failed ? (state.error === undefined ? String(status) : errorType(state.error)) : undefined
+
+    if (policy.metrics) {
+      attempt('onResponse', () => {
+        const attributes: Attributes = {
+          'http.request.method': state.method,
+          'http.response.status_code': status,
+        }
+        if (state.route !== undefined) {
+          attributes['http.route'] = state.route
+        }
+        if (ctx.req.protocol !== '') {
+          attributes['url.scheme'] = ctx.req.protocol
+        }
+        if (type !== undefined) {
+          attributes['error.type'] = type
+        }
+        duration.record((end - state.start) / Second, attributes)
+      })
+    }
+
+    const span = state.span
+    if (span !== undefined) {
+      attempt('onResponse', () => {
+        span.setAttribute('http.response.status_code', status)
+        if (type !== undefined) {
+          span.setAttribute('error.type', type)
+          if (state.error !== undefined) {
+            span.recordException(state.error)
+          }
+          span.setStatus({ code: SpanStatusCode.ERROR })
+        }
+        span.end(end)
+      })
+    }
+  }
+
+  context.server.hook(
+    'onRequest',
+    guarded('onRequest', (ctx: IContext) => {
+      stateOf(ctx)
+    }),
+  )
+  context.server.hook(
+    'onError',
+    guarded('onError', (ctx: IContext, err: Error) => {
+      const state = stateOf(ctx)
+      if (state !== undefined) {
+        state.error = err
+      }
+    }),
+  )
+  context.server.hook(
+    'onSend',
+    guarded('onSend', (ctx: IContext) => {
+      const span = states.get(ctx)?.span
+      if (span === undefined) {
+        return
+      }
+      const sc = span.spanContext()
+      if (isSpanContextValid(sc)) {
+        ctx.header(
+          'traceresponse',
+          `00-${sc.traceId}-${sc.spanId}-${(sc.traceFlags & 0xff).toString(16).padStart(2, '0')}`,
+        )
+      }
+    }),
+  )
+  context.server.hook('onResponse', guarded('onResponse', finish))
+}
+
+/**
+ * Records HTTP telemetry for the scope it is used in: one `SERVER` span and one `http.server.request.duration`
+ * measurement, in seconds, per request, both on by default.
+ *
+ * The span is named `METHOD /route/template`, or the method alone for a request no route matched, and carries
+ * `http.request.method`, `http.route`, `url.path`, `url.scheme` and `http.response.status_code`; a method outside the
+ * known set is recorded as `_OTHER`, with `http.request.method_original`, and names the span `HTTP`. The span and the
+ * measurement cover the same interval. The measurement carries the method, the
+ * route, the scheme and the status. The query string, headers and bodies are never recorded.
+ *
+ * The span is the active one inside the handler, everything it awaits, and work the request leaves behind. An incoming
+ * trace context is continued through the propagator the SDK registered; a context active around the server is not, so
+ * a request made inside a span continues it only through its headers. A 5xx sets status `ERROR`, records `error.type`
+ * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
+ *
+ * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
+ * route, or two on one server for a request no route matched, the first registered records it. Register it first, so
+ * the span covers the plugins after it. An SDK
+ * instrumentation for incoming HTTP requests, enabled beside it, records each request a second time.
+ *
+ * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
+ * @throws ErrConfiguration at start-up when tracing is on and another context manager is registered, or none is while a
+ * tracer provider records, and for a route whose `telemetry` setting is not one.
+ */
+export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
+  return {
+    register(context) {
+      const builder = new O11yHTTPBuilder()
+      configure?.(builder, context)
+      register(builder[kBuild](), context as HTTPSetupContext)
+    },
+  }
+}
+
+/**
+ * Sets what `o11y()` records for a route, or for every route of a group, over the plugin's settings, member by member;
+ * `false` records nothing, `true` everything.
+ */
+export function telemetry(options: TelemetryRouteConfig | boolean): Partial<RouteOptions> {
+  return { telemetry: options }
+}
+
+/**
+ * A problem's `correlation_id` from the active trace: `.errorHandling(e => e.correlationID(traceCorrelationID))`. The
+ * request ID where the request is not traced.
+ */
+export const traceCorrelationID: CorrelationIDProvider = ctx => activeTraceID() ?? ctx.req.id

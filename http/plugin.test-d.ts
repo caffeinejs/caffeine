@@ -1,3 +1,6 @@
+import type { ContextKey } from '@caffeinejs/di'
+import { expectTypeOf } from 'vitest'
+
 import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext, IContext, Next, ScopedServer } from './index.js'
 
 declare const server: ScopedServer<{ app: { x: number } }>
@@ -48,3 +51,6 @@ server.use(probed, { hook: 'preHandler' })
 server.use(() => new Stamp())
 // @ts-expect-error A register typed for another configuration
 server.use(new Audit())
+
+// The slot of the request frame, typed on what hooks receive.
+expectTypeOf(server.contextKey).toEqualTypeOf<ContextKey<IContext>>()

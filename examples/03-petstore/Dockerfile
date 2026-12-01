@@ -26,7 +26,7 @@ FROM oven/bun:1@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b40
 WORKDIR /app
 COPY --from=base /app /app
 WORKDIR /app/examples/03-petstore
-RUN bun /app/cli/dist/bin.js generate
+RUN bun /app/cli/dist/bin.js generate modules
 
 FROM base AS runtime
 

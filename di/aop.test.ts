@@ -194,6 +194,35 @@ describe('weaving an aspect into an instance', () => {
       expect(calls).toEqual(['agen', 'sync', 'async', 'gen'])
     })
 
+    // A promise subclass carries methods of its own, such as a way to cancel: a new promise in its place would drop them.
+    it('returns the very promise an aspect with only around returns', async () => {
+      class Cancellable<T> extends Promise<T> {
+        readonly cancel = vi.fn()
+      }
+      const made = new Cancellable<number>(resolve => resolve(1))
+      class Source {
+        load(): Cancellable<number> {
+          return made
+        }
+      }
+      class Around implements MethodAspect {
+        around(jp: JoinPoint) {
+          return jp.proceed()
+        }
+      }
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Source, t => t.toSelf())
+      di.aspect(Around, t => t.toSelf().pointcuts($aop.forClass(Source)))
+      await di.init()
+
+      const result = di.get(Source).load()
+      result.cancel()
+
+      expect(result).toBe(made)
+      expect(made.cancel).toHaveBeenCalledTimes(1)
+      expect(await result).toBe(1)
+    })
+
     // `super.m()` reaches the base method directly, not through the instance, so it is not advised a second time.
     it('advises an override that calls super once', async () => {
       class Base {

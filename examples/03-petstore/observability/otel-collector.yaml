@@ -1,0 +1,23 @@
+# The petstore's OTLP in; metrics out to Prometheus, traces to the log.
+receivers:
+  otlp:
+    protocols:
+      http:
+        # The default listens on localhost only, which nothing outside this container reaches.
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  # Appends /v1/metrics: Prometheus' OTLP receiver.
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [otlphttp/prometheus]
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

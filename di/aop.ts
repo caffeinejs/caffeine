@@ -500,6 +500,15 @@ function runAspect(aspect: MethodAspect, joinPoint: JoinPoint): unknown {
     } catch (e) {
       return handleError(aspect, joinPoint, e as Error)
     }
+    // An aspect with only `around` gets its result back as it returned it: the caller keeps that very object.
+    if (
+      aspect.before === undefined &&
+      aspect.afterReturn === undefined &&
+      aspect.afterThrow === undefined &&
+      aspect.after === undefined
+    ) {
+      return result
+    }
     if (result instanceof Promise) {
       // Use two-arg .then so hook errors inside handleReturn don't route through handleError
       return result.then(
