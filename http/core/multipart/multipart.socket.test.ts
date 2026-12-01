@@ -131,8 +131,8 @@ describe('multipart() on the socket', () => {
     }
   })
 
-  // A slow upload whose handler timed out: the form must not keep buffering what the client still sends. That the
-  // adapter resets the stream is http-node's to test; here, what the handler's formData() is told.
+  // A slow upload whose handler timed out: the form must not keep buffering what the client still sends. How the
+  // adapter reads on and resets the stream is http-node's to test; here, what the handler's formData() is told.
   it('fails formData() with ERR_REQUEST_BODY_DISCARDED once a timeout has answered an HTTP/2 upload still arriving', async () => {
     const started = Promise.withResolvers<void>()
     const failed = Promise.withResolvers<unknown>()

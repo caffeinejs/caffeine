@@ -23,6 +23,7 @@ const SPACE = 0x20
 const QUOTE = 0x22
 const SEMICOLON = 0x3b
 const EQUALS = 0x3d
+const BACKSLASH = 0x5c
 
 // RFC 9110 §5.6.2 `tchar`.
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
@@ -37,6 +38,8 @@ const WHATWG_ESCAPE = /%(?:22|0d|0a)/gi
 const HEAD_DECODER = new TextDecoder('utf-8', { ignoreBOM: true })
 // A `filename*` in UTF-8: bytes that are not UTF-8 leave it unread.
 const EXTENDED_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+// RFC 9110 §5.6.4 `quoted-pair`: a backslash and the character it escapes.
+const QUOTED_PAIR = /\\([\s\S])/g
 
 /**
  * The boundary a `multipart/form-data` `Content-Type` names.
@@ -45,7 +48,7 @@ const EXTENDED_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true
  *   RFC 2046 does not allow.
  */
 export function boundaryOf(contentType: string): string {
-  const list = parameterList(contentType)
+  const list = parameterList(contentType, true)
   if (list === undefined) {
     throw new ErrMultipartMalformed('its Content-Type is malformed')
   }
@@ -104,7 +107,7 @@ export function parsePartHead(block: Uint8Array): PartHead {
     throw new ErrMultipartMalformed('a part has no Content-Disposition')
   }
 
-  const parsed = parameterList(disposition)
+  const parsed = parameterList(disposition, false)
   if (parsed === undefined) {
     throw new ErrMultipartMalformed('a part header is malformed')
   }
@@ -126,7 +129,7 @@ export function parsePartHead(block: Uint8Array): PartHead {
     )
   }
 
-  if (contentType !== undefined && parameterList(contentType) === undefined) {
+  if (contentType !== undefined && parameterList(contentType, true) === undefined) {
     throw new ErrMultipartMalformed('a part header is malformed')
   }
 
@@ -135,10 +138,11 @@ export function parsePartHead(block: Uint8Array): PartHead {
 
 /**
  * Reads `header` as a value and its parameters, `undefined` when they do not parse: an unterminated quoted string, a
- * missing `=` or a space beside it, an empty name, a name seen twice, or text after a closing quote. A quoted string
- * runs to the next `"`, as a browser writes it: a backslash is an ordinary character.
+ * missing `=` or a space beside it, an empty name, a name seen twice, or text after a closing quote. With `quotedPairs`,
+ * a quoted string reads RFC 9110 quoted-pairs, as a `Content-Type` writes them; without, it runs to the next `"`, as a
+ * browser writes a `Content-Disposition`, and a backslash is an ordinary character.
  */
-function parameterList(header: string): ParameterList | undefined {
+function parameterList(header: string, quotedPairs: boolean): ParameterList | undefined {
   const length = header.length
   let at = header.indexOf(';')
   if (at === -1) {
@@ -172,11 +176,11 @@ function parameterList(header: string): ParameterList | undefined {
     let parameter: string
     const first = header.charCodeAt(at)
     if (first === QUOTE) {
-      const close = header.indexOf('"', at + 1)
+      const close = quotedPairs ? closingQuote(header, at + 1) : header.indexOf('"', at + 1)
       if (close === -1) {
         return undefined
       }
-      parameter = header.slice(at + 1, close)
+      parameter = quotedPairs ? header.slice(at + 1, close).replace(QUOTED_PAIR, '$1') : header.slice(at + 1, close)
       at = skipSpace(header, close + 1)
       if (at < length && header.charCodeAt(at) !== SEMICOLON) {
         return undefined
@@ -239,6 +243,20 @@ function isTokenCode(code: number): boolean {
     (code >= 0x30 && code <= 0x39) ||
     (code < 0x80 && "!#$%&'*+-.^_`|~".includes(String.fromCharCode(code)))
   )
+}
+
+// The index of the `"` that closes a quoted string read from `from`, a backslash escaping the character after it; -1
+// when none does.
+function closingQuote(text: string, from: number): number {
+  for (let at = from; at < text.length; at++) {
+    const code = text.charCodeAt(at)
+    if (code === BACKSLASH) {
+      at++
+    } else if (code === QUOTE) {
+      return at
+    }
+  }
+  return -1
 }
 
 // The index of the first character at or after `from` that is neither a space nor a tab.

@@ -1,8 +1,10 @@
+import { runInNewContext } from 'node:vm'
+
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { describe, expect, it } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
-import { MultipartBody, type MultipartLimits, type MultipartPart } from './body.js'
+import { MultipartBody, type MultipartFile, type MultipartLimits, type MultipartPart } from './body.js'
 import { ErrMultipartLimit, ErrMultipartMalformed, ErrMultipartPartSkipped } from './errors.js'
 import { chunked, encode, field, file, type RawPart } from './multipart.testkit.js'
 
@@ -293,6 +295,41 @@ describe('MultipartBody.file() and files()', () => {
 
   it('lists every file in order', async () => {
     expect((await bodyOf(PARTS).body.files()).map(f => f.name)).toEqual(['a.txt', 'b.txt'])
+  })
+})
+
+// A source in another realm, such as a `vm` context, hands over byte arrays its own `Uint8Array` built.
+describe('MultipartBody bytes from another realm', () => {
+  /** `bytes` copied into a `Uint8Array` of a new realm. */
+  function foreignBytes(bytes: Uint8Array): Uint8Array {
+    const foreign = runInNewContext('new Uint8Array(n)', { n: bytes.length }) as Uint8Array
+    foreign.set(bytes)
+    return foreign
+  }
+
+  function foreignBody(): MultipartBody {
+    const bytes = foreignBytes(encode([file('doc', 'a.txt', 'file text', 'text/plain')], BOUNDARY))
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    })
+    return new MultipartBody(source, BOUNDARY, LIMITS)
+  }
+
+  it('keeps a file whose bytes come from another realm in formData()', async () => {
+    const doc = (await foreignBody().formData()).get('doc') as File
+
+    expect(doc.size).toBe(9)
+    expect(await doc.text()).toBe('file text')
+  })
+
+  it('streams a file whose bytes come from another realm through parts()', { timeout: 2000 }, async () => {
+    const { value: part } = await foreignBody().parts().next()
+
+    expect(part?.kind).toBe('file')
+    expect(new TextDecoder().decode(await bytesOf((part as MultipartFile).stream))).toBe('file text')
   })
 })
 

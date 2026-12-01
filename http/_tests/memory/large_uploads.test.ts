@@ -715,7 +715,8 @@ describe('a large upload', () => {
       await vi.advanceTimersByTimeAsync(1 * Second)
       expect(await status).toBe(503)
 
-      // What the client still sends must not be held. 48 MiB stays under the limit, so only the reset stops it.
+      // What the client still sends must not be held. 48 MiB stays under what is read on: the client's end closes the
+      // stream.
       for (let sent = 0; sent < 48 * MiB && !closed; sent += CHUNK) {
         if (!stream.write(RANDOM[(sent / CHUNK) % RANDOM.length])) {
           await new Promise<void>(resolve => {
@@ -732,6 +733,7 @@ describe('a large upload', () => {
 
       expect(await meter.retained()).toBeLessThan(16 * MiB)
       if (!closed) {
+        stream.end()
         await once(stream, 'close')
       }
       expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)

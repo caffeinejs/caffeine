@@ -76,6 +76,21 @@ describe('boundaryOf', () => {
       reason('its Content-Type is malformed'),
     )
   })
+
+  // RFC 9110 §5.6.4: a backslash in a quoted string escapes the character after it.
+  it('reads the boundary after a parameter whose quoted value escapes a quote', () => {
+    expect(boundaryOf('multipart/form-data; note="say \\"hi\\""; boundary=abc')).toBe('abc')
+  })
+
+  it('reads a quoted-pair in a quoted boundary as the character it escapes', () => {
+    expect(boundaryOf('multipart/form-data; boundary="a\\bc"')).toBe('abc')
+  })
+
+  it('refuses a quoted string whose closing quote is escaped', () => {
+    expect(refusal(() => boundaryOf('multipart/form-data; note="a\\"; boundary=abc'))).toBe(
+      reason('its Content-Type is malformed'),
+    )
+  })
 })
 
 describe('parsePartHead', () => {
@@ -231,6 +246,23 @@ describe('parsePartHead', () => {
     expect(
       refusal(() =>
         parsePartHead(head('Content-Disposition: form-data; name="a"', 'Content-Type: text/plain; charset')),
+      ),
+    ).toBe(reason('a part header is malformed'))
+  })
+
+  // A browser sends a File's type as the page wrote it, a quoted-pair included.
+  it('accepts a part Content-Type whose quoted parameter escapes a quote, kept as sent', () => {
+    const type = parsePartHead(
+      head('Content-Disposition: form-data; name="a"', 'Content-Type: text/plain; x="a\\"b"'),
+    ).type
+
+    expect(type).toBe('text/plain; x="a\\"b"')
+  })
+
+  it('refuses a part Content-Type whose quoted string never closes', () => {
+    expect(
+      refusal(() =>
+        parsePartHead(head('Content-Disposition: form-data; name="a"', 'Content-Type: text/plain; x="a\\"')),
       ),
     ).toBe(reason('a part header is malformed'))
   })

@@ -325,6 +325,26 @@ describe('multipart()', () => {
     expect((await app.request('/files/abc', upload(FORM))).status).toBe(400)
   })
 
+  // The engine reads the body by the client's own Content-Type, before validation runs.
+  it('reads the upload when a headers schema rewrites content-type to its media type', async () => {
+    const app = await served(
+      undefined,
+      new Router('/typed')
+        .post('/')
+        .schema({
+          headers: z.object({ 'content-type': z.string().transform(value => value.split(';')[0]!.trim()) }),
+        })
+        .handler(async ctx => ({
+          type: ctx.req.header('content-type'),
+          form: await summary(await multipartBody(ctx).formData()),
+        })),
+    )
+    const res = await app.request('/typed', upload(FORM))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ type: 'multipart/form-data', form: FORM_READ })
+  })
+
   it('leaves a GET route untouched', async () => {
     const app = await served(
       undefined,

@@ -151,7 +151,10 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
           // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
           // a declared length over the limit is refused here.
           route.hook('preHandler', ctx => {
-            if (BODY_METHODS.has(ctx.req.method) && isMultipart(ctx.req.header('content-type'))) {
+            if (
+              BODY_METHODS.has(ctx.req.method) &&
+              isMultipart((ctx as unknown as Context).req.wireHeader('content-type'))
+            ) {
               multipartBody(ctx)
             }
           })
@@ -186,7 +189,7 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
     return built
   }
 
-  const type = req.header('content-type')
+  const type = req.wireHeader('content-type')
   if (!BODY_METHODS.has(req.method) || !isMultipart(type)) {
     throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
   }

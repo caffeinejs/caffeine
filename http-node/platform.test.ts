@@ -1,7 +1,7 @@
 import assert from 'node:assert'
 import { once } from 'node:events'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
-import { connect as http2Connect, constants as http2Constants } from 'node:http2'
+import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
 
@@ -1863,13 +1863,20 @@ describe('the request body on Node', () => {
     }
   })
 
-  // RFC 9113 §8.1: a server that answered before the whole request arrived resets the stream with NO_ERROR, the
-  // HTTP/2 counterpart of closing the connection, so a client still sending stops.
-  it('resets the HTTP/2 stream with NO_ERROR when a route cancels its read before answering', async () => {
+  // RFC 9113 §8.1: a server that answered before the whole request arrived reads on what the client still sends, as
+  // over HTTP/1.1, rather than reset the stream under it: some clients then lose the answer they were sent.
+  it('reads on the HTTP/2 stream a route cancels its read of before answering, and closes it once the client ends', async () => {
+    let incoming: { readonly readableEnded: boolean } | undefined
+    let serverClosed: Promise<unknown> | undefined
     const routes = new Router('/b')
     routes
       .post('/early')
       .extend(bodyAsStream())
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        incoming = ctx.platform.incoming
+        serverClosed ??= once(ctx.platform.incoming, 'close')
+      })
       .handler(async ctx => {
         const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
         await reader.read()
@@ -1881,13 +1888,19 @@ describe('the request body on Node', () => {
     const session = http2Connect(origin)
     try {
       const stream = session.request({ ':method': 'POST', ':path': '/b/early', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
       const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
       const closed = once(stream, 'close')
       stream.resume()
       stream.write('ping')
 
       expect(await status).toBe(401)
+      stream.end('rest')
       await closed
+      // Read to the client's end, not reset under it.
+      // Its own `close` comes whether the stream ended or was reset.
+      await serverClosed
+      expect(incoming?.readableEnded).toBe(true)
       expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
     } finally {
       session.close()
@@ -1895,20 +1908,25 @@ describe('the request body on Node', () => {
   })
 
   // An HTTP/2 response reports `finish` only as its stream closes, which a client still sending holds open: the read
-  // must stop once the answer itself has left, and the stream is reset with NO_ERROR (RFC 9113 §8.1) so the client
-  // stops sending.
+  // must stop once the answer itself has left. What the client still sends is read on, and the stream is reset with
+  // NO_ERROR (RFC 9113 §8.1) once 5 s have passed.
   it.each([
     ['buffered', false],
     ['streamed', true],
   ])(
-    'drops a %s read over HTTP/2 once a timeout answer has left, and resets the stream with NO_ERROR',
+    'drops a %s read over HTTP/2 once a timeout answer has left, reads on, and resets the stream with NO_ERROR after 5 s',
     async (_, streamed) => {
       const started = Promise.withResolvers<void>()
       const failed = Promise.withResolvers<unknown>()
+      let server: { readonly destroyed: boolean } | undefined
       const routes = new Router('/b')
       const route = routes.post('/slow')
       ;(streamed ? route.extend(bodyAsStream()) : route)
-        .hook('onRequest', () => started.resolve())
+        .hook('onRequest', ctx => {
+          assert(ctx.platform.name === 'node')
+          server = (ctx.platform.outgoing as Http2ServerResponse).stream
+          started.resolve()
+        })
         .handler(async ctx => {
           try {
             const body = await ctx.req.body()
@@ -1940,7 +1958,11 @@ describe('the request body on Node', () => {
         await vi.advanceTimersByTimeAsync(1 * Second)
 
         expect(await status).toBe(503)
+        await vi.advanceTimersByTimeAsync(5 * Second - 1)
+        expect(server?.destroyed).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
         await closed
+        expect(server?.destroyed).toBe(true)
         expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
         if (streamed) {
           expect(((await failed.promise) as { code?: unknown }).code).toBe('ERR_REQUEST_BODY_DISCARDED')
@@ -1952,26 +1974,230 @@ describe('the request body on Node', () => {
     },
   )
 
-  it('answers 413 to an HTTP/2 body over the limit while the client is still sending, and resets the stream', async () => {
-    const { origin } = await serve(echo(), { settings: { http2: true, bodyLimit: 10 * Byte } })
+  it('answers 413 to an HTTP/2 body over the limit while the client is still sending, and closes the stream once the client ends', async () => {
+    let incoming: { readonly readableEnded: boolean } | undefined
+    let serverClosed: Promise<unknown> | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/echo')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        incoming = ctx.platform.incoming
+        serverClosed ??= once(ctx.platform.incoming, 'close')
+      })
+      .handler(ctx => ctx.req.body())
+    const { origin } = await serve(routes, { settings: { http2: true, bodyLimit: 10 * Byte } })
 
     const session = http2Connect(origin)
     try {
       const stream = session.request({ ':method': 'POST', ':path': '/b/echo', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
       const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
       const closed = once(stream, 'close')
       stream.resume()
       stream.write('x'.repeat(11))
 
       expect(await status).toBe(413)
+      stream.end('y'.repeat(100))
       await closed
+      // Its own `close` comes whether the stream ended or was reset.
+      await serverClosed
+      expect(incoming?.readableEnded).toBe(true)
       expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
     } finally {
       session.close()
     }
   })
 
-  // What the client sent and nobody read would keep the reset stream, and with it the session, open.
+  it('stops reading a refused HTTP/2 body after 64 MiB though the client keeps sending', async () => {
+    const { origin } = await serve(echo(), { settings: { http2: true, bodyLimit: 1 * MiB } })
+    // Only the byte cap may reset the stream: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/echo', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+
+      const chunk = new Uint8Array(64 * 1024)
+      let written = 0
+      // Bounded, so a server that never stops reading fails the assertion rather than the timeout. A stream already
+      // closed takes no write and emits nothing more to wait on.
+      while (!stream.destroyed && written < 256 * MiB) {
+        written += chunk.byteLength
+        if (!stream.write(chunk) && !stream.destroyed) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              stream.off('drain', done)
+              stream.off('close', done)
+              resolve()
+            }
+            stream.on('drain', done)
+            stream.on('close', done)
+          })
+        }
+      }
+
+      expect(await status).toBe(413)
+      // 64 MiB dropped, and what the streams held on either side.
+      expect(written).toBeGreaterThan(64 * MiB)
+      expect(written).toBeLessThan(96 * MiB)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // Node resets an HTTP/2 stream whose body nothing read once the answer has left: read on instead, as over HTTP/1.1.
+  it('answers a route that never touched its HTTP/2 body, and reads on until the client ends', async () => {
+    let incoming: { readonly readableEnded: boolean } | undefined
+    let serverClosed: Promise<unknown> | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .extend(bodyAsStream())
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        incoming ??= ctx.platform.incoming
+        serverClosed ??= once(ctx.platform.incoming, 'close')
+      })
+      .handler(ctx => ctx.status(401).body('no'))
+    routes.get('/hit').handler(() => 'hit')
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/refuse', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      let body = ''
+      stream.setEncoding('utf8')
+      stream.on('data', (chunk: string) => (body += chunk))
+      const answered = once(stream, 'end')
+      const closed = once(stream, 'close')
+      stream.write(new Uint8Array(64 * 1024))
+
+      expect(await status).toBe(401)
+      await answered
+      expect(body).toBe('no')
+      // Frames arrive in order: once a later request on the session is answered, a reset of this stream would be in.
+      const hit = session.request({ ':path': '/b/hit' }, { endStream: true })
+      hit.resume()
+      await once(hit, 'close')
+      expect(stream.closed).toBe(false)
+
+      stream.end()
+      await closed
+      // Its own `close` comes whether the stream ended or was reset.
+      await serverClosed
+      expect(incoming?.readableEnded).toBe(true)
+    } finally {
+      session.close()
+    }
+  })
+
+  // Answered by an onRequest hook, as an authentication gate refuses: no read of the body was ever built.
+  it('resets an HTTP/2 stream whose body nothing touched after 5 s of a client that neither sends nor ends', async () => {
+    let server: { readonly destroyed: boolean } | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        server = (ctx.platform.outgoing as Http2ServerResponse).stream
+        ctx.status(401).body('no')
+      })
+      .handler(() => 'unreachable')
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/refuse', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const closed = once(stream, 'close')
+      stream.resume()
+      stream.write(new Uint8Array(64 * 1024))
+      await once(stream, 'end')
+
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(server?.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(server?.destroyed).toBe(true)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // A read the route holds, failed by a timeout answer, reads on through its own reader: past the route's limit too.
+  it('reads on a streamed HTTP/2 read a timeout answer failed, past the route limit, up to 64 MiB', async () => {
+    const started = Promise.withResolvers<void>()
+    const routes = new Router('/b')
+    routes
+      .post('/slow')
+      .bodyLimit(1 * MiB)
+      .extend(bodyAsStream())
+      .hook('onRequest', () => started.resolve())
+      .handler(async ctx => {
+        await readAll(ctx.req.body() as ReadableStream<Uint8Array>)
+        return 'read'
+      })
+    const { origin } = await serve(routes, { settings: { http2: true, handlerTimeout: 1 * Second } })
+    // Only the byte cap may reset the stream: the clock moves only for the timeout answer.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/slow', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+      stream.write(new Uint8Array(64 * 1024))
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      expect(await status).toBe(503)
+
+      const chunk = new Uint8Array(64 * 1024)
+      let written = 64 * 1024
+      // Bounded, so a server that never stops reading fails the assertion rather than the timeout. A stream already
+      // closed takes no write and emits nothing more to wait on.
+      while (!stream.destroyed && written < 256 * MiB) {
+        written += chunk.byteLength
+        if (!stream.write(chunk) && !stream.destroyed) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              stream.off('drain', done)
+              stream.off('close', done)
+              resolve()
+            }
+            stream.on('drain', done)
+            stream.on('close', done)
+          })
+        }
+      }
+
+      // 64 MiB dropped, and what the streams held on either side.
+      expect(written).toBeGreaterThan(64 * MiB)
+      expect(written).toBeLessThan(96 * MiB)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  // A stream read on after its answer closes once the client ends, and with it the app.
   it('closes the app after a large answer to an HTTP/2 body over the limit', async () => {
     const routes = new Router('/b')
     routes
@@ -2004,6 +2230,7 @@ describe('the request body on Node', () => {
       stream.on('data', (chunk: Buffer) => (received += chunk.byteLength))
       const closed = once(stream, 'close')
       stream.write(new Uint8Array(1 * MiB))
+      stream.end()
       await closed
 
       expect([received, stream.rstCode]).toEqual([4 * MiB, http2Constants.NGHTTP2_NO_ERROR])

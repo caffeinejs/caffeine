@@ -11,18 +11,20 @@ export const sourceAliases = [
   { find: '@caffeinejs/http', replacement: fileURLToPath(new URL('./index.ts', import.meta.url)) },
 ]
 
+export const plugins = [
+  swc.vite({
+    // Vite already applied the dist file's source map; SWC must not apply it again.
+    inputSourceMap: false,
+    jsc: {
+      parser: { syntax: 'typescript', decorators: true },
+      transform: { decoratorVersion: '2022-03' },
+      target: 'es2022',
+    },
+  }),
+]
+
 export default defineConfig({
-  plugins: [
-    swc.vite({
-      // Vite already applied the dist file's source map; SWC must not apply it again.
-      inputSourceMap: false,
-      jsc: {
-        parser: { syntax: 'typescript', decorators: true },
-        transform: { decoratorVersion: '2022-03' },
-        target: 'es2022',
-      },
-    }),
-  ],
+  plugins,
   // @ts-expect-error — oxc is an experimental Vitest option not yet in Vite's types
   oxc: false,
   resolve: { alias: sourceAliases },
@@ -30,8 +32,9 @@ export default defineConfig({
     name: 'http',
     pool: 'threads',
     include: ['**/*.test.ts'],
-    // Measured on its own, in a fork with the collector exposed: `npm run test:memory`.
-    exclude: [...configDefaults.exclude, '_tests/memory/**'],
+    // The memory suites are measured on their own, in a fork with the collector exposed: `npm run test:memory`. The
+    // browser suites run in a browser: `npm run test:browser`.
+    exclude: [...configDefaults.exclude, '_tests/memory/**', '**/*.browser.test.ts'],
     environment: 'node',
     testTimeout: 30000,
     hookTimeout: 30000,

@@ -1,11 +1,11 @@
 import { constants, type ClientHttp2Session, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http2'
 
-import { KiB } from '@caffeinejs/std/bytes'
+import { Byte, KiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { Attachment, Catch, ErrHTTP, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
 import { closeAll, exchange, open } from './client.js'
-import { closeAllRaw } from './frames.js'
+import { closeAllRaw, Flag, FrameType, RawSession, type Frame } from './frames.js'
 import { serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
@@ -346,6 +346,62 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
     expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
     expect(completed).toBe(before)
     await expectServing(served)
+  })
+})
+
+// "A server can send a complete response prior to the client sending an entire request … the server MAY request that
+// the client abort transmission of a request without error by sending a RST_STREAM with an error code of NO_ERROR
+// after sending a complete response (i.e., a frame with the END_STREAM flag set)." The server answers early, then reads
+// on what the client still sends, as over HTTP/1.1: a reset there costs some clients the answer they were sent.
+describe.each(TRANSPORTS)('RFC 9113 §8.1 a response sent before the request ends over %s', transport => {
+  let served: Served
+
+  beforeAll(async () => {
+    served = await serveHTTP2(transport, app => {
+      const routes = new Router('/')
+      routes.get('/hello').handler(() => 'hello')
+      routes
+        .post('/limited')
+        .bodyLimit(10 * Byte)
+        .handler(ctx => ctx.req.body())
+      app.mount(routes)
+    })
+  })
+  afterAll(() => served.close())
+
+  const fields = (method: string, path: string): [string, string][] => [
+    [':method', method],
+    [':scheme', transport === 'h2' ? 'https' : 'http'],
+    [':path', path],
+    [':authority', new URL(served.origin).host],
+  ]
+
+  it('answers 413 with END_STREAM and resets nothing while the client is still sending', async () => {
+    const raw = await RawSession.connect(served)
+    raw.headers(1, [...fields('POST', '/limited'), ['content-type', 'text/plain']], false)
+    // Past the limit, and the client's side stays open: it is still sending.
+    raw.data(1, new TextEncoder().encode('x'.repeat(11)), false)
+
+    const frames: Frame[] = []
+    for (;;) {
+      const frame = await raw.next(1, [FrameType.HEADERS, FrameType.DATA, FrameType.RST_STREAM])
+      frames.push(frame)
+      if (frame.type === FrameType.RST_STREAM || (frame.flags & Flag.END_STREAM) !== 0) {
+        break
+      }
+    }
+
+    expect(frames[0]!.type).toBe(FrameType.HEADERS)
+    expect(frames.map(frame => frame.type)).not.toContain(FrameType.RST_STREAM)
+
+    // The client ends its upload, and the connection serves on.
+    raw.data(1, new TextEncoder().encode('rest'), true)
+    raw.headers(3, fields('GET', '/hello'), true)
+    expect(RawSession.status(await raw.next(3, [FrameType.HEADERS]))).toBe(200)
+
+    // Frames arrive in order: a reset of stream 1 would be here by now. With none, the read fails once it is closed.
+    raw.close()
+    await expect(raw.next(1, [FrameType.RST_STREAM])).rejects.toThrow('The connection closed before the frame arrived')
   })
 })
 

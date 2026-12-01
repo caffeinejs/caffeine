@@ -216,7 +216,7 @@ export class MultipartBody {
         return undefined
       }
       // The bytes and the end of a file skipped are dropped.
-      if (!(event instanceof Uint8Array) && event !== PART_END) {
+      if (!ArrayBuffer.isView(event) && event !== PART_END) {
         return event as MultipartField | PartHead
       }
     }
@@ -228,7 +228,7 @@ export class MultipartBody {
     for (;;) {
       const event = await this.#take()
       // Its end, the only event after its bytes: a body that ends inside a file fails in `#take`.
-      if (!(event instanceof Uint8Array)) {
+      if (!ArrayBuffer.isView(event)) {
         // A request's bytes are never shared memory.
         return new File(chunks as Uint8Array<ArrayBuffer>[], head.filename!, { type: head.type })
       }
@@ -268,7 +268,7 @@ export class MultipartBody {
       }
 
       let enqueued = false
-      while (this.#queue[this.#next] instanceof Uint8Array) {
+      while (ArrayBuffer.isView(this.#queue[this.#next])) {
         state.controller.enqueue(this.#shift() as Uint8Array)
         enqueued = true
       }
