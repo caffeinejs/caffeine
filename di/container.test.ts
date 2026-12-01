@@ -2,11 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { $aop, type JoinPoint, type MethodAspect } from './aop.js'
 import type { Binding } from './binding.js'
 import { CaffeineIoC } from './container.js'
 import { ContextStorage, type ExecutionContext } from './context.js'
 import { ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
 import type { Factory } from './factory.js'
+import { $i } from './injection.js'
 import { token } from './key.js'
 import type { ResolutionContext } from './resolution_context.js'
 import { bindScope, Scopes, unbindScope, type Scope } from './scope.js'
@@ -235,6 +237,7 @@ describe('initializing eager singletons', function () {
 
     try {
       const failure = di.init()
+      failure.catch(() => undefined)
       await new Promise(resolve => setImmediate(resolve))
       held.resolve()
 
@@ -380,5 +383,266 @@ describe('initializing eager singletons', function () {
     await new Promise(resolve => setImmediate(resolve))
 
     expect(failed.map(key => (key as { name: string }).name)).toEqual(['Failing'])
+  })
+
+  it('reports the failure under the eager binding being created when a dependency it injects throws', async function () {
+    class Pool {}
+    class Consumer {
+      constructor(readonly pool: Pool) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Consumer, t => t.toSelf([Pool]).lifetime(Scopes.SINGLETON).lazy(false))
+    di.bind(Pool, t =>
+      t
+        .toFunction(() => {
+          throw new Error('pool down')
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    const failed: unknown[] = []
+    di.hooks.on('onBindingInitializationFailed', ({ key }) => {
+      failed.push(key)
+    })
+
+    await expect(di.init()).rejects.toThrow('pool down')
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(failed).toEqual([Consumer])
+  })
+
+  // Work a factory started before the failure is still running: it fails rather than build anything.
+  it('fails a binding that work still running resolves once start-up has failed, and creates nothing', async function () {
+    class Warmup {}
+    class Failing {}
+    class Pool {}
+    const held = Promise.withResolvers<void>()
+    const reached = Promise.withResolvers<unknown>()
+    let pools = 0
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t
+        .toFunction(async () => {
+          await null
+          try {
+            di.get(Pool)
+            reached.resolve(undefined)
+          } catch (err) {
+            reached.resolve(err)
+          }
+          await held.promise
+          return new Warmup()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Failing, t =>
+      t
+        .toFunction(() => {
+          throw new Error('start-up failed')
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Pool, t =>
+      t
+        .toFunction(() => {
+          pools++
+          return Promise.reject(new Error('pool failed'))
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+
+    try {
+      const failure = di.init()
+      failure.catch(() => undefined)
+
+      await expect(failure).rejects.toThrow('start-up failed')
+      expect(await reached.promise).toEqual(new Error('start-up failed'))
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(pools).toBe(0)
+      expect(unhandled).toHaveBeenCalledTimes(0)
+    } finally {
+      held.resolve()
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  // One eager factory may wait on another created after it, as a readiness signal does.
+  it('starts every eager factory before waiting on a promise one returns', async function () {
+    class First {}
+    class Second {}
+    const ready = Promise.withResolvers<void>()
+    let secondStarted = false
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(First, t =>
+      t
+        .toFunction(async () => {
+          await ready.promise
+          return new First()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Second, t =>
+      t
+        .toFunction(() => {
+          secondStarted = true
+          ready.resolve()
+          return new Second()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+
+    const initialized = di.init()
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(secondStarted).toBe(true)
+    await initialized
+  })
+
+  // The factory reaches the pool after its first await, and holds it while it waits on something else.
+  it('fails start-up, with no unhandled rejection, on a dependency a factory reached after its first await', async function () {
+    class Pool {}
+    class Warmup {}
+    const held = Promise.withResolvers<void>()
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t
+        .toFunction(async () => {
+          await null
+          di.get(Pool)
+          await held.promise
+          return new Warmup()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Pool, t =>
+      t
+        .toFunction(() => Promise.reject(new Error('pool failed')))
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+
+    try {
+      const failure = di.init()
+      failure.catch(() => undefined)
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(unhandled).toHaveBeenCalledTimes(0)
+      held.resolve()
+      await expect(failure).rejects.toThrow('pool failed')
+    } finally {
+      held.resolve()
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+})
+
+// An async binding resolves after every async binding its resolution reaches, whatever the registration order.
+describe('ordering async bindings', function () {
+  class Telemetry {
+    readonly kind = 'telemetry'
+  }
+  class Service {
+    constructor(readonly telemetry: Telemetry) {}
+    run(): string {
+      return 'ran'
+    }
+  }
+  class Warmup {
+    constructor(readonly service: Service) {}
+  }
+
+  it('resolves one after an async binding it reaches through a synchronous class', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t => t.toAsyncFactory(async (service: Service) => new Warmup(service), [Service]))
+    di.bind(Service, t => t.toSelf([Telemetry]))
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  it('resolves one after an async binding it names by one of its names', async function () {
+    const kPrimary = token<Telemetry>(Symbol('primary-telemetry'))
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t.toAsyncFactory(async (telemetry: Telemetry) => new Warmup(new Service(telemetry)), [kPrimary]),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()).names(kPrimary))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  it('resolves one after an async binding an object injection names under a symbol', async function () {
+    const kTelemetry = Symbol('telemetry')
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t.toAsyncFactory(
+        async (deps: { [kTelemetry]: Telemetry }) => new Warmup(new Service(deps[kTelemetry])),
+        [$i.object({ [kTelemetry]: Telemetry })],
+      ),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  // A provider resolves later: it orders nothing, so it closes no cycle.
+  it('orders nothing by a provider it injects', async function () {
+    class Starter extends Telemetry {
+      constructor(readonly warmup: unknown) {
+        super()
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t => t.toAsyncFactory(async (service: Service) => new Warmup(service), [Service]))
+    di.bind(Service, t => t.toSelf([Starter]))
+    di.bind(Starter, t => t.toAsyncFactory(async (warmup: unknown) => new Starter(warmup), [$i.provide(Warmup)]))
+
+    await di.init()
+
+    expect(di.get(Warmup)).toBeInstanceOf(Warmup)
+  })
+
+  // The aspect is resolved when the class it weaves is: its own dependencies are reached too.
+  it('resolves one after an async binding an aspect of a class it injects depends on', async function () {
+    class Audit implements MethodAspect {
+      constructor(readonly telemetry: Telemetry) {}
+      around(jp: JoinPoint): unknown {
+        return jp.proceed()
+      }
+    }
+    class Plain {
+      run(): string {
+        return 'ran'
+      }
+    }
+    class Caller {
+      constructor(readonly ran: string) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Caller, t => t.toAsyncFactory(async (plain: Plain) => new Caller(plain.run()), [Plain]))
+    di.bind(Plain, t => t.toSelf())
+    di.aspect(Audit, s => s.toClass(Audit, [Telemetry]).pointcuts($aop.forClass(Plain, 'run')))
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Caller).ran).toBe('ran')
   })
 })

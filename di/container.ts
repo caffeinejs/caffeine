@@ -1,7 +1,7 @@
 import './_polyfill.js'
 import { checkCircularReferences, checkIfContainerIsResolvable, checkAspects } from './_checks.js'
 import { compileDescriptorResolver, compileFactory, compileInjectionResolvers } from './_compile.js'
-import { buildAOPInterceptors, kAspectLabel, type MethodAspect } from './aop.js'
+import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
 import { newBinding, Binding, configurationOf } from './binding.js'
 import { BindingSpec, kBuildBinding } from './binding_spec.js'
@@ -31,9 +31,9 @@ import {
   ErrNotRefreshable,
 } from './errors.js'
 import { HookListener } from './hooks.js'
-import { Injection, InjectionDescriptor, ResolveInjection } from './injection.js'
+import { Injection, InjectionDescriptor, ObjectInjection, ObjectInjections, ResolveInjection } from './injection.js'
 import { builtInStages } from './injection_builtin_stages.js'
-import { InjectionResolver, registerStage } from './injection_resolver.js'
+import { BuiltInStages, InjectionResolver, registerStage } from './injection_resolver.js'
 import { SingletonScope, RefreshScope, RequestScope } from './internal/core/scope/index.js'
 import { checkScopes } from './internal/core/scope/validations.js'
 import { notNil } from './internal/util/assert/index.js'
@@ -57,6 +57,9 @@ import { Ctor } from './types.js'
 for (const [name, middleware, options] of builtInStages) {
   registerStage(name, middleware, options)
 }
+
+// What an eager binding skipped by a failed start-up resolves to.
+const kSkipped = Symbol('skipped')
 
 const DEFAULT_OPTIONS: Partial<Options> = {
   defaultScopeID: Scopes.SINGLETON,
@@ -103,6 +106,7 @@ export class CaffeineIoC implements Container {
   private _decorators: boolean
   private _ready = false
   private _initializing = false
+  private _startupFailure: { error: unknown } | undefined
   private _compiling = false
   private _registered = false
   // Set while held bindings are decided: what they are decided against must not change under them.
@@ -1090,12 +1094,19 @@ export class CaffeineIoC implements Container {
    * `OnBootstrap` class, `@OnLifecycle({ bootstrap })`, or `.bootstrap()`) in dependency order, forcing
    * resolution of any lazy singleton binding that registered one.
    *
-   * Eager bindings are created in registration order, and start-up stops at the first one that fails: nothing is
-   * created after it, and no singleton factory runs twice during one start-up.
+   * Eager bindings start in registration order, and start-up fails with the first binding that fails, async or not.
+   * From then on a binding not yet created fails with that error, whoever resolves it, so nothing is built after the
+   * failure and no factory runs twice; an instance already created still resolves. A promise an eager factory returns
+   * is awaited with the others, so every eager factory may have started before one of them rejects. Calling `init()`
+   * again after a failed start-up rejects with the error of the binding that failed it.
    */
   async init(): Promise<void> {
     if (this._ready) {
       return
+    }
+    // A container whose start-up failed stays failed.
+    if (this._startupFailure !== undefined) {
+      throw this._startupFailure.error
     }
 
     await this.compile()
@@ -1125,11 +1136,35 @@ export class CaffeineIoC implements Container {
         eager.push(binding)
       }
 
-      // One at a time, stopping at the first failure, as async bindings are: a singleton whose factory threw caches
-      // nothing, so resolving the next binding that depends on it would run that factory again.
-      await eager.reduce<Promise<void>>(
-        (previous, binding, index) => previous.then(() => this.createEager(binding, eager.slice(index + 1))),
-        Promise.resolve(),
+      // Once one fails, the factories not yet run are skipped: a singleton whose factory threw caches nothing, so a
+      // dependant created after it would run that factory again.
+      await Promise.all(
+        eager.map(binding =>
+          Promise.resolve()
+            .then(() => {
+              if (this._startupFailure !== undefined) {
+                // Created by an earlier binding's resolution: waited on like the rest, so its failure reaches init().
+                const cached: unknown = this.scopes.get(binding.scopeID)?.cachedInstance(binding)
+                return cached === undefined ? kSkipped : cached
+              }
+              try {
+                return binding.factory(binding.ctx!) as unknown
+              } catch (error) {
+                this.failStartup(error)
+                throw error
+              }
+            })
+            .then(instance => {
+              if (instance !== kSkipped) {
+                this.hooks.emit('onBindingInitialized', { key: binding.ctx!.key, binding, instance, async: false })
+              }
+            })
+            .catch(error => {
+              this.failStartup(error)
+              this.hooks.emit('onBindingInitializationFailed', { key: binding.ctx!.key, binding, error, async: false })
+              throw error
+            }),
+        ),
       )
 
       for (const [, binding] of this.sortBootstrapBindings()) {
@@ -1138,8 +1173,33 @@ export class CaffeineIoC implements Container {
       }
 
       this._ready = true
+    } catch (error) {
+      this.failStartup(error)
+      throw error
     } finally {
       this._initializing = false
+    }
+  }
+
+  /**
+   * Fails every binding not yet created with `error`, the first that failed start-up: work a factory left running
+   * fails instead of building anything. An instance already created still resolves.
+   */
+  private failStartup(error: unknown): void {
+    if (this._startupFailure !== undefined) {
+      return
+    }
+    this._startupFailure = { error }
+
+    for (const binding of this.registry.values()) {
+      const scope = this.scopes.get(binding.scopeID)
+      const resolve = binding.factory
+      binding.factory = ctx => {
+        if (scope !== undefined && scope.cachedInstance(binding) !== undefined) {
+          return resolve(ctx)
+        }
+        throw error
+      }
     }
   }
 
@@ -1904,7 +1964,9 @@ export class CaffeineIoC implements Container {
 
   private async resolveAsyncBinding(key: InjectionToken, binding: Binding): Promise<void> {
     const scope = this.scopes.get(binding.scopeID) as SingletonScope
-    await (binding.unscopedFactory({ container: this, key, binding }) as Promise<unknown>)
+    // Started inside the chain: a factory's injections resolve before it runs, and one that throws fails this binding.
+    await Promise.resolve()
+      .then(() => binding.unscopedFactory({ container: this, key, binding }) as Promise<unknown>)
       .then(instance => {
         scope.set(binding, instance)
         this.hooks.emit('onBindingInitialized', { key, binding, instance, async: true })
@@ -1913,37 +1975,6 @@ export class CaffeineIoC implements Container {
         this.hooks.emit('onBindingInitializationFailed', { key, binding, error, async: true })
         throw error
       })
-  }
-
-  /** Creates one eager binding, waits on what its factory returns, and reports the outcome. */
-  private async createEager(binding: Binding, unvisited: readonly Binding[]): Promise<void> {
-    try {
-      const created = binding.factory(binding.ctx!)
-      // Before waiting on it: its resolution may have created promises for bindings created later.
-      this.settleCreatedPromises(unvisited)
-      // A sync binding's factory may still return a promise: start-up waits on it, and fails when it rejects.
-      const instance: unknown = await created
-      this.hooks.emit('onBindingInitialized', { key: binding.ctx!.key, binding, instance, async: false })
-    } catch (error) {
-      // Before the event, whose listener may throw.
-      this.settleCreatedPromises(unvisited)
-      this.hooks.emit('onBindingInitializationFailed', { key: binding.ctx!.key, binding, error, async: false })
-      throw error
-    }
-  }
-
-  /**
-   * Handles the rejection of every promise already cached for `unvisited` eager bindings, which an earlier binding's
-   * resolution created as its dependencies. Start-up waits on each when it reaches it; until then, or when it stops
-   * before, one that rejects would surface as an unhandled rejection.
-   */
-  private settleCreatedPromises(unvisited: readonly Binding[]): void {
-    for (const binding of unvisited) {
-      const cached: unknown = this.scopes.get(binding.scopeID)?.cachedInstance(binding)
-      if (cached instanceof Promise) {
-        cached.catch(() => undefined)
-      }
-    }
   }
 
   private async resolveAsyncBindings(): Promise<void> {
@@ -1957,9 +1988,10 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Returns async bindings sorted in dependency order using topological sort.
-   * Dependencies are derived from constructor injections only — property injections
-   * are excluded because they are not supported on async bindings.
+   * Returns async bindings sorted in dependency order using topological sort. An async binding depends on every
+   * async binding its resolution reaches: through its injections, the synchronous bindings they resolve to, the
+   * configuration class a binding comes from and the aspects that weave a class. A provider is resolved later, and
+   * orders nothing.
    */
   private sortAsyncBindings(): [InjectionToken, Binding][] {
     if (!this._hasAsync) {
@@ -1967,7 +1999,81 @@ export class CaffeineIoC implements Container {
     }
 
     const asyncEntries = [...this.registry.entries()].filter(([, b]) => b.async)
-    return this.topoSortEntries(asyncEntries, kAspectLabel)
+    const asyncKeys = new Map<Binding, InjectionToken>(asyncEntries.map(([key, binding]) => [binding, key]))
+    const weaving = this.bindingsByLabel.has(kAspectLabel) ? buildWeavingMap(this) : undefined
+
+    return this.topoSortEntries(asyncEntries, kAspectLabel, binding => this.asyncReach(binding, asyncKeys, weaving))
+  }
+
+  /** The keys of the async bindings that resolving `start` reaches, stopping at each async binding it meets. */
+  private asyncReach(
+    start: Binding,
+    asyncKeys: Map<Binding, InjectionToken>,
+    weaving: ReturnType<typeof buildWeavingMap> | undefined,
+  ): InjectionToken[] {
+    const reached: InjectionToken[] = []
+    const seen = new Set<Binding>([start])
+
+    const reach = (binding: Binding): void => {
+      if (seen.has(binding)) {
+        return
+      }
+      seen.add(binding)
+
+      const key = asyncKeys.get(binding)
+      if (key !== undefined) {
+        reached.push(key)
+        return
+      }
+      dependencies(binding)
+    }
+
+    const follow = (injection: ObjectInjection): void => {
+      if ('children' in injection) {
+        for (const prop of Reflect.ownKeys(injection.children)) {
+          follow(injection.children[prop])
+        }
+        return
+      }
+      if (injection.stages?.some(stage => stage.name === BuiltInStages.PROVIDER)) {
+        return
+      }
+      const object = injection.stages?.find(stage => stage.name === BuiltInStages.OBJECT)
+      if (object !== undefined) {
+        follow(object.args as ObjectInjections)
+        return
+      }
+      if (injection.key === undefined) {
+        return
+      }
+      for (const binding of this.getBindings(injection.key)) {
+        reach(binding)
+      }
+    }
+
+    const dependencies = (binding: Binding): void => {
+      for (const injection of binding.injections) {
+        follow(injection)
+      }
+      for (const injection of binding.injectableProperties.values()) {
+        follow(injection)
+      }
+      if (binding.source !== undefined) {
+        for (const configuration of this.getBindings(binding.source.ctor)) {
+          reach(configuration)
+        }
+      }
+      const ctor = binding.type ?? (typeof binding.ctx?.key === 'function' ? binding.ctx.key : undefined)
+      for (const entry of (ctor === undefined ? undefined : weaving?.get(ctor)) ?? []) {
+        for (const aspect of this.getBindings(entry.aspectKey)) {
+          reach(aspect)
+        }
+      }
+    }
+
+    dependencies(start)
+
+    return reached
   }
 
   private sortBootstrapBindings(): [InjectionToken, Binding][] {
@@ -1979,15 +2085,21 @@ export class CaffeineIoC implements Container {
   }
 
   /**
-   * Topologically sorts `entries` by constructor-injection dependencies (Kahn's algorithm), considering an
-   * edge only between two entries both present in `entries` — a dependency on a binding outside the set has
-   * nothing to order against. `priorityLabel`, when given, moves zero-indegree bindings carrying that label
-   * to the front of the ready queue at every step.
+   * Topologically sorts `entries` by their dependencies (Kahn's algorithm), considering an edge only between
+   * two entries both present in `entries` — a dependency on a binding outside the set has nothing to order
+   * against. `dependencies` gives a binding's dependency keys, its declared injections by default.
+   * `priorityLabel`, when given, moves zero-indegree bindings carrying that label to the front of the ready
+   * queue at every step.
    *
    * Falls back to `entries` unsorted if a cycle prevents a full ordering, so a cyclic subset degrades
    * gracefully instead of throwing.
    */
-  private topoSortEntries(entries: [InjectionToken, Binding][], priorityLabel?: symbol): [InjectionToken, Binding][] {
+  private topoSortEntries(
+    entries: [InjectionToken, Binding][],
+    priorityLabel?: symbol,
+    dependencies: (binding: Binding) => Iterable<InjectionToken> = binding =>
+      binding.injections.map(d => d.key as InjectionToken),
+  ): [InjectionToken, Binding][] {
     if (entries.length < 2) {
       return entries
     }
@@ -2002,9 +2114,7 @@ export class CaffeineIoC implements Container {
     }
 
     for (const [key, binding] of entries) {
-      const depKeys = new Set<InjectionToken>(
-        [...binding.injections.map(d => d.key as InjectionToken)].filter(k => keySet.has(k)),
-      )
+      const depKeys = new Set<InjectionToken>([...dependencies(binding)].filter(k => k !== key && keySet.has(k)))
 
       for (const dep of depKeys) {
         adjList.get(dep)!.push(key)

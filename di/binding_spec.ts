@@ -202,18 +202,26 @@ export class BindingSpec<TValue, K = unknown> {
   }
 
   /**
-   * Binds the key to the given async factory.
-   * The async factory will be called to create the value when the key is resolved.
+   * Binds the key to the given async factory. `init()` awaits it, after every async binding its injections reach.
+   *
+   * Without `injections` the factory is handed the resolution context; with them, one argument per injection, in
+   * order, typed from the list.
    *
    * @param factory - The async factory to bind to the key.
+   * @param injections - One injection per factory parameter, in order.
    *
    * @example
    * ```ts
-   * container.bind(key, t => t.toAsyncFactory(async () => new Controller()))
-   * const controller = container.get(key)
+   * container.bind(Pool, t => t.toAsyncFactory(async (config: Config) => createPool(config.url), [Config]))
+   * const pool = container.get(Pool)
    * ```
    */
-  toAsyncFactory<V extends TValue>(factory: AsyncFactory<V>): this {
+  toAsyncFactory<V extends TValue>(factory: AsyncFactory<V>): this
+  toAsyncFactory<const I extends readonly Injection<any>[], V extends TValue>(
+    factory: (...args: { [P in keyof I]: ResolveInjection<I[P]> }) => Promise<V>,
+    injections: I,
+  ): this
+  toAsyncFactory(factory: (...args: any[]) => Promise<unknown>, injections?: readonly Injection[]): this {
     if (typeof factory !== 'function') {
       throw new ErrInvalidBinding(
         errMessage(`BindingSpec .toAsyncFactory() parameter must be a function. Received: '${typeof factory}'`)
@@ -223,7 +231,31 @@ export class BindingSpec<TValue, K = unknown> {
     }
 
     this.binding.async = true
-    this.binding.factory = factory
+
+    if (injections === undefined) {
+      this.binding.factory = factory as AsyncFactory
+      this.binding.injections = []
+
+      return this
+    }
+
+    const normalized = (injections as Injection[]).map(dep =>
+      typeof dep === 'object' ? (dep as InjectionDescriptor) : { key: dep },
+    )
+
+    if (normalized.length !== factory.length) {
+      throw new ErrInvalidBinding(
+        errMessage(
+          `Cannot bind "${this.key === undefined ? factory.name || '<anonymous>' : keyStr(this.key)}": its async factory has ${factory.length} parameter(s) but ${normalized.length} injection(s) were provided`,
+        )
+          .solutions('Give toAsyncFactory one injection per factory parameter, in order')
+          .reference('@caffeinejs/di', ErrInvalidBinding)
+          .build(),
+      )
+    }
+
+    this.binding.factory = functionFactory(factory)
+    this.binding.injections = normalized
 
     return this
   }

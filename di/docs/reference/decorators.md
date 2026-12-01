@@ -266,10 +266,13 @@ type Factory<T> = (ctx: ResolutionContext) => T
 
 ```ts
 @UseAsyncFactory(factory: AsyncFactory<T>)
+@UseAsyncFactory(factory: (...deps) => Promise<T>, injections: Injection[])
 ```
 
 Binds the class key to an async factory function. The container awaits the
-result during `init()`.
+result during `init()`, after every async binding its injections reach. With
+`injections`, the factory gets one argument per entry, in order, in place of the
+constructor's injections; without, it gets the `ResolutionContext`.
 
 ```ts
 type AsyncFactory<T> = (ctx: ResolutionContext) => Promise<T>
