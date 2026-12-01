@@ -6,11 +6,12 @@ import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
 import { andThen, isThenable } from '../lifecycle/lifecycle.js'
+import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import { kMultipartBody, type Context } from './context.js'
+import type { Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -30,14 +31,14 @@ export interface RouteInput {
 }
 
 /**
- * On a route's options: what `multipart()` writes for a route it covers. A `multipart/form-data` body is then left
- * unread, and what this returns is kept on the request for `multipartBody(ctx)`.
+ * On a route's options: the limits `multipart()` resolved for a route it covers. On such a route the engine leaves a
+ * `multipart/form-data` body unread, for `multipartBody(ctx)`.
  */
 export const kMultipart: unique symbol = Symbol('caffeine.http.multipart')
 
 declare module '../routing/options.js' {
   interface RouteOptions {
-    [kMultipart]?: (ctx: Context) => unknown
+    [kMultipart]?: MultipartLimits
   }
 }
 
@@ -155,9 +156,8 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
-      const multipart = ctx.options[kMultipart]
-      if (multipart !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
-        req[kMultipartBody] = multipart(ctx)
+      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s preHandler hook.
+      if (ctx.options[kMultipart] !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
         return
       }
 

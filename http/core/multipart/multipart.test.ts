@@ -107,6 +107,74 @@ function sized(length: number, name = 'f'): Uint8Array {
 }
 
 describe('multipart()', () => {
+  const formHandler = async (ctx: IContext) => summary(await multipartBody(ctx).formData())
+  // A multipart body whose Content-Type names no boundary.
+  const unbounded = (query = '') => ({
+    path: `/form${query}`,
+    init: { method: 'POST', headers: { 'content-type': 'multipart/form-data' }, body: 'x' } as RequestInit,
+  })
+
+  it("refuses a bad boundary only once the route's query is valid", async () => {
+    const app = await served(
+      undefined,
+      new Router('/form')
+        .post('/')
+        .schema({ querystring: $t.Object({ n: $t.Integer() }) })
+        .handler(async ctx => summary(await multipartBody(ctx).formData())),
+    )
+
+    const invalid = unbounded('?n=x')
+    const query = await app.request(invalid.path, invalid.init)
+    expect(query.status).toBe(400)
+    expect(((await query.json()) as { detail: string }).detail).toBe('Invalid query string')
+
+    const valid = unbounded('?n=1')
+    const boundary = await app.request(valid.path, valid.init)
+    expect(boundary.status).toBe(400)
+    expect(((await boundary.json()) as { code: string }).code).toBe('ERR_MULTIPART_MALFORMED')
+  })
+
+  it("refuses a bad boundary only after the route's other preHandler hooks", async () => {
+    const app = await served(
+      undefined,
+      new Router('/form')
+        .post('/')
+        .hook('preHandler', ctx => void ctx.status(403).body('no'))
+        .handler(formHandler),
+    )
+    const { path, init } = unbounded()
+
+    const res = await app.request(path, init)
+    expect(res.status).toBe(403)
+    expect(await res.text()).toBe('no')
+  })
+
+  it("never reads the body of a request a route's onRequest hook answered", async () => {
+    const app = await served(
+      undefined,
+      new Router('/form')
+        .post('/')
+        .hook('onRequest', ctx => void ctx.status(401).body('no'))
+        .handler(formHandler),
+    )
+    const { path, init } = unbounded()
+
+    const res = await app.request(path, init)
+    expect(res.status).toBe(401)
+    expect(await res.text()).toBe('no')
+  })
+
+  it('leaves the body of a GET on a covered route to the handler', async () => {
+    const app = await served(
+      undefined,
+      new Router('/form').all('/').handler(ctx => ctx.req.method),
+    )
+
+    const res = await app.request('/form', { headers: { 'content-type': 'multipart/form-data' } })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('GET')
+  })
+
   it('reads the fields and a file of a programmatic route', async () => {
     const app = await served(undefined, formRoute())
     const res = await app.request('/form', upload(FORM))
@@ -398,6 +466,24 @@ describe('multipart() and bodyLimit', () => {
     expect(read.status).toBe(200)
     expect(await read.json()).toEqual(FORM_READ)
     expect((await app.request('/form', gzip([field('a', 'x'.repeat(2 * KiB))]))).status).toBe(413)
+  })
+
+  // The body is built after every onRequest hook, so the decoder decompression() sets is in place whatever the order.
+  it('decodes a gzip upload when decompression() is registered after multipart()', async () => {
+    const app = await serve(
+      createWebApplication({ adapter: node() })
+        .use(multipart())
+        .use(decompression())
+        .mount(formRoute().bodyLimit(1 * KiB)),
+    )
+
+    const read = await app.request('/form', {
+      method: 'POST',
+      headers: { 'content-type': TYPE, 'content-encoding': 'gzip' },
+      body: gzipSync(encode(FORM, BOUNDARY)),
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toEqual(FORM_READ)
   })
 })
 

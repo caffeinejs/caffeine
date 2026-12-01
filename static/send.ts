@@ -63,7 +63,7 @@ export function sendFile(ctx: StaticContext, path: string, root?: StaticRoot): R
     throw new ErrHTTPNotFound()
   }
 
-  return new FileResponder(file, 'sendFile', served.log)
+  return new FileResponder(file, 'sendFile')
 }
 
 /** The manifest key `path` names: itself, or for a URL path, the path without its leading `/`, each segment decoded. */

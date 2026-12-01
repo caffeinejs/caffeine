@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 
-import { ErrHTTPPreconditionFailed, Router, createWebApplication, type WebApplication } from '@caffeinejs/http'
+import {
+  Catch,
+  ErrHTTPPreconditionFailed,
+  Router,
+  createWebApplication,
+  type ErrorHandler,
+  type IContext,
+  type WebApplication,
+} from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest'
 
@@ -22,8 +30,7 @@ const POLICY: FilePolicy = {
   headers: () => undefined,
 }
 
-const SILENT = { error: () => undefined }
-const ROUTE: ServeOptions = { via: 'route', conditional: true, log: SILENT }
+const ROUTE: ServeOptions = { via: 'route', conditional: true }
 
 const request = (headers: Record<string, string> = {}, method = 'GET') => ({
   method,
@@ -175,7 +182,6 @@ describe('serveFile', () => {
     const decision = await serveFile(page, request({ range: 'bytes=0-0', 'if-match': '"other"' }), {
       via: 'sendFile',
       conditional: false,
-      log: SILENT,
     })
 
     expect(decision.status).toBe(200)
@@ -300,6 +306,7 @@ describe('a file served by a route and by sendFile', () => {
     const head = await app!.request('/index.html', { method: 'HEAD' })
 
     expect(get.status).toBe(500)
+    expect(((await get.json()) as { code: string }).code).toBe('ERR_INTERNAL')
     for (const name of ['content-encoding', 'etag', 'cache-control']) {
       expect(get.headers.get(name)).toBe(null)
     }
@@ -307,5 +314,34 @@ describe('a file served by a route and by sendFile', () => {
     expect(get.headers.get('vary')).toBe('Accept')
     expect(head.status).toBe(200)
     expect(head.headers.get('content-length')).toBe(String(size))
+  })
+
+  it('hands a file it cannot open to the error handler as ErrStaticManifest', async () => {
+    let thrown: unknown
+
+    @Catch(ErrStaticManifest)
+    class OpenFailure implements ErrorHandler<ErrStaticManifest> {
+      handle(_ctx: IContext, err: ErrStaticManifest): never {
+        thrown = err
+        throw err
+      }
+    }
+
+    const handled = createWebApplication({ adapter: node() })
+      .use(staticFiles(s => s.serve(site, { anonymous: true })))
+      .errorHandling(e => e.globalHandlers(OpenFailure)) as WebApplication<never, never, unknown, NodeAdapter>
+    try {
+      await handled.bootstrap()
+      await unlink(join(site, 'index.html'))
+
+      expect((await handled.request('/index.html')).status).toBe(500)
+      expect(thrown).toBeInstanceOf(ErrStaticManifest)
+      expect((thrown as Error).message.split('\n')[0]).toBe(
+        `Cannot serve "${join(await realpath(site), 'index.html')}": it cannot be opened, though it was there at start-up`,
+      )
+      expect(((thrown as Error).cause as NodeJS.ErrnoException).code).toBe('ENOENT')
+    } finally {
+      await handled.close()
+    }
   })
 })

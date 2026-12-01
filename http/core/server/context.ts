@@ -40,7 +40,7 @@ import type { ResolvedServerSettings } from './settings.js'
 /** The request's {@link BodyDecoder}, on `ContextRequest`: what `decompression()` sets to decode a coded body. */
 export const kDecodeBody = Symbol('caffeine.http.decode-body')
 
-/** The request's multipart body, on `ContextRequest`: set as a route `multipart()` covers leaves one unread. */
+/** The request's multipart body, on `ContextRequest`: what `multipartBody(ctx)` built, kept for the request. */
 export const kMultipartBody = Symbol('caffeine.http.multipart-body')
 
 /** How a request body sent with a `Content-Encoding` is decoded as the route reads it. */

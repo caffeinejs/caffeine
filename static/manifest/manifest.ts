@@ -61,9 +61,9 @@ export interface StaticManifest {
 }
 
 /**
- * ErrStaticManifest is thrown at start-up when a root's manifest cannot be served from: it is missing, unreadable,
- * of another version or shape, or a file it lists is missing, of another size, not a regular file, or outside the
- * root.
+ * ErrStaticManifest is thrown at start-up, or by a request for a file it cannot read, when a root's manifest cannot be
+ * served from: it is missing, unreadable, of another version or shape, or a file it lists is missing, of another size,
+ * not a regular file, or outside the root.
  *
  * It extends `Error` rather than an `@caffeinejs/http` class so the manifest module, which the build shares, loads
  * nothing of the server.

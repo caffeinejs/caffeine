@@ -11,7 +11,6 @@ import { ErrAuthenticationGateRequired, ErrAuthSchemeNotFound } from './auth/err
 import { kAuthSchemeDescriptors } from './auth/keys.js'
 import { AuthenticationSchemeProvider } from './auth/scheme_provider.js'
 import { AuthenticationService } from './auth/service.js'
-import type { AuthzRouteService } from './authz/route_service.js'
 import { isAccessControlExempt } from './exempt.js'
 import { anonymousUser, mergePrincipals, type Principal } from './identity.js'
 
@@ -19,7 +18,6 @@ import { anonymousUser, mergePrincipals, type Principal } from './identity.js'
 export interface GatedRoute {
   schemes?: readonly string[]
   allowAnonymous: boolean
-  authorizer?: AuthzRouteService
 }
 
 /** One gate's settings, resolved as the gate registers. */
@@ -95,7 +93,6 @@ export function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boo
     gated: {
       schemes: options?.schemes,
       allowAnonymous: options?.allowAnonymous === true,
-      authorizer: route.authorization.authorizer,
     },
   }
 }
@@ -198,7 +195,8 @@ export async function authenticateAndAuthorize(
     ? await authenticateNamed(ctx, service, schemes)
     : await authenticateDefault(ctx, service, defaultScheme)
 
-  const authorizer = route?.authorizer
+  // Read from the route definition, the one the gate's entry was made for: route options carry no service.
+  const authorizer = route === undefined ? undefined : ctx.route?.route.authorization.authorizer
   if (authorizer == null) {
     return true
   }

@@ -4,6 +4,7 @@ import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import { BODY_METHODS, isBodyLimit } from '../server/body.js'
 import { kMultipartBody, type Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
@@ -39,6 +40,8 @@ declare module '../routing/options.js' {
 export const kBuild: unique symbol = Symbol('caffeine.http.multipart.build')
 
 const SETTINGS: ReadonlySet<string> = new Set(['maxFileSize', 'maxFieldSize', 'maxFiles', 'maxFields'])
+
+const MULTIPART = 'multipart/form-data'
 
 /**
  * Authors one `multipart()`'s settings. The callback runs while the plugin registers, handed the same
@@ -96,9 +99,11 @@ export class MultipartBuilder {
  * 415.
  *
  * The route's `bodyLimit`, else the server's, holds the whole body: raise it on an upload route. A bad boundary is a
- * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. A route's `multipart` option,
- * set with `.config({ multipart: ... })` or `@Multipart(...)`, is laid over these settings member by member. Over a
- * route two `multipart()` cover, the innermost one's settings hold, the route's over them.
+ * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. They come after the route's
+ * params, query and headers are validated, and after the `preHandler` hooks the application, its routers and the
+ * route declare. A route's `multipart` option, set with `.config({ multipart: ... })` or `@Multipart(...)`, is laid
+ * over these settings member by member. Over a route two `multipart()` cover, the innermost one's settings hold, the
+ * route's over them.
  *
  * @throws ErrConfiguration at start-up for a setting that is not one, a size that is not a whole number of bytes above
  *   0, and a count that is not a whole number of 0 or more, on the builder or in a route's `multipart` option. Also for
@@ -139,9 +144,17 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
           return
         }
 
-        route.options[kMultipart] = ctx => {
-          const boundary = boundaryOf(ctx.req.header('content-type')!)
-          return new MultipartBody(ctx.req.bodyStream(), boundary, own)
+        // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
+        const hooked = route.options[kMultipart] !== undefined
+        route.options[kMultipart] = own
+        if (!hooked) {
+          // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
+          // a declared length over the limit is refused here.
+          route.hook('preHandler', ctx => {
+            if (BODY_METHODS.has(ctx.req.method) && isMultipart(ctx.req.header('content-type'))) {
+              multipartBody(ctx)
+            }
+          })
         }
       })
     },
@@ -149,26 +162,44 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
 }
 
 /**
- * The request's multipart body, on a route {@link multipart} covers. Any route's context is taken, whatever its schema
- * makes of its params, query and headers.
+ * The request's multipart body, on a route {@link multipart} covers. Call it from the handler or a `preHandler` hook:
+ * called from an `onRequest` hook, it can read the body before `decompression()` decodes it. Any route's context is
+ * taken, whatever its schema makes of its params, query and headers.
  *
  * @throws ErrMultipartNotEnabled on a route `multipart()` does not cover.
  * @throws ErrHTTPUnsupportedMediaType for a request whose body is not `multipart/form-data`.
+ * @throws ErrMultipartMalformed for a bad boundary, and ErrHTTPContentTooLarge for a declared `Content-Length` over the
+ *   limit, on the call that builds the body: by default `multipart()`'s `preHandler` hook, before the handler runs.
  */
 export function multipartBody(ctx: IContext<object, object, object, object, object, unknown>): MultipartBody {
-  if (ctx.options[kMultipart] === undefined) {
+  const limits = ctx.options[kMultipart]
+  if (limits === undefined) {
     const route = ctx.route
     throw new ErrMultipartNotEnabled(
       route === undefined ? `${ctx.req.method} ${ctx.req.path}` : `${route.methods.join('|')} ${route.url}`,
     )
   }
 
-  const body = (ctx as unknown as Context).req[kMultipartBody]
-  if (body instanceof MultipartBody) {
-    return body
+  const req = (ctx as unknown as Context).req
+  const built = req[kMultipartBody]
+  if (built instanceof MultipartBody) {
+    return built
   }
 
-  throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
+  const type = req.header('content-type')
+  if (!BODY_METHODS.has(req.method) || !isMultipart(type)) {
+    throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
+  }
+
+  // The boundary first: a missing one answers 400 before a declared length over the limit answers 413.
+  const boundary = boundaryOf(type)
+  const body = new MultipartBody(req.bodyStream(), boundary, limits)
+  req[kMultipartBody] = body
+  return body
+}
+
+function isMultipart(type: string | undefined): type is string {
+  return type !== undefined && mediaTypeEssence(type) === MULTIPART
 }
 
 function resolveLimits(config: MultipartConfig, where: string): MultipartLimits {
