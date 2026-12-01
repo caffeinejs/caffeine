@@ -309,8 +309,7 @@ export class IdempotencyService implements OnDestroy {
    */
   async begin<T = unknown>(key: string, options: IdempotentCallOptions<T> = {}): Promise<IdempotentAttempt<T>> {
     assertKey(key)
-    const scope: readonly string[] =
-      options.scope === undefined ? [] : typeof options.scope === 'string' ? [options.scope] : [...options.scope]
+    const scope = scopeList(options.scope)
     const keyHash = recordKey(scope, key)
     const fingerprint = options.fingerprint === undefined ? '' : fingerprintOf(options.fingerprint)
     const resolved = resolveIdempotencyOptions(
@@ -395,7 +394,8 @@ export class IdempotencyService implements OnDestroy {
    */
   onDestroy(): void {
     this.#settings.destroyed = true
-    for (const execution of [...this.#settings.live]) {
+    // Each removes only itself, which a Set's iteration allows.
+    for (const execution of this.#settings.live) {
       execution.shutdown()
     }
   }
@@ -441,6 +441,14 @@ export class IdempotencyService implements OnDestroy {
 }
 
 type Unsettled = Pick<IdempotentExecution, 'state' | 'keyHash'>
+
+function scopeList(scope: IdempotentCallOptions['scope']): readonly string[] {
+  if (scope === undefined) {
+    return []
+  }
+
+  return typeof scope === 'string' ? [scope] : [...scope]
+}
 
 function isUnsettled(execution: Unsettled): boolean {
   return execution.state === 'open' || execution.state === 'provisional'
@@ -553,9 +561,11 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   async release(): Promise<void> {
-    // Checked and claimed with no await between, so two settles never both find the execution open.
-    while (this.#writing !== undefined) {
+    // Checked and claimed with no await between, so two settles never both find the execution open: once a write in
+    // flight ends, the check runs again.
+    if (this.#writing !== undefined) {
       await this.#writing
+      return this.release()
     }
 
     if (this.#state !== 'open' && this.#state !== 'provisional') {
@@ -605,9 +615,7 @@ class Execution<T> implements IdempotentExecution<T> {
   // maxLockHold passed: renewals and completion retries stop.
   #holdExpired(): void {
     this.stopHeartbeat()
-    if (!this.#controller.signal.aborted) {
-      this.#controller.abort(new ErrIdempotencyLeaseLost())
-    }
+    this.#controller.abort(new ErrIdempotencyLeaseLost())
 
     // A retry still out decides when it answers.
     if (this.#state === 'pending' && !this.#retrying) {
@@ -619,9 +627,11 @@ class Execution<T> implements IdempotentExecution<T> {
   // `afterTransaction`: whether this completion is written once a write inside the caller's transaction succeeded.
   // Only a failure is: a success is the transaction's to keep or roll back, and a rolled-back one runs again.
   async #complete(build: () => Write, transaction: unknown, afterTransaction: boolean): Promise<void> {
-    // Checked and claimed with no await between, so two settles never both find the execution open.
-    while (this.#writing !== undefined) {
+    // Checked and claimed with no await between, so two settles never both find the execution open: once a write in
+    // flight ends, the check runs again.
+    if (this.#writing !== undefined) {
       await this.#writing
+      return this.#complete(build, transaction, afterTransaction)
     }
 
     if (this.#state !== 'open' && this.#state !== 'provisional') {
@@ -635,8 +645,13 @@ class Execution<T> implements IdempotentExecution<T> {
       return
     }
 
-    const write = this.#built(build)
+    await this.#writeAlone(this.#built(build), transaction, from)
+  }
 
+  // Writes with `#writing` held, so a second settle waits for its outcome, and applies the answer before a waiting
+  // settle runs. A write that fails leaves an open, non-transactional execution pending, for the heartbeat to retry or
+  // a cut write's late answer to settle.
+  async #writeAlone(write: Write, transaction: unknown, from: 'open' | 'provisional'): Promise<void> {
     let idle!: () => void
     this.#writing = new Promise<void>(resolve => {
       idle = resolve
@@ -646,7 +661,7 @@ class Execution<T> implements IdempotentExecution<T> {
       written = await this.#write(write, transaction)
     } catch (error) {
       this.#settings.emit('store-error', { ...this.#base, operation: 'complete', error })
-      if (from === 'open' && !transactional) {
+      if (from === 'open' && transaction === undefined) {
         this.#state = 'pending'
         if (this.#heartbeatEnded) {
           // No heartbeat is left to retry it: a cut write's own late answer decides.
@@ -663,6 +678,11 @@ class Execution<T> implements IdempotentExecution<T> {
       idle()
     }
 
+    this.#afterWrite(write, from, transaction !== undefined, written)
+  }
+
+  // What the store's answer to a completion means, from the state it was written in.
+  #afterWrite(write: Write, from: 'open' | 'provisional', transactional: boolean, written: boolean): void {
     if (from === 'open') {
       if (written) {
         this.stopHeartbeat()
@@ -827,58 +847,60 @@ class Execution<T> implements IdempotentExecution<T> {
     this.#settings.emit('lease-lost', { ...this.#base, phase })
   }
 
-  async #beat(): Promise<boolean> {
-    if (this.#state === 'open') {
-      // Renewed even while a completion is out: a slow write must not let the lease lapse under it.
-      let extended: boolean
-      try {
-        extended = await this.#extend()
-      } catch (error) {
-        this.#settings.emit('store-error', { ...this.#base, operation: 'extend', error })
-        return true
-      }
+  // The heartbeat runs only while the execution is open, or pending with a kept write: every other state stops it.
+  #beat(): Promise<boolean> {
+    return this.#state === 'open' ? this.#beatOpen() : this.#beatPending()
+  }
 
-      // A settle may have started or finished while the extend was out: its answer is about the lease it found. A
-      // completion that failed meanwhile is pending, and the next beat retries it.
-      if (this.#state !== 'open' || this.#writing !== undefined) {
-        return this.#state === 'open' || this.#state === 'pending'
-      }
-
-      if (!extended) {
-        this.#lose('extend')
-        this.#settings.logger.warn({ keyHash: this.keyHash }, 'Idempotency lease was taken over while the work ran')
-        return false
-      }
-
+  async #beatOpen(): Promise<boolean> {
+    // Renewed even while a completion is out: a slow write must not let the lease lapse under it.
+    let extended: boolean
+    try {
+      extended = await this.#extend()
+    } catch (error) {
+      this.#settings.emit('store-error', { ...this.#base, operation: 'extend', error })
       return true
     }
 
-    if (this.#state === 'pending' && this.#kept !== undefined) {
-      let extended: boolean | undefined
-      try {
-        extended = await this.#extend()
-      } catch (error) {
-        this.#settings.emit('store-error', { ...this.#base, operation: 'extend', error })
-      }
-
-      // A retry that landed while the extend was out settled the record: the extend's `false` is about that.
-      if (this.#state !== 'pending') {
-        return false
-      }
-
-      if (extended === false) {
-        await this.#loseUnlessLanded()
-        return false
-      }
-
-      if (!this.#retrying) {
-        this.#retry(this.#kept)
-      }
-
-      return true
+    // A settle may have started or finished while the extend was out: its answer is about the lease it found. A
+    // completion that failed meanwhile is pending, and the next beat retries it.
+    if (this.#state !== 'open' || this.#writing !== undefined) {
+      return this.#state === 'open' || this.#state === 'pending'
     }
 
-    return false
+    if (!extended) {
+      this.#lose('extend')
+      this.#settings.logger.warn({ keyHash: this.keyHash }, 'Idempotency lease was taken over while the work ran')
+      return false
+    }
+
+    return true
+  }
+
+  async #beatPending(): Promise<boolean> {
+    let extended: boolean | undefined
+    try {
+      extended = await this.#extend()
+    } catch (error) {
+      this.#settings.emit('store-error', { ...this.#base, operation: 'extend', error })
+    }
+
+    // A cut write that landed while the extend was out settled the record: the extend's `false` is about that.
+    if (this.#state !== 'pending') {
+      return false
+    }
+
+    if (extended === false) {
+      await this.#loseUnlessLanded()
+      return false
+    }
+
+    // Still pending, so the write is still kept.
+    if (!this.#retrying) {
+      this.#retry(this.#kept!)
+    }
+
+    return true
   }
 
   // The kept write, retried beside the heartbeat rather than awaited by it, so the renewals keep their cadence.

@@ -17,7 +17,10 @@ function requirement(declares: string, unmet: (route: RouteDefinition) => boolea
   return { declares, plugin: `${declares}()`, unmet, solutions: [`Register ${declares}() on the application`] }
 }
 
-async function startupError(requirements: readonly RouteRequirement[]): Promise<Error | undefined> {
+async function startupError(
+  requirements: readonly RouteRequirement[],
+  extraPosts: readonly string[] = [],
+): Promise<Error | undefined> {
   const container = new CaffeineIoC({ decorators: false })
   requirements.forEach((r, i) => {
     container.bind(token<RouteRequirement>(Symbol(`requirement ${i}`)), t => t.toValue(r).names(kRouteRequirements))
@@ -25,6 +28,9 @@ async function startupError(requirements: readonly RouteRequirement[]): Promise<
   const router = new Router('')
   router.post('/x').handler(() => 'x')
   router.get('/y').handler(() => 'y')
+  for (const path of extraPosts) {
+    router.post(path).handler(() => path)
+  }
   const a = createWebApplication({ container }).mount(router)
   app = a
   return a.bootstrap().then(
@@ -63,6 +69,15 @@ describe('route requirements', () => {
 
     expect(error!.message.split('\n')[0]).toBe(
       'Cannot start application: routes "POST /x", "GET|HEAD /y" declare c and no c() plugin covers them',
+    )
+  })
+
+  it('names the first five unmet routes and counts the rest, so the first line stays short', async () => {
+    const error = await startupError([requirement('d', () => true)], ['/a', '/b', '/c', '/e'])
+
+    expect(error!.message.split('\n')[0]).toBe(
+      'Cannot start application: routes "POST /x", "GET|HEAD /y", "POST /a", "POST /b", "POST /c" and 1 more ' +
+        'declare d and no d() plugin covers them',
     )
   })
 })

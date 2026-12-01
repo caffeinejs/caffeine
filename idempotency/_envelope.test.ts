@@ -76,6 +76,28 @@ describe('frame and unframe', () => {
     )
   })
 
+  it('refuse a sealed record too short to hold an IV and a tag', () => {
+    expect(codeOf(() => unframe(new Uint8Array([0x02, 0x01, 0x02]), KEY, newSealer([A])))).toBe(
+      'ERR_IDEMPOTENCY_RECORD_UNREADABLE',
+    )
+  })
+
+  it('refuse to open bytes that are not sealed', () => {
+    const plain = new Uint8Array(29).fill(0x01)
+
+    expect(codeOf(() => newSealer([A]).open(plain, KEY))).toBe('ERR_IDEMPOTENCY_RECORD_UNREADABLE')
+  })
+
+  it('refuse a plain record with no kind byte', () => {
+    expect(codeOf(() => unframe(new Uint8Array([0x01]), KEY, undefined))).toBe('ERR_IDEMPOTENCY_RECORD_UNREADABLE')
+  })
+
+  it('refuse a plain record with an unknown kind byte', () => {
+    expect(codeOf(() => unframe(new Uint8Array([0x01, 0x09]), KEY, undefined))).toBe(
+      'ERR_IDEMPOTENCY_RECORD_UNREADABLE',
+    )
+  })
+
   it('leave the payload text out of the sealed bytes', () => {
     const sealed = Buffer.from(frame('value', payload, KEY, newSealer([A])))
 

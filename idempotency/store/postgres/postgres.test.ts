@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { describe, expect, it } from 'vitest'
 
 import { idempotencyStoreContract, type IdempotencyStoreHarness } from '../../testing/testing.js'
-import { PostgresIdempotencyStore } from './postgres.js'
+import { PostgresIdempotencyStore, type PostgresClient } from './postgres.js'
 
 async function database(): Promise<PGlite> {
   const db = new PGlite()
@@ -40,6 +40,34 @@ async function codeOf(fn: () => unknown): Promise<string | undefined> {
 }
 
 const lease = (key: string) => ({ key: key.padEnd(64, '0'), owner: 'owner-1' })
+
+type Answer = { rows: unknown[] } | Error
+
+/** A client that answers each query with the next scripted answer, in order, and counts the queries it was sent. */
+function scripted(...answers: Answer[]): PostgresClient & { readonly sent: string[] } {
+  const sent: string[] = []
+  return {
+    sent,
+    async query(text) {
+      sent.push(text)
+      const answer = answers.shift()
+      if (answer === undefined) {
+        throw new Error(`no answer scripted for query ${sent.length}`)
+      }
+
+      if (answer instanceof Error) {
+        throw answer
+      }
+
+      return answer
+    },
+  }
+}
+
+const locked = (): Error => Object.assign(new Error('could not obtain lock on row'), { code: '55P03' })
+const claim = { ...lease('s'), fingerprint: 'fp-mine', lockTTL: 30 * Second }
+const none = { rows: [] }
+const taken = { rows: [{ key: claim.key }] }
 
 describe('PostgresIdempotencyStore', { timeout: 60_000 }, () => {
   describe('store contract', () => {
@@ -203,5 +231,67 @@ describe('PostgresIdempotencyStore', { timeout: 60_000 }, () => {
     } finally {
       await h.close?.()
     }
+  })
+
+  describe('acquire against a record another transaction holds or changes', () => {
+    it('rethrows a claim error that is not a lock conflict', async () => {
+      const down = new Error('connection terminated')
+
+      await expect(new PostgresIdempotencyStore(scripted(down)).acquire(claim)).rejects.toBe(down)
+    })
+
+    it('claims again when the locked record is gone by the time it is read', async () => {
+      const client = scripted(locked(), none, taken)
+
+      expect(await new PostgresIdempotencyStore(client).acquire(claim)).toEqual({ state: 'acquired' })
+      expect(client.sent.length).toBe(3)
+    })
+
+    it('answers in-flight under the holder fingerprint for a locked lease', async () => {
+      const client = scripted(locked(), { rows: [{ fingerprint: 'fp-theirs', outcome: null, live: true }] })
+
+      expect(await new PostgresIdempotencyStore(client).acquire(claim)).toEqual({
+        state: 'in-flight',
+        fingerprint: 'fp-theirs',
+      })
+    })
+
+    it('answers completed for a locked record that is still live', async () => {
+      const client = scripted(locked(), { rows: [{ fingerprint: 'fp-theirs', outcome: Buffer.from([7]), live: true }] })
+
+      expect(await new PostgresIdempotencyStore(client).acquire(claim)).toEqual({
+        state: 'completed',
+        fingerprint: 'fp-theirs',
+        outcome: new Uint8Array([7]),
+      })
+    })
+
+    // A dead record decides nothing about this call: answering its fingerprint would refuse a fresh claim as reused.
+    it('answers in-flight under the caller fingerprint for a locked record that expired', async () => {
+      const client = scripted(locked(), {
+        rows: [{ fingerprint: 'fp-theirs', outcome: Buffer.from([7]), live: false }],
+      })
+
+      expect(await new PostgresIdempotencyStore(client).acquire(claim)).toEqual({
+        state: 'in-flight',
+        fingerprint: 'fp-mine',
+      })
+    })
+
+    it('claims again when the record expired between the claim and the read', async () => {
+      const client = scripted(none, none, taken)
+
+      expect(await new PostgresIdempotencyStore(client).acquire(claim)).toEqual({ state: 'acquired' })
+      expect(client.sent.length).toBe(3)
+    })
+
+    it('gives up after three rounds of a record that keeps changing', async () => {
+      const client = scripted(none, none, none, none, none, none)
+
+      await expect(new PostgresIdempotencyStore(client).acquire(claim)).rejects.toThrow(
+        'Cannot acquire the idempotency record: it kept changing',
+      )
+      expect(client.sent.length).toBe(6)
+    })
   })
 })

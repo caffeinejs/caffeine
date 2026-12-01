@@ -16,7 +16,7 @@ import { ErrIdempotencyConfiguration } from './errors.js'
 // @throws ErrIdempotencyConfiguration for a function, a symbol or a cycle, naming the member path.
 export function fingerprintOf(value: unknown): string {
   const hash = createHash('sha256')
-    .update(canonical(value, '$', new Set()) ?? 'null')
+    .update(canonicalOrNull(value, '$', new Set()))
     .digest('base64url')
   return `v1.${hash}`
 }
@@ -65,45 +65,68 @@ function canonical(value: unknown, path: string, ancestors: Set<object>): string
 
   ancestors.add(object)
   try {
-    if (Array.isArray(object)) {
-      return `[${object.map((item, i) => canonical(item, `${path}[${i}]`, ancestors) ?? 'null').join(',')}]`
-    }
-
-    if (object instanceof Map) {
-      const entries = [...object].map(
-        ([k, v], i) =>
-          `[${canonical(k, `${path}<key ${i}>`, ancestors) ?? 'null'},${canonical(v, `${path}<value ${i}>`, ancestors) ?? 'null'}]`,
-      )
-      return `{"$map":[${entries.toSorted().join(',')}]}`
-    }
-
-    if (object instanceof Set) {
-      const items = [...object].map((item, i) => canonical(item, `${path}<item ${i}>`, ancestors) ?? 'null')
-      return `{"$set":[${items.toSorted().join(',')}]}`
-    }
-
-    // Its pairs live outside its enumerable keys: hashed by its keys, every one would read `{}`.
-    if (object instanceof URLSearchParams) {
-      return `{"$params":${JSON.stringify(object.toString())}}`
-    }
-
-    const toJSON = (object as { toJSON?: unknown }).toJSON
-    if (typeof toJSON === 'function') {
-      return canonical(toJSON.call(object), path, ancestors)
-    }
-
-    const members: string[] = []
-    for (const key of Object.keys(object).toSorted()) {
-      const member = canonical((object as Record<string, unknown>)[key], `${path}.${key}`, ancestors)
-      if (member !== undefined) {
-        members.push(`${JSON.stringify(key.startsWith('$') ? `$${key}` : key)}:${member}`)
-      }
-    }
-
-    return `{${members.join(',')}}`
+    return canonicalMembers(object, path, ancestors)
   } finally {
     ancestors.delete(object)
   }
+}
+
+// An array item, a Map key or value, or a Set item, which JSON writes as null when it is `undefined`.
+function canonicalOrNull(value: unknown, path: string, ancestors: Set<object>): string {
+  return canonical(value, path, ancestors) ?? 'null'
+}
+
+// An object that is not bytes or a Date, already among `ancestors`.
+function canonicalMembers(object: object, path: string, ancestors: Set<object>): string | undefined {
+  if (Array.isArray(object)) {
+    const items = object.map((item, i) => canonicalOrNull(item, `${path}[${i}]`, ancestors))
+    return `[${items.join(',')}]`
+  }
+
+  if (object instanceof Map) {
+    const entries = [...object].map(([k, v], i) => {
+      const key = canonicalOrNull(k, `${path}<key ${i}>`, ancestors)
+      const member = canonicalOrNull(v, `${path}<value ${i}>`, ancestors)
+      return `[${key},${member}]`
+    })
+    return `{"$map":[${entries.toSorted(byCodeUnit).join(',')}]}`
+  }
+
+  if (object instanceof Set) {
+    const items = [...object].map((item, i) => canonicalOrNull(item, `${path}<item ${i}>`, ancestors))
+    return `{"$set":[${items.toSorted(byCodeUnit).join(',')}]}`
+  }
+
+  // Its pairs live outside its enumerable keys: hashed by its keys, every one would read `{}`.
+  if (object instanceof URLSearchParams) {
+    const params: URLSearchParams = object
+    return `{"$params":${JSON.stringify(params.toString())}}`
+  }
+
+  const toJSON = (object as { toJSON?: unknown }).toJSON
+  if (typeof toJSON === 'function') {
+    return canonical(toJSON.call(object), path, ancestors)
+  }
+
+  const members: string[] = []
+  for (const key of Object.keys(object).toSorted(byCodeUnit)) {
+    const member = canonical((object as Record<string, unknown>)[key], `${path}.${key}`, ancestors)
+    if (member !== undefined) {
+      const name = key.startsWith('$') ? `$${key}` : key
+      members.push(`${JSON.stringify(name)}:${member}`)
+    }
+  }
+
+  return `{${members.join(',')}}`
+}
+
+// By UTF-16 code unit, the default sort's order: a locale-aware order would make the hash depend on the host.
+function byCodeUnit(a: string, b: string): number {
+  if (a === b) {
+    return 0
+  }
+
+  return a < b ? -1 : 1
 }
 
 function unsupported(path: string, what: string): ErrIdempotencyConfiguration {

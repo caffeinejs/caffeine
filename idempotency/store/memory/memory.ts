@@ -97,7 +97,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
 
   #held(lease: IdempotencyLease): Entry | undefined {
     const entry = this.#entries.get(lease.key)
-    return entry !== undefined && entry.outcome === null && entry.owner === lease.owner ? entry : undefined
+    return entry?.outcome === null && entry.owner === lease.owner ? entry : undefined
   }
 }
 

@@ -23,16 +23,13 @@ export function storeCall<T>(
     }, Math.ceil(timeout))
     timer.unref()
 
-    let pending: Promise<T>
-    try {
-      pending = call(controller.signal)
-    } catch (error) {
-      clearTimeout(timer)
-      reject(new ErrIdempotencyStore(operation, { cause: error }))
-      return
-    }
-
-    pending.then(
+    // Whether the call returned its promise: one that throws before is wrapped for this operation, whatever it threw.
+    let returned = false
+    Promise.try(() => {
+      const pending = call(controller.signal)
+      returned = true
+      return pending
+    }).then(
       value => {
         clearTimeout(timer)
         if (late) {
@@ -46,7 +43,11 @@ export function storeCall<T>(
         if (late) {
           onLate?.({ status: 'rejected', reason: error })
         } else {
-          reject(error instanceof ErrIdempotencyStore ? error : new ErrIdempotencyStore(operation, { cause: error }))
+          reject(
+            returned && error instanceof ErrIdempotencyStore
+              ? error
+              : new ErrIdempotencyStore(operation, { cause: error }),
+          )
         }
       },
     )

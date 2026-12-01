@@ -1,9 +1,10 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { describe, expect, it, vi } from 'vitest'
 
 import { recordKey } from './_key.js'
-import { IDEMPOTENCY_CHANNELS } from './events.js'
+import { IDEMPOTENCY_CHANNELS, IdempotencyEvents } from './events.js'
 import { IdempotencyService } from './idempotency.js'
 import { MemoryIdempotencyStore } from './store/memory/memory.js'
 
@@ -44,5 +45,22 @@ describe('IdempotencyService events', () => {
     })
 
     expect(await service.run('k1', async () => 'v')).toEqual({ value: 'v', replayed: false })
+  })
+
+  it('logs the first rejection of an async listener for an event once, and drops the rest', async () => {
+    const logger = newNoopLogger()
+    const warn = vi.spyOn(logger, 'warn')
+    const events = new IdempotencyEvents(logger)
+    events.on('released', async () => {
+      throw new Error('listener bug')
+    })
+    const base = { key: 'k1', keyHash: 'h', scope: [] }
+
+    events.emit('released', base)
+    events.emit('released', base)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]![0]).toMatchObject({ event: 'released' })
   })
 })

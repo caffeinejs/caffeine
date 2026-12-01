@@ -122,13 +122,7 @@ export function composeRouteHooks(input: {
   const { added, first, last } = input
 
   // Nothing of the route's own: it runs the server's hooks, shared rather than copied.
-  if (
-    input.scopes.length === 0 &&
-    input.group.onRequest === undefined &&
-    !input.guards?.length &&
-    input.compiled === undefined &&
-    REQUEST_HOOK_NAMES.every(point => !added[point]?.length && !first[point]?.length && !last[point]?.length)
-  ) {
+  if (ownsNoHooks(input)) {
     return input.root
   }
 
@@ -186,6 +180,17 @@ export function composeRouteHooks(input: {
   }
 
   return hooks
+}
+
+function ownsNoHooks(input: Parameters<typeof composeRouteHooks>[0]): boolean {
+  const { added, first, last } = input
+  return (
+    input.scopes.length === 0 &&
+    input.group.onRequest === undefined &&
+    !input.guards?.length &&
+    input.compiled === undefined &&
+    REQUEST_HOOK_NAMES.every(point => !added[point]?.length && !first[point]?.length && !last[point]?.length)
+  )
 }
 
 type Mutable = { [K in keyof StoreHooks]: StoreHooks[K] extends readonly (infer E)[] ? E[] : never }

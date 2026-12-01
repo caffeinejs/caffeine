@@ -32,8 +32,8 @@ export interface RequestState {
   http: HTTPIdempotentExecution | undefined
   // The response `executionOf(ctx).complete` stored: what goes out, under its status, and what a retry replays.
   completed: StoredResponse | undefined
-  // The response as the handler answered it, before any other `onSend` hook transformed it.
-  captured: StoredResponse | 'unavailable' | undefined
+  // The response as the handler answered it, before any other `onSend` hook transformed it; `'unavailable'` until then.
+  captured: StoredResponse | 'unavailable'
   // This plugin's last `onSend` ran: it took charge of the execution, and `onResponse` leaves it alone.
   sendRan: boolean
 }
@@ -115,8 +115,7 @@ export function attachIdempotencyHooks(
       }
 
       const scope = scopeOf === false ? [] : [scopeValue(scopeOf(ctx), where)]
-      const body =
-        options.fingerprint === false ? null : options.fingerprint ? options.fingerprint(ctx) : ctx.req.body()
+      const body = fingerprintBody(options, ctx)
 
       let attempt: IdempotentAttempt<StoredResponse>
       try {
@@ -134,62 +133,26 @@ export function attachIdempotencyHooks(
       // a claim taken for nothing is handed back. The timeout aborts the request before an async `onError` hook lets
       // its 503 out, and the engine starts the handler unless the request was answered: the abort's reason stops it.
       if (ctx.sent || ctx.signal.aborted) {
-        if (attempt.state === 'acquired') {
-          await attempt.execution.release()
-        }
-
-        if (!ctx.sent) {
-          throw ctx.signal.reason
-        }
-
+        await abandon(ctx, attempt)
         return
       }
 
-      if (attempt.state === 'acquired') {
-        const execution = attempt.execution
-        const state: RequestState = {
-          execution,
-          replayed: false,
-          http: undefined,
-          completed: undefined,
-          captured: undefined,
-          sendRan: false,
-        }
-        state.http = httpExecution(execution, route, where, plugin.replayHeaders, ctx, state)
-        setState(ctx, state)
+      if (attempt.state === 'completed') {
+        replay(ctx, attempt.outcome)
         return
       }
 
-      const outcome = attempt.outcome
-      if (outcome.kind !== 'value') {
-        // A response is stored as a value; an outcome of another kind is one the plugin could not store.
-        throw new ErrHTTPIdempotencyResponseUnavailable()
-      }
-
-      setState(ctx, {
-        execution: undefined,
-        replayed: true,
+      const execution = attempt.execution
+      const state: RequestState = {
+        execution,
+        replayed: false,
         http: undefined,
         completed: undefined,
-        captured: undefined,
+        captured: 'unavailable',
         sendRan: false,
-      })
-      const stored = outcome.value
-      for (const [name, value] of Object.entries(stored.headers)) {
-        if (ctx.hasHeader(name)) {
-          continue
-        }
-
-        if (typeof value === 'string') {
-          ctx.header(name, value)
-        } else {
-          for (const item of value) {
-            ctx.header(name, item, { append: true })
-          }
-        }
       }
-
-      ctx.status(stored.status).header('Idempotent-Replayed', 'true').body(sentBody(stored))
+      state.http = httpExecution(execution, route, where, plugin.replayHeaders, ctx, state)
+      setState(ctx, state)
     },
     { position: 'last' },
   )
@@ -241,27 +204,8 @@ export function attachIdempotencyHooks(
         return undefined
       }
 
-      const completed = state.completed
-      if (completed !== undefined) {
-        // Under the status it was stored for, the first response sends what a retry will replay.
-        if (ctx.statusCode !== completed.status) {
-          return undefined
-        }
-
-        // The stored headers too, over the handler's own: what a retry receives is what goes out first.
-        for (const [name, value] of Object.entries(completed.headers)) {
-          const [first, ...rest] = typeof value === 'string' ? [value] : value
-          if (first === undefined) {
-            continue
-          }
-
-          ctx.header(name, first)
-          for (const item of rest) {
-            ctx.header(name, item, { append: true })
-          }
-        }
-
-        return sentBody(completed) ?? undefined
+      if (state.completed !== undefined) {
+        return sendCompleted(ctx, state.completed)
       }
 
       const execution = unsettledOf(ctx)
@@ -286,8 +230,7 @@ export function attachIdempotencyHooks(
       state.captured = {
         status: ctx.statusCode,
         headers: storedHeaders(ctx.getHeaders(), plugin.replayHeaders),
-        // A copy: a later hook may change the bytes it is handed in place.
-        body: typeof payload === 'string' ? encoder.encode(payload) : payload === null ? null : payload.slice(),
+        body: capturedBody(payload),
         ...(typeof payload === 'string' ? { text: true } : {}),
       }
       return undefined
@@ -315,7 +258,7 @@ export function attachIdempotencyHooks(
           return 'release'
         }
 
-        const response = state.completed ?? state.captured ?? 'unavailable'
+        const response = state.completed ?? state.captured
         if (response === 'unavailable') {
           return response
         }
@@ -397,7 +340,90 @@ function variantOf(route: RouteDefinition, where: string): readonly (readonly [s
     variant.push([name, value instanceof RegExp ? 'regexp' : typeof value, String(value)])
   }
 
-  return variant.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  // The names are the keys of one Map, so no two are equal.
+  return variant.toSorted(([a], [b]) => (a < b ? -1 : 1))
+}
+
+// What of the request the fingerprint reads beside its method, route, variant, parameters and query. Called on
+// `options`, so a fingerprint written as a method reads its own object.
+function fingerprintBody(options: HTTPIdempotentOptions, ctx: IContext): unknown {
+  if (options.fingerprint === false) {
+    return null
+  }
+
+  return options.fingerprint === undefined ? ctx.req.body() : options.fingerprint(ctx)
+}
+
+// The handler timeout, or the client, ended the request while its claim was pending: a claim taken for nothing is
+// handed back, and unless the request was answered, the abort's reason stops the handler.
+async function abandon(ctx: IContext, attempt: IdempotentAttempt<StoredResponse>): Promise<void> {
+  if (attempt.state === 'acquired') {
+    await attempt.execution.release()
+  }
+
+  if (!ctx.sent) {
+    throw ctx.signal.reason
+  }
+}
+
+// Answers with the response stored for the key, leaving alone a header an earlier hook set.
+function replay(ctx: IContext, outcome: Extract<IdempotentAttempt<StoredResponse>, { state: 'completed' }>['outcome']) {
+  if (outcome.kind !== 'value') {
+    // A response is stored as a value; an outcome of another kind is one the plugin could not store.
+    throw new ErrHTTPIdempotencyResponseUnavailable()
+  }
+
+  setState(ctx, {
+    execution: undefined,
+    replayed: true,
+    http: undefined,
+    completed: undefined,
+    captured: 'unavailable',
+    sendRan: false,
+  })
+  const stored = outcome.value
+  for (const [name, value] of Object.entries(stored.headers)) {
+    if (!ctx.hasHeader(name)) {
+      putHeader(ctx, name, value)
+    }
+  }
+
+  ctx.status(stored.status).header('Idempotent-Replayed', 'true').body(sentBody(stored))
+}
+
+// Under the status it was stored for, the first response sends what a retry will replay, the stored headers over the
+// handler's own; under another status it goes out as the handler answered it.
+function sendCompleted(ctx: IContext, completed: StoredResponse): string | Uint8Array | undefined {
+  if (ctx.statusCode !== completed.status) {
+    return undefined
+  }
+
+  for (const [name, value] of Object.entries(completed.headers)) {
+    putHeader(ctx, name, value)
+  }
+
+  return sentBody(completed)
+}
+
+// Sets the header over any value it had: a list goes out once per item.
+function putHeader(ctx: IContext, name: string, value: string | readonly string[]): void {
+  if (typeof value === 'string') {
+    ctx.header(name, value)
+    return
+  }
+
+  for (const [i, item] of value.entries()) {
+    ctx.header(name, item, { append: i > 0 })
+  }
+}
+
+// A copy: a later hook may change the bytes it is handed in place.
+function capturedBody(payload: string | Uint8Array | null): Uint8Array | null {
+  if (payload === null) {
+    return null
+  }
+
+  return typeof payload === 'string' ? encoder.encode(payload) : payload.slice()
 }
 
 // The body as it was first sent to the onSend hooks: text when it was text.

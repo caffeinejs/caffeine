@@ -113,8 +113,15 @@ export function openDefinition<R>(
         )
       }
 
-      const into = position === 'first' ? first : position === 'last' ? last : added
-      ;((into[name] ??= []) as RequestHooks[K][]).push(fn)
+      let into = added
+      if (position === 'first') {
+        into = first
+      } else if (position === 'last') {
+        into = last
+      }
+
+      into[name] ??= []
+      ;(into[name] as RequestHooks[K][]).push(fn)
       return this
     },
   }

@@ -176,7 +176,7 @@ export function idempotencyStoreContract(
     }),
 
     define('returns outcome bytes unchanged', async ({ store }) => {
-      for (const outcome of [new Uint8Array(0), randomBytes(256 * KiB)]) {
+      const roundTrip = async (outcome: Uint8Array): Promise<void> => {
         const l = lease()
         await store.acquire(claim(l, 'fp-1'))
         assert.equal(await store.complete(l, outcome, ttl), true)
@@ -187,6 +187,9 @@ export function idempotencyStoreContract(
         assert.equal(found.outcome.byteLength, outcome.byteLength)
         assert.deepEqual(Buffer.from(found.outcome), Buffer.from(outcome))
       }
+
+      await roundTrip(new Uint8Array(0))
+      await roundTrip(randomBytes(256 * KiB))
     }),
 
     define('gives one of many simultaneous acquires the lease', async ({ store }) => {

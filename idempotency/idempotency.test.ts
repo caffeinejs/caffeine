@@ -201,6 +201,46 @@ class LateStore extends MemoryIdempotencyStore {
   }
 }
 
+type Deferrable = 'acquire' | 'extend' | 'complete'
+
+/**
+ * A memory store whose deferred methods act, and answer, only when the test opens them, whatever the signal says: a
+ * call already sent when storeTimeout cut it. `releases` counts release calls, and `failRelease` makes them reject.
+ */
+class DeferredStore extends MemoryIdempotencyStore {
+  readonly deferred = new Set<Deferrable>()
+  readonly waiting: Record<Deferrable, (() => void)[]> = { acquire: [], extend: [], complete: [] }
+  releases = 0
+  failRelease = false
+
+  override acquire(claim: IdempotencyClaim): Promise<IdempotencyAcquireResult> {
+    return this.#defer('acquire', () => super.acquire(claim))
+  }
+
+  override extend(lease: IdempotencyLease, lockTTL: Duration): Promise<boolean> {
+    return this.#defer('extend', () => super.extend(lease, lockTTL))
+  }
+
+  override complete(lease: IdempotencyLease, outcome: Uint8Array, ttl: Duration): Promise<boolean> {
+    return this.#defer('complete', () => super.complete(lease, outcome, ttl))
+  }
+
+  override release(lease: IdempotencyLease): Promise<boolean> {
+    this.releases++
+    return this.failRelease ? Promise.reject(new Error('release is down')) : super.release(lease)
+  }
+
+  #defer<R>(method: Deferrable, act: () => Promise<R>): Promise<R> {
+    if (!this.deferred.has(method)) {
+      return act()
+    }
+
+    return new Promise<R>(resolve => {
+      this.waiting[method].push(() => resolve(act()))
+    })
+  }
+}
+
 function latch(): { promise: Promise<void>; open(): void } {
   let open!: () => void
   const promise = new Promise<void>(resolve => {
@@ -1274,5 +1314,242 @@ describe('IdempotencyService.run with a transactional completion', () => {
     )
 
     expect(await service.run('k1', async () => 'third')).toEqual({ value: 'committed', replayed: true })
+  })
+})
+
+describe('IdempotencyService answers that come late or out of order', () => {
+  let deferred: DeferredStore
+  let events: { completed: number; lost: number; storeErrors: string[] }
+
+  beforeEach(() => {
+    deferred = new DeferredStore()
+    service = new IdempotencyService(deferred, options)
+    events = { completed: 0, lost: 0, storeErrors: [] }
+    service.events.on('completed', () => void events.completed++)
+    service.events.on('lease-lost', () => void events.lost++)
+    service.events.on('store-error', e => void events.storeErrors.push(e.operation))
+  })
+
+  /** Runs `k1` until its completion is cut at storeTimeout with nothing written: the execution is then pending. */
+  async function pending(): Promise<IdempotentExecution> {
+    deferred.deferred.add('complete')
+    let execution!: IdempotentExecution
+    const result = service.run('k1', async e => {
+      execution = e
+      return 'v'
+    })
+    await vi.advanceTimersByTimeAsync(options.storeTimeout)
+    await result
+    expect(execution.state).toBe('pending')
+    return execution
+  }
+
+  it('hands back a lease the store granted after the claim was cut, so the key is free again', async () => {
+    deferred.deferred.add('acquire')
+    const cut = caught(service.run('k1', async () => 'v'))
+    await vi.advanceTimersByTimeAsync(options.storeTimeout)
+    expect((await cut).code).toBe('ERR_IDEMPOTENCY_STORE')
+
+    deferred.deferred.delete('acquire')
+    deferred.waiting.acquire[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(deferred.releases).toBe(1)
+    expect(await service.run('k1', async () => 'second')).toEqual({ value: 'second', replayed: false })
+  })
+
+  it('reports a late lease it cannot hand back as a store error', async () => {
+    deferred.failRelease = true
+    deferred.deferred.add('acquire')
+    const cut = caught(service.run('k1', async () => 'v'))
+    await vi.advanceTimersByTimeAsync(options.storeTimeout)
+    await cut
+
+    deferred.waiting.acquire[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(events.storeErrors).toEqual(['acquire', 'release'])
+  })
+
+  it('leaves a late answer that found the key completed alone', async () => {
+    await service.run('k1', async () => 'v')
+    deferred.deferred.add('acquire')
+    const cut = caught(service.run('k1', async () => 'other'))
+    await vi.advanceTimersByTimeAsync(options.storeTimeout)
+    await cut
+
+    deferred.waiting.acquire[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(deferred.releases).toBe(0)
+  })
+
+  it('settles the record from a cut write that lands while a renewal is out, and sends no retry', async () => {
+    const execution = await pending()
+    deferred.deferred.add('extend')
+    await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
+
+    deferred.waiting.complete[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    deferred.waiting.extend[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(execution.state).toBe('settled')
+    expect([events.completed, events.lost, deferred.waiting.complete.length]).toEqual([1, 0, 1])
+  })
+
+  it('ignores a retry that answers after the cut write it retried landed', async () => {
+    const execution = await pending()
+    await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
+    expect(deferred.waiting.complete.length).toBe(2)
+
+    deferred.waiting.complete[0]!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(execution.state).toBe('settled')
+    deferred.waiting.complete[1]!()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect([events.completed, events.lost]).toEqual([1, 0])
+    deferred.deferred.clear()
+    expect(await service.run('k1', async () => 'other')).toEqual({ value: 'v', replayed: true })
+  })
+})
+
+describe('IdempotencyExecution settled by hand', () => {
+  async function acquired(key = 'k1'): Promise<IdempotentExecution> {
+    const attempt = await service.begin(key)
+    if (attempt.state !== 'acquired') {
+      throw new Error('expected the key to be acquired')
+    }
+
+    return attempt.execution
+  }
+
+  it('rethrows what the function threw after it settled its own execution, and keeps what it stored', async () => {
+    const thrown = new Error('after complete')
+
+    const error = await caught(
+      service.run('k1', async e => {
+        await e.complete('v')
+        throw thrown
+      }),
+    )
+
+    expect(error).toBe(thrown)
+    expect(await service.run('k1', async () => 'other')).toEqual({ value: 'v', replayed: true })
+  })
+
+  it('waits for a completion in flight before a release, which then gives nothing back', async () => {
+    const execution = await acquired()
+    const open = store.hold('complete')
+
+    const completing = execution.complete('v')
+    const releasing = execution.release()
+    open()
+    await completing
+    await releasing
+
+    expect(store.calls.release).toBe(0)
+    expect(await service.run('k1', async () => 'other')).toEqual({ value: 'v', replayed: true })
+  })
+
+  it('reports a release the store refuses as a store error, and resolves', async () => {
+    const storeErrors: string[] = []
+    service.events.on('store-error', e => void storeErrors.push(e.operation))
+    const execution = await acquired()
+    store.fault('release', 'reject')
+
+    await execution.release()
+
+    expect(storeErrors).toEqual(['release'])
+  })
+
+  it('makes a second completion wait for the first, then refuses it', async () => {
+    const execution = await acquired()
+    const open = store.hold('complete')
+
+    const first = execution.complete('first')
+    const second = caught(execution.complete('second'))
+    open()
+    await first
+
+    expect((await second).code).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(await service.run('k1', async () => 'other')).toEqual({ value: 'first', replayed: true })
+  })
+
+  it('keeps renewing after a renewal the store rejects', async () => {
+    const storeErrors: string[] = []
+    service.events.on('store-error', e => void storeErrors.push(e.operation))
+    await acquired()
+    store.fault('extend', 'reject', 1)
+
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+
+    expect(storeErrors).toEqual(['extend'])
+    expect(store.calls.extend).toBe(2)
+  })
+
+  it('loses the lease when the retry of a failed completion finds it taken', async () => {
+    const lost = vi.fn()
+    service.events.on('lease-lost', lost)
+    store.fault('complete', 'reject', 1)
+    let execution!: IdempotentExecution
+    await service.run('k1', async e => {
+      execution = e
+      return 'v'
+    })
+    expect(execution.state).toBe('pending')
+
+    store.fault('complete', 'false', 1)
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+
+    expect(execution.state).toBe('lost')
+    expect(lost).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('IdempotencyExecution with two transactional writes', () => {
+  let staging: StagingStore
+
+  beforeEach(() => {
+    staging = new StagingStore()
+    service = new IdempotencyService(staging, options)
+  })
+
+  it('accepts a failure written in a transaction after a value written in it, reporting both writes as transactional', async () => {
+    const completed = vi.fn()
+    service.events.on('completed', completed)
+    const attempt = await service.begin('k1')
+    if (attempt.state !== 'acquired') {
+      throw new Error('expected the key to be acquired')
+    }
+    const tx = staging.begin()
+
+    await attempt.execution.complete('v', { transaction: tx })
+    await attempt.execution.fail(new Error('after'), { transaction: tx })
+
+    expect(completed.mock.calls.map(([e]) => [e.outcome, e.transactional])).toEqual([
+      ['value', true],
+      ['error', true],
+    ])
+  })
+
+  it('loses the lease when the second transactional write finds the key taken over', async () => {
+    const lost = vi.fn()
+    service.events.on('lease-lost', lost)
+    const attempt = await service.begin('k1')
+    if (attempt.state !== 'acquired') {
+      throw new Error('expected the key to be acquired')
+    }
+    const tx = staging.begin()
+    await attempt.execution.complete('v', { transaction: tx })
+    await vi.advanceTimersByTimeAsync(lockTTL + 1 * Millisecond)
+    expect((await service.begin('k1')).state).toBe('acquired')
+
+    const error = await caught(attempt.execution.fail(new Error('after'), { transaction: tx }))
+
+    expect(error.code).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(lost).toHaveBeenCalledTimes(1)
   })
 })

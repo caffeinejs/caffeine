@@ -88,4 +88,24 @@ describe('jsonCodec', () => {
   it('refuses a stream with a TypeError', () => {
     expect(() => jsonCodec.encode({ body: new ReadableStream() })).toThrow(TypeError)
   })
+
+  it('refuses a symbol with a TypeError', () => {
+    expect(() => jsonCodec.encode({ id: Symbol('x') })).toThrow(
+      new TypeError('Cannot encode the outcome: it contains a symbol'),
+    )
+  })
+
+  it('writes an undefined array item as null, as JSON does', () => {
+    expect(roundTrip([1, undefined])).toEqual([1, null])
+  })
+
+  it('drops an undefined object member, as JSON does', () => {
+    expect(Object.keys(roundTrip({ a: 1, b: undefined }) as object)).toEqual(['a'])
+  })
+
+  it('refuses an unknown tag on decode with a TypeError', () => {
+    const bytes = new TextEncoder().encode('{"$caffeine":"nope"}')
+
+    expect(() => jsonCodec.decode(bytes)).toThrow(new TypeError('Cannot decode the outcome: unknown tag "nope"'))
+  })
 })

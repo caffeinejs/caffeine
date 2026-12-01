@@ -29,7 +29,7 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   lockTTL?: Duration
   maxLockHold?: Duration
   retryAfter?: Duration
-  storeIf?: IdempotentRunOptions<R>['storeIf']
+  storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
   codec?: IdempotencyCodec<R>
 }
 
@@ -96,6 +96,18 @@ function checked(options: StoredIdempotentOptions): StoredIdempotentOptions {
   return options
 }
 
+// What must match between two calls with one key: `undefined` leaves it to the key alone. Called on `options`, so a
+// fingerprint written as a method reads its own object.
+function callFingerprint(options: StoredIdempotentOptions, args: unknown[]): unknown {
+  if (options.fingerprint === false) {
+    return undefined
+  }
+
+  return options.fingerprint === undefined
+    ? args.filter(arg => !(arg instanceof AbortSignal))
+    : options.fingerprint(...args)
+}
+
 /** Where the aspect sits among aspects: outside resilience's (`0`), so every retry of one call runs under one lease. */
 export const IDEMPOTENT_ASPECT_ORDER = -1
 
@@ -118,12 +130,7 @@ export class IdempotentAspect implements MethodAspect {
     const args = jp.args
     const result = await this.#service.run(options.key(...args), () => jp.proceed(...jp.args) as Promise<unknown>, {
       scope: [name, ...[options.scope?.(...args) ?? []].flat()],
-      fingerprint:
-        options.fingerprint === false
-          ? undefined
-          : options.fingerprint !== undefined
-            ? options.fingerprint(...args)
-            : args.filter(arg => !(arg instanceof AbortSignal)),
+      fingerprint: callFingerprint(options, args),
       ttl: options.ttl,
       lockTTL: options.lockTTL,
       maxLockHold: options.maxLockHold,

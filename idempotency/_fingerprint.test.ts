@@ -113,4 +113,43 @@ describe('fingerprintOf', () => {
   it('refuses a function', () => {
     expect(() => fingerprintOf({ f: () => 1 })).toThrow(ErrIdempotencyConfiguration)
   })
+
+  // A stored record keeps the fingerprint it was claimed with: a change to the canonical form would refuse every retry
+  // of a record stored before it. `B` and `a` order apart by code unit and by locale, and the twins sort equal.
+  it('keeps the fingerprint of a stored value stable across releases', () => {
+    const value = {
+      z: { b: 2, a: [1, undefined, 'x'] },
+      $tag: 'plain',
+      B: 'upper',
+      a: 'lower',
+      map: new Map<unknown, unknown>([
+        ['b', 2],
+        ['a', 1],
+        ['B', 3],
+      ]),
+      set: new Set<unknown>(['b', 1, 'a', 'B']),
+      when: new Date('2026-01-02T03:04:05.000Z'),
+      big: 12345678901234567890n,
+      nan: Number.NaN,
+      bytes: new Uint8Array([1, 2, 3]),
+      params: new URLSearchParams('b=2&a=1'),
+      twins: new Set<unknown>([{ a: 1 }, { a: 1 }]),
+    }
+
+    expect(fingerprintOf(value)).toBe('v1.mNgG_qVUctgrkGalH1lgjCF9WQ4WWxR2baEyj_5-VXg')
+  })
+
+  it('hashes a top-level undefined as null', () => {
+    expect(fingerprintOf(undefined)).toBe(fingerprintOf(null))
+  })
+
+  it('hashes an undefined array item, Map key and value, and Set item as null', () => {
+    expect(fingerprintOf([1, undefined])).toBe(fingerprintOf([1, null]))
+    expect(fingerprintOf(new Map([[undefined, undefined]]))).toBe(fingerprintOf(new Map([[null, null]])))
+    expect(fingerprintOf(new Set([undefined]))).toBe(fingerprintOf(new Set([null])))
+  })
+
+  it('hashes a value through its toJSON', () => {
+    expect(fingerprintOf({ toJSON: () => ({ a: 1 }) })).toBe(fingerprintOf({ a: 1 }))
+  })
 })

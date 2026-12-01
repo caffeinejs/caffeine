@@ -57,6 +57,28 @@ class Payments {
     return `${orderID}:${amount}`
   }
 
+  @Idempotent({
+    name: 'payments.byAmount',
+    key: (orderID: string, _amount: number) => orderID,
+    fingerprint: (_orderID: string, amount: number) => amount,
+  })
+  async byAmount(orderID: string, amount: number, note: string): Promise<string> {
+    this.runs++
+    return `${orderID}:${amount}:${note}`
+  }
+
+  @Idempotent({
+    name: 'payments.self',
+    key: (orderID: string) => orderID,
+    fingerprint(this: { name: string }) {
+      return this.name
+    },
+  })
+  async self(orderID: string, amount: number): Promise<string> {
+    this.runs++
+    return `${orderID}:${amount}`
+  }
+
   @Idempotent({ name: 'payments.declined', key: (orderID: string) => orderID })
   async declined(orderID: string): Promise<string> {
     this.runs++
@@ -103,6 +125,24 @@ describe('@Idempotent', () => {
 
     expect(await codeOf(payments.charge('o1', 20))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
     expect(await payments.loose('o2', 20)).toBe('o2:10')
+  })
+
+  it('fingerprints the call with the fingerprint function it is given, not every argument', async () => {
+    const app = await boot([Payments])
+    const payments = app.container.get(Payments)
+
+    expect(await payments.byAmount('o1', 10, 'first')).toBe('o1:10:first')
+    expect(await payments.byAmount('o1', 10, 'second')).toBe('o1:10:first')
+    expect(await codeOf(payments.byAmount('o1', 20, 'first'))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
+    expect(payments.runs).toBe(1)
+  })
+
+  it('calls a fingerprint written as a method on its options object', async () => {
+    const app = await boot([Payments])
+    const payments = app.container.get(Payments)
+
+    expect(await payments.self('o1', 10)).toBe('o1:10')
+    expect(await payments.self('o1', 20)).toBe('o1:10')
   })
 
   it('keeps two operations apart by their names, and joins two classes under one name, renamed or not', async () => {

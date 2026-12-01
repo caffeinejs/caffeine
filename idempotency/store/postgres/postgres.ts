@@ -22,7 +22,7 @@ export interface PostgresIdempotencyStoreOptions {
 }
 
 const DEFAULT_TABLE = 'idempotency_records'
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/
+const IDENTIFIER = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$/
 const ACQUIRE_ROUNDS = 3
 
 /**
@@ -106,23 +106,12 @@ END $$`,
           throw error
         }
 
-        // Another transaction holds the record: a completion not yet committed, a takeover or a prune.
-        throwIfAborted(options)
-        const peeked = await this.#client.query(this.#sql.peek, [claim.key])
-        const row = peeked.rows[0] as { fingerprint: string; outcome: Uint8Array | null; live: boolean } | undefined
-        if (row === undefined) {
+        const held = await this.#peek(claim, options)
+        if (held === undefined) {
           continue
         }
 
-        if (row.outcome === null) {
-          // A lease, lapsed or not, that a transaction holds: its completion may yet commit.
-          return { state: 'in-flight', fingerprint: row.fingerprint }
-        }
-
-        // An expired record a takeover or a prune holds is dead: it decides nothing about this call.
-        return row.live
-          ? { state: 'completed', fingerprint: row.fingerprint, outcome: new Uint8Array(row.outcome) }
-          : { state: 'in-flight', fingerprint: claim.fingerprint }
+        return held
       }
 
       if (taken.rows.length > 0) {
@@ -133,13 +122,33 @@ END $$`,
       const found = await this.#client.query(this.#sql.find, [claim.key])
       const row = found.rows[0] as { fingerprint: string; outcome: Uint8Array | null } | undefined
       if (row !== undefined) {
-        return row.outcome === null
-          ? { state: 'in-flight', fingerprint: row.fingerprint }
-          : { state: 'completed', fingerprint: row.fingerprint, outcome: new Uint8Array(row.outcome) }
+        return foundResult(row)
       }
     }
 
     throw new Error('Cannot acquire the idempotency record: it kept changing')
+  }
+
+  // Another transaction holds the record: a completion not yet committed, a takeover or a prune. `undefined` when the
+  // record is gone by now, for the next round to take.
+  async #peek(
+    claim: IdempotencyClaim,
+    options: IdempotencyStoreCallOptions | undefined,
+  ): Promise<IdempotencyAcquireResult | undefined> {
+    throwIfAborted(options)
+    const peeked = await this.#client.query(this.#sql.peek, [claim.key])
+    const row = peeked.rows[0] as { fingerprint: string; outcome: Uint8Array | null; live: boolean } | undefined
+    if (row === undefined) {
+      return undefined
+    }
+
+    // A lease, lapsed or not, that a transaction holds: its completion may yet commit. An expired record a takeover or
+    // a prune holds is dead: it decides nothing about this call.
+    if (row.outcome === null || row.live) {
+      return foundResult(row)
+    }
+
+    return { state: 'in-flight', fingerprint: claim.fingerprint }
   }
 
   async extend(lease: IdempotencyLease, lockTTL: Duration, options?: IdempotencyStoreCallOptions): Promise<boolean> {
@@ -259,6 +268,13 @@ function transactionClient(transaction: unknown, own: PostgresClient): PostgresC
 function isPool(value: unknown): boolean {
   const counts = value as { totalCount?: unknown; idleCount?: unknown } | null
   return typeof counts?.totalCount === 'number' && typeof counts.idleCount === 'number'
+}
+
+// A live record found for the key: a lease is in flight, an outcome completes it.
+function foundResult(row: { fingerprint: string; outcome: Uint8Array | null }): IdempotencyAcquireResult {
+  return row.outcome === null
+    ? { state: 'in-flight', fingerprint: row.fingerprint }
+    : { state: 'completed', fingerprint: row.fingerprint, outcome: new Uint8Array(row.outcome) }
 }
 
 // SQLSTATE 55P03, lock_not_available: `FOR UPDATE NOWAIT` found the row held.

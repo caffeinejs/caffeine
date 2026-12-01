@@ -1,5 +1,7 @@
 import { createApplication, type Application } from '@caffeinejs/application'
+import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { CaffeineIoC, token } from '@caffeinejs/di'
+import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,11 +20,23 @@ afterEach(async () => {
   }
 })
 
-async function boot(configure: (i: IdempotencyBuilder) => void): Promise<Application> {
-  const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Idempotency(configure))
+async function boot(configure: (i: IdempotencyBuilder) => void, logger?: Logger): Promise<Application> {
+  const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger }).install(
+    Idempotency(configure),
+  )
   opened.push(app)
   await app.bootstrap()
   return app
+}
+
+/** A logger that records each warning's message, its children included. */
+function recordingLogger(warnings: string[]): Logger {
+  const logger: Logger = {
+    ...newNoopLogger(),
+    warn: (...args: unknown[]) => void warnings.push(String(args.at(-1))),
+    child: () => logger,
+  }
+  return logger
 }
 
 async function codeOf(promise: Promise<unknown>): Promise<string | undefined> {
@@ -108,6 +122,39 @@ describe('Idempotency()', () => {
 
     expect(await retryAfterOf(both.container.get(IdempotencyService))).toBe(2 * Second)
     expect(await retryAfterOf(configOnly.container.get(IdempotencyService))).toBe(9 * Second)
+  })
+
+  it('applies the ttl and maxLockHold set on the builder', async () => {
+    const app = await boot(i =>
+      i
+        .store(new MemoryIdempotencyStore())
+        .ttl(90 * Second)
+        .maxLockHold(45 * Second),
+    )
+
+    const { options } = app.container.get(IdempotencyService)
+    expect([options.ttl, options.maxLockHold]).toEqual([90 * Second, 45 * Second])
+  })
+
+  it('writes its warnings to the application logger by default, to the logger given, and nowhere with false', async () => {
+    const oversized = async (configure: (i: IdempotencyBuilder) => void, logger: Logger): Promise<void> => {
+      const app = await boot(i => configure(i.store(new MemoryIdempotencyStore()).maxOutcomeSize(1 * Byte)), logger)
+      await app.container.get(IdempotencyService).run('k1', async () => 'too large')
+    }
+    const byDefault: string[] = []
+    const silenced: string[] = []
+    const given: string[] = []
+    const beside: string[] = []
+
+    await oversized(() => {}, recordingLogger(byDefault))
+    await oversized(i => i.logger(false), recordingLogger(silenced))
+    await oversized(i => i.logger(recordingLogger(given)), recordingLogger(beside))
+
+    const warning = 'Cannot store the idempotent outcome: it is larger than maxOutcomeSize; a duplicate will be refused'
+    expect(byDefault.filter(message => message === warning)).toEqual([warning])
+    expect(silenced.filter(message => message === warning)).toEqual([])
+    expect(given).toEqual([warning])
+    expect(beside.filter(message => message === warning)).toEqual([])
   })
 
   it('reads lockTtl from config(...) under the setter name lockTTL', async () => {
