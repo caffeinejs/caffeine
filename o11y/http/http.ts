@@ -379,8 +379,9 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
       if (span === undefined) {
         return
       }
+      // A remote context is the caller's own span, wrapped by a tracer that made none: its ids are not the server's.
       const sc = span.spanContext()
-      if (isSpanContextValid(sc)) {
+      if (isSpanContextValid(sc) && sc.isRemote !== true) {
         ctx.header(
           'traceresponse',
           `00-${sc.traceId}-${sc.spanId}-${(sc.traceFlags & 0xff).toString(16).padStart(2, '0')}`,

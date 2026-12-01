@@ -1,3 +1,5 @@
+import { types } from 'node:util'
+
 import {
   $aop,
   ErrInvalidDecorator,
@@ -93,9 +95,9 @@ function fail(span: Span, err: unknown): void {
 
 // The method's result, observed: a plain promise chained, a subclass beside it, anything else as it is.
 function settle(span: Span, result: unknown): unknown {
-  // A promise of this realm, a subclass naming itself included, or of another, such as a `node:vm` context's, which
-  // `instanceof` does not see.
-  if (!(result instanceof Promise) && Object.prototype.toString.call(result) !== '[object Promise]') {
+  // A promise of this realm or of another, such as a `node:vm` context's, told by its internal slot: no getter of the
+  // result runs, and a thenable that only calls itself a promise is not one.
+  if (!types.isPromise(result)) {
     end(span)
     return result
   }
@@ -192,5 +194,5 @@ export class TracedAspect implements MethodAspect {
 
 /** Registers the aspect behind `@Traced`. Called by the `O11y` feature while it configures. */
 export function registerTracedAspect(container: ContainerBindingOps): void {
-  container.aspect(TracedAspect, s => s.toSelf([Telemetry]).pointcuts(tracedPointcut))
+  container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts(tracedPointcut))
 }

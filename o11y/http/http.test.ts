@@ -540,6 +540,17 @@ describe('o11y()', () => {
     expect(res.headers.get('traceresponse')).toBe(`00-${sc?.traceId}-${sc?.spanId}-01`)
   })
 
+  // With no tracer provider the span is the caller's own, wrapped: its ids are not the server's to send back.
+  it('sends no traceresponse when no tracer provider made a span of its own', async () => {
+    const booted = build({ feature: o => h.register(o.contextManager), routers: [pets()] })
+    await booted.bootstrap()
+
+    const res = await booted.request('/pets/7', { headers: { traceparent: TRACEPARENT } })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.has('traceresponse')).toBe(false)
+  })
+
   it('records one span and one measurement when a server and a router both use it', async () => {
     const { left, resolve } = leaving()
     const router = new Router('/x')

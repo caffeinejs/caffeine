@@ -9,7 +9,6 @@ export const kAddAmbient: unique symbol = Symbol('caffeine.o11y.addAmbient')
 /** The context a frame carries without a `with()` of its own, such as a request's server span; `undefined` for none. */
 export type AmbientContext = (frame: ExecutionContext) => Context | undefined
 
-const kActive = contextKey<Context>('@caffeinejs/o11y:context')
 const kProbe = createContextKey('caffeine.o11y.probe')
 
 /** Whether the OpenTelemetry API carries a context at all, and whether `manager` is the one carrying it. */
@@ -28,6 +27,8 @@ export function probeManager(manager: ContextManager): { carried: boolean; ours:
  * callback. `bind()` binds functions; an event emitter is returned as it is.
  */
 export class FrameContextManager implements ContextManager {
+  // Its own slot: another manager on the same storage, such as another application's, never reads this one's contexts.
+  readonly #key = contextKey<Context>('@caffeinejs/o11y:context')
   #storage: ContextStorage | undefined
   readonly #ambient: AmbientContext[] = []
 
@@ -37,7 +38,7 @@ export class FrameContextManager implements ContextManager {
       return ROOT_CONTEXT
     }
 
-    const own = frame.get(kActive)
+    const own = frame.get(this.#key)
     if (own !== undefined) {
       return own
     }
@@ -63,7 +64,7 @@ export class FrameContextManager implements ContextManager {
       return fn.apply(thisArg, args)
     }
 
-    const frame = (storage.getStore() ?? ExecutionContext.ROOT).with(kActive, context)
+    const frame = (storage.getStore() ?? ExecutionContext.ROOT).with(this.#key, context)
     if (thisArg == null && args.length === 0) {
       return storage.run(frame, fn as () => ReturnType<F>)
     }

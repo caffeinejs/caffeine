@@ -545,4 +545,69 @@ describe('@Traced', () => {
     expect(lazy.then).toHaveBeenCalledTimes(0)
     expect(h.ended.length).toBe(1)
   })
+
+  // Only a promise's own internal slot makes it one: a tag says nothing.
+  it('returns a thenable tagged as a Promise untouched, and never calls its then', async () => {
+    const lazy = { then: vi.fn(), [Symbol.toStringTag]: 'Promise' }
+    class Orders {
+      @Traced()
+      query(): typeof lazy {
+        return lazy
+      }
+    }
+    const orders = await boot(Orders)
+
+    const result = orders.query()
+
+    expect(result).toBe(lazy)
+    expect(lazy.then).toHaveBeenCalledTimes(0)
+    expect(h.ended.length).toBe(1)
+  })
+
+  it('returns an object whose Symbol.toStringTag getter throws, unchanged', async () => {
+    const made = {
+      get [Symbol.toStringTag](): string {
+        throw new Error('tag read')
+      },
+    }
+    class Orders {
+      @Traced()
+      place(): typeof made {
+        return made
+      }
+    }
+    const orders = await boot(Orders)
+
+    const result = orders.place()
+
+    expect(result).toBe(made)
+    expect(h.ended.length).toBe(1)
+  })
+
+  // Weaving the service resolves the aspect, and with it `Telemetry`: the async factory waits for both.
+  it('bootstraps an async factory, bound before O11y, that injects a traced service', async () => {
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    class Warmup {
+      constructor(readonly placed: string) {}
+    }
+    const container = new CaffeineIoC()
+    container.bind(Warmup, t => t.toAsyncFactory(async (orders: Orders) => new Warmup(orders.place()), [Orders]))
+    container.bind(Orders, t => t.toSelf())
+    app = createApplication({ container, logger: false }).install(
+      O11y(o => {
+        h.register(o.contextManager)
+        o.tracerProvider(h.tracerProvider)
+      }),
+    )
+
+    await app.bootstrap()
+
+    expect(app.container.get(Warmup).placed).toBe('placed')
+    expect((await h.spans(1))[0]?.name).toBe('Orders.place')
+  })
 })

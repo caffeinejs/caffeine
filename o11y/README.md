@@ -54,7 +54,8 @@ Lifecycle:
 - The feature registers nothing with the OpenTelemetry API itself: the SDK does.
 - What the SDK registered with the OpenTelemetry API is cleared once it has shut down, so an application booted in
   the same process after this one has closed exports through its own SDK.
-- An SDK whose `start()` throws is shut down and cleared before `bootstrap()` rejects with what it threw.
+- A `start()` that returns a promise is awaited. An SDK whose `start()` throws, or whose promise rejects, is shut down
+  and cleared before `bootstrap()` rejects with that error.
 - Start-up fails with `ErrTelemetrySDKRegistered` when an SDK is given and the OpenTelemetry API already holds a tracer
   provider, a meter provider or another owner's context manager: the SDK could not register its own, and closing
   would clear the other owner's.
@@ -164,7 +165,8 @@ With tracing off application-wide, `telemetry({ tracing: true })` traces only th
 ### `traceresponse`
 
 A traced answer carries a W3C `traceresponse` header, `00-<trace id>-<span id>-<flags>`, so a client can find the trace
-of its request.
+of its request. An answer whose span the server did not make, such as the caller's own carried through with no tracer
+provider registered, carries none.
 
 ### Trace id in problem responses
 

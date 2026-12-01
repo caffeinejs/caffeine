@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import { logToken, type Logger } from '@caffeinejs/application/logger'
-import { ContextStorage, Scopes } from '@caffeinejs/di'
+import { $i, ContextStorage, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   context,
@@ -78,8 +78,11 @@ function registered(manager: ContextManager): boolean {
  * `@opentelemetry/sdk-node`.
  */
 export interface TelemetrySDK {
-  /** Registers the SDK's providers, propagator and context manager with the OpenTelemetry API. */
-  start(): void
+  /**
+   * Registers the SDK's providers, propagator and context manager with the OpenTelemetry API. A returned promise is
+   * awaited: start-up fails when it rejects.
+   */
+  start(): void | Promise<void>
   shutdown(): Promise<void>
 }
 
@@ -139,22 +142,25 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
     kit.container.bind(Telemetry, t =>
       t
         // Async, so a start that fails is shut down, and its registrations cleared, before `bootstrap()` rejects.
-        .toAsyncFactory(async ({ container }) => {
-          manager[kAttachStorage](container.getOptional(ContextStorage))
-          logger = container.get(logToken())
-          if (sdk !== undefined) {
-            if (registered(manager)) {
-              throw new ErrTelemetrySDKRegistered()
+        .toAsyncFactory(
+          async (storage: ContextStorage | undefined, log: Logger) => {
+            manager[kAttachStorage](storage)
+            logger = log
+            if (sdk !== undefined) {
+              if (registered(manager)) {
+                throw new ErrTelemetrySDKRegistered()
+              }
+              try {
+                await sdk.start()
+              } catch (err) {
+                await stopSDK(sdk)
+                throw err
+              }
             }
-            try {
-              sdk.start()
-            } catch (err) {
-              await stopSDK(sdk)
-              throw err
-            }
-          }
-          return telemetry
-        })
+            return telemetry
+          },
+          [$i.optional(ContextStorage), logToken()],
+        )
         .lifetime(Scopes.SINGLETON)
         .preDestroy(async () => {
           if (sdk === undefined) {

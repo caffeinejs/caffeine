@@ -1,6 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { createApplication, type Application } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, type ExecutionContext } from '@caffeinejs/di'
 import { context, createContextKey, metrics, ROOT_CONTEXT, trace, type ContextManager } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -267,6 +269,40 @@ describe('O11y', () => {
     expect(sdk.shutdown).toHaveBeenCalledTimes(1)
   })
 
+  // An SDK whose start is async fails start-up when that start rejects, shut down first, as a throwing start does.
+  it('waits on an async SDK start, and shuts the SDK down before bootstrap rejects when that start fails', async () => {
+    const startErr = new Error('exporter unreachable')
+    const held = Promise.withResolvers<void>()
+    const shutting = Promise.withResolvers<void>()
+    const sdk = {
+      start: vi.fn(async () => {
+        await held.promise
+        throw startErr
+      }),
+      shutdown: vi.fn(async () => {
+        await shutting.promise
+      }),
+    }
+    const booted = build(o => {
+      o.sdk(sdk)
+    })
+    let settled = false
+
+    const booting = booted.bootstrap().finally(() => {
+      settled = true
+    })
+    booting.catch(() => undefined)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(settled).toBe(false)
+    held.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(sdk.shutdown).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(false)
+    shutting.resolve()
+
+    await expect(booting).rejects.toBe(startErr)
+  })
+
   it("exports through a second application's providers after the first one's start failed", async () => {
     const failed = build(o => {
       o.sdk({
@@ -338,6 +374,28 @@ describe('O11y', () => {
     await booted.close()
 
     expect(context.with(ctx, () => context.active())).toBe(ROOT_CONTEXT)
+  })
+
+  // Two applications on one storage: closing the one whose manager is not registered leaves the other's in place.
+  it('keeps the context of an application sharing its storage when another without an SDK closes', async () => {
+    const storage = new AsyncLocalStorage<ExecutionContext>()
+    const first = new CaffeineIoC({ decorators: false })
+    first.bindContextStorage(storage)
+    const second = new CaffeineIoC({ decorators: false })
+    second.bindContextStorage(storage)
+    await build(
+      o => {
+        h.register(o.contextManager)
+        o.tracerProvider(h.tracerProvider)
+      },
+      { container: first },
+    ).bootstrap()
+    const other = createApplication({ container: second, logger: false }).install(O11y())
+    await other.bootstrap()
+
+    await other.close()
+
+    expect(context.with(ctx, () => context.active())).toBe(ctx)
   })
 
   it('boots and closes with no SDK', async () => {
