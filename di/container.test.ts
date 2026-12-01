@@ -472,6 +472,54 @@ describe('initializing eager singletons', function () {
     }
   })
 
+  // The failure stops what is not built yet; what start-up already created stays what it was.
+  it('still resolves an instance created before start-up failed, to work still running', async function () {
+    class Created {}
+    class Warmup {}
+    class Failing {}
+    const held = Promise.withResolvers<void>()
+    const reached = Promise.withResolvers<unknown>()
+    let created = 0
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Created, t =>
+      t
+        .toFunction(() => {
+          created++
+          return new Created()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Warmup, t =>
+      t
+        .toFunction(async () => {
+          await null
+          reached.resolve(di.get(Created))
+          await held.promise
+          return new Warmup()
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+    di.bind(Failing, t =>
+      t
+        .toFunction(() => {
+          throw new Error('start-up failed')
+        })
+        .lifetime(Scopes.SINGLETON)
+        .lazy(false),
+    )
+
+    try {
+      await expect(di.init()).rejects.toThrow('start-up failed')
+
+      expect(await reached.promise).toBeInstanceOf(Created)
+      expect(created).toBe(1)
+    } finally {
+      held.resolve()
+    }
+  })
+
   // One eager factory may wait on another created after it, as a readiness signal does.
   it('starts every eager factory before waiting on a promise one returns', async function () {
     class First {}
@@ -600,6 +648,39 @@ describe('ordering async bindings', function () {
     await di.init()
 
     expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  it('resolves one after an async binding it reaches through a property injection', async function () {
+    class Reporter {
+      telemetry?: Telemetry
+    }
+    class Report {
+      constructor(readonly reporter: Reporter) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Report, t => t.toAsyncFactory(async (reporter: Reporter) => new Report(reporter), [Reporter]))
+    di.bind(Reporter, t => t.toSelf().injectProperty('telemetry', Telemetry))
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Report).reporter.telemetry).toBe(di.get(Telemetry))
+  })
+
+  // A value names no binding: nothing to order against.
+  it('hands an injected value through, ordering nothing by it', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t.toAsyncFactory(
+        async (telemetry: Telemetry, label: string) => new Warmup(new Service(Object.assign(telemetry, { label }))),
+        [Telemetry, $i.just('warmup')],
+      ),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toEqual(Object.assign(new Telemetry(), { label: 'warmup' }))
   })
 
   // A provider resolves later: it orders nothing, so it closes no cycle.

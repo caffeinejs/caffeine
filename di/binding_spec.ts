@@ -246,7 +246,7 @@ export class BindingSpec<TValue, K = unknown> {
     if (normalized.length !== factory.length) {
       throw new ErrInvalidBinding(
         errMessage(
-          `Cannot bind "${this.key === undefined ? factory.name || '<anonymous>' : keyStr(this.key)}": its async factory has ${factory.length} parameter(s) but ${normalized.length} injection(s) were provided`,
+          `Cannot bind "${keyStr(this.key)}": its async factory has ${factory.length} parameter(s) but ${normalized.length} injection(s) were provided`,
         )
           .solutions('Give toAsyncFactory one injection per factory parameter, in order')
           .reference('@caffeinejs/di', ErrInvalidBinding)
