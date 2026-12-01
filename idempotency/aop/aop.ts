@@ -29,7 +29,7 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
   lockTTL?: Duration
   maxLockHold?: Duration
   retryAfter?: Duration
-  storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
+  storeIf?: IdempotentRunOptions<R>['storeIf']
   codec?: IdempotencyCodec<R>
 }
 
