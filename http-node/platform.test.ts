@@ -23,7 +23,7 @@ import {
   Router,
   type WebApplication,
 } from '@caffeinejs/http'
-import { Byte, MiB } from '@caffeinejs/std/bytes'
+import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -329,6 +329,35 @@ describe('the Node platform', () => {
     await cancelled.promise
 
     expect(error).not.toHaveBeenCalled()
+  })
+
+  // Node's response takes writes after its socket is gone, until the socket's close event runs: a source that always has
+  // a chunk ready would be read and dropped without end, and the event loop, the whole server with it, would never turn.
+  it('cancels an always-ready streamed answer whose connection is gone before it is sent', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes.get('/endless').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.incoming.socket.destroy()
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(16 * 1024))
+        },
+        cancel() {
+          cancelled.resolve()
+        },
+      })
+    })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+
+    try {
+      socket.write('GET /a/endless HTTP/1.1\r\nHost: x\r\n\r\n')
+      await cancelled.promise
+    } finally {
+      socket.destroy()
+    }
   })
 
   it('cuts the response when the source of a streamed answer fails part-way, and logs it', async () => {
@@ -1431,6 +1460,62 @@ describe('the request body on Node', () => {
     expect(failures).toEqual([])
   })
 
+  // The answer has gone whole and the connection reads on: a request that follows is not served, and holds nothing open.
+  it('closes a connection reading on after its answer once a request follows the rest of the body', async () => {
+    const head = Promise.withResolvers<void>()
+    let server: Socket | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .extend(bodyAsStream())
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        server = ctx.platform.incoming.socket as Socket
+      })
+      .handler(ctx => {
+        const body = ctx.req.body() as ReadableStream<Uint8Array>
+        return new ReadableStream<Uint8Array>({
+          start: controller => controller.enqueue(new TextEncoder().encode('a')),
+          pull: async controller => {
+            await head.promise
+            await body.cancel()
+            controller.enqueue(new TextEncoder().encode('b'))
+            controller.close()
+          },
+        })
+      })
+    const { app, port } = await serve(routes)
+    let requests = 0
+    const pipelined = Promise.withResolvers<void>()
+    ;(app.instance as NetServer).on('request', () => {
+      if (++requests === 2) {
+        pipelined.resolve()
+      }
+    })
+    const { socket } = await halfOpen(port)
+
+    try {
+      socket.setEncoding('utf8')
+      const started = receive(socket, /\r\n\r\n/)
+      // The server's half-close once the answer has gone: it reads on from here.
+      const readingOn = once(socket, 'end')
+      socket.write(
+        'POST /b/early HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n',
+      )
+      socket.write('4\r\nping\r\n')
+      await started
+      head.resolve()
+      await readingOn
+
+      socket.write('0\r\n\r\nGET /b/early HTTP/1.1\r\nHost: x\r\n\r\n')
+      await pipelined.promise
+
+      expect(server?.destroyed).toBe(true)
+    } finally {
+      socket.destroy()
+    }
+  })
+
   it('reads on a body nothing read that goes over its limit after the answer, then closes the connection', async () => {
     const routes = new Router('/b')
     routes
@@ -1845,6 +1930,69 @@ describe('the request body on Node', () => {
     }
   })
 
+  // A request pipelined behind a refused body is never served, and the answer already going out still goes out whole.
+  it('finishes the answer in flight before closing a connection a pipelined request follows on', async () => {
+    const release = Promise.withResolvers<void>()
+    let hits = 0
+    const routes = new Router('/b')
+    routes
+      .post('/stream')
+      .bodyLimit(1 * KiB)
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        // Over the limit: the body is refused, and the connection closes after the answer.
+        await readAll(ctx.req.body() as ReadableStream<Uint8Array>).catch(() => undefined)
+        const encoder = new TextEncoder()
+        return new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode('first;'))
+            await release.promise
+            controller.enqueue(encoder.encode('second;'))
+            controller.close()
+          },
+        })
+      })
+    routes.get('/hit').handler(() => {
+      hits++
+      return 'hit'
+    })
+    const { app, port } = await serve(routes)
+    let requests = 0
+    const pipelined = Promise.withResolvers<void>()
+    ;(app.instance as NetServer).on('request', () => {
+      if (++requests === 2) {
+        pipelined.resolve()
+      }
+    })
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    const closed = new Promise(resolve => socket.once('close', resolve))
+    socket.setEncoding('utf8')
+    let received = ''
+    socket.on('data', (chunk: string) => (received += chunk))
+
+    try {
+      const head = receive(socket, /first;/)
+      socket.write(
+        'POST /b/stream HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n',
+      )
+      socket.write(`800\r\n${'x'.repeat(2048)}\r\n`)
+      await head
+
+      // The rest of the refused body, and a request behind it, while the answer is still going out.
+      socket.write('0\r\n\r\nGET /b/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+      await pipelined.promise
+      release.resolve()
+      await closed
+
+      expect(received.startsWith('HTTP/1.1 200')).toBe(true)
+      expect(received.endsWith('first;\r\n7\r\nsecond;\r\n0\r\n\r\n')).toBe(true)
+      expect(hits).toBe(0)
+    } finally {
+      socket.destroy()
+    }
+  })
+
   it('reads a body over HTTP/2', async () => {
     const { origin } = await serve(echo(), { settings: { http2: true } })
 
@@ -2053,6 +2201,208 @@ describe('the request body on Node', () => {
     }
   })
 
+  // The cap counts the request in bytes, not in the characters a hook asked it to be decoded to.
+  it('stops reading an HTTP/2 body after 64 MiB when a hook set an encoding on the request', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.platform.incoming.setEncoding('utf8')
+        ctx.status(401).body('no')
+      })
+      .handler(() => 'unreachable')
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    // Only the byte cap may reset the stream: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/refuse', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+
+      const chunk = new Uint8Array(64 * 1024)
+      let written = 0
+      // Bounded, so a server that never stops reading fails the assertion rather than the timeout.
+      while (!stream.destroyed && written < 256 * MiB) {
+        written += chunk.byteLength
+        if (!stream.write(chunk) && !stream.destroyed) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              stream.off('drain', done)
+              stream.off('close', done)
+              resolve()
+            }
+            stream.on('drain', done)
+            stream.on('close', done)
+          })
+        }
+      }
+
+      expect(await status).toBe(401)
+      expect(written).toBeGreaterThan(64 * MiB)
+      expect(written).toBeLessThan(96 * MiB)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  it('closes an HTTP/1.1 connection whose untouched body goes over the limit after a hook set an encoding on it', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .hook('onRequest', ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.platform.incoming.setEncoding('utf8')
+        ctx.status(401).body('no')
+      })
+      .handler(() => 'unreachable')
+    routes.get('/hit').handler(() => 'hit')
+    const { port } = await serve(routes, { settings: { bodyLimit: 1 * KiB } })
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    socket.setEncoding('utf8')
+
+    try {
+      const refused = receive(socket, /no$/)
+      socket.write('POST /b/refuse HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 65536\r\n\r\n')
+      expect((await refused).startsWith('HTTP/1.1 401')).toBe(true)
+
+      // Past the limit, the server closes its side; a connection it kept would answer the request that follows.
+      const outcome = Promise.race([
+        once(socket, 'end').then(() => 'closed'),
+        receive(socket, /hit$/).then(() => 'served'),
+      ])
+      socket.write(new Uint8Array(64 * KiB))
+      socket.write('GET /b/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+      expect(await outcome).toBe('closed')
+    } finally {
+      socket.destroy()
+    }
+  })
+
+  // An encoding set on the request turns its reads into text: the body the route would read is no longer the one sent.
+  it.each([
+    ['a parsed body', (routes: AnyRouter, ran: () => void) => void routes.post('/read').handler(ran)],
+    [
+      'a @BodyAsStream body',
+      (routes: AnyRouter, ran: () => void) =>
+        void routes
+          .post('/read')
+          .extend(bodyAsStream())
+          .handler(ctx => {
+            ctx.req.body()
+            ran()
+          }),
+    ],
+  ])('answers 500 to %s an onRequest hook set an encoding on', async (_case, declare) => {
+    const error = vi.fn()
+    let ran = false
+    const routes = new Router('/b')
+    routes.hook('onRequest', ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.incoming.setEncoding('utf8')
+    })
+    declare(routes, () => {
+      ran = true
+    })
+    const { port } = await serve(routes, { logger: { error } })
+
+    const answer = await raw(
+      port,
+      'POST /b/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nping',
+      /\r\n\r\n/,
+    )
+
+    expect(answer.startsWith('HTTP/1.1 500')).toBe(true)
+    expect(ran).toBe(false)
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_REQUEST_BODY_CONSUMED' }) }),
+      expect.any(String),
+    )
+  })
+
+  it('refuses a read of ctx.req.raw after an onRequest hook set an encoding on the request', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/read')
+      .hook('onRequest', async ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.platform.incoming.setEncoding('utf8')
+        const outcome = await ctx.req.raw.arrayBuffer().then(
+          () => 'read',
+          (err: { code?: string }) => `refused ${err.code}`,
+        )
+        ctx.status(200).body(outcome)
+      })
+      .handler(() => 'unreachable')
+    const { port } = await serve(routes)
+
+    const answer = await raw(
+      port,
+      'POST /b/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nping',
+      /refused ERR_\w+|read$/,
+    )
+
+    expect(answer.endsWith('refused ERR_REQUEST_BODY_CONSUMED')).toBe(true)
+  })
+
+  // An encoding set once the route's read has started: what arrives while the route holds no pending read is queued.
+  it('queues decoded text of a held body that arrives while no read is pending', async () => {
+    const head = 'POST /b/hold HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n'
+    const first = '5\r\nfirst\r\n'
+    const chunks = ['5\r\nhello\r\n', '5\r\nworld\r\n']
+    const release = Promise.withResolvers<void>()
+    let server: Socket | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/hold')
+      .extend(bodyAsStream())
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        server = ctx.platform.incoming.socket as Socket
+        await (ctx.req.body() as ReadableStream<Uint8Array>).getReader().read()
+        ctx.platform.incoming.setEncoding('utf8')
+        return new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('first;'))
+            await release.promise
+            controller.enqueue(new TextEncoder().encode('second;'))
+            controller.close()
+          },
+        })
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    socket.setEncoding('utf8')
+
+    try {
+      const started = receive(socket, /first;/)
+      socket.write(head + first)
+      await started
+      // Read off the socket while the route holds no pending read: the second queues behind the first.
+      let sent = head.length + first.length
+      for (const chunk of chunks) {
+        socket.write(chunk)
+        sent += chunk.length
+        await vi.waitFor(() => expect(server?.bytesRead).toBe(sent))
+      }
+      const finished = receive(socket, /second;\r\n0\r\n\r\n$/)
+      release.resolve()
+
+      expect((await finished).endsWith('second;\r\n0\r\n\r\n')).toBe(true)
+    } finally {
+      socket.destroy()
+    }
+  })
+
   // Node resets an HTTP/2 stream whose body nothing read once the answer has left: read on instead, as over HTTP/1.1.
   it('answers a route that never touched its HTTP/2 body, and reads on until the client ends', async () => {
     let incoming: { readonly readableEnded: boolean } | undefined
@@ -2135,6 +2485,107 @@ describe('the request body on Node', () => {
     } finally {
       session.destroy()
       vi.useRealTimers()
+    }
+  })
+
+  // A hook that read a chunk of `ctx.req.raw` and let go of its reader still started the read: the answer ends it.
+  it('fails a raw HTTP/2 read whose lock was released before the answer, and closes the stream within 5 s', async () => {
+    let server: { readonly destroyed: boolean } | undefined
+    let kept: ReadableStream<Uint8Array> | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .hook('onRequest', async ctx => {
+        assert(ctx.platform.name === 'node')
+        server = (ctx.platform.outgoing as Http2ServerResponse).stream
+        const body = ctx.req.raw.body!
+        const reader = body.getReader()
+        await reader.read()
+        reader.releaseLock()
+        kept = body
+        ctx.status(401).body('no')
+      })
+      .handler(() => 'unreachable')
+    routes.get('/hit').handler(() => 'hit')
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/refuse', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+      stream.write(new Uint8Array(1024))
+
+      expect(await status).toBe(401)
+      await once(stream, 'end')
+      // More of the upload arrives after the answer: none of it reaches the read the hook started.
+      stream.write(new Uint8Array(64 * 1024))
+      const late = await kept!
+        .getReader()
+        .read()
+        .then(
+          () => undefined,
+          (err: unknown) => err,
+        )
+      expect(late).toMatchObject({ code: 'ERR_REQUEST_BODY_DISCARDED' })
+
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(server?.destroyed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(server?.destroyed).toBe(true)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+
+      // The session serves on.
+      const hit = session.request({ ':path': '/b/hit' }, { endStream: true })
+      const hitStatus = new Promise(resolve => hit.once('response', headers => resolve(headers[':status'])))
+      hit.resume()
+      expect(await hitStatus).toBe(200)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails a raw HTTP/1.1 read whose lock was released before the answer', async () => {
+    let kept: ReadableStream<Uint8Array> | undefined
+    const routes = new Router('/b')
+    routes
+      .post('/refuse')
+      .hook('onRequest', async ctx => {
+        const body = ctx.req.raw.body!
+        const reader = body.getReader()
+        await reader.read()
+        reader.releaseLock()
+        kept = body
+        ctx.status(401).body('no')
+      })
+      .handler(() => 'unreachable')
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    socket.setEncoding('utf8')
+
+    try {
+      const refused = receive(socket, /no$/)
+      socket.write('POST /b/refuse HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\nping')
+      expect((await refused).startsWith('HTTP/1.1 401')).toBe(true)
+      // The rest of the upload arrives after the answer: none of it reaches the read the hook started.
+      socket.write('pong')
+      const late = await kept!
+        .getReader()
+        .read()
+        .then(
+          () => undefined,
+          (err: unknown) => err,
+        )
+      expect(late).toMatchObject({ code: 'ERR_REQUEST_BODY_DISCARDED' })
+    } finally {
+      socket.destroy()
     }
   })
 

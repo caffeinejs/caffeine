@@ -7,6 +7,11 @@ import type { ComponentRegistry } from './components.js'
 /** Methods whose request body the HTTP engine never reads, whatever else the route declares. */
 const BODYLESS = new Set(['GET', 'HEAD', 'TRACE'])
 
+/** Whether the HTTP engine reads a request body on `method`. */
+export function carriesBody(method: string): boolean {
+  return !BODYLESS.has(method.toUpperCase())
+}
+
 /** Pickers that mean the handler reads a multipart upload. */
 const MULTIPART_PICKERS = new Set(['multipart:file', 'multipart:files', 'multipart:formdata', 'multipart:parts'])
 
@@ -28,7 +33,7 @@ export function deriveRequestBody(
   registry: ComponentRegistry,
   context: string,
 ): RequestBodyObject | undefined {
-  if (route.method.every(method => BODYLESS.has(method.toUpperCase()))) {
+  if (route.method.every(method => !carriesBody(method))) {
     return undefined
   }
 

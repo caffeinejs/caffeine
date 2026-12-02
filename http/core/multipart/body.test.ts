@@ -157,6 +157,19 @@ describe('MultipartBody.parts()', () => {
     await reader.cancel()
   })
 
+  // A handler that saves a file as it streams must not see it end when the line after it breaks the body.
+  it('fails a streamed file whose delimiter line is malformed', async () => {
+    const bytes = text(
+      `--${BOUNDARY}\r\nContent-Disposition: form-data; name="f"; filename="f.txt"\r\n\r\nhello\r\n--${BOUNDARY}X`,
+    )
+    const body = new MultipartBody(chunked(bytes, 1 * MiB).stream, BOUNDARY, LIMITS)
+    const first = (await body.parts().next()).value as { stream: ReadableStream<Uint8Array> }
+
+    const err = await rejection(bytesOf(first.stream))
+    expect(err).toBeInstanceOf(ErrMultipartMalformed)
+    expect((err as ErrMultipartMalformed).code).toBe('ERR_MULTIPART_MALFORMED')
+  })
+
   it('skips a file not read when the next part is asked for, and fails its stream if read later', async () => {
     const parts = bodyOf([file('a', 'a.txt', 'aaa'), file('b', 'b.txt', 'bbb')]).body.parts()
 

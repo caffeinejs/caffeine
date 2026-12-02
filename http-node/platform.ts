@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events'
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
 import { Socket } from 'node:net'
-import { pipeline, Readable } from 'node:stream'
+import { pipeline, Readable, Transform } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { TLSSocket } from 'node:tls'
 
@@ -94,7 +94,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     headers: res => res.req.headers as Record<string, string>,
     request: (res, limit) => requestOf(res, platform.protocol(res), signalOf(res), limit),
     hasBody: res => declaresBody(res.req),
-    bodyConsumed: res => consumed(res.req),
+    bodyConsumed: res => consumed(res.req) || decoded(res.req),
     readBody,
     refuseBody: stop,
     holdBodyTo: (res, limit) => {
@@ -135,7 +135,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
 function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
   hooks.cancelWith(() => destroy(res))
 
-  pipeline(source, res as NodeJS.WritableStream, err => {
+  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, err => {
     // A response closed early is the client leaving, a reset HTTP/2 stream included: nothing failed here.
     if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       // The platform never sees the request ID, so the method and URL stand in for it.
@@ -152,6 +152,28 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
 }
 
 /**
+ * Passes a streamed answer on while its connection stands. Node's response takes writes after its socket is gone, until
+ * the socket's close event runs: a source that always has a chunk ready would be read and dropped without end, and that
+ * event, the whole event loop with it, would never run. The pipe fails as a client that left fails it, and the source is
+ * cancelled.
+ */
+function whileConnected(res: NodeResponse): Transform {
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      if (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true) {
+        callback(
+          Object.assign(new Error('The client left before the answer was sent'), {
+            code: 'ERR_STREAM_PREMATURE_CLOSE',
+          }),
+        )
+        return
+      }
+      callback(null, chunk)
+    },
+  })
+}
+
+/**
  * Serves one Node request on `engine`. A failure that escapes the engine, which logged it, is answered 500 while the
  * head has not gone out; otherwise, and for a request a forced close cut, the response is destroyed.
  */
@@ -163,13 +185,18 @@ export function serveNode(
 ): void {
   let answer: void | Promise<void>
 
-  // A connection closing after a refused body processes no request that follows on it (RFC 9112 §9.6).
+  // A connection closing after a refused body processes no request that follows on it (RFC 9112 §9.6). While the answer
+  // in flight is still going out, it is left to close as it already does once that answer has gone ({@link linger},
+  // {@link stop}): destroyed now, it would cut the answer. Once the answer has gone whole, it is closed now, rather than
+  // read on for a request it will not answer.
   if (
     !(res instanceof Http2ServerResponse) &&
     res.req.socket instanceof Socket &&
     platform.lingering.has(res.req.socket)
   ) {
-    res.req.socket.destroy()
+    if (res.req.socket.writableFinished) {
+      res.req.socket.destroy()
+    }
     return
   }
 
@@ -289,15 +316,24 @@ function requestOf(res: NodeResponse, protocol: string, signal: AbortSignal, lim
  */
 function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array> {
   const incoming = res.req
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let reader: ReadableStreamDefaultReader<Uint8Array | string> | undefined
   let controller!: ReadableStreamDefaultController<Uint8Array>
   let received = 0
   // Whether the stream still takes chunks: not once it is closed, failed, cancelled or its rest discarded.
   let taking = true
   let cancelled = false
   let inFlight: Promise<boolean> | undefined
-  const take = (): ReadableStreamDefaultReader<Uint8Array> =>
-    (Readable.toWeb(incoming as Readable) as ReadableStream<Uint8Array>).getReader()
+  // Measured in bytes whatever the chunk: once something set an encoding on the request, the chunks are text, and a
+  // measure reading `byteLength` would throw on the first one queued.
+  const take = (): ReadableStreamDefaultReader<Uint8Array | string> =>
+    (
+      Readable.toWeb(incoming as Readable, {
+        strategy: {
+          highWaterMark: incoming.readableHighWaterMark,
+          size: (chunk: Uint8Array | string) => chunkBytes(chunk, incoming).byteLength,
+        },
+      }) as ReadableStream<Uint8Array | string>
+    ).getReader()
 
   // A read stopped short holds the request through its reader: what is left is read through it and dropped as the
   // HTTP/1.1 connection closes ({@link linger}) or the HTTP/2 stream reads on ({@link stop}). Whether it is.
@@ -311,7 +347,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
       void (async () => {
         try {
           for (let next = await held.read(); next.done !== true; next = await held.read()) {
-            dropped(next.value.byteLength)
+            dropped(chunkBytes(next.value, incoming).byteLength)
           }
         } catch {
           // The connection went: there is nothing left to read.
@@ -337,7 +373,8 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
       return true
     }
 
-    received += value.byteLength
+    const bytes = chunkBytes(value, incoming)
+    received += bytes.byteLength
     if (received > limit) {
       drainLater()
       stop(res)
@@ -349,7 +386,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
     }
 
     if (taking) {
-      controller.enqueue(value)
+      controller.enqueue(bytes)
     }
     return false
   }
@@ -377,7 +414,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
             controller.error(state.failure)
             return
           }
-          if (consumed(incoming)) {
+          if (consumed(incoming) || decoded(incoming)) {
             taking = false
             controller.error(new ErrRequestBodyConsumed(requestName(incoming)))
             return
@@ -411,10 +448,14 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
   const state = bodies.get(res)
   if (state !== undefined) {
     state.hold = () => {
+      // A read already started holds the body, whether or not its reader's lock is still taken.
+      if (reader !== undefined) {
+        return taking
+      }
       if (!stream.locked) {
         return false
       }
-      if (reader === undefined && !consumed(incoming) && !declaredOver(headerOf(res, 'content-length'), limit)) {
+      if (!consumed(incoming) && !decoded(incoming) && !declaredOver(headerOf(res, 'content-length'), limit)) {
         reader = take()
         // A request Node sees being read is left to its reader: unread, Node would discard it as the answer finishes.
         ;(incoming as Readable).read(0)
@@ -465,7 +506,7 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
   }
 
   return new Promise<Uint8Array>((resolve, reject) => {
-    const chunks: Buffer[] = []
+    const chunks: Uint8Array[] = []
     let received = 0
 
     // Kept for `ctx.req.raw`, which must not serve the rest of a body as if it were whole.
@@ -488,7 +529,7 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
     }
 
     const onData = (chunk: Buffer | string): void => {
-      const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      const bytes = chunkBytes(chunk, incoming)
       received += bytes.byteLength
 
       if (received > limit) {
@@ -565,6 +606,11 @@ function consumed(incoming: IncomingMessage | Http2ServerRequest): boolean {
   return incoming.readableDidRead || incoming.readableFlowing !== null || incoming.readableEnded
 }
 
+/** Whether something set an encoding on the request: its reads then hand over text, not the bytes the client sent. */
+function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
+  return incoming.readableEncoding !== null
+}
+
 /**
  * Keeps the connection of an answer that goes out while the route holds the body, as a route refusing a token before
  * the upload has arrived does: closing under a client still sending would reset the connection before it read the
@@ -629,8 +675,8 @@ function keepWhileRead(res: NodeResponse): void {
 function dropUnread(res: NodeResponse, limit: ByteSize): void {
   const incoming = res.req as Readable
   let received = 0
-  const onData = (chunk: Buffer): void => {
-    received += chunk.byteLength
+  const onData = (chunk: Uint8Array | string): void => {
+    received += chunkBytes(chunk, incoming).byteLength
     if (received > limit) {
       incoming.off('data', onData)
       stop(res)
@@ -801,7 +847,7 @@ function dropRest(res: NodeResponse, close: () => void, closing: EventEmitter): 
   const drain =
     bodies.get(res)?.drain ??
     ((dropped: (bytes: number) => void) => {
-      incoming.on('data', (chunk: Buffer) => dropped(chunk.byteLength))
+      incoming.on('data', (chunk: Uint8Array | string) => dropped(chunkBytes(chunk, incoming).byteLength))
       incoming.resume()
     })
   let received = 0
@@ -811,6 +857,11 @@ function dropRest(res: NodeResponse, close: () => void, closing: EventEmitter): 
       close()
     }
   })
+}
+
+/** The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes. */
+function chunkBytes(chunk: Uint8Array | string, incoming: Readable | IncomingMessage | Http2ServerRequest): Uint8Array {
+  return typeof chunk === 'string' ? Buffer.from(chunk, incoming.readableEncoding ?? 'utf8') : chunk
 }
 
 // The body has been read whole: the connection may be kept as Node would have kept it.

@@ -268,6 +268,40 @@ describe('MultipartParser', () => {
     }
   })
 
+  // A part ends only once the line after its delimiter is known good: a consumer never sees a part end the body refuses.
+  it('ends no part on a delimiter whose line is malformed', () => {
+    const { sink, recorded } = recorder()
+    const parser = new MultipartParser('boundary', sink)
+
+    expect(() => parser.write(ENCODER.encode(`--boundary\r\n${disposition('a')}\r\n\r\nvalue\r\n--boundaryX`))).toThrow(
+      ErrMultipartMalformed,
+    )
+    expect(recorded.parts).toEqual([])
+  })
+
+  it('ends the last part only once its closing line is read', () => {
+    const { sink, recorded } = recorder()
+    const parser = new MultipartParser('boundary', sink)
+
+    parser.write(ENCODER.encode(`--boundary\r\n${disposition('a')}\r\n\r\nvalue\r\n--boundary--`))
+    expect(recorded.parts).toEqual([])
+
+    parser.write(ENCODER.encode('\r\n'))
+    expect(recorded.parts).toEqual([part(disposition('a'), 'value')])
+    expect(recorded.ended).toBe(true)
+  })
+
+  it('ends the last part when the input ends after its closing delimiter', () => {
+    const { sink, recorded } = recorder()
+    const parser = new MultipartParser('boundary', sink)
+
+    parser.write(ENCODER.encode(`--boundary\r\n${disposition('a')}\r\n\r\nvalue\r\n--boundary--`))
+    parser.end()
+
+    expect(recorded.parts).toEqual([part(disposition('a'), 'value')])
+    expect(recorded.ended).toBe(true)
+  })
+
   it('hands a body of 100 lines written at once to the sink in one call', () => {
     const lines = Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('')
     const read = parse(encode([field('a', lines)], 'boundary'), undefined)

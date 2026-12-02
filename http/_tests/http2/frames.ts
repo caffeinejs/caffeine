@@ -66,6 +66,54 @@ function frame(type: number, flags: number, streamID: number, payload: Uint8Arra
 /** `:status` of the RFC 7541 Appendix A static-table entries 8 to 14, which a HEADERS frame indexes as 0x88 to 0x8e. */
 const INDEXED_STATUS: readonly number[] = [200, 204, 206, 304, 400, 404, 500]
 
+/** RFC 7541 Appendix B codes of the digits, as `[code, bit length]` by character. */
+const HUFFMAN_DIGITS: Record<string, readonly [number, number]> = {
+  '0': [0b00000, 5],
+  '1': [0b00001, 5],
+  '2': [0b00010, 5],
+  '3': [0b011001, 6],
+  '4': [0b011010, 6],
+  '5': [0b011011, 6],
+  '6': [0b011100, 6],
+  '7': [0b011101, 6],
+  '8': [0b011110, 6],
+  '9': [0b011111, 6],
+}
+
+/** The status in a literal field's value (a length byte with the Huffman bit, then that many bytes; later fields follow), or `undefined` when it is not three digits. */
+function literalStatus(value: Buffer): number | undefined {
+  const head = value[0]
+  if (head === undefined || value.length < 1 + (head & 0x7f)) {
+    return undefined
+  }
+  const bytes = value.subarray(1, 1 + (head & 0x7f))
+  const digits = (head & 0x80) === 0 ? bytes.toString('latin1') : huffmanDigits(bytes)
+  return digits !== undefined && /^\d{3}$/.test(digits) ? Number(digits) : undefined
+}
+
+/** Decodes a Huffman string made only of digits, closed by fewer than 8 padding 1-bits; `undefined` for anything else. */
+function huffmanDigits(bytes: Buffer): string | undefined {
+  let out = ''
+  let code = 0
+  let length = 0
+  for (const byte of bytes) {
+    for (let bit = 7; bit >= 0; bit--) {
+      code = (code << 1) | ((byte >> bit) & 1)
+      length++
+      const digit = Object.keys(HUFFMAN_DIGITS).find(
+        key => HUFFMAN_DIGITS[key]![0] === code && HUFFMAN_DIGITS[key]![1] === length,
+      )
+      if (digit !== undefined) {
+        out += digit
+        code = 0
+        length = 0
+      }
+    }
+  }
+  // What is left must be padding: only 1-bits, and fewer than 8 of them.
+  return length < 8 && code === (1 << length) - 1 ? out : undefined
+}
+
 const live = new Set<RawSession>()
 
 /** A client that writes HTTP/2 frames itself, for the requests `node:http2` refuses to send. */
@@ -136,16 +184,29 @@ export class RawSession {
     }
   }
 
-  /** The `:status` of a HEADERS frame, when it is an indexed static-table entry (RFC 7541 App. A, 8 to 14); otherwise throws. */
+  /**
+   * The `:status` of a HEADERS frame whose first header field is either an indexed static-table entry (RFC 7541
+   * App. A, 8 to 14) or a literal whose name is static index 8 (`:status`), with a plain or a digits-only Huffman
+   * value; otherwise throws.
+   */
   static status(frame: Frame): number {
     const first = frame.payload[0]
-    const status = first === undefined ? undefined : INDEXED_STATUS[first - 0x88]
-    if (frame.type !== FrameType.HEADERS || first === undefined || status === undefined) {
-      throw new Error(
-        `Cannot read a :status from the frame: type ${frame.type}, payload starts with 0x${first?.toString(16) ?? '(none)'}`,
-      )
+    if (frame.type === FrameType.HEADERS && first !== undefined) {
+      const indexed = INDEXED_STATUS[first - 0x88]
+      if (indexed !== undefined) {
+        return indexed
+      }
+      // Literal with incremental indexing (0x40, 6-bit name index), without indexing (0x00) or never indexed (0x10),
+      // the last two with a 4-bit name index.
+      const nameIsStatus = (first & 0xc0) === 0x40 ? (first & 0x3f) === 8 : (first & 0xe0) === 0 && (first & 0x0f) === 8
+      const literal = nameIsStatus ? literalStatus(frame.payload.subarray(1)) : undefined
+      if (literal !== undefined) {
+        return literal
+      }
     }
-    return status
+    throw new Error(
+      `Cannot read a :status from the frame: type ${frame.type}, payload starts with 0x${first?.toString(16) ?? '(none)'}`,
+    )
   }
 
   /** The error code of an RST_STREAM frame, or of a GOAWAY frame (bytes 4 to 7). */

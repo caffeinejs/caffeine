@@ -78,8 +78,13 @@ async function summarizeParts(parts: AsyncIterable<MultipartPart>): Promise<Summ
 const routes = [
   new Router('/form').post('/').handler(async ctx => summarizeForm(await multipartBody(ctx).formData())),
   new Router('/parts').post('/').handler(async ctx => summarizeParts(multipartBody(ctx).parts())),
-  // Refused before a byte of the upload is read, as a failed authorization refuses it.
-  new Router('/refuse').post('/').handler(ctx => ctx.status(401).body({ status: 401 })),
+  // Refused by an `onRequest` hook before anything read the body, as an authorization hook refuses it.
+  new Router('/refuse')
+    .post('/')
+    .hook('onRequest', ctx => void ctx.status(401).body({ status: 401 }))
+    .handler(() => {
+      throw new Error('unreachable')
+    }),
 ]
 
 function build(extra: { http2?: true; https?: { key: Buffer; cert: Buffer } }) {

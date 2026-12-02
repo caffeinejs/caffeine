@@ -10,6 +10,7 @@ export interface PartSink {
   onHead(block: Uint8Array): void
   /** `chunk` is never empty, and the sink may keep it: a view of the chunk given to `write`, or a fresh copy. */
   onData(chunk: Uint8Array): void
+  /** The part's delimiter line was read and is well formed: never on a delimiter whose line the body then refuses. */
   onPartEnd(): void
   /** The closing delimiter line was read, padding and CRLF or the end of input: every byte after it is ignored. */
   onEnd(): void
@@ -59,6 +60,8 @@ export class MultipartParser {
   /** How many of the matched bytes were not this body's: the CRLF a match started with before the body began. */
   #lent = 2
   #line = LINE_START
+  /** A part's delimiter was read, and the part ends once the line after it is known good. */
+  #partOpen = false
   /** The header block being gathered, its terminating CRLF CRLF included once read. */
   #head: Uint8Array | undefined
   #headLength = 0
@@ -102,6 +105,7 @@ export class MultipartParser {
         throw new ErrMultipartMalformed('it ends inside its closing boundary line')
       }
       this.#state = EPILOGUE
+      this.#endPart()
       this.#sink.onEnd()
       return
     }
@@ -169,11 +173,9 @@ export class MultipartParser {
     return length
   }
 
-  // A full delimiter ends at `at`: it closes the part being read, if any.
+  // A full delimiter ends at `at`: the part being read, if any, ends once the rest of its line is read.
   #delimited(at: number): number {
-    if (this.#state === BODY) {
-      this.#sink.onPartEnd()
-    }
+    this.#partOpen = this.#state === BODY
     this.#state = AFTER_DELIMITER
     this.#matched = 0
     this.#lent = 0
@@ -215,6 +217,7 @@ export class MultipartParser {
           if (byte !== LF) {
             throw lineMalformed()
           }
+          this.#endPart()
           this.#state = HEAD
           this.#headLength = 0
           this.#headMatched = 2
@@ -240,10 +243,19 @@ export class MultipartParser {
         throw lineMalformed()
       }
       this.#state = EPILOGUE
+      this.#endPart()
       this.#sink.onEnd()
       return chunk.length
     }
     return chunk.length
+  }
+
+  // The delimiter line after a part was read whole: the part ends.
+  #endPart(): void {
+    if (this.#partOpen) {
+      this.#partOpen = false
+      this.#sink.onPartEnd()
+    }
   }
 
   // Gathers one part's header block up to the empty line that ends it.

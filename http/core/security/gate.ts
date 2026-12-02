@@ -11,6 +11,7 @@ import { ErrAuthenticationGateRequired, ErrAuthSchemeNotFound } from './auth/err
 import { kAuthSchemeDescriptors } from './auth/keys.js'
 import { AuthenticationSchemeProvider } from './auth/scheme_provider.js'
 import { AuthenticationService } from './auth/service.js'
+import type { AuthzRouteService } from './authz/route_service.js'
 import { isAccessControlExempt } from './exempt.js'
 import { anonymousUser, mergePrincipals, type Principal } from './identity.js'
 
@@ -175,7 +176,8 @@ export function assertGated(
 }
 
 /**
- * Establishes `ctx.user`, then runs the route's authorization. Resolves to whether the request may go on.
+ * Establishes `ctx.user`, then runs `authorizer`, the route's authorization as the gate captured it when the route
+ * registered. Resolves to whether the request may go on.
  *
  * `challengeScheme` is a gate's `defaultScheme(...)` override, when it set one: a route that names no scheme
  * is then challenged by the gate's own default rather than by the application's challenge chain, so the gate
@@ -186,6 +188,7 @@ export async function authenticateAndAuthorize(
   service: AuthenticationService,
   defaultScheme: string,
   route: GatedRoute | undefined,
+  authorizer: AuthzRouteService | undefined,
   challengeScheme?: string,
 ): Promise<boolean> {
   const schemes = route?.schemes
@@ -195,9 +198,7 @@ export async function authenticateAndAuthorize(
     ? await authenticateNamed(ctx, service, schemes)
     : await authenticateDefault(ctx, service, defaultScheme)
 
-  // Read from the route definition, the one the gate's entry was made for: route options carry no service.
-  const authorizer = route === undefined ? undefined : ctx.route?.route.authorization.authorizer
-  if (authorizer == null) {
+  if (authorizer === undefined) {
     return true
   }
 

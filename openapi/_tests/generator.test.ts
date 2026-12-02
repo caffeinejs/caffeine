@@ -207,6 +207,24 @@ describe('generateDocument', () => {
     expect(operationAt(document, '/pets')?.requestBody).toBeUndefined()
   })
 
+  it('documents an upload body on DELETE and none on GET of one route', () => {
+    const router = fixtureRouter('/pets', r =>
+      r.routes([
+        fixtureRoute('GET', '/:id/images', 'images')
+          .method('DELETE')
+          .schema({ body: $t.Object({ file: $t.File() }) }),
+      ]),
+    )
+
+    const document = generateDocument({ routeGroups: [router], options: fixtureOptions() })
+    const get = operationAt(document, '/pets/{id}/images', 'get')
+    const remove = operationAt(document, '/pets/{id}/images', 'delete')
+
+    expect(get?.requestBody).toBeUndefined()
+    expect(remove?.requestBody?.required).toBe(true)
+    expect(Object.keys(remove!.requestBody!.content)).toEqual(['multipart/form-data'])
+  })
+
   it('emits no content for a 204', () => {
     const router = fixtureRouter('/pets', r => r.routes([fixtureRoute('DELETE', '/:id', 'remove').statusCode(204)]))
 

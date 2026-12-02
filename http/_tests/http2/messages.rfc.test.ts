@@ -392,6 +392,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1 a response sent before the request end
     }
 
     expect(frames[0]!.type).toBe(FrameType.HEADERS)
+    expect(RawSession.status(frames[0]!)).toBe(413)
     expect(frames.map(frame => frame.type)).not.toContain(FrameType.RST_STREAM)
 
     // The client ends its upload, and the connection serves on.

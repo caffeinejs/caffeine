@@ -29,17 +29,18 @@ const DECODER = new TextDecoder()
 // Fastify's defaults: a `__proto__` key, or a `constructor` holding `prototype`, refuses the body.
 const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'error' } as const
 
-/** A body something read before the route did: the route cannot read it again. Answers 500. */
+/** A body something read or decoded before the route did: the route cannot read the bytes the client sent. Answers 500. */
 export class ErrRequestBodyConsumed extends ErrCaffeineWebApplication {
   /**
    * @param route - The route that could not read it, e.g. `POST /pets`.
    */
   constructor(route: string) {
     super(
-      errMessage(`Cannot read the request body of "${route}": something read it before the route did`)
+      errMessage(`Cannot read the request body of "${route}": something read or decoded it before the route did`)
         .solutions(
           'Read the body with ctx.req.body() or $p.body() rather than ctx.req.raw',
           'Read it yourself with @BodyAsStream or @BodyAsBuffer',
+          'Leave the encoding of the request unset in hooks that run before the route reads its body',
         )
         .reference('@caffeinejs/http', ErrRequestBodyConsumed)
         .build(),
