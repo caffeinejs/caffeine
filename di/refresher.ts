@@ -14,6 +14,11 @@ export interface Refresher {
    * When `target` is a label, only bindings tagged with that label are refreshed; when it is a binding, that binding
    * alone. When omitted, all refresh-scoped bindings are refreshed.
    *
+   * Of the bindings it refreshes, an async one is torn down after those that depend on it and rebuilt after those it
+   * depends on; a self-refreshable instance refreshes at its place in that order. A binding outside the refresh, and a
+   * self-refreshable instance, keep what was injected into them. A refresh waits for a refresh or a bulk reset already
+   * under way. A failing hook or factory does not stop it, and the first failure is rethrown once it has finished.
+   *
    * @param target - A symbol label or one binding, to scope the refresh to a subset of bindings.
    * @returns A promise that resolves when the refresh is complete.
    * @throws ErrNotRefreshable when `target` is a binding that is not refresh-scoped.

@@ -249,4 +249,215 @@ describe('Refresh Scope', function () {
       expect(out.hi()).toEqual('tchau')
     })
   })
+
+  // Torn down after what depends on it and rebuilt before it, as in a bulk reset: a client never holds a closed pool.
+  describe('when refreshing async bindings', function () {
+    class Pool {
+      open = true
+    }
+    class Client {
+      constructor(readonly pool: Pool) {}
+    }
+
+    function bindPool(di: CaffeineIoC): void {
+      di.bind(Pool, t =>
+        t
+          .toAsyncFactory(async () => new Pool())
+          .lifetime(Scopes.REFRESH)
+          .preDestroy(pool => {
+            pool.open = false
+          }),
+      )
+    }
+
+    it('tears a client down before its pool, and rebuilds it on the new pool', async function () {
+      const poolOpenAtClientTeardown: boolean[] = []
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Client, t =>
+        t
+          .toAsyncFactory(async (pool: Pool) => new Client(pool), [Pool])
+          .lifetime(Scopes.REFRESH)
+          .preDestroy(client => void poolOpenAtClientTeardown.push(client.pool.open)),
+      )
+      bindPool(di)
+      await di.init()
+      const before = di.get(Pool)
+
+      await di.refresher.refresh()
+
+      expect(poolOpenAtClientTeardown).toEqual([true])
+      expect(di.get(Pool)).not.toBe(before)
+      expect(di.get(Client).pool).toBe(di.get(Pool))
+      expect(di.get(Client).pool.open).toBe(true)
+    })
+
+    it('refreshes a self-refreshable pool after tearing its client down, and before rebuilding it', async function () {
+      const log: string[] = []
+      class RefreshablePool implements SelfRefreshable {
+        [kSelfRefresh](): void {
+          log.push('pool refreshed')
+        }
+      }
+      class PoolClient {
+        constructor(readonly pool: RefreshablePool) {}
+      }
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(PoolClient, t =>
+        t
+          .toAsyncFactory(
+            async (pool: RefreshablePool) => {
+              log.push('client built')
+              return new PoolClient(pool)
+            },
+            [RefreshablePool],
+          )
+          .lifetime(Scopes.REFRESH)
+          .preDestroy(() => void log.push('client destroyed')),
+      )
+      di.bind(RefreshablePool, t => t.toAsyncFactory(async () => new RefreshablePool()).lifetime(Scopes.REFRESH))
+      await di.init()
+      log.length = 0
+
+      await di.refresher.refresh()
+
+      expect(log).toEqual(['client destroyed', 'pool refreshed', 'client built'])
+    })
+
+    // One failing rebuild neither leaves the others undone nor blocks the refreshes queued after it.
+    it('refreshes every binding before rethrowing the first failure, and runs the next refresh', async function () {
+      const builds = new Map<string, number>()
+      // Fails its first rebuild with `failure`, and builds on every other call.
+      function bindFlaky(di: CaffeineIoC, cls: new () => object, failure: Error): void {
+        di.bind(cls, t =>
+          t
+            .toAsyncFactory(async () => {
+              const n = (builds.get(cls.name) ?? 0) + 1
+              builds.set(cls.name, n)
+              if (n === 2) {
+                throw failure
+              }
+              return new cls()
+            })
+            .lifetime(Scopes.REFRESH),
+        )
+      }
+      class Early {}
+      class Late {}
+      const first = new Error('cannot reconnect early')
+      const di = new CaffeineIoC({ decorators: false })
+      bindFlaky(di, Early, first)
+      bindPool(di)
+      bindFlaky(di, Late, new Error('cannot reconnect late'))
+      await di.init()
+      const pool = di.get(Pool)
+
+      await expect(di.refresher.refresh()).rejects.toBe(first)
+      const rebuilt = di.get(Pool)
+      await di.refresher.refresh()
+
+      expect(rebuilt).not.toBe(pool)
+      expect(di.get(Pool)).not.toBe(rebuilt)
+      expect(Object.fromEntries(builds)).toEqual({ Early: 3, Late: 3 })
+    })
+
+    // Reading a self-refresh hook is the binding's own failure: the other bindings still refresh.
+    it('refreshes the other bindings when reading one self-refresh hook throws', async function () {
+      const failure = new Error('cannot read the hook')
+      class Trap {
+        get [kSelfRefresh](): () => void {
+          throw failure
+        }
+      }
+      class Other {}
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Trap, t => t.toSelf().lifetime(Scopes.REFRESH))
+      di.bind(Other, t => t.toSelf().lifetime(Scopes.REFRESH))
+      await di.init()
+      const other = di.get(Other)
+
+      await expect(di.refresher.refresh()).rejects.toBe(failure)
+
+      expect(di.get(Other)).not.toBe(other)
+    })
+
+    // A second refresh waits for the first: an earlier rebuild never lands after a later one destroyed its pool.
+    it('runs overlapping refreshes one after the other', async function () {
+      const paused: Array<Promise<void>> = []
+      let clients = 0
+      const started = Promise.withResolvers<void>()
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Client, t =>
+        t
+          .toAsyncFactory(
+            async (pool: Pool) => {
+              const pause = paused.shift()
+              if (pause !== undefined) {
+                started.resolve()
+                await pause
+              }
+              clients++
+              return new Client(pool)
+            },
+            [Pool],
+          )
+          .lifetime(Scopes.REFRESH),
+      )
+      bindPool(di)
+      await di.init()
+      const held = Promise.withResolvers<void>()
+      paused.push(held.promise)
+
+      const first = di.refresher.refresh()
+      await started.promise
+      const second = di.refresher.refresh()
+      // A queued refresh does nothing to wait on: this turn gives one that is not queued the time to finish.
+      await new Promise(resolve => setImmediate(resolve))
+      held.resolve()
+      await Promise.all([first, second])
+
+      expect(di.get(Client).pool).toBe(di.get(Pool))
+      expect(di.get(Client).pool.open).toBe(true)
+      expect(clients).toBe(3)
+    })
+
+    // A refresh and a bulk reset share one queue: neither lands a rebuild on what the other destroyed.
+    it('runs a refresh after a bulk reset already under way', async function () {
+      const paused: Array<Promise<void>> = []
+      const started = Promise.withResolvers<void>()
+      let clients = 0
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Client, t =>
+        t
+          .toAsyncFactory(
+            async (pool: Pool) => {
+              const pause = paused.shift()
+              if (pause !== undefined) {
+                started.resolve()
+                await pause
+              }
+              clients++
+              return new Client(pool)
+            },
+            [Pool],
+          )
+          .lifetime(Scopes.REFRESH),
+      )
+      bindPool(di)
+      await di.init()
+      const held = Promise.withResolvers<void>()
+      paused.push(held.promise)
+
+      const reset = di.resetInstances()
+      await started.promise
+      const refresh = di.refresher.refresh()
+      // A queued refresh does nothing to wait on: this turn gives one that is not queued the time to finish.
+      await new Promise(resolve => setImmediate(resolve))
+      held.resolve()
+      await Promise.all([reset, refresh])
+
+      expect(di.get(Client).pool).toBe(di.get(Pool))
+      expect(di.get(Client).pool.open).toBe(true)
+      expect(clients).toBe(3)
+    })
+  })
 })

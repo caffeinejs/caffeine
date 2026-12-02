@@ -34,6 +34,12 @@ await container.refresher.refresh()
 `target` narrows the refresh: a label refreshes the bindings carrying it, and a binding refreshes that one alone.
 A binding that is not `REFRESH`-scoped is refused with `ErrNotRefreshable`.
 
+Of the bindings a refresh reaches, an async one is torn down after those that depend on it and rebuilt after those it
+depends on. A self-refreshable instance refreshes at its place in that order. A binding outside the refresh, and a
+self-refreshable instance, keep what was injected into them. A refresh waits for a refresh or a `resetInstances()`
+already under way. A failing hook or factory does not stop it, and the first failure is rethrown once it has
+finished.
+
 ```ts
 await container.refresher.refresh(kFlagsLabel)
 await container.refresher.refresh(container.getBinding(RemoteConfig)!)

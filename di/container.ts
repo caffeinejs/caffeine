@@ -1069,21 +1069,52 @@ export class CaffeineIoC implements Container {
     return reset
   }
 
-  private async resetAll(): Promise<void> {
+  private resetAll(): Promise<void> {
+    return this.resetInOrder([...this.registry.values()], () => undefined)
+  }
+
+  // Resets `targets`: the synchronous ones together, then the async ones torn down after their dependants and rebuilt
+  // after their dependencies. A binding `selfRefresher` answers for is refreshed with what it returns instead, at the
+  // step its rebuild would take.
+  private async resetInOrder(
+    targets: Binding[],
+    selfRefresher: (binding: Binding) => (() => unknown) | undefined,
+  ): Promise<void> {
     this.refuseAfterFailedStartup()
     const failures: unknown[] = []
-    const settle = (work: Promise<void>): Promise<void> => work.catch((err: unknown) => void failures.push(err))
-    const asyncEntries = this._sortedAsyncEntries
+    const settle = (work: Promise<unknown>): Promise<void> =>
+      work.then(
+        () => undefined,
+        (err: unknown) => void failures.push(err),
+      )
+    // A hook that cannot be read fails its own binding, at its own step.
+    const lookUp = (b: Binding): (() => unknown) | undefined => {
+      try {
+        return selfRefresher(b)
+      } catch (err) {
+        return () => {
+          throw err
+        }
+      }
+    }
+    const own = new Map(targets.map(b => [b.id, lookUp(b)]))
+    const ids = new Set(targets.map(b => b.id))
+    const asyncEntries = this._sortedAsyncEntries.filter(([, b]) => ids.has(b.id))
+    const rebuild = (b: Binding, reset: () => Promise<unknown>): Promise<unknown> => {
+      const refresh = own.get(b.id)
+      return refresh === undefined ? reset() : Promise.resolve().then(refresh)
+    }
 
-    await Promise.all([...this.registry.values()].filter(b => !b.async).map(b => settle(this.resetBinding(b))))
+    await Promise.all(targets.filter(b => !b.async).map(b => settle(rebuild(b, () => this.resetBinding(b)))))
     await [...asyncEntries]
       .reverse()
       .reduce<Promise<void>>(
-        (previous, [, b]) => previous.then(() => settle(this.preDestroyBinding(b))),
+        (previous, [, b]) =>
+          previous.then(() => (own.get(b.id) === undefined ? settle(this.preDestroyBinding(b)) : undefined)),
         Promise.resolve(),
       )
     await asyncEntries.reduce<Promise<void>>(
-      (previous, [k, b]) => previous.then(() => settle(this.resolveAsyncBinding(k, b))),
+      (previous, [k, b]) => previous.then(() => settle(rebuild(b, () => this.resolveAsyncBinding(k, b)))),
       Promise.resolve(),
     )
 
@@ -1464,7 +1495,12 @@ export class CaffeineIoC implements Container {
       throw new ErrNotRefreshable(keyStr(target.ctx?.key ?? (target.type as InjectionToken | undefined)))
     }
 
-    return (this.scopes.get(Scopes.REFRESH) as RefreshScope).refresh(target)
+    const scope = this.scopes.get(Scopes.REFRESH) as RefreshScope
+    // In the bulk reset queue: a refresh never interleaves with another refresh or a bulk reset.
+    const refresh = this._bulkReset.then(() => this.resetInOrder(scope.targets(target), b => scope.selfRefresher(b)))
+    this._bulkReset = refresh.catch(() => undefined)
+
+    return refresh
   }
 
   private unref(key: InjectionToken) {

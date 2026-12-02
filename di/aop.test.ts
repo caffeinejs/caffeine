@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { $aop, type JoinPoint, type MethodAspect, type Pointcut } from './aop.js'
 import { CaffeineIoC } from './container.js'
 import { ErrInvalidAspect } from './errors.js'
+import { Scopes } from './scope.js'
 
 // An aspect that records each call it advises, by the method's name or by its own `name` when it has one.
 function recorder(log: Array<string | symbol>, name?: string): new () => MethodAspect {
@@ -508,5 +509,60 @@ describe('weaving an aspect into an instance', () => {
       expect(containers.map(di => di.get(Shared).ping())).toEqual(['pong', 'pong'])
       expect(log).toEqual(['first', 'first'])
     })
+  })
+})
+
+// A reset aspect is a new instance: an instance created after the reset runs it, not the one the reset destroyed, which
+// may hold what was closed with it.
+describe('after its aspect is reset', () => {
+  class Service {
+    ping(): string {
+      return 'pong'
+    }
+  }
+
+  // Records the aspect instance that advised each call.
+  function container(lifetime: typeof Scopes.SINGLETON) {
+    const ran: object[] = []
+    class Recorder implements MethodAspect {
+      before() {
+        ran.push(this)
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Service, t => t.toSelf().lifetime(lifetime))
+    di.aspect(Recorder, t => t.toSelf().pointcuts($aop.forClass(Service)))
+    return { di, ran, Recorder }
+  }
+
+  it('runs the rebuilt aspect in an instance created after a bulk reset', async () => {
+    const { di, ran, Recorder } = container(Scopes.SINGLETON)
+    await di.init()
+    di.get(Service).ping()
+    const first = di.get(Recorder)
+
+    await di.resetInstances()
+    di.get(Service).ping()
+
+    expect(di.get(Recorder)).not.toBe(first)
+    expect(ran).toHaveLength(2)
+    expect(ran[0]).toBe(first)
+    expect(ran[1]).toBe(di.get(Recorder))
+  })
+
+  it('runs the rebuilt aspect in a transient instance created after resetInstance(aspect)', async () => {
+    const { di, ran, Recorder } = container(Scopes.TRANSIENT)
+    await di.init()
+    const before = di.get(Service)
+    const first = di.get(Recorder)
+
+    await di.resetInstance(Recorder)
+    di.get(Service).ping()
+    before.ping()
+
+    expect(di.get(Recorder)).not.toBe(first)
+    expect(ran).toHaveLength(2)
+    expect(ran[0]).toBe(di.get(Recorder))
+    expect(ran[1]).toBe(first)
   })
 })
