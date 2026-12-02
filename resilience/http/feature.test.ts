@@ -1,7 +1,7 @@
 import { ErrFeatureNotInstalled, type Feature } from '@caffeinejs/application'
 import { CaffeineIoC, Injectable, Profile } from '@caffeinejs/di'
 import {
-  BodyAsStream,
+  Body,
   Controller,
   Delete,
   ErrHTTPForbidden,
@@ -443,7 +443,7 @@ describe('ResilienceHTTP() widened', () => {
   @Profile('rh-stream')
   class UploadsController {
     @Retry('feed', { repeatable: true })
-    @BodyAsStream()
+    @Body('stream')
     @Post('/')
     async upload(): Promise<string> {
       return 'stored'

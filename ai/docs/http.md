@@ -389,7 +389,7 @@ Webhooks:
   user's browser, such as a 3-D Secure return or a SAML POST. One that arrives with `Origin: null` after a
   cross-origin redirect can only be exempted: no trusted origin or check takes it.
 - An exempt receiver authenticates every delivery itself, by a signature over the bytes it was sent, read with
-  `bodyAsBuffer()`: a forgery from a victim's browser now reaches it.
+  `.body('buffer')` or `@Body('buffer')`: a forgery from a victim's browser now reaches it.
 - Keep the exemption narrow, `c.exclude('/webhooks/github')` or `@CSRFExempt()` on the receiver method: the route
   that rotates the signing secret sits beside it. Under an exempt controller, mark that route `@CSRFExempt(false)`.
 - Exempting a receiver from the check does not open it to anonymous callers: under
@@ -460,8 +460,8 @@ app.mount(pets) // before app.bootstrap()
     .get('/:id', { params: $t.Object({ id: $t.Integer() }) }, (ctx, deps) => deps.svc.find(ctx.req.param().id))
   ```
 
-- An inline route is closed, so `.name()`, `.authorize()`, `.guards()`, `.extend()` and `.inject()` are unreachable on
-  it and its dependencies are the group's. A route needing any of those opens the chain and closes it with
+- An inline route is closed, so `.name()`, `.authorize()`, `.guards()`, `.body()`, `.extend()` and `.inject()` are
+  unreachable on it and its dependencies are the group's. A route needing any of those opens the chain and closes it with
   `.handler(fn)`.
 - `.inject()` takes a spec or a function handed `$i`, on both `Router` and the route chain — so `optional`, `allOf`,
   `provide` and `config` are reachable without importing it. Both forms type `deps` identically.
@@ -480,9 +480,11 @@ app.mount(pets) // before app.bootstrap()
   `constraint(name, value)` build the constraint options. Each decorator sets the same key, and
   `@RouteOptions(...)` sets them on a controller or a method. A route's constraints add to its router's by name;
   `.config({ constraints: null })` drops every one it inherits.
-- `.extend(ext, ...)` applies the other extensions — how a package configures a route it does not own. http ships
-  `bodyAsBuffer()` and `bodyAsStream()`; openapi ships `operation(detail)` and `apiGroup(detail)`.
-  Each is the same implementation as its decorator.
+- `.body('buffer')` or `.body('stream')` on a route hands the handler the raw body, unparsed whatever its content type:
+  its bytes, or a stream, and `undefined` for a request with neither a body nor a `Content-Type`. The decorator is
+  `@Body('buffer')` or `@Body('stream')`, on a method.
+- `.extend(ext, ...)` applies the other extensions — how a package configures a route it does not own. openapi ships
+  `operation(detail)` and `apiGroup(detail)`. Each is the same implementation as its decorator.
 - `.use(target)` adds a middleware or a plugin in front of that router's routes and the groups nested under it,
   taking what the application's `.use(...)` takes ([Plugins](#plugins)), and `.useFn(factory)` what its `.useFn(...)`
   takes. They run before the router's own `.hook(...)` hooks, which run after the guards. A router from
@@ -682,8 +684,8 @@ import { MiB } from '@caffeinejs/std/bytes'
 app.use(multipart(m => m.maxFileSize(10 * MiB).maxFiles(5)))
 ```
 
-- It covers a route in its scope that carries a body, does not read it with `@BodyAsStream` or `@BodyAsBuffer`, and has
-  no body schema or one holding `$t.File()` or `$t.Files()`. A route whose body schema describes a parsed body keeps the
+- It covers a route in its scope that carries a body, does not read it with `@Body(...)` or `.body(...)`, and has no
+  body schema or one holding `$t.File()` or `$t.Files()`. A route whose body schema describes a parsed body keeps the
   `415` for a `multipart/form-data` body. On a covered route the body is left unread: `ctx.req.body()` stays
   `undefined` and the body schema is not validated against it.
 - Read the body with `multipartBody(ctx)`, or with `$multipart` in `@Args`. `parts()` streams it, part by part, in

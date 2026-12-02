@@ -5,7 +5,7 @@ import { bun } from '@caffeinejs/http-bun'
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 
 import { multipart, multipartBody } from '../../../dist/core/multipart/index.js'
-import { bodyAsStream, createWebApplication, Router } from '../../../dist/index.js'
+import { createWebApplication, Router } from '../../../dist/index.js'
 
 /** The fields among a form's `entries`, by name, in the order sent. */
 function fieldsOf(entries: Iterable<[string, unknown]>): [string, string][] {
@@ -53,7 +53,7 @@ const app = createWebApplication({ adapter: bun() })
     // The same body read by Bun's own `Request.formData()`: `multipart()` leaves a raw-stream route alone.
     new Router('/native')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const request = new Request('http://localhost/', {
           method: 'POST',

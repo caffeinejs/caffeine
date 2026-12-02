@@ -63,7 +63,7 @@ export interface RouteSpec<R> {
   timeout?: Duration
   header?: Map<string, string | string[]>
   statusCode?: number
-  /** How the raw body reaches the handler. Set by `@BodyAsBuffer` / `@BodyAsStream`. */
+  /** How the raw body reaches the handler. Set by `@Body(...)` or `.body(...)`. */
   bodyAs?: BodyMode
   authz?: RouteAuthz
   options?: RouteOptionsInput[]

@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
 
 import { $t } from '@caffeinejs/application/schema'
-import { Router, bodyAsBuffer, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Second } from '@caffeinejs/std/duration'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -38,7 +38,7 @@ const server = { access: 'access-1', refresh: 'refresh-1', serial: 1, refreshes:
 
 const orders = new Router('/orders')
   .post('/')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => {
     const bytes = ctx.req.body() as Uint8Array
     const signature = createHmac('sha256', SIGNING_KEY)

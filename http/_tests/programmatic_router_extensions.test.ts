@@ -1,18 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { RouteBuilder } from '../core/routing/builder.js'
 import { $p } from '../core/routing/picker.js'
-import {
-  Args,
-  BodyAsStream,
-  Controller,
-  Post,
-  Router,
-  bodyAsBuffer,
-  bodyAsStream,
-  type RouteExtension,
-} from '../index.js'
+import { Args, Body, Controller, Post, Router, type RouteExtension } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 // A third party annotating a route it does not own: the namespace is declared here, exactly as
@@ -24,12 +14,12 @@ declare module '../core/routing/spec.js' {
 }
 
 describe('route extensions', () => {
-  describe('given a body-reading extension', () => {
+  describe('given a route that reads its body raw', () => {
     it('should deliver the body the way its decorator does', async () => {
       const router = new Router('/ext-stream')
       router
         .post('/upload')
-        .extend(bodyAsStream())
+        .body('stream')
         .handler(async ctx => {
           const stream = ctx.req.body() as ReadableStream
           const chunks: Uint8Array[] = []
@@ -41,7 +31,7 @@ describe('route extensions', () => {
 
       @Controller('/dec-stream')
       class DecoratedStreamController {
-        @BodyAsStream()
+        @Body('stream')
         @Post('/upload')
         @Args([$p.body()])
         async upload(stream: ReadableStream) {
@@ -72,7 +62,7 @@ describe('route extensions', () => {
       const router = new Router('/ext-buffer')
       router
         .post('/upload')
-        .extend(bodyAsBuffer())
+        .body('buffer')
         .handler(ctx => {
           const body = ctx.req.body() as Buffer
           return { isBuffer: Buffer.isBuffer(body), text: body.toString() }
@@ -161,18 +151,6 @@ describe('route extensions', () => {
       expect(nested.routes[0].detail).toBeUndefined()
 
       await app.close()
-    })
-  })
-
-  describe('given a decorator and its extension', () => {
-    it('should write the same spec', () => {
-      const viaExtension = new RouteBuilder()
-      bodyAsBuffer()(viaExtension)
-
-      const viaDecoratorEquivalent = new RouteBuilder()
-      viaDecoratorEquivalent.bodyAs('buffer')
-
-      expect(viaExtension.toRoute().bodyAs).toEqual(viaDecoratorEquivalent.toRoute().bodyAs)
     })
   })
 })

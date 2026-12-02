@@ -13,7 +13,6 @@ import {
   CSRFExempt,
   ErrHTTPUnauthorized,
   Post,
-  bodyAsBuffer,
   type IContext,
   Router,
 } from '../../../index.js'
@@ -84,7 +83,7 @@ function signedOver(body: Buffer, signature: string | undefined): boolean {
 function github(accepted: unknown[], router = new Router('/webhooks')) {
   return router
     .post('/github')
-    .extend(bodyAsBuffer())
+    .body('buffer')
     .handler(ctx => {
       const body = ctx.req.body() as Buffer
       if (!signedOver(body, ctx.req.header('x-hub-signature-256'))) {

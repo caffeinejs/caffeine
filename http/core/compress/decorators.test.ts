@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { Controller } from '../../decorators/controller.js'
-import { Args, BodyAsBuffer } from '../../decorators/index.js'
+import { Args, Body } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
 import type { HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -288,7 +288,7 @@ describe('@Decompress', () => {
     @Controller('/d-off')
     class Off {
       @Decompress(false)
-      @BodyAsBuffer()
+      @Body('buffer')
       @Post('/')
       @Args([$p.body()])
       post(body: Buffer): { size: number } {

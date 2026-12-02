@@ -7,7 +7,7 @@ import { connect as tlsConnect } from 'node:tls'
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { bodyAsStream, Router, type ContextState } from '../../index.js'
+import { Router, type ContextState } from '../../index.js'
 import { closeAll, exchange, goaway, open } from './client.js'
 import { closeAllRaw, FrameType, RawSession } from './frames.js'
 import { CERT, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
@@ -372,7 +372,7 @@ describe.each(TRANSPORTS)('RFC 9113 §5.2 flow control over %s', transport => {
     routes
       .post('/upload')
       .bodyLimit(8 * MiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const hash = createHash('sha256')
         let bytes = 0

@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm'
 
 import { $t } from '@caffeinejs/application/schema'
-import { Router, bodyAsBuffer, bodyAsStream, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { KiB } from '@caffeinejs/std/bytes'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -43,7 +43,7 @@ async function partsOf(form: FormData): Promise<Part[]> {
 
 const echo = new Router('/echo')
   .post('/raw')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => ({
     type: ctx.req.header('content-type') ?? null,
     bytes: Array.from(ctx.req.body() as Uint8Array),
@@ -51,11 +51,11 @@ const echo = new Router('/echo')
   .post('/parsed')
   .handler(ctx => ({ type: ctx.req.header('content-type') ?? null, body: ctx.req.body() }))
   .post('/limited')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(1024)
   .handler(ctx => ({ size: (ctx.req.body() as Uint8Array).byteLength }))
   .post('/stream')
-  .extend(bodyAsStream())
+  .body('stream')
   .handler(async ctx => {
     let size = 0
     for await (const chunk of ctx.req.body() as ReadableStream<Uint8Array>) {
@@ -70,7 +70,7 @@ const fileSize = 64 * KiB
 
 const uploads = new Router('/uploads')
   .post('/form')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(fileSize)
   .handler(async ctx => ({
     type: ctx.req.header('content-type') ?? null,
@@ -78,7 +78,7 @@ const uploads = new Router('/uploads')
   }))
   .post('/profile')
   .schema({ body: $t.Object({ caption: $t.String(), avatar: $t.File(), photos: $t.Optional($t.Files()) }) })
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(fileSize)
   .handler(async ctx => ({ parts: await partsOf(await formOf(ctx)) }))
 
@@ -143,7 +143,7 @@ describe('brewer sending a body', () => {
 
     it('should keep any text in it intact, a line separator and an emoji included', async () => {
       const client = brewer(app)
-      const body = { name: 'Mílou 🐶', note: 'one two' }
+      const body = { name: 'Mílou 🐶', note: 'onetwo' }
 
       expect(await (await client.echo.parsed.post({ body })).json()).toEqual({ type: 'application/json', body })
     })

@@ -6,7 +6,6 @@ import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { bodyAsStream } from '../../index.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { decompression, type DecompressionBuilder } from './decompression.js'
 
@@ -77,7 +76,7 @@ describe('RFC 9110 §8.4 and §15.5.16 a coded request body', () => {
     const streamed = new Router('/stream')
       .post('/')
       .bodyLimit(1 * KiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => ({
         size: (await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()).byteLength,
       }))

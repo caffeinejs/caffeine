@@ -49,7 +49,7 @@ declare module '../routing/options.js' {
  * @param name - The route in failures, e.g. `POST /pets`.
  *
  * @throws ErrConfiguration for a `bodyLimit` that is not a whole number of bytes above 0, a body schema on a method
- *   that carries no body or on a route that reads its body with `@BodyAsBuffer` or `@BodyAsStream`, a slot that is
+ *   that carries no body or on a route that reads its body with `@Body(...)` or `.body(...)`, a slot that is
  *   neither a TypeBox schema nor a Standard Schema, or one the server's schema compiler refuses.
  */
 export function compileRouteInput(route: IRoute<Context>, name: string, settings: ResolvedServerSettings): RouteInput {
@@ -85,7 +85,7 @@ export function compileRouteInput(route: IRoute<Context>, name: string, settings
 
     if (slot === 'body' && route.bodyAs !== undefined) {
       throw configurationError(
-        `Cannot serve "${name}": its body schema needs a parsed body, and the route reads its body with @BodyAsBuffer or @BodyAsStream`,
+        `Cannot serve "${name}": its body schema needs a parsed body, and the route reads its body raw with @Body(...) or .body(...)`,
         'Remove the body schema',
         'Declare it with $t.File() to document the upload',
       )

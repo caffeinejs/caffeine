@@ -13,7 +13,7 @@ import type { Guard } from '../../guards/guard.js'
 import type { RequestHookName, RequestHooks } from '../../lifecycle/lifecycle.js'
 import type { RouteExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
-import type { RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
+import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
 import type { Router } from './programmatic.js'
 import type { RouteState } from './state.js'
 import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.js'
@@ -128,6 +128,21 @@ export class RouteChain<
 
   produces(produces: string): this {
     this.#state.builder.produces(produces)
+    return this
+  }
+
+  /**
+   * Hands the handler the raw request body, unparsed whatever its content type, held to the route's `bodyLimit` or the
+   * server's. It is `undefined` for a request that carries neither a body nor a Content-Type.
+   *
+   * `'buffer'` reads it whole: a longer body is refused with a 413 before the handler runs. The bytes are a `Buffer`
+   * under `node()`, a `Uint8Array` under any other adapter.
+   *
+   * `'stream'` leaves it unread: a body declaring a longer Content-Length is refused with a 413 before the handler
+   * runs, and one declaring none fails the stream with a 413 as it passes the limit.
+   */
+  body(mode: BodyMode): this {
+    this.#state.builder.bodyAs(mode)
     return this
   }
 

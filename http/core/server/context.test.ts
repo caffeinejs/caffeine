@@ -4,7 +4,6 @@ import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import type { IContext, ServerContext } from '../../context.js'
-import { bodyAsStream } from '../../decorators/body_as_stream.js'
 import { Catch } from '../../decorators/index.js'
 import type { ActionResult } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
@@ -69,12 +68,12 @@ routes
   .handler(() => 'never')
 routes
   .post('/raw-read-stream')
-  .extend(bodyAsStream())
+  .body('stream')
   .hook('onRequest', async ctx => void (await rawOf(ctx).text()))
   .handler(() => 'never')
 routes
   .post('/raw-locked-stream')
-  .extend(bodyAsStream())
+  .body('stream')
   .hook('onRequest', ctx => void rawOf(ctx).body?.getReader())
   .handler(() => 'never')
 

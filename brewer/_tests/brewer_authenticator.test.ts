@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { $t } from '@caffeinejs/application/schema'
-import { Router, bodyAsBuffer, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Second } from '@caffeinejs/std/duration'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -122,13 +122,13 @@ const secure = new Router('/secure')
     return allowed(ctx) ? { pets: ['Rex', 'Tom'] } : refuse(ctx)
   })
   .post('/pets')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => {
     hit(ctx, ctx.req.body() as Uint8Array)
     return allowed(ctx) ? { saved: true } : refuse(ctx)
   })
   .query('/search')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => {
     hit(ctx, ctx.req.body() as Uint8Array)
     return allowed(ctx) ? { found: ['Rex'] } : refuse(ctx)

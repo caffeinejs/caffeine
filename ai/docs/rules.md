@@ -38,9 +38,9 @@ createWebApplication({ container })
 order-free. `.use(...)` takes middleware and server plugins, HTTP only, all run in the order written; a package's
 plugin comes from a camelCase function, `.use(authentication())`. A router takes `.use(...)` too, for its own
 routes; route settings go through `.config(...)` on a router or a route, and `.extend(...)` takes the other
-extensions, such as `bodyAsBuffer()`. A function given to `.use(...)` is always a middleware; a plugin is an object
-whose `register(context)`, written against Caffeine alone, mounts routers and adds middleware and hooks where it was
-used with `context.server`, the server scoped to that place.
+extensions, such as `operation(...)` from openapi. A function given to `.use(...)` is always a middleware; a plugin is
+an object whose `register(context)`, written against Caffeine alone, mounts routers and adds middleware and hooks where
+it was used with `context.server`, the server scoped to that place.
 The authentication gate is a plugin: `.install(Authentication(a => …))` binds the schemes, `.use(authentication())`
 gates requests where it is written.
 
