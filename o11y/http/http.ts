@@ -28,7 +28,7 @@ import {
 
 import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
-import { activeTraceID, Telemetry } from '../telemetry.js'
+import { activeTraceID, SCOPE, Telemetry } from '../telemetry.js'
 
 declare module '@caffeinejs/http' {
   interface RouteOptions {
@@ -47,7 +47,6 @@ export interface TelemetryRouteConfig {
   metrics?: boolean
 }
 
-const SCOPE = '@caffeinejs/o11y'
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
 const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
@@ -64,20 +63,18 @@ const METHODS: ReadonlySet<string> = new Set([
   'TRACE',
 ])
 const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics'])
+const PASS_TO_SDK =
+  'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))'
+const TURN_OFF = 'Turn request tracing off with o11y(o => o.tracing(false))'
 
 const HEADERS: TextMapGetter<IRequest> = {
   get: (req, name) => req.header(name),
   keys: req => Object.keys(req.header()),
 }
 
-interface OwnSettings {
-  readonly tracing: boolean
-  readonly metrics: boolean
-}
+type OwnSettings = Readonly<Required<TelemetryRouteConfig>>
 
-interface RoutePolicy {
-  readonly tracing: boolean
-  readonly metrics: boolean
+interface RoutePolicy extends OwnSettings {
   /** The route template without the base path; `undefined` for a request no route matched. */
   readonly route: string | undefined
   /** The registration that records this route: its own state map. */
@@ -133,9 +130,12 @@ function errorType(err: Error): string {
   return typeof err.name === 'string' && err.name !== '' ? err.name : '_OTHER'
 }
 
-function refusal(problem: string, solution: string): ErrConfiguration {
+function refusal(problem: string, ...solutions: string[]): ErrConfiguration {
   return new ErrConfiguration(
-    errMessage(problem).solutions(solution).reference('@caffeinejs/http', ErrConfiguration).build(),
+    errMessage(problem)
+      .solutions(...solutions)
+      .reference('@caffeinejs/http', ErrConfiguration)
+      .build(),
   )
 }
 
@@ -177,6 +177,8 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
   const manager = context.container.get(FrameContextManager)
   const owners = context.container.get(ServerOwners)
   const key = context.server.contextKey
+  // Read here: a hook that captured `context` would keep the whole application reachable from the context manager.
+  const serverName = context.server.name
   const tracer = telemetry.tracer(SCOPE)
   const duration = telemetry.meter(SCOPE).createHistogram('http.server.request.duration', {
     unit: 's',
@@ -202,28 +204,18 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
 
     const { carried, ours } = probeManager(manager)
     if (carried && !ours) {
-      throw new ErrConfiguration(
-        errMessage("Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's")
-          .solutions(
-            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-            'Turn request tracing off with o11y(o => o.tracing(false))',
-          )
-          .reference('@caffeinejs/http', ErrConfiguration)
-          .build(),
+      throw refusal(
+        "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
+        PASS_TO_SDK,
+        TURN_OFF,
       )
     }
     if (!carried && !(tracer instanceof ProxyTracer)) {
-      throw new ErrConfiguration(
-        errMessage(
-          "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
-        )
-          .solutions(
-            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-            'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
-            'Turn request tracing off with o11y(o => o.tracing(false))',
-          )
-          .reference('@caffeinejs/http', ErrConfiguration)
-          .build(),
+      throw refusal(
+        "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+        PASS_TO_SDK,
+        'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
+        TURN_OFF,
       )
     }
   }
@@ -238,15 +230,15 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
       return
     }
 
-    const { tracing, metrics } = resolveSetting(`${route.methods.join('|')} ${route.url}`, route.options.telemetry, own)
-    if (tracing) {
+    const setting = resolveSetting(`${route.methods.join('|')} ${route.url}`, route.options.telemetry, own)
+    if (setting.tracing) {
       requireManager()
     }
-    route.options[kPolicy] = { tracing, metrics, route: route.url, owner: states }
+    route.options[kPolicy] = { ...setting, route: route.url, owner: states }
   })
 
   // A request no route matched has the plugin's own.
-  const ownPolicy: RoutePolicy = { tracing: own.tracing, metrics: own.metrics, route: undefined, owner: states }
+  const ownPolicy: RoutePolicy = { ...own, route: undefined, owner: states }
   const policyOf = (ctx: IContext): RoutePolicy => ctx.options[kPolicy] ?? ownPolicy
 
   const begin = (ctx: IContext, policy: RoutePolicy): RequestState => {
@@ -300,7 +292,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
     }
     // A request no route matched has no route to elect its owner: the first registration on the server owns it, as it
     // would a route, even when it records nothing.
-    if (policy === ownPolicy && !owners.claim(context.server.name, states)) {
+    if (policy === ownPolicy && !owners.claim(serverName, states)) {
       return undefined
     }
     if (!policy.tracing && !policy.metrics) {

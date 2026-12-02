@@ -413,33 +413,29 @@ describe('o11y()', () => {
     })
 
     it('measures the request once when the processor throws', async () => {
-      const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
-      diag.setLogger(logger, DiagLogLevel.ERROR)
       const throwing = processor(() => {
         throw new Error('exporter down')
       })
       const { left, resolve } = leaving()
 
-      try {
-        const booted = build({
-          feature: withProcessor(throwing),
-          routers: [
-            new Router('/x')
-              .get('/')
-              .hook('onResponse', resolve)
-              .handler(() => 'ok'),
-          ],
-        })
-        await booted.bootstrap()
+      const booted = build({
+        feature: withProcessor(throwing),
+        routers: [
+          new Router('/x')
+            .get('/')
+            .hook('onResponse', resolve)
+            .handler(() => 'ok'),
+        ],
+      })
+      await booted.bootstrap()
 
-        const res = await booted.request('/x')
-        await left.promise
+      const res = await booted.request('/x')
+      await left.promise
 
-        expect(res.status).toBe(200)
-        expect((await h.points('http.server.request.duration')).length).toBe(1)
-      } finally {
-        diag.disable()
-      }
+      expect(res.status).toBe(200)
+      const points = await h.points('http.server.request.duration')
+      expect(points.length).toBe(1)
+      expect(points[0]?.value).toMatchObject({ count: 1 })
     })
   })
 
@@ -570,7 +566,6 @@ describe('o11y()', () => {
     expect(points[0]?.value).toMatchObject({ count: 1 })
   })
 
-  // A client and a support engineer must look up the same trace for one failure.
   // As over a matched route, the first registration decides, even when it records nothing.
   it('records nothing for an unmatched request when the first server registration turned both signals off', async () => {
     // `build` uses its own `o11y()` after `customize`, so the all-off one registers first.
@@ -604,6 +599,7 @@ describe('o11y()', () => {
     expect(body.correlation_id).toBe(res.headers.get('traceresponse')?.split('-')[1])
   })
 
+  // A client and a support engineer must look up the same trace for one failure.
   it("puts the trace id in a problem's correlation_id", async () => {
     const booted = build({
       customize: a =>
@@ -643,9 +639,28 @@ describe('o11y()', () => {
       const failure = booted.bootstrap()
 
       await expect(failure).rejects.toThrow(
-        "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
+        [
+          "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
+          'Possible Solutions:',
+          '  - Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
+          '  - Turn request tracing off with o11y(o => o.tracing(false))',
+        ].join('\n'),
       )
       await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    })
+
+    // The plugin's own setting is off, so only the route's can ask for the manager.
+    it('refuses to start when a route turns tracing on and the plugin has it off', async () => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+      const booted = build({
+        feature: providersOnly,
+        plugin: o => {
+          o.tracing(false)
+        },
+        routers: [new Router('/x').config(telemetry({ tracing: true })).get('/', () => 'ok')],
+      })
+
+      await expect(booted.bootstrap()).rejects.toThrow(/^Cannot trace HTTP requests: the OpenTelemetry context manager/)
     })
 
     it('starts beside another context manager with tracing off', async () => {
@@ -674,9 +689,41 @@ describe('o11y()', () => {
     const failure = booted.bootstrap()
 
     await expect(failure).rejects.toThrow(
-      "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+      [
+        "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+        'Possible Solutions:',
+        '  - Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
+        '  - With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
+        '  - Turn request tracing off with o11y(o => o.tracing(false))',
+      ].join('\n'),
     )
     await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  // A backend groups and filters signals by scope: the spans and the measurements of one package share it.
+  it("records under the package's own instrumentation scope", async () => {
+    const scopes: string[] = []
+    const booted = build({
+      feature: o => {
+        h.register(o.contextManager)
+        o.tracerProvider({
+          getTracer: name => {
+            scopes.push(`tracer ${name}`)
+            return h.tracerProvider.getTracer(name)
+          },
+        }).meterProvider({
+          getMeter: name => {
+            scopes.push(`meter ${name}`)
+            return h.meterProvider.getMeter(name)
+          },
+        })
+      },
+      routers: [pets()],
+    })
+
+    await booted.bootstrap()
+
+    expect(new Set(scopes)).toEqual(new Set(['tracer @caffeinejs/o11y', 'meter @caffeinejs/o11y']))
   })
 
   it('starts with no provider and no context manager, recording nothing', async () => {

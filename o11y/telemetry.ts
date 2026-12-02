@@ -9,6 +9,9 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api'
 
+/** The instrumentation scope of everything this package records. */
+export const SCOPE = '@caffeinejs/o11y'
+
 /** The trace id of the span active in the current continuation; `undefined` with no span, or one with no valid id. */
 export function activeTraceID(): string | undefined {
   const sc = trace.getSpanContext(context.active())

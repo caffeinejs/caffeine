@@ -1,19 +1,10 @@
 import { types } from 'node:util'
 
-import {
-  $aop,
-  ErrInvalidDecorator,
-  reflect,
-  type Annotation,
-  type ContainerBindingOps,
-  type JoinPoint,
-  type MethodAspect,
-  type Pointcut,
-} from '@caffeinejs/di'
+import { ErrInvalidDecorator, reflect, type Annotation, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
-import { context, diag, SpanStatusCode, trace, type Span, type Tracer } from '@opentelemetry/api'
+import { context, diag, SpanStatusCode, trace, type Context, type Span, type Tracer } from '@opentelemetry/api'
 
-import { Telemetry } from '../telemetry.js'
+import { SCOPE, type Telemetry } from '../telemetry.js'
 
 /** What `@Traced` stores. */
 interface TracedAnnotation {
@@ -35,7 +26,8 @@ type TracedDecorator = <This, A extends unknown[], R>(
  * - a value ends the span;
  * - a `Promise` ends it when it settles;
  * - a `Promise` subclass, or a promise of another realm such as a `node:vm` context, is returned as it is, its own
- *   methods included, and ends the span when it settles. Observing it counts as handling its rejection;
+ *   methods included, and ends the span when it settles. Observing it calls its `then`, which starts a subclass that is
+ *   lazy, and counts as handling its rejection;
  * - any other thenable is returned untouched and never subscribed to, so lazy work does not start: its span covers the
  *   call alone.
  *
@@ -59,8 +51,6 @@ export const Traced: ((name?: string) => TracedDecorator) & Annotation<TracedAnn
 
     reflect.annotate(context as ClassMethodDecoratorContext, Traced, { name })
   }
-
-const tracedPointcut: Pointcut = $aop.annotatedWith(Traced)
 
 // What the span records for a thrown value; one that cannot be printed, such as `Object.create(null)`, is named only.
 function asError(err: unknown): Error {
@@ -102,13 +92,11 @@ function settle(span: Span, result: unknown): unknown {
     return result
   }
 
-  if (Object.getPrototypeOf(result) === Promise.prototype) {
-    // Through the intrinsic `then`, so a `then` the promise carries itself is never read. Should observing still throw,
-    // the span ends and the method's own result reaches the caller.
-    let chained: unknown = result
-    let chainedOK = false
-    safely('then', () => {
-      chained = Promise.prototype.then.call(
+  // Should observing throw, the span ends and the method's own result reaches the caller.
+  try {
+    if (Object.getPrototypeOf(result) === Promise.prototype) {
+      // Through the intrinsic `then`, so a `then` the promise carries itself is never read.
+      return Promise.prototype.then.call(
         result,
         value => {
           end(span)
@@ -119,23 +107,14 @@ function settle(span: Span, result: unknown): unknown {
           throw err
         },
       )
-      chainedOK = true
-    })
-    if (!chainedOK) {
-      end(span)
     }
-    return chained
-  }
 
-  let observed = false
-  safely('then', () => {
     void (result as Promise<unknown>).then(
       () => end(span),
       (err: unknown) => fail(span, err),
     )
-    observed = true
-  })
-  if (!observed) {
+  } catch (err) {
+    diag.error('Cannot record @Traced telemetry on "then"', err)
     end(span)
   }
   return result
@@ -152,36 +131,39 @@ export class TracedAspect implements MethodAspect {
   }
 
   around(jp: JoinPoint): unknown {
+    let parent: Context
     let span: Span
     try {
-      const tracer = (this.#tracer ??= this.#telemetry.tracer('@caffeinejs/o11y'))
-      span = tracer.startSpan(this.#nameOf(jp))
+      const tracer = (this.#tracer ??= this.#telemetry.tracer(SCOPE))
+      parent = context.active()
+      span = tracer.startSpan(this.#nameOf(jp), undefined, parent)
     } catch (err) {
       diag.error('Cannot record @Traced telemetry on "start"', err)
       return jp.proceed()
     }
 
     // Where a throw came from: the context manager before it ran the method, the method, or the manager after it.
-    const call: { entered: boolean; returned: boolean; result: unknown } = {
-      entered: false,
-      returned: false,
-      result: undefined,
-    }
+    const call: { stage: 'before' | 'running' | 'after'; result: unknown } = { stage: 'before', result: undefined }
     try {
-      context.with(trace.setSpan(context.active(), span), () => {
-        call.entered = true
+      context.with(trace.setSpan(parent, span), () => {
+        call.stage = 'running'
         call.result = jp.proceed()
-        call.returned = true
+        call.stage = 'after'
       })
     } catch (err) {
-      if (call.entered && !call.returned) {
+      if (call.stage === 'running') {
         fail(span, err)
         throw err
       }
       diag.error('Cannot record @Traced telemetry on "with"', err)
-      if (!call.entered) {
-        end(span)
-        return jp.proceed()
+      // The method has not run yet: it runs without its span as the active one, and the span still covers it.
+      if (call.stage === 'before') {
+        try {
+          call.result = jp.proceed()
+        } catch (thrown) {
+          fail(span, thrown)
+          throw thrown
+        }
       }
     }
     return settle(span, call.result)
@@ -202,9 +184,4 @@ export class TracedAspect implements MethodAspect {
 
     return name
   }
-}
-
-/** Registers the aspect behind `@Traced`. Called by the `O11y` feature while it configures. */
-export function registerTracedAspect(container: ContainerBindingOps): void {
-  container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts(tracedPointcut))
 }

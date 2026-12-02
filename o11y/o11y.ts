@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import { logToken, type Logger } from '@caffeinejs/application/logger'
-import { $i, ContextStorage, Scopes } from '@caffeinejs/di'
+import { $aop, $i, ContextStorage, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   context,
@@ -21,12 +21,10 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api'
 
-import { registerTracedAspect } from './aop/aop.js'
+import { Traced, TracedAspect } from './aop/aop.js'
 import { FrameContextManager, kAttachStorage, probeManager } from './context_manager.js'
 import { ServerOwners } from './server_owners.js'
-import { Telemetry } from './telemetry.js'
-
-const SCOPE = '@caffeinejs/o11y'
+import { SCOPE, Telemetry } from './telemetry.js'
 
 /**
  * Thrown at start-up when the OpenTelemetry API already holds a tracer provider, a meter provider or a context manager
@@ -196,7 +194,8 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
           }
         }),
     )
-    registerTracedAspect(kit.container)
+
+    kit.container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Traced)))
   }
 }
 

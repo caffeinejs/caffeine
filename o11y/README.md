@@ -191,12 +191,12 @@ app.errorHandling(e => e.correlationID(traceCorrelationID))
 `ClassName.methodName`, or the name given. What the method throws, or rejects with, is recorded with status `ERROR`
 and reaches the caller unchanged. What it returns reaches the caller as follows:
 
-| The method returns   | The caller gets                                                   | The span ends                                                  |
-| -------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| A value              | The value                                                         | When the method returns                                        |
-| A `Promise`          | A promise of the same outcome                                     | When it settles                                                |
-| A `Promise` subclass | The very same object, its own methods included                    | When it settles. Observing it counts as handling its rejection |
-| Any other thenable   | The same object, never subscribed to, so lazy work does not start | When the method returns                                        |
+| The method returns   | The caller gets                                                   | The span ends                                                                                                 |
+| -------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| A value              | The value                                                         | When the method returns                                                                                       |
+| A `Promise`          | A promise of the same outcome                                     | When it settles                                                                                               |
+| A `Promise` subclass | The very same object, its own methods included                    | When it settles. Observing it calls its `then`, which starts a lazy one, and counts as handling its rejection |
+| Any other thenable   | The same object, never subscribed to, so lazy work does not start | When the method returns                                                                                       |
 
 A failure to record the span, such as a span processor that throws, goes to the OpenTelemetry diagnostics logger and
 never reaches the caller.

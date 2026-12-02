@@ -4,11 +4,15 @@ import { createApplication, type Application } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
 import {
   context,
+  createContextKey,
   diag,
   DiagLogLevel,
   ROOT_CONTEXT,
   SpanStatusCode,
+  trace,
+  type Context,
   type ContextManager,
+  type SpanOptions,
   type TracerProvider,
 } from '@opentelemetry/api'
 import { TracerProvider as SDKTracerProvider } from '@opentelemetry/sdk-trace'
@@ -57,6 +61,21 @@ describe('@Traced', () => {
     orders.place()
 
     expect((await h.spans(1))[0]?.name).toBe('Orders.place')
+  })
+
+  // The scope the server spans are recorded under, so a backend groups the two together.
+  it("records under the package's own instrumentation scope", async () => {
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+
+    expect((await h.spans(1))[0]?.instrumentationScope.name).toBe('@caffeinejs/o11y')
   })
 
   it('names the span as given', async () => {
@@ -174,6 +193,96 @@ describe('@Traced', () => {
     const traced = (await h.spans(2)).find(span => span.name === 'Orders.place')
     expect(traced?.parentSpanContext?.spanId).toBe(parent.spanId)
     expect(traced?.spanContext().traceId).toBe(parent.traceId)
+  })
+
+  // A tracer may honor only the context it is handed: without it, the span would start a trace of its own.
+  it('gives the tracer the active context, so one that reads only what it is given still parents the span', async () => {
+    const given: TracerProvider = {
+      getTracer: name =>
+        ({
+          startSpan: (span: string, options?: SpanOptions, ctx?: Context) =>
+            h.tracerProvider.getTracer(name).startSpan(span, options, ctx ?? ROOT_CONTEXT),
+        }) as never,
+    }
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    const orders = await boot(Orders, given)
+
+    const parent = h.tracerProvider.getTracer('t').startActiveSpan('parent', span => {
+      orders.place()
+      span.end()
+      return span.spanContext()
+    })
+
+    const traced = (await h.spans(2)).find(span => span.name === 'Orders.place')
+    expect(traced?.parentSpanContext?.spanId).toBe(parent.spanId)
+  })
+
+  // Baggage travels this way: the span is added to the caller's context, which keeps everything else it holds.
+  it("runs the method in the caller's context, with the span active", async () => {
+    const kTenant = createContextKey('tenant')
+    class Orders {
+      @Traced()
+      place(): unknown[] {
+        return [context.active().getValue(kTenant), trace.getActiveSpan()?.spanContext().spanId]
+      }
+    }
+    const orders = await boot(Orders)
+
+    const [tenant, active] = context.with(ROOT_CONTEXT.setValue(kTenant, 'acme'), () => orders.place())
+
+    expect(tenant).toBe('acme')
+    expect(active).toBe((await h.spans(1))[0]?.spanContext().spanId)
+  })
+
+  // The span's parent and the context the method runs in are one: what the span is a child of is what the method sees.
+  it('runs the method in the context the tracer was given, though the active one changes as the span starts', async () => {
+    const kTenant = createContextKey('tenant')
+    let active = ROOT_CONTEXT.setValue(kTenant, 'acme')
+    context.setGlobalContextManager({
+      active: () => active,
+      with: (ctx, fn, thisArg, ...args) => {
+        const outer = active
+        active = ctx
+        try {
+          return fn.apply(thisArg, args)
+        } finally {
+          active = outer
+        }
+      },
+      bind: (_ctx, target) => target,
+      enable() {
+        return this
+      },
+      disable() {
+        return this
+      },
+    })
+    let given: unknown
+    const changing: TracerProvider = {
+      getTracer: name =>
+        ({
+          startSpan: (span: string, options?: SpanOptions, ctx?: Context) => {
+            given = ctx?.getValue(kTenant)
+            active = ROOT_CONTEXT.setValue(kTenant, 'other')
+            return h.tracerProvider.getTracer(name).startSpan(span, options, ctx)
+          },
+        }) as never,
+    }
+    class Orders {
+      @Traced()
+      place(): unknown {
+        return context.active().getValue(kTenant)
+      }
+    }
+    const orders = await boot(Orders, changing)
+
+    expect(orders.place()).toBe('acme')
+    expect(given).toBe('acme')
   })
 
   it('refuses a static or a private method when the class is defined', () => {
@@ -311,17 +420,6 @@ describe('@Traced', () => {
         ],
       })
 
-    beforeEach(() => {
-      diag.setLogger(
-        { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() },
-        DiagLogLevel.ERROR,
-      )
-    })
-
-    afterEach(() => {
-      diag.disable()
-    })
-
     // A caller that saw the telemetry failure would retry a write that already happened.
     it("keeps a sync method's value and runs it once", async () => {
       let calls = 0
@@ -407,7 +505,33 @@ describe('@Traced', () => {
     expect((await h.spans(1)).length).toBe(1)
   })
 
-  // A promise made in another realm, such as a `node:vm` context, is a promise all the same.
+  // A subclass may start its work when it is first subscribed to, and the caller may never await it.
+  it('starts a lazy Promise subclass, and ends the span once it settles', async () => {
+    let started = 0
+    class Lazy<T> extends Promise<T> {
+      override then<A = T, B = never>(
+        onFulfilled?: ((value: T) => A | PromiseLike<A>) | null,
+        onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+      ): Promise<A | B> {
+        started++
+        return super.then(onFulfilled, onRejected)
+      }
+    }
+    const made = new Lazy<string>(resolve => resolve('placed'))
+    class Orders {
+      @Traced()
+      place(): Lazy<string> {
+        return made
+      }
+    }
+    const orders = await boot(Orders)
+
+    expect(orders.place()).toBe(made)
+    expect(started).toBe(1)
+    expect(h.ended.length).toBe(0)
+    expect((await h.spans(1)).map(span => span.name)).toEqual(['Orders.place'])
+  })
+
   // A subclass may name itself, which changes what `Object.prototype.toString` reports for it.
   it('ends the span when a Promise subclass with a tag of its own settles', async () => {
     class Task<T> extends Promise<T> {
@@ -437,6 +561,7 @@ describe('@Traced', () => {
     expect((await h.spans(1)).length).toBe(1)
   })
 
+  // A promise made in another realm, such as a `node:vm` context, is a promise all the same.
   it('ends the span when a promise of another realm settles, and records its rejection', async () => {
     const box = runInNewContext(
       '(() => { let reject; const promise = new Promise((_, r) => { reject = r }); return { promise, reject } })()',
@@ -461,9 +586,14 @@ describe('@Traced', () => {
   })
 
   describe('beside a context manager that fails', () => {
-    function failingManager(when: 'before' | 'after'): ContextManager {
+    function failingManager(when: 'active' | 'before' | 'after'): ContextManager {
       return {
-        active: () => ROOT_CONTEXT,
+        active: () => {
+          if (when === 'active') {
+            throw new Error('context down')
+          }
+          return ROOT_CONTEXT
+        },
         with: (_ctx, fn, thisArg, ...args) => {
           if (when === 'before') {
             throw new Error('context down')
@@ -481,11 +611,14 @@ describe('@Traced', () => {
       }
     }
 
+    let error: ReturnType<typeof vi.fn<(message: string, ...args: unknown[]) => void>>
+
+    // What the diagnostics logger was told: the API reports the harness's refused registration there too.
+    const reported = (): unknown[] => error.mock.calls.map(([message]) => message)
+
     beforeEach(() => {
-      diag.setLogger(
-        { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() },
-        DiagLogLevel.ERROR,
-      )
+      error = vi.fn<(message: string, ...args: unknown[]) => void>()
+      diag.setLogger({ error, warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }, DiagLogLevel.ERROR)
     })
 
     // Before the application closes, which would run its own teardown through the failing manager.
@@ -495,8 +628,86 @@ describe('@Traced', () => {
     })
 
     // Registered first, so the harness's own registration of the feature's manager is refused.
-    it('runs the method once, untraced, when the manager fails before calling it', async () => {
+    it('runs the method once, in its span, when the manager fails before calling it', async () => {
       context.setGlobalContextManager(failingManager('before'))
+      let calls = 0
+      let endedBefore: number | undefined
+      class Orders {
+        @Traced()
+        place(): string {
+          calls++
+          endedBefore = h.ended.length
+          return 'placed'
+        }
+      }
+      const orders = await boot(Orders)
+
+      expect(orders.place()).toBe('placed')
+      expect(calls).toBe(1)
+      expect(endedBefore).toBe(0)
+      expect(h.ended.map(span => span.name)).toEqual(['Orders.place'])
+      expect(reported()).toContain('Cannot record @Traced telemetry on "with"')
+    })
+
+    it('records what the method throws when the manager fails before calling it', async () => {
+      context.setGlobalContextManager(failingManager('before'))
+      const err = new Error('out of stock')
+      let calls = 0
+      class Orders {
+        @Traced()
+        place(): string {
+          calls++
+          throw err
+        }
+      }
+      const orders = await boot(Orders)
+
+      let thrown: unknown
+      try {
+        orders.place()
+      } catch (caught) {
+        thrown = caught
+      }
+
+      expect(thrown).toBe(err)
+      expect(calls).toBe(1)
+      expect(h.ended.length).toBe(1)
+      expect(h.ended[0]?.status.code).toBe(SpanStatusCode.ERROR)
+      // The method's error, not the manager's.
+      expect(h.ended[0]?.events.map(event => event.attributes?.['exception.message'])).toEqual(['out of stock'])
+    })
+
+    it("ends the span when the method's promise settles, when the manager fails before calling it", async () => {
+      context.setGlobalContextManager(failingManager('before'))
+      const { promise, reject } = Promise.withResolvers<never>()
+      const err = new Error('out of stock')
+      class Orders {
+        @Traced()
+        place(): Promise<never> {
+          return promise
+        }
+      }
+      const orders = await boot(Orders)
+
+      const result = orders.place()
+      const endedBefore = h.ended.length
+      reject(err)
+
+      await expect(result).rejects.toBe(err)
+      expect(endedBefore).toBe(0)
+      expect(h.ended.length).toBe(1)
+      expect(h.ended[0]?.status.code).toBe(SpanStatusCode.ERROR)
+    })
+
+    it('runs the method once, untraced, when the manager cannot give the active context', async () => {
+      context.setGlobalContextManager(failingManager('active'))
+      // A tracer that never reads the active context itself.
+      const rooted: TracerProvider = {
+        getTracer: name =>
+          ({
+            startSpan: (span: string) => h.tracerProvider.getTracer(name).startSpan(span, {}, ROOT_CONTEXT),
+          }) as never,
+      }
       let calls = 0
       class Orders {
         @Traced()
@@ -505,10 +716,12 @@ describe('@Traced', () => {
           return 'placed'
         }
       }
-      const orders = await boot(Orders)
+      const orders = await boot(Orders, rooted)
 
       expect(orders.place()).toBe('placed')
       expect(calls).toBe(1)
+      expect(h.ended.length).toBe(0)
+      expect(reported()).toContain('Cannot record @Traced telemetry on "start"')
     })
 
     it("keeps the method's value when the manager fails after calling it", async () => {
@@ -525,6 +738,8 @@ describe('@Traced', () => {
 
       expect(orders.place()).toBe('placed')
       expect(calls).toBe(1)
+      expect(h.ended.map(span => span.name)).toEqual(['Orders.place'])
+      expect(reported()).toContain('Cannot record @Traced telemetry on "with"')
     })
   })
 
@@ -582,6 +797,23 @@ describe('@Traced', () => {
 
     expect(result).toBe(made)
     expect(h.ended.length).toBe(1)
+  })
+
+  // A promise may carry a `then` of its own, which may start work or never settle.
+  it('observes a promise without calling a then it carries itself', async () => {
+    const then = vi.fn()
+    const made = Object.defineProperty(Promise.resolve('placed'), 'then', { value: then })
+    class Orders {
+      @Traced()
+      place(): Promise<string> {
+        return made
+      }
+    }
+    const orders = await boot(Orders)
+
+    expect(await orders.place()).toBe('placed')
+    expect(then).toHaveBeenCalledTimes(0)
+    expect((await h.spans(1)).length).toBe(1)
   })
 
   // A promise's own `then` is the application's: observing it reads none of the promise's own properties.
