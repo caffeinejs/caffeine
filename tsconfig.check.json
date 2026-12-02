@@ -41,6 +41,9 @@
       "path": "./resilience"
     },
     {
+      "path": "./o11y"
+    },
+    {
       "path": "./integrations/typeorm"
     },
     {

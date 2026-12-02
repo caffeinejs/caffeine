@@ -15,6 +15,8 @@ export class DecoratedBindingConfig {
   #scopeID?: NamedToken<Scope>
   #names?: Identifier[]
   #factory?: Factory<unknown> | AsyncFactory<unknown>
+  // Apart from the constructor's: `@Injectable` sets those whichever order the decorators apply in.
+  #factoryDependencies?: InjectionDescriptor[]
   #conditions?: Condition[]
   #key?: InjectionToken
   #dependencies?: InjectionDescriptor[]
@@ -126,8 +128,10 @@ export class DecoratedBindingConfig {
     return this
   }
 
-  factory<T = unknown>(factory: Factory<T> | AsyncFactory<T>): this {
+  /** Sets the factory, and the injections it is handed when it takes them in place of the constructor's. */
+  factory<T = unknown>(factory: Factory<T> | AsyncFactory<T>, injections?: readonly Injection[]): this {
     this.#factory = factory
+    this.#factoryDependencies = injections === undefined ? undefined : normalizeInjections([...injections])
     return this
   }
 
@@ -277,7 +281,7 @@ export class DecoratedBindingConfig {
 
   binding(): Binding {
     return newBinding({
-      injections: this.#dependencies,
+      injections: this.#factoryDependencies ?? this.#dependencies,
       injectableProperties: this.#injectableProperties,
       interceptors: this.#interceptors,
       profiles: this.#profiles,

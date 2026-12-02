@@ -758,7 +758,9 @@ camelCase function that returns the plugin object: `authentication()`, `csrf()`,
 
 A plugin's `register(context)` runs at start-up, once per place it is used at, handed the setup context.
 `context.server` is the server the plugin is used on, scoped to where it is used: its `name` (a listener's, `undefined` for the application's own), `basePath`, `prefix` (where the scope's
-routes start), `matcher` and `address` once it listens, and what the plugin may do there: `mount(...routers)`,
+routes start), `matcher`, `address` once it listens, and `contextKey`, the slot of each request's frame that holds its
+context (`container.get(ContextStorage).getStore()?.get(server.contextKey)` is the request the current continuation
+belongs to), and what the plugin may do there: `mount(...routers)`,
 `use(...)`, `useFn(...)` and `hook(name, fn)`, taking what `app.mount`, `app.use`, `app.useFn` and `app.hook` take.
 
 ```ts

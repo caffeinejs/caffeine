@@ -41,6 +41,11 @@ export const ConfigSchema = $t.Object({
       sessionSecret: $t.String(),
     }),
   }),
+  telemetry: $t.Object({
+    enabled: $t.Boolean(),
+    serviceName: $t.String(),
+    endpoint: $t.String(),
+  }),
 })
 
 export type Config = InferConfig<typeof ConfigSchema>

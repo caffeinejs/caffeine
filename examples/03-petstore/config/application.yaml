@@ -36,3 +36,9 @@ auth:
     callbackUrl: http://localhost:9999/login/github/callback
     # Seals the OAuth state and session cookies: at least 32 characters.
     sessionSecret: '${env:PETSTORE_GITHUB_SESSION_SECRET:-petstore-dev-session-secret-32-chars!!}'
+
+# OpenTelemetry. Off unless enabled: traces and metrics then go to an OTLP/HTTP collector at `endpoint`.
+telemetry:
+  enabled: false
+  serviceName: petstore
+  endpoint: http://localhost:4318

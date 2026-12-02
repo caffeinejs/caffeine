@@ -10,7 +10,7 @@ import type { ConfigSnapshot, InferConfig } from '@caffeinejs/application/config
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
-import { CaffeineIoC, token } from '@caffeinejs/di'
+import { CaffeineIoC, ContextStorage, token } from '@caffeinejs/di'
 import { describe, it, expect, expectTypeOf } from 'vitest'
 
 import { createWebApplication } from './application.js'
@@ -158,6 +158,32 @@ describe('WebApplication.use()', () => {
       await app.bootstrap()
       await app.request('/x')
       expect(trace).toEqual(['built', 'p'])
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('hands a plugin the slot of the request frame, so code outside a hook finds the request being served', async () => {
+    let seen = false
+    let storage: ContextStorage | undefined
+    const app = createWebApplication({ adapter: node() })
+      .use({
+        register({ server, container }) {
+          const key = server.contextKey
+          const store = container.get(ContextStorage)
+          storage = store
+          server.hook('onRequest', ctx => {
+            seen = store.getStore()?.get(key) === ctx
+          })
+        },
+      })
+      .mount(new Router('/x').get('/', () => 'ok'))
+
+    try {
+      await app.bootstrap()
+      await app.request('/x')
+      expect(seen).toBe(true)
+      expect(storage?.getStore()).toBe(undefined)
     } finally {
       await app.close()
     }

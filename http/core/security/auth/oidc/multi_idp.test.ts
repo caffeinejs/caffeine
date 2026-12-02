@@ -1,4 +1,5 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
+import { contextKey } from '@caffeinejs/di'
 import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
@@ -100,7 +101,13 @@ async function configureAndCollectWarnings(
   // The warning is decided in `onReady`, once routes have registered, so the double runs those hooks. No route
   // registers here, which is what leaves a non-default strategy unreachable. A router's slot sits in its server's.
   const slot = scope === 'server' ? new PluginSlot() : new PluginSlot('', new PluginSlot())
-  slot.forServer({ name: undefined, basePath: '', matcher: findMyWayMatcher, address: () => undefined })
+  slot.forServer({
+    name: undefined,
+    basePath: '',
+    matcher: findMyWayMatcher,
+    address: () => undefined,
+    contextKey: contextKey<IContext>('test'),
+  })
   const warn = vi.fn()
   const context = { logger: { warn, error: vi.fn() }, server: slot } as unknown as HTTPSetupContext
   const meta = ref.meta

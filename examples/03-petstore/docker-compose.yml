@@ -25,12 +25,56 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql://petstore:petstore@postgres:5432/petstore?schema=public
       # Layers config/application-docker.yaml over config/application.yaml.
       CAFFEINE_PROFILES: docker
     ports:
       - '3000:3000'
+
+  # Every port below is published on loopback only: Grafana lets anonymous visitors view, and none of these is meant
+  # to be reached from the network.
+
+  # Receives the app's OTLP: metrics go on to Prometheus, traces are only logged, since nothing here stores them.
+  # Published on the host too, so the app run outside Docker (`make example:petstore`) can send to it.
+  otel-collector:
+    image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
+    command: ['--config=/etc/otelcol/config.yaml']
+    volumes:
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - prometheus
+    ports:
+      - '127.0.0.1:4318:4318'
+
+  # Stores the metrics the collector pushes to its OTLP receiver; it scrapes nothing.
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-otlp-receiver'
+    # 9090 and 9091 are the devtools and their UI on the host.
+    ports:
+      - '127.0.0.1:9092:9090'
+
+  # The petstore dashboard, provisioned with its datasource. Anonymous visitors may view; sign in as admin/admin to edit.
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/petstore.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    # 3000 is the petstore.
+    ports:
+      - '127.0.0.1:3001:3000'
 
 volumes:
   petstore-pgdata:

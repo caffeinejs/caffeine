@@ -1,4 +1,4 @@
-import { $i, CaffeineIoC, Scopes, token, type Provider } from '@caffeinejs/di'
+import { $i, CaffeineIoC, contextKey, Scopes, token, type Provider } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from './application.js'
@@ -97,7 +97,13 @@ describe('PluginSlot', () => {
   // The identity is the server's, set before the slot opens; the prefix is the slot's own.
   it("reports its server's identity and its own prefix", () => {
     const slot = new PluginSlot('/r')
-    slot.forServer({ name: 'admin', basePath: '/api', matcher: findMyWayMatcher, address: () => undefined })
+    slot.forServer({
+      name: 'admin',
+      basePath: '/api',
+      matcher: findMyWayMatcher,
+      address: () => undefined,
+      contextKey: contextKey<IContext>('test'),
+    })
 
     expect({ name: slot.name, basePath: slot.basePath, prefix: slot.prefix, address: slot.address }).toEqual({
       name: 'admin',

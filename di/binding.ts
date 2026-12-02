@@ -83,6 +83,11 @@ export interface Binding<T = any> {
   factoryCreator?: FactoryCreator<T>
 
   /**
+   * The key an `aliasOf(...)` binding resolves to, so start-up can order it after that key's binding.
+   */
+  aliasTarget?: InjectionToken
+
+  /**
    * The conditions this binding must meet to be registered, decided when the container compiles.
    */
   conditions: Condition[]
@@ -211,6 +216,7 @@ export function newBinding<T>(initial: Partial<Binding<T>> = {}): Binding<T> {
     unscopedFactory: initial.unscopedFactory!,
     factory: initial.factory!,
     factoryCreator: initial.factoryCreator,
+    aliasTarget: initial.aliasTarget,
     labels: initial.labels || [],
     tags: initial.tags || new Map(),
     internal: initial.internal ?? false,

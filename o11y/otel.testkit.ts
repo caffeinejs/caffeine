@@ -1,0 +1,90 @@
+import { context, metrics, propagation, trace, type Attributes, type ContextManager } from '@opentelemetry/api'
+import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import {
+  AggregationTemporality,
+  InMemoryMetricExporter,
+  MeterProvider,
+  PeriodicExportingMetricReader,
+  type MetricData,
+} from '@opentelemetry/sdk-metrics'
+import { TracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
+
+export interface TelemetryHarness {
+  readonly tracerProvider: TracerProvider
+  readonly meterProvider: MeterProvider
+  /** Every span ended so far, in the order they ended. */
+  readonly ended: readonly ReadableSpan[]
+  /** Resolves with {@link ended} once at least `count` spans have ended. */
+  spans(count: number): Promise<readonly ReadableSpan[]>
+  /** The data points of one metric, collected now. */
+  points(name: string): Promise<Array<{ attributes: Attributes; value: unknown }>>
+  /** Registers `manager` and a W3C trace-context propagator with the OpenTelemetry API. */
+  register(manager: ContextManager): void
+  /** Shuts both providers down and clears every OpenTelemetry global, whoever registered it. */
+  close(): Promise<void>
+}
+
+interface Waiter {
+  readonly count: number
+  readonly resolve: (spans: readonly ReadableSpan[]) => void
+}
+
+// Real SDK providers over in-memory sinks: spans are latched as they end, metrics collected on demand.
+export function telemetryHarness(): TelemetryHarness {
+  const ended: ReadableSpan[] = []
+  let waiters: Waiter[] = []
+
+  const latch: SpanProcessor = {
+    onStart: () => undefined,
+    onEnd: span => {
+      ended.push(span)
+      const ready = waiters.filter(waiter => ended.length >= waiter.count)
+      waiters = waiters.filter(waiter => ended.length < waiter.count)
+      for (const waiter of ready) {
+        waiter.resolve(ended)
+      }
+    },
+    forceFlush: async () => undefined,
+    shutdown: async () => undefined,
+  }
+
+  const tracerProvider = new TracerProvider({ spanProcessors: [latch] })
+  const reader = new PeriodicExportingMetricReader({
+    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+    exportIntervalMillis: 3_600_000,
+  })
+  const meterProvider = new MeterProvider({ readers: [reader] })
+
+  const all = async (): Promise<MetricData[]> =>
+    (await reader.collect()).resourceMetrics.scopeMetrics.flatMap(scope => scope.metrics)
+
+  return {
+    tracerProvider,
+    meterProvider,
+    ended,
+    spans: count => {
+      if (ended.length >= count) {
+        return Promise.resolve(ended)
+      }
+      const { promise, resolve } = Promise.withResolvers<readonly ReadableSpan[]>()
+      waiters.push({ count, resolve })
+      return promise
+    },
+    points: async name =>
+      (await all())
+        .filter(metric => metric.descriptor.name === name)
+        .flatMap(metric => metric.dataPoints as Array<{ attributes: Attributes; value: unknown }>),
+    register: manager => {
+      context.setGlobalContextManager(manager)
+      propagation.setGlobalPropagator(new W3CTraceContextPropagator())
+    },
+    close: async () => {
+      await tracerProvider.shutdown()
+      await meterProvider.shutdown()
+      context.disable()
+      propagation.disable()
+      trace.disable()
+      metrics.disable()
+    },
+  }
+}

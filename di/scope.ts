@@ -125,7 +125,7 @@ export interface Scope {
 const singletonFactory = (): Scope => new SingletonScope()
 singletonFactory[kScopeName] = 'Singleton'
 
-const refreshFactory = (container: Container): Scope => new RefreshScope(container)
+const refreshFactory = (): Scope => new RefreshScope()
 refreshFactory[kScopeName] = 'Refresh'
 
 const Registry = new Map<NamedToken<Scope>, ScopeFactory>()

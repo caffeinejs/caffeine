@@ -32,6 +32,7 @@
     "kafka",
     "distlock",
     "resilience",
+    "o11y",
     "integrations/*",
     "fetchy/*",
     "cli",
