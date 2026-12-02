@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IdempotencyContext } from '../context.js'
 import { Idempotency } from '../feature.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
+import { rejects, unhandledDuring } from '../unhandled.testkit.js'
 import { Idempotent } from './aop.js'
 
 const opened: Application[] = []
@@ -93,6 +94,48 @@ class Payments {
   }
 }
 
+const lookupFailure = new Error('lookup failed')
+
+class Priced {
+  runs = 0
+
+  @Idempotent({
+    name: 'priced.later',
+    key: (orderID: string, _order: { amount: number }) => orderID,
+    fingerprint: async (_orderID: string, order: { amount: number }) => order.amount,
+  })
+  async later(orderID: string, order: { amount: number }): Promise<string> {
+    this.runs++
+    return `${orderID}:${order.amount}`
+  }
+
+  @Idempotent({
+    name: 'priced.now',
+    key: (orderID: string, _order: { amount: number }) => orderID,
+    fingerprint: (_orderID: string, order: { amount: number }) => order,
+  })
+  async now(orderID: string, order: { amount: number }): Promise<string> {
+    this.runs++
+    return `${orderID}:${order.amount}`
+  }
+
+  @Idempotent({
+    name: 'priced.failing',
+    key: (orderID: string, _down: boolean) => orderID,
+    fingerprint: async (_orderID: string, down: boolean) => {
+      if (down) {
+        throw lookupFailure
+      }
+
+      return 'f'
+    },
+  })
+  async failing(orderID: string, _down: boolean): Promise<string> {
+    this.runs++
+    return orderID
+  }
+}
+
 class Scoped {
   runs = 0
 
@@ -112,6 +155,26 @@ class Scoped {
     scope: (() => undefined) as unknown as () => string,
   })
   async missing(orderID: string): Promise<string> {
+    this.runs++
+    return orderID
+  }
+
+  @Idempotent({
+    name: 'scoped.rejectingKey',
+    key: (_orderID: string) => rejects<string>(),
+    scope: (() => undefined) as unknown as () => string,
+  })
+  async rejectingKey(orderID: string): Promise<string> {
+    this.runs++
+    return orderID
+  }
+
+  @Idempotent({
+    name: 'scoped.rejectingParts',
+    key: (orderID: string) => orderID,
+    scope: () => [rejects<string>(), rejects<string>()],
+  })
+  async rejectingParts(orderID: string): Promise<string> {
     this.runs++
     return orderID
   }
@@ -179,6 +242,57 @@ describe('@Idempotent', () => {
       ) as string,
     })
     expect(scoped.runs).toBe(0)
+  })
+
+  for (const [label, call] of [
+    ['a rejecting key comes with a refused scope', (scoped: Scoped) => scoped.rejectingKey('o1')],
+    ['two parts of the scope reject', (scoped: Scoped) => scoped.rejectingParts('o1')],
+  ] as const) {
+    it(`leaves no rejection unhandled when ${label}`, async () => {
+      const app = await boot([Scoped])
+      const scoped = app.container.get(Scoped)
+      let refused: string | undefined
+
+      const unhandled = await unhandledDuring(async () => {
+        refused = await codeOf(call(scoped))
+      })
+
+      expect(refused).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+      expect(scoped.runs).toBe(0)
+      expect(unhandled).toEqual([])
+    })
+  }
+
+  it('awaits an async fingerprint: the same value replays, another is refused', async () => {
+    const app = await boot([Priced])
+    const priced = app.container.get(Priced)
+
+    expect(await priced.later('o1', { amount: 5 })).toBe('o1:5')
+    expect(await priced.later('o1', { amount: 5 })).toBe('o1:5')
+    expect(await codeOf(priced.later('o1', { amount: 10 }))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
+    expect(priced.runs).toBe(1)
+  })
+
+  // Nothing was claimed: the next call with the key runs.
+  it('rejects with the error of an async fingerprint that rejects, claiming and running nothing', async () => {
+    const app = await boot([Priced])
+    const priced = app.container.get(Priced)
+
+    await expect(priced.failing('o1', true)).rejects.toBe(lookupFailure)
+    expect(priced.runs).toBe(0)
+    expect(await priced.failing('o1', false)).toBe('o1')
+  })
+
+  it('reads a synchronous fingerprint before the caller can change the argument', async () => {
+    const app = await boot([Priced])
+    const priced = app.container.get(Priced)
+    const order = { amount: 5 }
+
+    const first = priced.now('o1', order)
+    order.amount = 10
+    await first
+
+    expect(await codeOf(priced.now('o1', { amount: 10 }))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
   })
 
   it('calls a fingerprint written as a method on its options object', async () => {

@@ -13,6 +13,7 @@ import type {
   IdempotencyStoreCallOptions,
 } from './store.js'
 import { MemoryIdempotencyStore } from './store/memory/memory.js'
+import { rejects, unhandledDuring } from './unhandled.testkit.js'
 
 type Method = 'acquire' | 'extend' | 'complete' | 'release'
 type Fault = 'reject' | 'hang' | 'false'
@@ -456,6 +457,92 @@ describe('IdempotencyService.run', () => {
     expect(unhandled).toEqual([])
   })
 
+  // A check that refuses the call first left the Promise of a later one rejecting with nobody to handle it.
+  for (const [label, key, callOptions, code] of [
+    ['the key is a rejecting Promise', () => rejects<string>(), () => ({}), 'ERR_IDEMPOTENCY_KEY_INVALID'],
+    [
+      'an empty key comes with a rejecting scope',
+      () => '',
+      () => ({ scope: rejects<string>() }),
+      'ERR_IDEMPOTENCY_KEY_INVALID',
+    ],
+    [
+      'an empty key comes with a rejecting fingerprint',
+      () => '',
+      () => ({ fingerprint: rejects() }),
+      'ERR_IDEMPOTENCY_CONFIGURATION',
+    ],
+    [
+      'two parts of the scope reject',
+      () => 'k1',
+      () => ({ scope: [rejects<string>(), rejects<string>()] }),
+      'ERR_IDEMPOTENCY_CONFIGURATION',
+    ],
+    [
+      'a refused scope comes with a rejecting fingerprint',
+      () => 'k1',
+      () => ({ scope: [1] as unknown as string[], fingerprint: rejects() }),
+      'ERR_IDEMPOTENCY_CONFIGURATION',
+    ],
+  ] as const) {
+    it(`leaves no rejection unhandled when ${label}`, async () => {
+      let refused: string | undefined
+
+      const unhandled = await unhandledDuring(async () => {
+        refused = (await caught(service.run(key(), async () => 'v', callOptions()))).code
+      })
+
+      expect(refused).toBe(code)
+      expect(unhandled).toEqual([])
+    })
+  }
+
+  // Read again after its check, a value that changed put the call in a scope nothing had checked.
+  for (const [label, scopeOf] of [
+    [
+      'the scope',
+      (next: () => string) => ({
+        get scope() {
+          return next()
+        },
+      }),
+    ],
+    [
+      'a part of the scope',
+      (next: () => string) => ({ scope: Object.defineProperty(['x'], 0, { get: next }) as string[] }),
+    ],
+  ] as const) {
+    it(`reads ${label} once, so the scope it checked is the scope it uses`, async () => {
+      let reads = 0
+      const fn = vi.fn(async () => 'v')
+
+      await service.run(
+        'k1',
+        fn,
+        scopeOf(() => `tenant-${++reads}`),
+      )
+
+      expect(reads).toBe(1)
+      expect(await service.run('k1', fn, { scope: 'tenant-1' })).toEqual({ value: 'v', replayed: true })
+    })
+  }
+
+  it('leaves no rejection unhandled when a fingerprint getter rejects anew on each read', async () => {
+    let refused: string | undefined
+
+    const unhandled = await unhandledDuring(async () => {
+      const callOptions = {
+        get fingerprint() {
+          return rejects()
+        },
+      }
+      refused = (await caught(service.run('', async () => 'v', callOptions))).code
+    })
+
+    expect(refused).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+    expect(unhandled).toEqual([])
+  })
+
   it('stores a failure and rejects its duplicate with what the first call threw', async () => {
     const failure = Object.assign(new Error('card declined'), { code: 'CARD_DECLINED' })
     const fn = vi.fn(async () => {
@@ -582,6 +669,42 @@ describe('IdempotencyService.run', () => {
     strict.onDestroy()
   })
 
+  // A Promise is truthy: an async false was read as "store it".
+  it('runs the call again when an async storeIf answers false, for a value and for a failure', async () => {
+    const value = vi.fn(async () => 'v')
+    const failure = vi.fn(async () => {
+      throw new Error('flaky')
+    })
+
+    for (let call = 0; call < 2; call++) {
+      await service.run('k1', value, { storeIf: async () => false })
+      await caught(service.run('k2', failure, { storeIf: async () => false }))
+    }
+
+    expect([value.mock.calls.length, failure.mock.calls.length]).toEqual([2, 2])
+  })
+
+  it('holds the call in flight, and its result, when an async storeIf is pending', async () => {
+    const asked = latch()
+    const answered = latch()
+    const fn = vi.fn(async () => 'v')
+    const storeIf = async () => {
+      asked.open()
+      await answered.promise
+      return true
+    }
+
+    const first = service.run('k1', fn, { storeIf })
+    await asked.promise
+    const duplicate = await caught(service.run('k1', fn))
+    answered.open()
+
+    expect(duplicate.code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
+    expect(await first).toEqual({ value: 'v', replayed: false })
+    expect(await service.run('k1', fn)).toEqual({ value: 'v', replayed: true })
+    expect(fn).toHaveBeenCalledTimes(1)
+  })
+
   for (const [label, fn] of [
     ['returned', async () => 'v'],
     [
@@ -601,6 +724,21 @@ describe('IdempotencyService.run', () => {
 
       expect((await caught(service.run('k1', work, { storeIf }))).code).toBe('ERR_IDEMPOTENCY_OUTCOME_UNAVAILABLE')
       expect(work).toHaveBeenCalledTimes(1)
+    })
+
+    it(`refuses a duplicate of a call that ${label} when an async storeIf rejects, leaving nothing unhandled`, async () => {
+      const work = vi.fn(fn)
+      const storeIf = () => rejects<Promise<boolean>>()
+      let refused: string | undefined
+
+      const unhandled = await unhandledDuring(async () => {
+        await service.run('k1', work, { storeIf }).catch(() => undefined)
+        refused = (await caught(service.run('k1', work, { storeIf }))).code
+      })
+
+      expect(refused).toBe('ERR_IDEMPOTENCY_OUTCOME_UNAVAILABLE')
+      expect(work).toHaveBeenCalledTimes(1)
+      expect(unhandled).toEqual([])
     })
   }
 
@@ -1232,6 +1370,35 @@ describe('IdempotencyService.run with a transactional completion', () => {
   })
 
   // A caller's transaction around `run` holds the record until after `run` returns: the final write must not wait on it.
+  it('returns without waiting while the caller transaction is still open and an async storeIf is pending', async () => {
+    const staging = new StagingStore()
+    service = new IdempotencyService(staging, options)
+    const tx = staging.begin()
+    const answered = latch()
+    let returned = false
+
+    const result = service
+      .run<string>(
+        'k1',
+        async e => {
+          await e.complete('committed', { transaction: tx })
+          return 'returned'
+        },
+        { storeIf: () => answered.promise.then(() => true) },
+      )
+      .then(r => {
+        returned = true
+        return r
+      })
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(returned).toBe(true)
+    expect(await result).toEqual({ value: 'returned', replayed: false })
+    answered.open()
+    await tx.commit()
+    expect(await service.run('k1', async () => 'third')).toEqual({ value: 'committed', replayed: true })
+  })
+
   it('returns without waiting for the final write while the caller transaction is still open', async () => {
     class LockingStore extends StagingStore {
       override complete(

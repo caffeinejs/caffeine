@@ -4,6 +4,7 @@ import { isPromise } from 'node:util/types'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrIdempotencyConfiguration } from './errors.js'
+import { handled } from './rejection.js'
 
 // `v1.` and the SHA-256, base64url, of the canonical JSON of `value`: object keys sorted by code unit, array order
 // kept, `undefined` members dropped. Typed values are tagged objects (`$bytes` by their own SHA-256 for any buffer or
@@ -14,7 +15,8 @@ import { ErrIdempotencyConfiguration } from './errors.js'
 // Any other object is read through `toJSON` or its own enumerable keys: a class that keeps its data in `#private` fields
 // reads as `{}`, so such a value needs a fingerprint built from plain data.
 //
-// @throws ErrIdempotencyConfiguration for a function, a symbol, a Promise or a cycle, naming the member path.
+// @throws ErrIdempotencyConfiguration for a function, a symbol, a Promise, a FormData, a Blob or a cycle, naming the
+// member path.
 export function fingerprintOf(value: unknown): string {
   const hash = createHash('sha256')
     .update(canonicalOrNull(value, '$', new Set()))
@@ -60,11 +62,21 @@ function canonical(value: unknown, path: string, ancestors: Set<object>): string
     return `{"$bytes":"${createHash('sha256').update(bytes).digest('hex')}"}`
   }
 
-  // What an async fingerprint returns: it has no members, so every one would hash as `{}`. Its rejection is handled
-  // here, or Node would end the process on it.
-  if (isPromise(object)) {
-    object.catch(() => undefined)
-    throw unsupported(path, 'a Promise')
+  // A lookup nobody awaited. A Promise has no members, so every one would hash as `{}`, and its rejection is handled here,
+  // or Node would end the process on it. A thenable, such as a query builder, would hash by its internals.
+  if (isPromise(handled(object)) || typeof (object as { then?: unknown }).then === 'function') {
+    throw unsupported(path, 'a Promise or another thenable', AWAIT_IT)
+  }
+
+  // Their data is not in enumerable keys and takes an await to read: every one would hash as `{}`. By tag too, since a
+  // library such as undici brings classes of its own; by class too, since a subclass may have a tag of its own.
+  const tag = Object.prototype.toString.call(object)
+  if (object instanceof FormData || tag === '[object FormData]') {
+    throw unsupported(path, 'a FormData', FIELDS_OR_DIGEST)
+  }
+
+  if (object instanceof Blob || tag === '[object Blob]' || tag === '[object File]') {
+    throw unsupported(path, 'a Blob', FIELDS_OR_DIGEST)
   }
 
   if (ancestors.has(object)) {
@@ -139,10 +151,15 @@ function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : 1
 }
 
-function unsupported(path: string, what: string): ErrIdempotencyConfiguration {
+const AWAIT_IT =
+  'Await it before it goes into the fingerprint: the fingerprint function of @HTTPIdempotent and @Idempotent may be async'
+const FIELDS_OR_DIGEST = 'Pass the fields that tell two requests apart, or a digest of the content'
+
+// `first`: the likeliest fix for this kind of value.
+function unsupported(path: string, what: string, ...first: string[]): ErrIdempotencyConfiguration {
   return new ErrIdempotencyConfiguration(
     errMessage(`Cannot fingerprint the call: ${path} is ${what}`)
-      .solutions('Pass a fingerprint built from plain data, such as the fields that make the call what it is')
+      .solutions(...first, 'Pass a fingerprint built from plain data, such as the fields that make the call what it is')
       .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
       .build(),
   )

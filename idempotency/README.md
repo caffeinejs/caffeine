@@ -60,8 +60,29 @@ first used on one listener is refused with 422 on another, even where both serve
 
 `multipart()` leaves a form unread for the handler, so a `multipart/form-data` request is answered 415 unless the route
 says what tells two apart: its own `fingerprint`, such as a digest header its schema requires, or `fingerprint: false`,
-which leaves out the body alone. `scope` and `fingerprint` functions are synchronous: one that returns a promise
-is refused.
+which leaves out the body alone.
+
+`key` and `scope` functions are synchronous: one that returns a promise is refused. `fingerprint` may be async: it is
+awaited before the key is claimed, and one that rejects fails the request with its own error and runs nothing. It can
+read a form that the handler reads again:
+
+```ts
+@HTTPIdempotent({
+  fingerprint: async ctx => {
+    const form = await multipartBody(ctx).formData()
+    return ['orderId', 'amount'].map(name => {
+      const value = form.get(name)
+      if (typeof value !== 'string') {
+        throw new ErrHTTPBadRequest(`The field ${name} must be text`)
+      }
+      return value
+    })
+  },
+})
+```
+
+Return every field that tells two requests apart, not the form: a `FormData`, a `Blob` or a `File` is refused. Reading a
+form this way buffers it whole, so a handler that streams its files needs a digest header instead.
 
 | Status | `code`                                      | When                                                        |
 | ------ | ------------------------------------------- | ----------------------------------------------------------- |
@@ -78,7 +99,8 @@ Each is an RFC 9457 problem sent through the application's error handler.
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
 again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
 given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request the handler timeout cut is never
-released, since its handler may still be running.
+released, since its handler may still be running. `storeIf` may be async: the response waits for it, unless an earlier
+`onSend` hook threw, and the handler timeout does not bound it, so give a lookup inside it its own timeout.
 
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
@@ -90,7 +112,7 @@ released, since its handler may still be running.
 - A request claims its key, or receives its replay, after every other `preHandler` hook of the route: authentication,
   guards and the access checks plugins add run on every retry, and a request one refuses claims nothing. An access
   check a later plugin adds at position `'last'` runs after it.
-- If an `onSend` hook throws, or `storeIf` throws, the response is not stored: the record completes without it, and a
+- If an `onSend` hook throws, or `storeIf` throws or rejects, the response is not stored: the record completes without it, and a
   retry is answered 409 rather than run again. `storeIf` answering `false` there still releases the key, unless the
   request timed out.
 

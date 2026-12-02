@@ -122,6 +122,77 @@ describe('fingerprintOf', () => {
     expect(() => fingerprintOf(Promise.resolve(5))).toThrow('$ is a Promise')
   })
 
+  // A query builder nobody awaited: hashed by its keys, two queries could read alike.
+  it('refuses a thenable that is no Promise, and says to await it', () => {
+    class Query {
+      then(): void {}
+    }
+
+    expect(() => fingerprintOf({ order: new Query() })).toThrow('$.order is a Promise or another thenable')
+    expect(() => fingerprintOf({ order: new Query() })).toThrow('Await it before it goes into the fingerprint')
+  })
+
+  // undici and formdata-node bring classes of their own, which are no instance of the global ones.
+  for (const name of ['FormData', 'Blob', 'File']) {
+    it(`refuses a ${name} of another implementation`, () => {
+      class Foreign {
+        readonly #data = 'a'
+
+        get [Symbol.toStringTag](): string {
+          return name
+        }
+
+        text(): string {
+          return this.#data
+        }
+      }
+
+      expect(() => fingerprintOf(new Foreign())).toThrow(`$ is a ${name === 'FormData' ? 'FormData' : 'Blob'}`)
+    })
+  }
+
+  // Its own tag hides what it is, and it still keeps its data out of its keys.
+  for (const [label, value] of [
+    [
+      'FormData',
+      () =>
+        new (class extends FormData {
+          get [Symbol.toStringTag](): string {
+            return 'Payment'
+          }
+        })(),
+    ],
+    [
+      'Blob',
+      () =>
+        new (class extends Blob {
+          get [Symbol.toStringTag](): string {
+            return 'Payment'
+          }
+        })(),
+    ],
+  ] as const) {
+    it(`refuses a ${label} subclass with a tag of its own`, () => {
+      expect(() => fingerprintOf(value())).toThrow(`$ is a ${label}`)
+    })
+  }
+
+  it('says to pass the fields of a form it refuses', () => {
+    expect(() => fingerprintOf(new FormData())).toThrow('Pass the fields that tell two requests apart, or a digest')
+  })
+
+  // Their data is not in enumerable keys: hashed by its keys, every form read `{}`, and one replayed another's response.
+  for (const [label, value, what] of [
+    ['a FormData', () => new FormData(), '$ is a FormData'],
+    ['a Blob', () => new Blob(['a']), '$ is a Blob'],
+    ['a File', () => new File(['a'], 'a.txt'), '$ is a Blob'],
+  ] as const) {
+    it(`refuses ${label}, which would hash as {} whatever it holds`, () => {
+      expect(() => fingerprintOf(value())).toThrow(ErrIdempotencyConfiguration)
+      expect(() => fingerprintOf(value())).toThrow(what)
+    })
+  }
+
   // A Promise made in another realm, such as a `node:vm` context, is no instance of this realm's Promise.
   it('refuses a Promise from another realm', () => {
     expect(() => fingerprintOf([runInNewContext('Promise.resolve(5)')])).toThrow('$[0] is a Promise')

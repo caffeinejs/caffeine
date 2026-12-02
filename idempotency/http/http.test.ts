@@ -10,6 +10,7 @@ import {
   Controller,
   createWebApplication,
   ErrHTTPForbidden,
+  ErrHTTPNotFound,
   Get,
   Post,
   Router,
@@ -24,7 +25,7 @@ import {
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { compression } from '@caffeinejs/http/compress'
-import { multipart } from '@caffeinejs/http/multipart'
+import { multipart, multipartBody } from '@caffeinejs/http/multipart'
 import { KiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +40,7 @@ import type {
   IdempotencyStoreCallOptions,
 } from '../store.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
+import { rejects, unhandledDuring } from '../unhandled.testkit.js'
 import { ErrHTTPIdempotencyKeyReused } from './errors.js'
 import { executionOf, HTTPIdempotent, idempotency, type IdempotencyHTTPBuilder } from './http.js'
 
@@ -270,6 +272,58 @@ describe('idempotency()', () => {
     expect([accented.status, await codeOf(accented)]).toEqual([400, 'ERR_HTTP_IDEMPOTENCY_KEY_INVALID'])
   })
 
+  it('answers 400 for an invalid key on a route whose own fingerprint works', async () => {
+    const { app } = await start([payments({ runs: 0 }, { fingerprint: () => 'f' })])
+
+    const long = await post(app, '/payments', {}, { 'idempotency-key': 'k'.repeat(300) })
+
+    expect([long.status, await codeOf(long)]).toEqual([400, 'ERR_HTTP_IDEMPOTENCY_KEY_INVALID'])
+  })
+
+  // A check that refuses the request first left the Promise of another callback rejecting with nobody to handle it: a
+  // client could end the process with a malformed key.
+  for (const [label, idempotencyOptions, key, status] of [
+    ['an async key callback rejects', { key: () => rejects() }, 'k1', 400],
+    [
+      'an async key callback rejects and the scope is refused',
+      { key: () => rejects(), scope: () => Number.NaN },
+      'k1',
+      500,
+    ],
+    ['an async fingerprint rejects and the key is too long', { fingerprint: () => rejects() }, 'k'.repeat(300), 500],
+    [
+      'a fingerprint holds a rejecting Promise and the key is too long',
+      { fingerprint: () => ({ amount: 1, who: rejects() }) },
+      'k'.repeat(300),
+      500,
+    ],
+  ] as const) {
+    it(`leaves no rejection unhandled when ${label}`, async () => {
+      const counter = { runs: 0 }
+      const { app } = await start([payments(counter, idempotencyOptions)])
+      let answered: number | undefined
+
+      const unhandled = await unhandledDuring(async () => {
+        answered = (await post(app, '/payments', { amount: 10 }, { 'idempotency-key': key })).status
+      })
+
+      expect([answered, counter.runs]).toEqual([status, 0])
+      expect(unhandled).toEqual([])
+    })
+  }
+
+  it('leaves no rejection unhandled when an async key callback rejects and a multipart body is refused', async () => {
+    const { app } = await start([payments({ runs: 0 }, { key: () => rejects() })], { before: a => a.use(multipart()) })
+    let answered: number | undefined
+
+    const unhandled = await unhandledDuring(async () => {
+      answered = (await app.request('/payments', { method: 'POST', body: form('5') })).status
+    })
+
+    expect(answered).toBe(415)
+    expect(unhandled).toEqual([])
+  })
+
   it('reads a quoted key as the same key', async () => {
     const counter = { runs: 0 }
     const { app } = await start([payments(counter)])
@@ -397,6 +451,72 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
+  it('refuses the retry without running again, leaving nothing unhandled, when an async storeIf rejects', async () => {
+    const counter = { runs: 0 }
+    const warnings: string[] = []
+    const { app } = await start([payments(counter, { storeIf: () => rejects() })], {
+      logger: recordingLogger(warnings),
+    })
+    let first: Response | undefined
+    let retry: Response | undefined
+
+    const unhandled = await unhandledDuring(async () => {
+      first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    })
+
+    expect(first!.status).toBe(201)
+    expect([retry!.status, await codeOf(retry!)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+    expect(counter.runs).toBe(1)
+    expect(warnings.filter(w => w.startsWith('Cannot decide how to store'))).toEqual([
+      'Cannot decide how to store the response of "POST /payments"; a retry is refused',
+    ])
+    expect(unhandled).toEqual([])
+  })
+
+  // A Promise is truthy and never `false`: an async false was read as "store it".
+  for (const [answer, runs, replayed] of [
+    [false, 2, null],
+    [true, 1, 'true'],
+  ] as const) {
+    it(`${answer ? 'replays the response' : 'runs the retry again'} when an async storeIf answers ${answer}`, async () => {
+      const counter = { runs: 0 }
+      const { app } = await start([payments(counter, { storeIf: async () => answer })])
+
+      await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+      expect([retry.status, retry.headers.get('idempotent-replayed'), counter.runs]).toEqual([201, replayed, runs])
+    })
+  }
+
+  it('holds the response, and the key in flight, when an async storeIf is pending', async () => {
+    const asked = latch()
+    const held = latch()
+    const counter = { runs: 0 }
+    let answered = false
+    const storeIf = async () => {
+      asked.open()
+      await held.promise
+      return true
+    }
+    const { app } = await start([payments(counter, { storeIf })])
+
+    const pending = post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' }).then(response => {
+      answered = true
+      return response
+    })
+    await asked.promise
+    const duplicate = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    const early = answered
+    held.open()
+
+    expect([duplicate.status, await codeOf(duplicate)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT'])
+    expect(early).toBe(false)
+    expect((await pending).status).toBe(201)
+    expect(counter.runs).toBe(1)
+  })
+
   // Hooks added from onRoute run last: an earlier onSend that throws keeps this plugin's from running at all.
   it('refuses the retry of a request whose response an earlier onSend hook kept from being stored', async () => {
     const counter = { runs: 0 }
@@ -415,24 +535,29 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
-  it('runs the retry of a request whose response an earlier onSend hook kept, when storeIf answers false', async () => {
-    const counter = { runs: 0 }
-    const broken = { on: true }
-    const store = new SettlingStore()
-    const { app } = await start([payments(counter, { storeIf: () => false })], {
-      store,
-      before: a => a.use(brokenSend(broken)),
+  for (const [label, storeIf] of [
+    ['storeIf', () => false],
+    ['an async storeIf', async () => false],
+  ] as const) {
+    it(`runs the retry of a request whose response an earlier onSend hook kept, when ${label} answers false`, async () => {
+      const counter = { runs: 0 }
+      const broken = { on: true }
+      const store = new SettlingStore()
+      const { app } = await start([payments(counter, { storeIf })], {
+        store,
+        before: a => a.use(brokenSend(broken)),
+      })
+
+      await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      await store.settled.promise
+      broken.on = false
+      const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+      expect(retry.status).toBe(201)
+      expect(retry.headers.get('idempotent-replayed')).toBe(null)
+      expect(counter.runs).toBe(2)
     })
-
-    await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
-    await store.settled.promise
-    broken.on = false
-    const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
-
-    expect(retry.status).toBe(201)
-    expect(retry.headers.get('idempotent-replayed')).toBe(null)
-    expect(counter.runs).toBe(2)
-  })
+  }
 
   it('replays a 404 the handler answered', async () => {
     const counter = { runs: 0 }
@@ -647,6 +772,108 @@ describe('idempotency()', () => {
     })
 
     expect([response.status, runs]).toEqual([415, 0])
+  })
+
+  // A query builder is a thenable, not a Promise: hashed unawaited, two of them could read alike.
+  for (const [label, later] of [
+    ['an async fingerprint', async (value: unknown) => value],
+    // eslint-disable-next-line unicorn/no-thenable -- the thenable a query builder is
+    ['a thenable fingerprint', (value: unknown) => ({ then: (ok: (v: unknown) => void) => ok(value) })],
+  ] as const) {
+    it(`awaits ${label}: the same value replays, another is refused`, async () => {
+      const counter = { runs: 0 }
+      const fingerprint = (ctx: IContext) => later((ctx.req.body() as { amount: number }).amount)
+      const { app } = await start([payments(counter, { fingerprint })])
+      const send = (amount: number) => post(app, '/payments', { amount }, { 'idempotency-key': 'k1' })
+
+      const statuses = [(await send(5)).status, (await send(10)).status]
+      const replay = await send(5)
+
+      expect(statuses).toEqual([201, 422])
+      expect(replay.headers.get('idempotent-replayed')).toBe('true')
+      expect(counter.runs).toBe(1)
+    })
+  }
+
+  // Awaited, a synchronous fingerprint was hashed after the next request had changed the object both share.
+  it('hashes a synchronous fingerprint before another request can change the object it returned', async () => {
+    const shared = { amount: 0 }
+    const counter = { runs: 0 }
+    const fingerprint = (ctx: IContext) => {
+      shared.amount = (ctx.req.body() as { amount: number }).amount
+      return shared
+    }
+    const { app } = await start([payments(counter, { fingerprint })])
+    const send = (key: string, amount: number) => post(app, '/payments', { amount }, { 'idempotency-key': key })
+
+    await Promise.all([send('a', 5), send('b', 10)])
+    const retry = await send('a', 10)
+
+    expect([retry.status, await codeOf(retry)]).toEqual([422, 'ERR_HTTP_IDEMPOTENCY_KEY_REUSED'])
+  })
+
+  it('answers the error an async fingerprint rejects with, claiming and running nothing', async () => {
+    const counter = { runs: 0 }
+    const fingerprint = async () => {
+      throw new ErrHTTPNotFound('No such order')
+    }
+    const { app, store } = await start([payments(counter, { fingerprint })])
+    let status: number | undefined
+
+    const unhandled = await unhandledDuring(async () => {
+      status = (await post(app, '/payments', { amount: 5 }, { 'idempotency-key': 'k1' })).status
+    })
+
+    expect([status, counter.runs, store.acquires]).toEqual([404, 0, 0])
+    expect(unhandled).toEqual([])
+  })
+
+  // The client was told 503 and retries: a claim the dead request took would answer that retry 409.
+  it('claims nothing for a request the handler timeout ended while its async fingerprint was pending', async () => {
+    const asked = latch()
+    const held = latch()
+    const fingerprint = async () => {
+      asked.open()
+      await held.promise
+      return 'f'
+    }
+    let runs = 0
+    const router = new Router('')
+    router
+      .post('/slow')
+      .timeout(1 * Second)
+      .config({ idempotency: { fingerprint } })
+      .handler(() => ({ runs: ++runs }))
+    const { app, store } = await start([router])
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/slow', {}, { 'idempotency-key': 'k1' })
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const first = await pending
+    held.open()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(first.status).toBe(503)
+    expect([store.acquires, runs]).toEqual([0, 0])
+  })
+
+  it('fingerprints a multipart body by a field an async fingerprint reads, and leaves the form to the handler', async () => {
+    const router = new Router('')
+    router
+      .post('/upload')
+      .config({ idempotency: { fingerprint: async ctx => (await multipartBody(ctx).formData()).get('amount') } })
+      .handler(async ctx => ({ amount: (await multipartBody(ctx).formData()).get('amount') }))
+    const { app } = await start([router], { before: a => a.use(multipart()) })
+    const send = (amount: string) =>
+      app.request('/upload', { method: 'POST', headers: { 'idempotency-key': 'k1' }, body: form(amount) })
+
+    const first = await send('5')
+    const replay = await send('5')
+    const other = await send('10')
+
+    expect(await first.json()).toEqual({ amount: '5' })
+    expect([replay.status, replay.headers.get('idempotent-replayed'), other.status]).toEqual([200, 'true', 422])
   })
 
   it('takes a multipart body on a route whose own fingerprint tells two apart', async () => {
@@ -1262,6 +1489,49 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
+  // The shutdown settles the request in onResponse. The onSend chain it cut goes on when its earlier hook resolves, and
+  // an async storeIf leaves the execution open while it is asked: the request was then settled twice.
+  it('asks storeIf once for a request a forced shutdown cut while an async storeIf is pending', async () => {
+    const sending = latch()
+    const sendHeld = latch()
+    const asked = latch()
+    const askHeld = latch()
+    let asks = 0
+    const heldSend: HTTPPlugin = {
+      register({ server }) {
+        server.hook('onSend', async () => {
+          sending.open()
+          await sendHeld.promise
+        })
+      },
+    }
+    const storeIf = async () => {
+      asks++
+      asked.open()
+      await askHeld.promise
+      return true
+    }
+    const { app } = await start([payments({ runs: 0 }, { storeIf })], {
+      before: a => a.shutdown(s => s.shutdownTimeout(50 * Millisecond)).use(heldSend),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    void post(app, '/payments', {}, { 'idempotency-key': 'k1' }).catch(() => {})
+    await sending.promise
+    const closing = app.close().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(50)
+    await closing
+    opened.splice(opened.indexOf(app), 1)
+    await asked.promise
+    sendHeld.open()
+    await vi.advanceTimersByTimeAsync(0)
+    const counted = asks
+    askHeld.open()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(counted).toBe(1)
+  })
+
   // The timeout aborts the request, then its 503 is answered: an earlier onSend that throws on it keeps this plugin's
   // from running, and the handler may have done its work, so a retry is refused rather than run again.
   it('refuses the retry of a timed-out request whose 503 an earlier onSend hook kept from being stored', async () => {
@@ -1406,37 +1676,42 @@ describe('idempotency()', () => {
   })
 
   // Released, the key let a retry run beside a handler the timeout cut but that may still be charging.
-  it('never releases a timed-out request, whatever storeIf answers', async () => {
-    const started = latch()
-    const gate = latch()
-    let runs = 0
-    const router = new Router('')
-    router
-      .post('/timed')
-      .timeout(1 * Second)
-      .config({ idempotency: { storeIf: () => false } })
-      .handler(async () => {
-        runs++
-        if (runs === 1) {
-          started.open()
-          await gate.promise
-        }
-        return { ok: true }
-      })
-    const { app } = await start([router])
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  for (const [label, storeIf] of [
+    ['whatever storeIf answers', () => false],
+    ['when an async storeIf answers false', async () => false],
+  ] as const) {
+    it(`never releases a timed-out request, ${label}`, async () => {
+      const started = latch()
+      const gate = latch()
+      let runs = 0
+      const router = new Router('')
+      router
+        .post('/timed')
+        .timeout(1 * Second)
+        .config({ idempotency: { storeIf } })
+        .handler(async () => {
+          runs++
+          if (runs === 1) {
+            started.open()
+            await gate.promise
+          }
+          return { ok: true }
+        })
+      const { app } = await start([router])
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
-    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
-    await started.promise
-    await vi.advanceTimersByTimeAsync(1 * Second)
-    const first = await pending
-    const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
-    gate.open()
+      const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      const first = await pending
+      const retry = await post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+      gate.open()
 
-    expect(first.status).toBe(503)
-    expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
-    expect(runs).toBe(1)
-  })
+      expect(first.status).toBe(503)
+      expect([retry.status, await codeOf(retry)]).toEqual([409, 'ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE'])
+      expect(runs).toBe(1)
+    })
+  }
 
   // Two versions of one route answer one method and path: the second version's request is another operation.
   it('refuses a key first used on another version of the route', async () => {
@@ -2264,13 +2539,18 @@ describe('idempotency() on paths a request rarely takes', () => {
     expect([first.status, second.status, counter.runs]).toEqual([201, 201, 2])
   })
 
-  it('releases the key when the plugin storeIf answers false, so a retry runs again', async () => {
-    const counter = { runs: 0 }
-    const { app } = await start([payments(counter)], { plugin: i => i.scope(false).storeIf(() => false) })
+  for (const [label, storeIf] of [
+    ['the plugin storeIf', () => false],
+    ['an async plugin storeIf', async () => false],
+  ] as const) {
+    it(`releases the key when ${label} answers false, so a retry runs again`, async () => {
+      const counter = { runs: 0 }
+      const { app } = await start([payments(counter)], { plugin: i => i.scope(false).storeIf(storeIf) })
 
-    await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
-    const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+      const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
 
-    expect([retry.status, retry.headers.get('idempotent-replayed'), counter.runs]).toEqual([201, null, 2])
-  })
+      expect([retry.status, retry.headers.get('idempotent-replayed'), counter.runs]).toEqual([201, null, 2])
+    })
+  }
 })

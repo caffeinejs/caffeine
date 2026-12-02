@@ -29,7 +29,8 @@ import {
   type IdempotencyEventMap,
 } from './events.js'
 import { DEFAULT_IDEMPOTENCY_OPTIONS, resolveIdempotencyOptions, type IdempotencyOptions } from './options.js'
-import { scopeParts } from './scope.js'
+import { handled } from './rejection.js'
+import { givenParts, scopeParts } from './scope.js'
 import type { IdempotencyLease, IdempotencyStore } from './store.js'
 
 /** What a failed call stored: read off the error it threw. */
@@ -73,9 +74,14 @@ export interface IdempotentRunOptions<T = unknown> extends IdempotentCallOptions
    * Whether an outcome is stored: `error` describes what the call threw, and is `undefined` when it resolved
    * `value`. `false` releases the key, and the next call runs again. Default: always.
    *
-   * One that throws stores the outcome as unavailable: a duplicate is refused, never run again.
+   * May be async: `run` waits for it, except once a write inside a transaction succeeded. Give a lookup inside it its
+   * own timeout: one still pending at `maxLockHold` lets the lease lapse, and a duplicate then runs again. The lease is
+   * no longer renewed once a write inside a transaction succeeded: after a rollback it can lapse within `lockTTL` of that
+   * write, while `storeIf` is pending.
+   *
+   * One that throws or rejects stores the outcome as unavailable: a duplicate is refused, never run again.
    */
-  storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean
+  storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean | Promise<boolean>
 }
 
 export interface IdempotentCompleteOptions {
@@ -312,10 +318,16 @@ export class IdempotencyService implements OnDestroy {
    * those come back as a `completed` attempt.
    */
   async begin<T = unknown>(key: string, options: IdempotentCallOptions<T> = {}): Promise<IdempotentAttempt<T>> {
+    // Each read once. A refusal below can come before its turn, so the rejection of each Promise is handled first.
+    const { scope: givenScope, fingerprint: givenFingerprint } = options
+    handled(key)
+    const parts = givenScope === undefined ? [] : givenParts(givenScope)
+
+    // Before the key and the scope are checked: hashing refuses the first Promise a fingerprint holds, and handles it.
+    const fingerprint = givenFingerprint === undefined ? '' : fingerprintOf(givenFingerprint)
     assertKey(key)
-    const scope = scopeList(options.scope)
+    const scope = scopeParts(parts)
     const keyHash = recordKey(scope, key)
-    const fingerprint = options.fingerprint === undefined ? '' : fingerprintOf(options.fingerprint)
     const resolved = resolveIdempotencyOptions(
       {
         ttl: options.ttl,
@@ -404,12 +416,18 @@ export class IdempotencyService implements OnDestroy {
     }
   }
 
-  // Stores the outcome, or releases the key when `storeIf` answers false. A `storeIf` that throws, or a failure that
+  // Stores the outcome, or releases the key when `storeIf` answers false. A `storeIf` that throws or rejects, or a failure that
   // cannot be described, stores it as unavailable: the work ran, so a duplicate is refused rather than run again.
-  #keeps(execution: IdempotentExecution, storeIf: () => boolean, store: () => Promise<void>): Promise<void> {
+  async #keeps(
+    execution: IdempotentExecution,
+    storeIf: () => boolean | Promise<boolean>,
+    store: () => Promise<void>,
+  ): Promise<void> {
     let keep: boolean
     try {
-      keep = storeIf()
+      const answer = storeIf()
+      // Awaited only when it is a Promise, so a boolean answer settles before anything else runs.
+      keep = typeof answer === 'object' ? await answer : answer
     } catch (error) {
       const settling = execution.completeWithoutOutcome()
       quietly(() =>
@@ -445,10 +463,6 @@ export class IdempotencyService implements OnDestroy {
 }
 
 type Unsettled = Pick<IdempotentExecution, 'state' | 'keyHash'>
-
-function scopeList(scope: unknown): readonly string[] {
-  return scope === undefined ? [] : scopeParts(scope)
-}
 
 function isUnsettled(execution: Unsettled): boolean {
   return execution.state === 'open' || execution.state === 'provisional'

@@ -18,12 +18,16 @@ export type HTTPIdempotencyScope = (ctx: IContext) => string | number | bigint |
 export interface HTTPIdempotentOptions {
   /** Refuse a request without a key. Default: the plugin's, which is `true`. */
   required?: boolean
-  /** Reads the key in place of the header. `undefined` means the request carries none. */
+  /** Reads the key in place of the header. `undefined` means the request carries none. Synchronous: a promise is refused. */
   key?: (ctx: IContext) => string | undefined
   scope?: HTTPIdempotencyScope | false
   /**
    * Replaces the request body in the fingerprint; `false` leaves only the listener, method, route, its
-   * constraints, path parameters and query. Synchronous: a promise is refused. A route that takes `multipart/form-data` needs one, or `false`.
+   * constraints, path parameters and query. A route that takes `multipart/form-data` needs one, or `false`.
+   *
+   * May be async: it is awaited before the key is claimed, and a request whose fingerprint rejects fails with that error
+   * and runs nothing. A `FormData`, a `Blob` or a promise inside its value is refused: return the fields that tell two
+   * requests apart.
    */
   fingerprint?: ((ctx: IContext) => unknown) | false
   /**
@@ -32,9 +36,13 @@ export interface HTTPIdempotentOptions {
    * whose 429 is answered before it charges. A request the
    * handler timeout cut is never released, since its handler may still be running. Default: every response.
    *
-   * One that throws completes the record without the response: a retry is refused with 409, never run again.
+   * May be async: the response waits for it, unless an earlier `onSend` hook threw, and the handler timeout does not
+   * bound it, so give a lookup inside it its own timeout. One still pending at `maxLockHold` lets the lease lapse, and a
+   * retry then runs again.
+   *
+   * One that throws or rejects completes the record without the response: a retry is refused with 409, never run again.
    */
-  storeIf?: (ctx: IContext) => boolean
+  storeIf?: (ctx: IContext) => boolean | Promise<boolean>
   ttl?: Duration
   lockTTL?: Duration
   maxLockHold?: Duration
@@ -105,7 +113,7 @@ export interface PluginSettings {
   readonly required: boolean
   readonly scope: HTTPIdempotencyScope | false
   readonly replayHeaders: readonly string[]
-  readonly storeIf: ((ctx: IContext) => boolean) | undefined
+  readonly storeIf: HTTPIdempotentOptions['storeIf']
 }
 
 /** Symbol-keyed, so the settings are read by the plugin and never by application code. */
@@ -131,7 +139,7 @@ export class IdempotencyHTTPBuilder {
   #header = 'Idempotency-Key'
   #required = true
   readonly #replayHeaders: string[] = []
-  #storeIf: ((ctx: IContext) => boolean) | undefined
+  #storeIf: HTTPIdempotentOptions['storeIf']
 
   /**
    * Tells callers apart, so one caller never receives another's stored response. `false` shares one key namespace
@@ -170,9 +178,13 @@ export class IdempotencyHTTPBuilder {
    * whose 429 is answered before it charges. A request the handler
    * timeout cut is never released. Default: every response.
    *
-   * One that throws completes the record without the response: a retry is refused with 409, never run again.
+   * May be async: the response waits for it, unless an earlier `onSend` hook threw, and the handler timeout does not
+   * bound it, so give a lookup inside it its own timeout. One still pending at `maxLockHold` lets the lease lapse, and a
+   * retry then runs again.
+   *
+   * One that throws or rejects completes the record without the response: a retry is refused with 409, never run again.
    */
-  storeIf(storeIf: (ctx: IContext) => boolean): this {
+  storeIf(storeIf: (ctx: IContext) => boolean | Promise<boolean>): this {
     this.#storeIf = storeIf
     return this
   }

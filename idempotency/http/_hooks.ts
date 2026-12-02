@@ -7,7 +7,7 @@ import {
   type IContext,
   type RouteDefinition,
 } from '@caffeinejs/http'
-import { connectionFields } from '@caffeinejs/http/platform'
+import { connectionFields, isThenable } from '@caffeinejs/http/platform'
 import { errMessage } from '@caffeinejs/std/err'
 
 import {
@@ -21,6 +21,7 @@ import {
 } from '../errors.js'
 import type { IdempotencyService, IdempotentAttempt, IdempotentExecution } from '../idempotency.js'
 import { resolveIdempotencyOptions } from '../options.js'
+import { handled } from '../rejection.js'
 import { kindOfScope } from '../scope.js'
 import { responseCodec, storedHeaders, type StoredResponse } from './_response.js'
 import {
@@ -44,6 +45,9 @@ export interface RequestState {
   captured: StoredResponse | 'unavailable'
   // This plugin's last `onSend` ran: it took charge of the execution, and `onResponse` leaves it alone.
   sendRan: boolean
+  // The execution is being settled. An async `storeIf` leaves it open while it is asked, and a forced shutdown could
+  // otherwise settle the request in `onResponse` and again in a late `onSend`.
+  settling: boolean
 }
 
 const STATE_KEY = '@caffeinejs/idempotency'
@@ -120,7 +124,7 @@ export function attachIdempotencyHooks(
         return
       }
 
-      const key = options.key === undefined ? headerKey(ctx.req.header(plugin.header)) : options.key(ctx)
+      const key = options.key === undefined ? headerKey(ctx.req.header(plugin.header)) : handled(options.key(ctx))
       if (key === undefined || key === '') {
         if (required) {
           throw new ErrHTTPIdempotencyKeyRequired(plugin.header)
@@ -152,7 +156,15 @@ export function attachIdempotencyHooks(
       }
 
       const scope = scopeOf === false ? [] : [scopeValue(scopeOf(ctx), where)]
-      const body = fingerprintBody(options, ctx)
+      // Awaited only when it must be: a synchronous one is hashed before anything else can change what it returned.
+      const given = fingerprintBody(options, ctx)
+      const body = isThenable(given) ? await given : given
+      // The handler timeout, or the client, ended the request while its fingerprint was pending: a claim now would answer
+      // the client's retry 409.
+      if (ctx.sent || ctx.signal.aborted) {
+        await abandon(ctx)
+        return
+      }
 
       let attempt: IdempotentAttempt<StoredResponse>
       try {
@@ -187,6 +199,7 @@ export function attachIdempotencyHooks(
         completed: undefined,
         captured: 'unavailable',
         sendRan: false,
+        settling: false,
       }
       state.http = httpExecution(execution, route, where, plugin.replayHeaders, ctx, state)
       setState(ctx, state)
@@ -194,16 +207,24 @@ export function attachIdempotencyHooks(
     { position: 'last' },
   )
 
-  // What to do with the execution once the response is known. User code (`storeIf`, the headers) runs here alone,
-  // so a throw from it stores the response as unavailable instead of leaving the key locked: the handler ran.
-  const settle = (
+  // What to do with the execution once the response is known. User code (`storeIf`, the headers) runs here alone, so a
+  // throw or a rejection from it stores the response as unavailable instead of leaving the key locked: the handler ran.
+  const settle = async (
     ctx: IContext,
     execution: IdempotentExecution<StoredResponse>,
-    decide: () => Decision,
+    response: () => StoredResponse | 'unavailable',
   ): Promise<void> => {
+    const state = stateOf(ctx)
+    if (state !== undefined) {
+      state.settling = true
+    }
+
     let decision: Decision
     try {
-      decision = decide()
+      const answer = storeIf?.(ctx)
+      // Awaited only when it is a Promise: a transaction may hold the record, and a boolean answer settles at once.
+      const keep = typeof answer === 'object' ? await answer : answer
+      decision = keep === false ? 'release' : response()
       // A timed-out handler may still be running: the key stays reserved whatever storeIf says, so no retry runs
       // beside it.
       if (decision === 'release' && ctx.expired) {
@@ -291,10 +312,6 @@ export function attachIdempotencyHooks(
       }
 
       await settle(ctx, execution, () => {
-        if (storeIf?.(ctx) === false) {
-          return 'release'
-        }
-
         const response = state.completed ?? state.captured
         if (response === 'unavailable') {
           return response
@@ -330,7 +347,7 @@ export function attachIdempotencyHooks(
     }
 
     try {
-      await settle(ctx, execution, () => (storeIf?.(ctx) === false ? 'release' : 'unavailable'))
+      await settle(ctx, execution, () => 'unavailable')
     } catch (error) {
       deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot settle the record of "${where}"`)
     }
@@ -341,7 +358,7 @@ export function attachIdempotencyHooks(
 function unsettledOf(ctx: IContext): IdempotentExecution<StoredResponse> | undefined {
   const state = stateOf(ctx)
   const execution = state?.execution
-  if (state === undefined || state.replayed || execution === undefined) {
+  if (state === undefined || state.replayed || state.settling || execution === undefined) {
     return undefined
   }
 
@@ -378,14 +395,19 @@ function variantOf(route: RouteDefinition, where: string): readonly (readonly [s
 
 // What of the request the fingerprint reads beside its listener, method, route, variant, parameters and query: a list, so
 // a request with no body, an empty one, is not one whose body is `null`. Called on `options`, so a fingerprint written as
-// a method reads its own object.
-function fingerprintBody(options: HTTPIdempotentOptions, ctx: IContext): readonly unknown[] {
+// a method reads its own object. Awaited before the key is claimed, so one that rejects fails the request with nothing to
+// hand back.
+function fingerprintBody(
+  options: HTTPIdempotentOptions,
+  ctx: IContext,
+): readonly unknown[] | Promise<readonly unknown[]> {
   if (options.fingerprint === false) {
     return []
   }
 
   if (options.fingerprint !== undefined) {
-    return [options.fingerprint(ctx)]
+    const own = options.fingerprint(ctx)
+    return isThenable(own) ? Promise.resolve(own).then(value => [value]) : [own]
   }
 
   const body: unknown = ctx.req.body()
@@ -412,10 +434,10 @@ function sentHeaders(ctx: IContext, headers: StoredResponse['headers'], connecti
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !nominated(name)))
 }
 
-// The handler timeout, or the client, ended the request while its claim was pending: a claim taken for nothing is
-// handed back, and unless the request was answered, the abort's reason stops the handler.
-async function abandon(ctx: IContext, attempt: IdempotentAttempt<StoredResponse>): Promise<void> {
-  if (attempt.state === 'acquired') {
+// The handler timeout, or the client, ended the request before its handler ran: a claim taken for nothing is handed back,
+// and unless the request was answered, the abort's reason stops the handler.
+async function abandon(ctx: IContext, attempt?: IdempotentAttempt<StoredResponse>): Promise<void> {
+  if (attempt?.state === 'acquired') {
     await attempt.execution.release()
   }
 
@@ -438,6 +460,7 @@ function replay(ctx: IContext, outcome: Extract<IdempotentAttempt<StoredResponse
     completed: undefined,
     captured: 'unavailable',
     sendRan: false,
+    settling: false,
   })
   const stored = outcome.value
   for (const [name, value] of Object.entries(stored.headers)) {

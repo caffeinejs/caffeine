@@ -12,11 +12,15 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IdempotencyCodec } from '../codec.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { IdempotencyService, type IdempotentRunOptions } from '../idempotency.js'
+import { handled } from '../rejection.js'
 import { scopeParts } from '../scope.js'
 
 /** What `@Idempotent` takes. `A` is the method's leading parameters the callbacks read; `R` what it resolves. */
 export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
-  /** The key of one call, from the method's leading arguments: it may declare fewer parameters than the method. */
+  /**
+   * The key of one call, from the method's leading arguments: it may declare fewer parameters than the method.
+   * Synchronous: a promise is refused.
+   */
   key: (...args: A) => string
   /**
    * Names the operation in the record key. Keep it across deployments and class renames: a retry that reaches code
@@ -24,7 +28,11 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
    */
   name: string
   scope?: (...args: A) => string | readonly string[]
-  /** What must match between two calls with one key. Default: the arguments, without any `AbortSignal`. `false`: the key alone decides. */
+  /**
+   * What must match between two calls with one key. Default: the arguments, without any `AbortSignal`. `false`: the key
+   * alone decides. May be async: it is awaited before the key is claimed, and a call whose fingerprint rejects rejects with
+   * that error and runs nothing. A `FormData`, a `Blob` or a promise inside its value is refused.
+   */
   fingerprint?: ((...args: A) => unknown) | false
   ttl?: Duration
   lockTTL?: Duration
@@ -114,6 +122,11 @@ function callScope(options: StoredIdempotentOptions, args: unknown[]): readonly 
   return options.scope === undefined ? [] : scopeParts(options.scope(...args), options.name)
 }
 
+// A Promise, or another thenable such as a query builder.
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as { then?: unknown } | null | undefined)?.then === 'function'
+}
+
 /** Where the aspect sits among aspects: outside resilience's (`0`), so every retry of one call runs under one lease. */
 export const IDEMPOTENT_ASPECT_ORDER = -1
 
@@ -134,9 +147,14 @@ export class IdempotentAspect implements MethodAspect {
   async around(jp: JoinPoint): Promise<unknown> {
     const { options, name } = this.#plan(jp.ctor as AnyClass, jp.methodName)
     const args = jp.args
-    const result = await this.#service.run(options.key(...args), () => jp.proceed(...jp.args) as Promise<unknown>, {
-      scope: [name, ...callScope(options, args)],
-      fingerprint: callFingerprint(options, args),
+    // The scope can be refused before `run` reads the key.
+    const key = handled(options.key(...args))
+    const scope = [name, ...callScope(options, args)]
+    const given = callFingerprint(options, args)
+    const result = await this.#service.run(key, () => jp.proceed(...jp.args) as Promise<unknown>, {
+      scope,
+      // Awaited only when it must be: a synchronous one is hashed before the caller can change an argument.
+      fingerprint: isThenable(given) ? await given : given,
       ttl: options.ttl,
       lockTTL: options.lockTTL,
       maxLockHold: options.maxLockHold,
