@@ -1,6 +1,5 @@
 import { MultipartRequestBodyConverter } from '../request_body_converter.js'
 import { classOrMember } from './decorator_util.js'
-import { configureClass, configureMethod } from './registrar/registrar.js'
 
 /**
  * Sends a method's (or every method's, at class level) request body as `multipart/form-data`: a
@@ -18,17 +17,8 @@ import { configureClass, configureMethod } from './registrar/registrar.js'
  * `@caffeinejs/fetchy-undici` streams each part as the connection takes it.
  */
 export function Multipart() {
-  return classOrMember(
-    'Multipart',
-    (_target, context) =>
-      configureClass(context, spec => {
-        spec.multipart()
-        spec.requestBodyConverter(MultipartRequestBodyConverter)
-      }),
-    context =>
-      configureMethod(context, spec => {
-        spec.multipart()
-        spec.requestBodyConverter(MultipartRequestBodyConverter)
-      }),
-  )
+  return classOrMember('Multipart', spec => {
+    spec.multipart()
+    spec.requestBodyConverter(MultipartRequestBodyConverter)
+  })
 }

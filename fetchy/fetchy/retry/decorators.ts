@@ -1,8 +1,6 @@
 import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 
-import { classOrMember } from '../decorators/decorator_util.js'
-import { configureClass, configureMethod } from '../decorators/registrar/registrar.js'
-import { ErrFetchyInvalidDecoratorTarget } from '../errors.js'
+import { classOrMember, configureMember } from '../decorators/decorator_util.js'
 import { MAX_TIMER_DELAY } from '../timeout/timeout.js'
 import { ErrFetchyInvalidRetryOptions } from './errors.js'
 import { DEFAULT_RETRY_OPTIONS, type RetryOptions } from './options.js'
@@ -169,11 +167,7 @@ export function Retry(options: Partial<RetryOptions> = {}) {
   // Validated at declaration, before a request could run on options that cannot work.
   const resolved = resolveRetryOptions(options)
 
-  return classOrMember(
-    'Retry',
-    (_target, context) => configureClass(context, spec => spec.retry(resolved)),
-    context => configureMethod(context, spec => spec.retry(resolved)),
-  )
+  return classOrMember('Retry', spec => spec.retry(resolved))
 }
 
 /**
@@ -181,10 +175,6 @@ export function Retry(options: Partial<RetryOptions> = {}) {
  */
 export function NoRetry() {
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): void {
-    if ((context.kind !== 'method' && context.kind !== 'field') || context.static) {
-      throw new ErrFetchyInvalidDecoratorTarget('NoRetry', 'an instance method or field')
-    }
-
-    configureMethod(context, spec => spec.noRetry(true))
+    configureMember('NoRetry', context, spec => spec.noRetry(true))
   }
 }

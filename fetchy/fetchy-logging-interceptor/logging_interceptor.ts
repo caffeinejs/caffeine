@@ -27,15 +27,12 @@ export interface LoggingInterceptorInit {
   logger?: Logger
 }
 
-const TEXTUAL_CONTENT_TYPES = [MediaTypes.JSON, MediaTypes.FORM_URL_ENCODED, MediaTypes.TEXT_PLAIN]
+const TEXTUAL_CONTENT_TYPES = [MediaTypes.JSON, MediaTypes.FORM_URL_ENCODED, 'text/', '+json']
 
 function isTextual(contentType: string | null): boolean {
-  if (!contentType) {
-    return false
-  }
+  const lower = contentType?.toLowerCase() ?? ''
 
-  const lower = contentType.toLowerCase()
-  return TEXTUAL_CONTENT_TYPES.some(type => lower.includes(type)) || lower.includes('text/') || lower.includes('+json')
+  return TEXTUAL_CONTENT_TYPES.some(type => lower.includes(type))
 }
 
 // A failed call's body as the response converter read it, as text: undefined for a value JSON cannot write, such as a
@@ -72,10 +69,6 @@ export class LoggingInterceptor implements Interceptor {
     this.headersToRedact = init.headersToRedact ?? new Set()
     this.queryString = init.queryString ?? false
     this.logger = init.logger ?? new ConsoleLogger()
-  }
-
-  setLevel(level: Level): void {
-    this.level = level
   }
 
   redactHeader(...names: string[]): void {
@@ -119,16 +112,7 @@ export class LoggingInterceptor implements Interceptor {
       const response = await chain.proceed(request)
       const took = performance.now() - start
 
-      this.logger.info(
-        `<-- ${response.status}${response.statusText ? ` ${response.statusText}` : ''} ${this.loggedURL(request)}`,
-      )
-
-      if (logHeaders) {
-        for (const [name, value] of response.headers) {
-          this.logHeader(name, value)
-        }
-      }
-
+      this.logHead(response, request, logHeaders, line => this.logger.info(line))
       this.logger.info(`Took: ${took}ms`)
       this.logger.info(`Body Size: ${response.headers.get('content-length') ?? 'unknown-length'}`)
 
@@ -147,13 +131,7 @@ export class LoggingInterceptor implements Interceptor {
       const took = performance.now() - start
 
       if (err instanceof ErrFetchyHTTP) {
-        this.logger.error(`<-- ${err.status}${err.statusText ? ` ${err.statusText}` : ''} ${this.loggedURL(request)}`)
-
-        if (logHeaders) {
-          for (const [name, value] of err.headers) {
-            this.logHeader(name, value, true)
-          }
-        }
+        this.logHead(err, request, logHeaders, line => this.logger.error(line))
 
         if (logBody) {
           this.logErrorBody(err.body)
@@ -188,7 +166,7 @@ export class LoggingInterceptor implements Interceptor {
     }
 
     for (const [name, value] of request.headers) {
-      this.logHeader(name, value)
+      this.logger.info(this.headerLine(name, value))
     }
   }
 
@@ -249,14 +227,24 @@ export class LoggingInterceptor implements Interceptor {
     this.logger.info(`${endLine} (${new TextEncoder().encode(text).length}-byte body)`)
   }
 
-  private logHeader(name: string, value: string, isErr = false): void {
-    const line = this.headersToRedact.has(name.toLowerCase()) ? `${name}: ***` : `${name}: ${value}`
+  // The status line, and the headers when the level logs them, of a response or of the error it became.
+  private logHead(
+    head: Pick<FetchyResponse, 'status' | 'statusText' | 'headers'>,
+    request: FetchyRequest,
+    logHeaders: boolean,
+    log: (line: string) => void,
+  ): void {
+    log(`<-- ${head.status}${head.statusText ? ` ${head.statusText}` : ''} ${this.loggedURL(request)}`)
 
-    if (isErr) {
-      this.logger.error(line)
-    } else {
-      this.logger.info(line)
+    if (logHeaders) {
+      for (const [name, value] of head.headers) {
+        log(this.headerLine(name, value))
+      }
     }
+  }
+
+  private headerLine(name: string, value: string): string {
+    return this.headersToRedact.has(name.toLowerCase()) ? `${name}: ***` : `${name}: ${value}`
   }
 
   // Drops the query the way requestLabel in @caffeinejs/fetchy does, so a log line and an error name a request alike.

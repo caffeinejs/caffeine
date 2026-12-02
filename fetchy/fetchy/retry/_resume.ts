@@ -2,7 +2,7 @@ import { ErrFetchyResponseTooLarge, isNetworkFailure, transportCodeOf } from '..
 import { discard } from '../internal/discard.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
-import { attemptRequest, backoffDelay, pastDeadline } from './_attempt.js'
+import { attemptRequest, nextWait } from './_attempt.js'
 import type { RetryBudget } from './_budget.js'
 import { sleep } from './_sleep.js'
 import type { RetryOptions } from './options.js'
@@ -18,17 +18,23 @@ export interface ResumeContext {
   readonly send: (request: FetchyRequest) => Promise<FetchyResponse>
 }
 
+// Whether a content coding changed the bytes: those read are then not the ones a range counts.
+function isEncoded(response: FetchyResponse): boolean {
+  const encoding = response.headers.get('content-encoding')
+
+  return encoding !== null && encoding.trim().toLowerCase() !== 'identity'
+}
+
 // The strong entity tag a range request can be pinned to, when the response can be resumed at all: a body, byte ranges
 // accepted, and no content coding, under which the decoded bytes read would not match the encoded offsets a range
 // counts.
 function resumeTag(response: FetchyResponse): { etag: string; body: ReadableStream<Uint8Array> } | undefined {
-  const encoding = response.headers.get('content-encoding')
   const etag = response.headers.get('etag')
 
   if (
     response.body === null ||
     !/(^|[\s,])bytes($|[\s,])/i.test(response.headers.get('accept-ranges') ?? '') ||
-    (encoding !== null && encoding.trim().toLowerCase() !== 'identity') ||
+    isEncoded(response) ||
     etag === null ||
     etag.startsWith('W/')
   ) {
@@ -80,16 +86,9 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
         throw failure
       }
 
-      // In the retry loop's order: a retryable failure takes a token, then the limits decide.
-      budget?.failure()
+      const delay = nextWait(base, attempt, options, budget)
 
-      if (attempt >= options.maxAttempts || budget?.allows() === false) {
-        throw failure
-      }
-
-      const delay = backoffDelay(options, attempt)
-
-      if (pastDeadline(base, delay)) {
+      if (delay === undefined) {
         throw failure
       }
 
@@ -124,7 +123,6 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
 
       // The exact continuation: from the byte reached to the last one of the same, uncompressed entity.
       const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(reply.headers.get('content-range') ?? '')
-      const encoding = reply.headers.get('content-encoding')
 
       if (
         reply.status !== 206 ||
@@ -133,7 +131,7 @@ export function resumable(response: FetchyResponse, context: ResumeContext): Fet
         Number(range[1]) !== received ||
         (length !== null && range[3] !== length) ||
         (range[3] !== '*' && Number(range[2]) !== Number(range[3]) - 1) ||
-        (encoding !== null && encoding.trim().toLowerCase() !== 'identity') ||
+        isEncoded(reply) ||
         reply.headers.get('etag') !== etag
       ) {
         await discard(reply)

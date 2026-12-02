@@ -3,6 +3,7 @@ import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 import { requestLabel } from '../errors.js'
 import type { FetchyRequest } from '../request.js'
 import { MAX_TIMER_DELAY, startTimeout } from '../timeout/timeout.js'
+import type { RetryBudget } from './_budget.js'
 import { ErrFetchyInvalidRetryOptions } from './errors.js'
 import type { RetryOptions } from './options.js'
 
@@ -32,12 +33,12 @@ export function attemptRequest(base: FetchyRequest, attempt: number, options: Re
 }
 
 // Whether a wait of `delay` would end after the call's timeout, which would then end the call with a TimeoutError.
-export function pastDeadline(base: FetchyRequest, delay: Duration): boolean {
+function pastDeadline(base: FetchyRequest, delay: Duration): boolean {
   return base.deadline !== undefined && performance.now() + delay >= base.deadline
 }
 
 // The wait after attempt `attempt` fails, before any server wait lengthens it.
-export function backoffDelay(options: RetryOptions, attempt: number): Duration {
+function backoffDelay(options: RetryOptions, attempt: number): Duration {
   if (typeof options.backoff === 'number') {
     return options.backoff
   }
@@ -53,4 +54,29 @@ export function backoffDelay(options: RetryOptions, attempt: number): Duration {
   }
 
   return delay
+}
+
+// The wait before the attempt after `attempt`, which failed in a way that can be retried, or undefined when none may
+// follow. The failure takes a token first, then the limits decide. `serverWait`, what the response asked for, can
+// lengthen the backoff; without a `maxRetryAfter`, the call's deadline bounds it.
+export function nextWait(
+  base: FetchyRequest,
+  attempt: number,
+  options: RetryOptions,
+  budget: RetryBudget | undefined,
+  serverWait: Duration = 0,
+): Duration | undefined {
+  budget?.failure()
+
+  if (attempt >= options.maxAttempts || budget?.allows() === false) {
+    return undefined
+  }
+
+  if (serverWait > MAX_TIMER_DELAY || (options.maxRetryAfter !== undefined && serverWait > options.maxRetryAfter)) {
+    return undefined
+  }
+
+  const delay = Math.max(backoffDelay(options, attempt), serverWait)
+
+  return pastDeadline(base, delay) ? undefined : delay
 }

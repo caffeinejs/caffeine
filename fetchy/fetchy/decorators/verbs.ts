@@ -1,6 +1,6 @@
-import { ErrFetchyClientNotBuilt, ErrFetchyInvalidDecoratorTarget, ErrFetchyInvalidRoute } from '../errors.js'
+import { ErrFetchyClientNotBuilt, ErrFetchyInvalidRoute } from '../errors.js'
 import type { Invoker } from '../service_invoker.js'
-import { configureMethod } from './registrar/registrar.js'
+import { configureMember } from './decorator_util.js'
 
 type Dispatch = (this: unknown, ...args: unknown[]) => unknown
 
@@ -9,12 +9,8 @@ function decorateVerb(httpMethod: string, path: string) {
   // (`void | Method`) and the field decorator return type (`void | Initializer`) at each use
   // site, and no single concrete type (including `unknown`) is assignable to both at once.
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): any {
-    if ((context.kind !== 'method' && context.kind !== 'field') || context.static) {
-      throw new ErrFetchyInvalidDecoratorTarget(httpMethod, 'an instance method or field')
-    }
-
     const name = String(context.name)
-    const { key } = configureMethod(context, spec => {
+    const { key } = configureMember(httpMethod, context, spec => {
       const declared = spec.toMethodSpec().httpMethod
 
       if (declared) {

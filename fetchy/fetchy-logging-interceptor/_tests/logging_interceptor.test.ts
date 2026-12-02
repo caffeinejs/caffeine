@@ -216,10 +216,10 @@ describe('LoggingInterceptor', () => {
     expect(logger.lines.some(line => line.includes('(body omitted)'))).toBe(true)
   })
 
-  it('setLevel() changes behavior for the next intercept() call', async () => {
+  it('a level set on the interceptor applies to the next intercept() call', async () => {
     const logger = new SpyLogger()
     const interceptor = new LoggingInterceptor({ level: Level.BASIC, logger })
-    interceptor.setLevel(Level.NONE)
+    interceptor.level = Level.NONE
 
     const request = new FetchyRequest('GET', ORIGIN, '/users/1')
     const chain = fakeChain(request, () => Promise.resolve(jsonResponse({ id: '1' })))

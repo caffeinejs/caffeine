@@ -1,14 +1,16 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { CallAdapterFactory } from './call_adapter.js'
 import { ChainExecutor } from './chain.js'
 import type { MethodSpec } from './decorators/registrar/index.js'
-import { ErrFetchy, ErrFetchyConversion, ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
+import { ErrFetchyConversion, ErrFetchyInvalidRoute, toBodyReadError } from './errors.js'
 import type { Interceptor } from './interceptor.js'
 import type { FetchyRequest } from './request.js'
 import { RequestBuilder } from './request_builder.js'
 import type { FetchyResponse } from './response.js'
 import type { ResponseConverter } from './response_converter.js'
 import { DefaultResponseHandler } from './response_handler.js'
-import { DEFAULT_TIMEOUT, startTimeout } from './timeout/timeout.js'
+import { startTimeout } from './timeout/timeout.js'
 import type { Transport } from './transport.js'
 
 export interface InvokerContext {
@@ -27,18 +29,6 @@ function terminalInterceptor(transport: Transport): Interceptor {
   }
 }
 
-// What a converter failure rejects with: an ErrFetchy, or any failure of an aborted call, as it is; a body-read failure
-// whose code names a transport class as that class; anything else as an ErrFetchyConversion around it.
-function conversionError(error: unknown, request: FetchyRequest, response: FetchyResponse): unknown {
-  if (error instanceof ErrFetchy || request.signal?.aborted) {
-    return error
-  }
-
-  const mapped = toBodyReadError(error, request)
-
-  return mapped === error ? new ErrFetchyConversion(request, response, error) : mapped
-}
-
 /**
  * Performs one operation for one client: it takes the call's arguments as a single array.
  */
@@ -51,11 +41,15 @@ export type Invoker = (args: readonly unknown[]) => unknown
  * @param label - Names the operation in an error, e.g. `UsersAPI.getUser`
  * @throws {@link ErrFetchyInvalidRoute} when the operation's call adapter does not return a function.
  */
-export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = meta.name): Invoker {
+export function buildInvoker(
+  context: InvokerContext,
+  meta: MethodSpec & { readonly timeout: Duration },
+  label: string,
+): Invoker {
   const requestBuilder = new RequestBuilder(context.baseURL, meta)
   const responseHandler = meta.responseHandler ?? new DefaultResponseHandler(context.responseConverter)
   const handlesOk = meta.responseHandler !== undefined
-  const timeout = meta.timeout ?? DEFAULT_TIMEOUT
+  const { timeout } = meta
   const interceptors = [...context.interceptors, terminalInterceptor(context.transport)]
   const send: (request: FetchyRequest) => Promise<FetchyResponse> =
     context.interceptors.length === 0
@@ -71,15 +65,12 @@ export function buildInvoker(context: InvokerContext, meta: MethodSpec, label = 
     try {
       const response = await send(request)
       const handled = handlesOk || !response.ok ? await responseHandler.handle(request, response) : response
-      let value: unknown
 
       try {
-        value = await context.responseConverter.convert(handled)
+        return await context.responseConverter.convert(handled)
       } catch (error) {
-        throw conversionError(error, request, handled)
+        throw toBodyReadError(error, request, () => new ErrFetchyConversion(request, handled, error))
       }
-
-      return value
     } catch (error) {
       throw toBodyReadError(error, request)
     } finally {

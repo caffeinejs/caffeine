@@ -12,6 +12,7 @@ import { Header } from '../decorators/params/header.js'
 import { Param } from '../decorators/params/param.js'
 import { Signal } from '../decorators/params/signal.js'
 import { RawResponse } from '../decorators/raw_response.js'
+import type { MethodSpec } from '../decorators/registrar/index.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, HTTP, POST, PUT } from '../decorators/verbs.js'
 import {
@@ -322,6 +323,27 @@ describe('@Retry() / @NoRetry() / RetryInterceptor', () => {
 
     await expect(api.noRetryField('1')).rejects.toBeInstanceOf(ErrFetchyHTTP)
     expect(transportFactory.transports[0].sendCount).toBe(1)
+  })
+
+  it('shows no retry in chain.meta() of a @NoRetry() operation of a @Retry() class', async () => {
+    const metas: MethodSpec[] = []
+    const transportFactory = new TestTransportFactory()
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(chain => {
+        metas.push(chain.meta())
+        return chain.proceed(chain.request())
+      })
+      .build()
+      .create(RetryClassDefaultAPI)
+    transportFactory.transports[0].willRespond(fakeJSONResponse(200, { id: '1' }))
+
+    await api.noRetry('1')
+
+    expect(metas[0].retry).toBe(undefined)
+    expect(metas[0].noRetry).toBe(true)
   })
 })
 

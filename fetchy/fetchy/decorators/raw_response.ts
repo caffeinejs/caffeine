@@ -1,7 +1,6 @@
-import { ErrFetchyInvalidDecoratorTarget } from '../errors.js'
 import { RawResponseConverter } from '../response_converter.js'
 import { NoopResponseHandler } from '../response_handler.js'
-import { configureMethod } from './registrar/registrar.js'
+import { configureMember } from './decorator_util.js'
 
 /**
  * Opts a method (or field-declared operation) out of both response conversion and error handling:
@@ -14,11 +13,7 @@ import { configureMethod } from './registrar/registrar.js'
  */
 export function RawResponse() {
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): void {
-    if ((context.kind !== 'method' && context.kind !== 'field') || context.static) {
-      throw new ErrFetchyInvalidDecoratorTarget('RawResponse', 'an instance method or field')
-    }
-
-    configureMethod(context, spec => {
+    configureMember('RawResponse', context, spec => {
       spec.responseConverter(RawResponseConverter)
       spec.responseHandler(NoopResponseHandler)
     })

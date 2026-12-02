@@ -242,93 +242,21 @@ type TransportErrorClass = (new (request: FetchyRequest, cause: unknown) => ErrF
   readonly prototype: ErrFetchyTransport
 }
 
-// The first line of a transport failure: what failed for the request, and the transport's code when it gave one.
-function failureLine(
-  request: FetchyRequest,
-  transportCode: string | undefined,
-  action: string,
-  reason: string,
-): string {
-  const code = transportCode === undefined ? '' : ` (${transportCode})`
-
-  return `Cannot ${action} "${requestLabel(request)}": ${reason}${code}`
-}
-
-// The message of a transport failure: its first line, the solutions that hold for its code, and last the cause, which
-// every failure has.
-function failureMessage(
-  request: FetchyRequest,
-  transportCode: string | undefined,
-  action: string,
-  reason: string,
-  Class: TransportErrorClass,
-  ...solutions: string[]
-): string {
-  return errMessage(failureLine(request, transportCode, action, reason))
-    .solutions(...solutions, READ_THE_CAUSE)
-    .reference('@caffeinejs/fetchy', Class)
-    .build()
-}
-
 const READ_THE_CAUSE = "Read the error's cause: it is the error the transport failed with, unchanged"
 
 const NO_SERVER_CODES = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED']
 
-function transportMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return failureMessage(request, transportCode, 'send', 'the transport failed', ErrFetchyTransport)
-}
-
-// The base URL most likely names no server when no host goes by its name or nothing listens there.
-function connectionFailedMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  const reason = 'no connection to the server could be opened'
-
-  return transportCode !== undefined && NO_SERVER_CODES.includes(transportCode)
-    ? failureMessage(
-        request,
-        transportCode,
-        'send',
-        reason,
-        ErrFetchyConnectionFailed,
-        'Set FetchyBuilder.baseURL() to the scheme, host and port the server listens on',
-      )
-    : failureMessage(request, transportCode, 'send', reason, ErrFetchyConnectionFailed)
-}
-
-function connectionLostMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return failureMessage(
-    request,
-    transportCode,
-    'complete',
-    'the connection closed before the response was complete',
-    ErrFetchyConnectionLost,
-  )
-}
-
-function timeoutMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return failureMessage(
-    request,
-    transportCode,
-    'complete',
-    'the server did not answer in time',
-    ErrFetchyTimeout,
-    "Raise the transport's headers or body timeout, or answer faster on the server",
-  )
-}
-
-function invalidResponseMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return failureMessage(
-    request,
-    transportCode,
-    'read the response to',
-    'it is not valid HTTP or exceeds a limit',
-    ErrFetchyInvalidResponse,
-  )
-}
-
+// What a transport failure class says: `Cannot <action> "<request>": <reason>`, the transport's code when it gave one, and
+// the solutions.
 type TransportFailure = {
+  // The class that declares it, which a subclass outside fetchy keeps as its reference.
+  readonly Class: TransportErrorClass
   readonly name: string
   readonly code: string
-  readonly message: (request: FetchyRequest, transportCode: string | undefined) => string
+  readonly action: string
+  readonly reason: string
+  // Every solution, READ_THE_CAUSE included, which is the only one when this is unset.
+  readonly solutions?: (transportCode: string | undefined) => readonly string[]
 }
 
 /**
@@ -359,9 +287,11 @@ type TransportFailure = {
  */
 export class ErrFetchyTransport extends ErrFetchy {
   protected static readonly failure: TransportFailure = {
+    Class: ErrFetchyTransport,
     name: 'ErrFetchyTransport',
     code: 'ERR_FETCHY_TRANSPORT',
-    message: transportMessage,
+    action: 'send',
+    reason: 'the transport failed',
   }
 
   declare readonly request: FetchyRequest
@@ -373,8 +303,16 @@ export class ErrFetchyTransport extends ErrFetchy {
   constructor(request: FetchyRequest, cause: unknown) {
     const transportCode = transportCodeOf(cause)
     const failure = (new.target as typeof ErrFetchyTransport).failure
+    const suffix = transportCode === undefined ? '' : ` (${transportCode})`
 
-    super(failure.message(request, transportCode), failure.code, { cause })
+    super(
+      errMessage(`Cannot ${failure.action} "${requestLabel(request)}": ${failure.reason}${suffix}`)
+        .solutions(...(failure.solutions?.(transportCode) ?? [READ_THE_CAUSE]))
+        .reference('@caffeinejs/fetchy', failure.Class)
+        .build(),
+      failure.code,
+      { cause },
+    )
 
     this.name = failure.name
     Object.defineProperty(this, 'request', { value: request })
@@ -386,19 +324,6 @@ export class ErrFetchyTransport extends ErrFetchy {
   }
 }
 
-// The cause first: where there is no network panel, it is what says why the request failed.
-function networkMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return errMessage(failureLine(request, transportCode, 'complete', 'the request failed on the network'))
-    .solutions(
-      READ_THE_CAUSE,
-      ...(transportCode === undefined
-        ? ['Read the request in the network panel of the developer tools, which shows why it failed']
-        : []),
-    )
-    .reference('@caffeinejs/fetchy', ErrFetchyNetwork)
-    .build()
-}
-
 /**
  * Thrown when the request failed on the network, and the transport cannot say whether it reached the server: a
  * `TypeError` with no code from `FetchTransport`'s `fetch`, which a browser gives for a refused connection, a bad port,
@@ -408,9 +333,16 @@ function networkMessage(request: FetchyRequest, transportCode: string | undefine
  */
 export class ErrFetchyNetwork extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyNetwork,
     name: 'ErrFetchyNetwork',
     code: 'ERR_FETCHY_NETWORK',
-    message: networkMessage,
+    action: 'complete',
+    reason: 'the request failed on the network',
+    // The cause first: where there is no network panel, it is what says why the request failed.
+    solutions: transportCode =>
+      transportCode === undefined
+        ? [READ_THE_CAUSE, 'Read the request in the network panel of the developer tools, which shows why it failed']
+        : [READ_THE_CAUSE],
   }
 }
 
@@ -420,9 +352,16 @@ export class ErrFetchyNetwork extends ErrFetchyTransport {
  */
 export class ErrFetchyConnectionFailed extends ErrFetchyNetwork {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyConnectionFailed,
     name: 'ErrFetchyConnectionFailed',
     code: 'ERR_FETCHY_CONNECTION_FAILED',
-    message: connectionFailedMessage,
+    action: 'send',
+    reason: 'no connection to the server could be opened',
+    // The base URL most likely names no server when no host goes by its name or nothing listens there.
+    solutions: transportCode =>
+      transportCode !== undefined && NO_SERVER_CODES.includes(transportCode)
+        ? ['Set FetchyBuilder.baseURL() to the scheme, host and port the server listens on', READ_THE_CAUSE]
+        : [READ_THE_CAUSE],
   }
 }
 
@@ -432,9 +371,11 @@ export class ErrFetchyConnectionFailed extends ErrFetchyNetwork {
  */
 export class ErrFetchyConnectionLost extends ErrFetchyNetwork {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyConnectionLost,
     name: 'ErrFetchyConnectionLost',
     code: 'ERR_FETCHY_CONNECTION_LOST',
-    message: connectionLostMessage,
+    action: 'complete',
+    reason: 'the connection closed before the response was complete',
   }
 }
 
@@ -446,9 +387,12 @@ export class ErrFetchyConnectionLost extends ErrFetchyNetwork {
  */
 export class ErrFetchyTimeout extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyTimeout,
     name: 'ErrFetchyTimeout',
     code: 'ERR_FETCHY_TIMEOUT',
-    message: timeoutMessage,
+    action: 'complete',
+    reason: 'the server did not answer in time',
+    solutions: () => ["Raise the transport's headers or body timeout, or answer faster on the server", READ_THE_CAUSE],
   }
 }
 
@@ -459,21 +403,12 @@ export class ErrFetchyTimeout extends ErrFetchyTransport {
  */
 export class ErrFetchyInvalidResponse extends ErrFetchyTransport {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyInvalidResponse,
     name: 'ErrFetchyInvalidResponse',
     code: 'ERR_FETCHY_INVALID_RESPONSE',
-    message: invalidResponseMessage,
+    action: 'read the response to',
+    reason: 'it is not valid HTTP or exceeds a limit',
   }
-}
-
-function responseTooLargeMessage(request: FetchyRequest, transportCode: string | undefined): string {
-  return failureMessage(
-    request,
-    transportCode,
-    'read the response to',
-    'its body is larger than maxResponseSize',
-    ErrFetchyResponseTooLarge,
-    "Raise the transport's maxResponseSize, such as 10 * MiB",
-  )
 }
 
 /**
@@ -482,9 +417,12 @@ function responseTooLargeMessage(request: FetchyRequest, transportCode: string |
  */
 export class ErrFetchyResponseTooLarge extends ErrFetchyInvalidResponse {
   protected static override readonly failure: TransportFailure = {
+    Class: ErrFetchyResponseTooLarge,
     name: 'ErrFetchyResponseTooLarge',
     code: 'ERR_FETCHY_RESPONSE_TOO_LARGE',
-    message: responseTooLargeMessage,
+    action: 'read the response to',
+    reason: 'its body is larger than maxResponseSize',
+    solutions: () => ["Raise the transport's maxResponseSize, such as 10 * MiB", READ_THE_CAUSE],
   }
 }
 
@@ -585,10 +523,14 @@ export function toTransportError(error: unknown, request: FetchyRequest): unknow
 
 // What a failure inside the chain or a body read rejects with: by the converter, a response handler, an interceptor or
 // an authenticator. The signal's reason once the call is aborted, as toTransportError gives; otherwise the network,
-// connection-lost, timeout or invalid-response error its code names, or the error unchanged, as for an interceptor's
-// own bug, and for a converter's failure, which the invoker wraps. A connection-failed code is left alone: a response
+// connection-lost, timeout or invalid-response error its code names, or what `otherwise` makes of it: the error
+// unchanged, as for an interceptor's own bug, unless given. A connection-failed code is left alone: a response
 // already received rules it out, and one an interceptor could not open is its own.
-export function toBodyReadError(error: unknown, request: FetchyRequest): unknown {
+export function toBodyReadError(
+  error: unknown,
+  request: FetchyRequest,
+  otherwise: () => unknown = () => error,
+): unknown {
   if (request.signal?.aborted) {
     return request.signal.reason
   }
@@ -599,7 +541,7 @@ export function toBodyReadError(error: unknown, request: FetchyRequest): unknown
 
   const Class = classOf(transportCodeOf(error))
 
-  return Class === undefined || Class === ErrFetchyConnectionFailed ? error : new Class(request, error)
+  return Class === undefined || Class === ErrFetchyConnectionFailed ? otherwise() : new Class(request, error)
 }
 
 // Whether a failure is a network one, an ErrFetchyNetwork or a subclass: already classified, or a raw error whose code
@@ -611,7 +553,7 @@ export function isNetworkFailure(error: unknown): boolean {
 
   const Class = classOf(transportCodeOf(error))
 
-  return Class !== undefined && (Class === ErrFetchyNetwork || Class.prototype instanceof ErrFetchyNetwork)
+  return Class === ErrFetchyNetwork || Class?.prototype instanceof ErrFetchyNetwork
 }
 
 /**

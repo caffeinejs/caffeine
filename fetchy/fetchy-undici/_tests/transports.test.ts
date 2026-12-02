@@ -873,7 +873,7 @@ describe('a call over UndiciTransport', () => {
   // server at once take two connections, each built by it.
   it('builds each connection with the factory the options name', async () => {
     const built: string[] = []
-    const options = PoolOptionsBuilder.newBuilder()
+    const options = new PoolOptionsBuilder()
       .connections(2)
       .factory((origin, opts) => {
         built.push(String(origin))
@@ -914,7 +914,7 @@ describe('a call over UndiciTransport', () => {
     await new Promise<void>(resolve => socketServer.listen(socketPath, resolve))
 
     try {
-      const options = PoolOptionsBuilder.newBuilder().socketPath(socketPath).build()
+      const options = new PoolOptionsBuilder().socketPath(socketPath).build()
       const client = clientOver(new UndiciTransportFactory(options), builder => builder.baseURL('http://localhost'))
 
       await client.create(ItemsAPI).get('1')
