@@ -38,7 +38,10 @@ type AsyncFactory<T> = (ctx: ResolutionContext) => Promise<T>
 ```
 
 An async factory function. Used with `toAsyncFactory()`, `@UseAsyncFactory`, and
-`@ProvidesAsync` inside `@Configuration` classes.
+`@ProvidesAsync` inside `@Configuration` classes. Given an injection list,
+`toAsyncFactory()` and `@UseAsyncFactory` take a function of those dependencies
+instead, one argument per entry, and `init()` resolves the async bindings they
+reach first.
 
 CaffeineIoC awaits the promise during `init()` — by the time `container.get()` is
 called, the instance is already resolved.
@@ -51,20 +54,12 @@ called, the instance is already resolved.
 
 ```ts
 // Fluent API
-di.bind(DatabasePool, t =>
-  t.toAsyncFactory(async ctx => {
-    const cfg = ctx.container.get(AppConfig)
-    return createPool(cfg.databaseUrl)
-  }),
-)
+di.bind(DatabasePool, t => t.toAsyncFactory(async (cfg: AppConfig) => createPool(cfg.databaseUrl), [AppConfig]))
 ```
 
 ```ts
 // Class decorator
-@UseAsyncFactory(async ctx => {
-  const cfg = ctx.container.get(AppConfig)
-  return fetchConfig(cfg.vaultUrl)
-})
+@UseAsyncFactory(async (cfg: AppConfig) => fetchConfig(cfg.vaultUrl), [AppConfig])
 @Injectable()
 class RemoteConfig {}
 ```
@@ -88,13 +83,13 @@ For a task-oriented walkthrough, see the [Async Bindings guide](../guides/async-
 
 ## ResolutionContext
 
-Passed to every factory and interceptor. Gives access to the container and the binding being resolved.
+Passed to every interceptor, and to every factory that takes no injection list: one given an injection list receives its dependencies instead. Gives access to the container and the binding being resolved.
 
-| Property    | Description                                                             |
-| ----------- | ----------------------------------------------------------------------- |
-| `container` | The container. Use it to resolve other dependencies inside the factory. |
-| `key`       | The key being resolved.                                                 |
-| `binding`   | The full `Binding` descriptor for the current resolution.               |
+| Property    | Description                                                                                                                                                                     |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `container` | The container. Use it to resolve other dependencies inside the factory; in an async factory, declare them in an injection list instead, since `init()` does not order a lookup. |
+| `key`       | The key being resolved.                                                                                                                                                         |
+| `binding`   | The full `Binding` descriptor for the current resolution.                                                                                                                       |
 
 ```ts
 di.bind(Greeter, t =>

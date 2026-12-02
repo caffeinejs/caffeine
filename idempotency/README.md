@@ -51,20 +51,27 @@ Scope by the authenticated caller, from a scheme that runs before the plugin, ne
 such as a header: the scope is what keeps one caller from receiving another's stored response.
 
 A client sends `Idempotency-Key: <1 to 255 printable ASCII characters>`. The first request runs; a retry with the same
-key, method, route, parameters, query and body receives the stored status, body and allowed headers with
+key, listener, method, route, parameters, query and body receives the stored status, body and allowed headers with
 `Idempotent-Replayed: true`. On a controller `@HTTPIdempotent()` covers every route whose method is not safe;
 `@HTTPIdempotent(false)` on a method leaves it open. A route that declares idempotency and that no `idempotency()`
 plugin covers, because the plugin is missing or registered on another router only, fails start-up with
-`ERR_ROUTE_REQUIREMENT_UNMET`. Two variants of one route, such as two API versions, never share a key.
+`ERR_ROUTE_REQUIREMENT_UNMET`. Two variants of one route, such as two API versions, never share a key. A key
+first used on one listener is refused with 422 on another, even where both serve the same router.
 
-| Status | `code`                                      | When                                                       |
-| ------ | ------------------------------------------- | ---------------------------------------------------------- |
-| 400    | `ERR_HTTP_IDEMPOTENCY_KEY_REQUIRED`         | The route requires a key and the request carries none      |
-| 400    | `ERR_HTTP_IDEMPOTENCY_KEY_INVALID`          | The key is not 1 to 255 printable ASCII characters         |
-| 409    | `ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT`        | A request with the key is still running; see `Retry-After` |
-| 409    | `ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE` | It completed, and its response could not be stored         |
-| 422    | `ERR_HTTP_IDEMPOTENCY_KEY_REUSED`           | The key was first used for a different request             |
-| 503    | `ERR_HTTP_IDEMPOTENCY_UNAVAILABLE`          | The store failed: nothing ran                              |
+`multipart()` leaves a form unread for the handler, so a `multipart/form-data` request is answered 415 unless the route
+says what tells two apart: its own `fingerprint`, such as a digest header its schema requires, or `fingerprint: false`,
+which leaves out the body alone. `scope` and `fingerprint` functions are synchronous: one that returns a promise
+is refused.
+
+| Status | `code`                                      | When                                                        |
+| ------ | ------------------------------------------- | ----------------------------------------------------------- |
+| 400    | `ERR_HTTP_IDEMPOTENCY_KEY_REQUIRED`         | The route requires a key and the request carries none       |
+| 400    | `ERR_HTTP_IDEMPOTENCY_KEY_INVALID`          | The key is not 1 to 255 printable ASCII characters          |
+| 409    | `ERR_HTTP_IDEMPOTENCY_KEY_IN_FLIGHT`        | A request with the key is still running; see `Retry-After`  |
+| 409    | `ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE` | It completed, and its response could not be stored          |
+| 415    | `ERR_HTTP_UNSUPPORTED_MEDIA_TYPE`           | A multipart body left unread, and no fingerprint of its own |
+| 422    | `ERR_HTTP_IDEMPOTENCY_KEY_REUSED`           | The key was first used for a different request              |
+| 503    | `ERR_HTTP_IDEMPOTENCY_UNAVAILABLE`          | The store failed: nothing ran                               |
 
 Each is an RFC 9457 problem sent through the application's error handler.
 
@@ -181,8 +188,13 @@ its failure stored.
   duplicate arrives, and when the store cannot take the completion until `maxLockHold`. Guard such effects with a
   unique constraint on the key, as a payments table with `UNIQUE (merchant, idempotency_key)` does.
 - A handler that outlives the server's handler timeout has its 503 stored: a retry replays the 503 and the handler does
-  not run again. With a transactional completion its `complete` is refused from the moment the timeout fires, and its
-  transaction rolls back.
+  not run again. Its `complete` is refused from the moment the timeout fires, so a transactional handler rolls back.
+  A completion that overlaps the timeout ends otherwise:
+  - A transactional `complete` still writing is refused and the 503 is not stored: after the rollback a retry is answered
+    409 until `lockTTL` lapses, then runs.
+  - A `complete` without a transaction that is still writing stands: a retry replays it.
+  - A transactional `complete` that resolved before the timeout can still commit after it, behind the 503: a retry
+    receives the committed response.
 - An effect outside the database, such as a provider charge, commits on its own. Charge under a key derived from the
   idempotency key, and look the charge up before charging again after an unknown outcome; the provider must keep its
   keys at least as long as clients retry.
@@ -196,7 +208,7 @@ its failure stored.
 | `lockTTL(d)`        | `lockTtl`         | `30 * Second` | How long a lease lasts once it stops being renewed             |
 | `maxLockHold(d)`    | `maxLockHold`     | `1 * Hour`    | Renewals and completion retries stop this long after the claim |
 | `retryAfter(d)`     | `retryAfter`      | `1 * Second`  | The wait a duplicate in flight is told to take                 |
-| `storeTimeout(d)`   | `storeTimeout`    | `5 * Second`  | The bound on each store call, below a third of `lockTTL`       |
+| `storeTimeout(d)`   | `storeTimeout`    | `5 * Second`  | The wait for each store call, below a third of `lockTTL`       |
 | `maxOutcomeSize(n)` | `maxOutcomeSize`  | `1 * MiB`     | Larger outcomes are not stored                                 |
 
 A setter beats the same key handed through `.config(...)`. `.encryption(secret, ...older)` seals stored outcomes with
@@ -217,8 +229,27 @@ for (const statement of PostgresIdempotencyStore.schema('idempotency_records')) 
 
 The schema creates a trigger that dates a completed record from its commit, so a record completed inside a long
 transaction is still replayed for its whole `ttl`. A claim never waits on a record another transaction holds: it
-answers in flight at once. Give the pool a `connectionTimeoutMillis`, since the store bounds its statements, not the
-wait for a connection.
+answers in flight at once.
+
+`storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Bound both in the pool:
+
+```ts
+const pool = new Pool({
+  connectionString,
+  // Together below storeTimeout, 5 * Second by default.
+  connectionTimeoutMillis: 2 * Second,
+  statement_timeout: 2 * Second,
+  // Above storeTimeout.
+  query_timeout: 10 * Second,
+})
+```
+
+- `connectionTimeoutMillis` and `statement_timeout` together stay below `storeTimeout`, so PostgreSQL cancels a blocked
+  statement and answers before the service gives up on it. Both bound one statement: a claim can run several, and the
+  store starts none once the service gave up.
+- `query_timeout` stays above `storeTimeout`: the pool then drops a connection whose server never answers, and a late
+  answer still settles the record.
+- Give the store a pool of its own when the application runs longer statements.
 
 All time is the database's `clock_timestamp()`. Expired records stay until `prune(limit)` deletes them: call it on a
 schedule.

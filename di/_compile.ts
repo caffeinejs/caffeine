@@ -71,6 +71,8 @@ export function compileFactory<T>(
   let rawFactory: Factory<T> | AsyncFactory<T> | undefined
   if (binding.factory) {
     rawFactory = binding.factory
+    // A target set after `aliasOf(...)` replaced it: the alias resolves nothing, and orders nothing.
+    binding.aliasTarget = undefined
   } else if (binding.factoryCreator) {
     rawFactory = binding.factoryCreator(key, binding, container)
   } else {

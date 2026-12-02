@@ -1,6 +1,7 @@
 import { Configuration, OnLifecycle, Provides, token } from '@caffeinejs/di'
 import type { IdempotencyStore } from '@caffeinejs/idempotency'
 import { PostgresIdempotencyStore, type PostgresClient } from '@caffeinejs/idempotency/store/postgres'
+import { Second } from '@caffeinejs/std/duration'
 import { Pool } from 'pg'
 
 import type { Prisma } from '../../../generated/prisma/client.js'
@@ -21,7 +22,15 @@ export class IdempotencyConfig {
   @OnLifecycle({ destroy: pool => pool.end() })
   @Provides(kIdempotencyPool)
   pool(): Pool {
-    return new Pool({ connectionString: process.env.DATABASE_URL })
+    return new Pool({
+      connectionString: process.env.DATABASE_URL,
+      // Per statement, together below the service's storeTimeout, 5 * Second by default: a blocked statement is
+      // canceled, and answers, before the service gives up on it.
+      connectionTimeoutMillis: 2 * Second,
+      statement_timeout: 2 * Second,
+      // Above it: drops a connection whose server never answers.
+      query_timeout: 10 * Second,
+    })
   }
 
   @Provides(kIdempotencyStore, [kIdempotencyPool])

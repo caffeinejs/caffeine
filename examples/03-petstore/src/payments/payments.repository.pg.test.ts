@@ -13,10 +13,12 @@ import { PrismaClient } from '../../generated/prisma/client.js'
 import { prismaTransaction } from '../util/idempotency/index.js'
 import { PaymentsRepository } from './payments.repository.js'
 
-// Against the example's own PostgreSQL (docker-compose.yml): what a stubbed Prisma cannot show is that the receipt
-// and the payment commit, or roll back, as one. Skipped when the database is down, as the default suite runs offline,
+// Against a real PostgreSQL: what a stubbed Prisma cannot show is that the receipt and the payment commit, or roll back,
+// as one. Runs in a database of its own, created on the server POSTGRES_URL names and dropped after: never in the one
+// DATABASE_URL names, which may hold an application's data. Skipped without a server, as the default suite runs offline,
 // and failed instead under CAFFEINE_E2E_STRICT=1.
-const DATABASE_URL = process.env.DATABASE_URL
+const POSTGRES_URL = process.env.POSTGRES_URL
+const DATABASE = `petstore_${randomBytes(6).toString('hex')}`
 
 function reachable(url: string | undefined): Promise<boolean> {
   if (url === undefined) {
@@ -37,36 +39,52 @@ function reachable(url: string | undefined): Promise<boolean> {
   })
 }
 
-const up = await reachable(DATABASE_URL)
+const up = await reachable(POSTGRES_URL)
 if (!up && process.env.CAFFEINE_E2E_STRICT === '1') {
-  throw new Error('Cannot run the petstore database tests: DATABASE_URL is not set or not reachable')
+  throw new Error('Cannot run the petstore database tests: POSTGRES_URL is not set or not reachable')
 }
 
 describe.skipIf(!up)('PaymentsRepository on PostgreSQL', { timeout: 60_000 }, () => {
+  let admin: pg.Client | undefined
+  let created = false
   let prisma: PrismaClient
   let pool: pg.Pool
   let store: PostgresIdempotencyStore
   let repository: PaymentsRepository
-  const seeded: { pets: string[]; orders: string[] } = { pets: [], orders: [] }
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    admin = new pg.Client({ connectionString: POSTGRES_URL })
+    await admin.connect()
+    await admin.query(`CREATE DATABASE ${DATABASE}`)
+    created = true
+
+    const url = new URL(POSTGRES_URL!)
+    url.pathname = `/${DATABASE}`
     execFileSync('npx', ['prisma', 'migrate', 'deploy'], {
       cwd: fileURLToPath(new URL('../..', import.meta.url)),
-      env: process.env,
-      stdio: 'ignore',
+      env: { ...process.env, DATABASE_URL: url.href },
+      stdio: 'inherit',
     })
-    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: DATABASE_URL! }) })
-    pool = new pg.Pool({ connectionString: DATABASE_URL })
+    prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) })
+    pool = new pg.Pool({ connectionString: url.href })
     store = new PostgresIdempotencyStore(pool)
     repository = new PaymentsRepository(prisma)
-  })
+  }, 120_000)
 
+  // A `beforeAll` that failed left some of these unset: the database it created, and no other, is dropped all the same.
   afterAll(async () => {
-    await prisma.payment.deleteMany({ where: { orderId: { in: seeded.orders } } })
-    await prisma.order.deleteMany({ where: { id: { in: seeded.orders } } })
-    await prisma.pet.deleteMany({ where: { id: { in: seeded.pets } } })
-    await prisma.$disconnect()
-    await pool.end()
+    try {
+      await prisma?.$disconnect()
+      await pool?.end()
+    } finally {
+      try {
+        if (created) {
+          await admin?.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`)
+        }
+      } finally {
+        await admin?.end()
+      }
+    }
   })
 
   async function placedOrder(owner: string | null = '4242'): Promise<string> {
@@ -76,8 +94,6 @@ describe.skipIf(!up)('PaymentsRepository on PostgreSQL', { timeout: 60_000 }, ()
     const order = await prisma.order.create({
       data: { petId: pet.id, ownerSub: owner, totalAmount: pet.price, currency: pet.currency },
     })
-    seeded.pets.push(pet.id)
-    seeded.orders.push(order.id)
     return order.id
   }
 

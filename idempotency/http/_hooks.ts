@@ -1,5 +1,12 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import { SAFE_METHODS, type ContextState, type IContext, type RouteDefinition } from '@caffeinejs/http'
+import {
+  ErrHTTPUnsupportedMediaType,
+  mediaTypeEssence,
+  SAFE_METHODS,
+  type ContextState,
+  type IContext,
+  type RouteDefinition,
+} from '@caffeinejs/http'
 import { connectionFields } from '@caffeinejs/http/platform'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -14,6 +21,7 @@ import {
 } from '../errors.js'
 import type { IdempotencyService, IdempotentAttempt, IdempotentExecution } from '../idempotency.js'
 import { resolveIdempotencyOptions } from '../options.js'
+import { kindOfScope } from '../scope.js'
 import { responseCodec, storedHeaders, type StoredResponse } from './_response.js'
 import {
   ErrHTTPIdempotencyKeyInFlight,
@@ -54,7 +62,8 @@ export function setState(ctx: IContext, state: RequestState): void {
 }
 
 const encoder = new TextEncoder()
-const decoder = new TextDecoder()
+// A byte order mark is part of the text the handler sent.
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 
 // The response to store, or what to do instead.
 type Decision = StoredResponse | 'release' | 'unavailable'
@@ -64,7 +73,12 @@ export function attachIdempotencyHooks(
   route: RouteDefinition,
   options: HTTPIdempotentOptions,
   plugin: PluginSettings,
-  deps: { readonly service: IdempotencyService; readonly logger: Logger },
+  deps: {
+    readonly service: IdempotencyService
+    readonly logger: Logger
+    // `undefined` on the application's own server. Two listeners may bind one path to different handlers.
+    readonly listener: string | undefined
+  },
 ): void {
   const protectedMethods = new Set(route.methods.filter(method => !SAFE_METHODS.has(method)))
   if (protectedMethods.size === 0) {
@@ -95,6 +109,7 @@ export function attachIdempotencyHooks(
   const scopeOf = options.scope ?? plugin.scope
   const storeIf = options.storeIf ?? plugin.storeIf
   let warned = false
+  let warnedForm = false
   let warnedUnsent = false
 
   // Last, so every access check a plugin adds runs before a replay answers, and a request one refuses claims nothing.
@@ -114,6 +129,28 @@ export function attachIdempotencyHooks(
         return
       }
 
+      if (options.fingerprint === undefined && isUnreadForm(ctx)) {
+        if (!warnedForm) {
+          warnedForm = true
+          try {
+            deps.logger.warn(
+              errMessage(`Cannot fingerprint a multipart body of "${where}": multipart() leaves it unread`)
+                .solutions(
+                  'Give the route its own fingerprint, such as a digest header its schema requires',
+                  'Or leave the body out with fingerprint: false',
+                )
+                .build(),
+            )
+          } catch {
+            // Logging never decides how the request is answered.
+          }
+        }
+
+        throw new ErrHTTPUnsupportedMediaType(
+          'Cannot accept the request: this route takes no multipart body with an idempotency key',
+        )
+      }
+
       const scope = scopeOf === false ? [] : [scopeValue(scopeOf(ctx), where)]
       const body = fingerprintBody(options, ctx)
 
@@ -121,7 +158,7 @@ export function attachIdempotencyHooks(
       try {
         attempt = await deps.service.begin<StoredResponse>(key, {
           scope,
-          fingerprint: [ctx.req.method, route.url, variant, ctx.req.param(), ctx.req.query(), body],
+          fingerprint: [deps.listener, ctx.req.method, route.url, variant, ctx.req.param(), ctx.req.query(), body],
           codec: responseCodec,
           ...durations,
         })
@@ -263,12 +300,7 @@ export function attachIdempotencyHooks(
           return response
         }
 
-        // A header the response nominated in Connection never left with it.
-        const nominated = connectionFields({ get: name => ctx.getHeader(name) ?? null })
-        return {
-          ...response,
-          headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => !nominated(name))),
-        }
+        return { ...response, headers: sentHeaders(ctx, response.headers) }
       }).catch((error: unknown) => {
         // The response goes out as it is; the execution's state decides what a retry receives.
         deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot store the response of "${where}"`)
@@ -344,14 +376,40 @@ function variantOf(route: RouteDefinition, where: string): readonly (readonly [s
   return variant.toSorted(([a], [b]) => (a < b ? -1 : 1))
 }
 
-// What of the request the fingerprint reads beside its method, route, variant, parameters and query. Called on
-// `options`, so a fingerprint written as a method reads its own object.
-function fingerprintBody(options: HTTPIdempotentOptions, ctx: IContext): unknown {
+// What of the request the fingerprint reads beside its listener, method, route, variant, parameters and query: a list, so
+// a request with no body, an empty one, is not one whose body is `null`. Called on `options`, so a fingerprint written as
+// a method reads its own object.
+function fingerprintBody(options: HTTPIdempotentOptions, ctx: IContext): readonly unknown[] {
   if (options.fingerprint === false) {
-    return null
+    return []
   }
 
-  return options.fingerprint === undefined ? ctx.req.body() : options.fingerprint(ctx)
+  if (options.fingerprint !== undefined) {
+    return [options.fingerprint(ctx)]
+  }
+
+  const body: unknown = ctx.req.body()
+  return body === undefined ? [] : [body]
+}
+
+// `multipart()` leaves a form unread for the handler: every form would fingerprint as a request with no body.
+// Asked of the header as it was sent, as `multipart()` does: a headers schema may rewrite what `ctx.req.header` reads.
+function isUnreadForm(ctx: IContext): boolean {
+  if (ctx.req.body() !== undefined) {
+    return false
+  }
+
+  const type = ctx.req.raw.headers.get('content-type')
+  return type !== null && mediaTypeEssence(type) === 'multipart/form-data'
+}
+
+// Without the headers the response nominated in Connection, which never leave with it: the response's own Connection,
+// and `connection`, the one `complete` was given, which is never stored.
+function sentHeaders(ctx: IContext, headers: StoredResponse['headers'], connection = ''): StoredResponse['headers'] {
+  const nominated = connectionFields({
+    get: name => [ctx.getHeader(name) ?? '', connection].filter(value => value !== '').join(', ') || null,
+  })
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !nominated(name)))
 }
 
 // The handler timeout, or the client, ended the request while its claim was pending: a claim taken for nothing is
@@ -445,7 +503,7 @@ function headerKey(raw: string | undefined): string | undefined {
   return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed
 }
 
-function scopeValue(value: string | number | bigint | undefined | null, where: string): string {
+function scopeValue(value: unknown, where: string): string {
   if (value === undefined || value === null || value === '') {
     throw new ErrIdempotencyConfiguration(
       errMessage(`Cannot scope the idempotency key for "${where}": the scope function returned nothing`)
@@ -458,7 +516,18 @@ function scopeValue(value: string | number | bigint | undefined | null, where: s
     )
   }
 
-  return String(value)
+  // Checked whatever its type says: a value that reads alike for every caller would put them all in one scope, where one
+  // receives another's response.
+  if (typeof value === 'string' || typeof value === 'bigint' || Number.isFinite(value)) {
+    return String(value)
+  }
+
+  throw new ErrIdempotencyConfiguration(
+    errMessage(`Cannot scope the idempotency key for "${where}": the scope function returned ${kindOfScope(value)}`)
+      .solutions('Return a string, a finite number or a bigint from a synchronous scope function')
+      .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+      .build(),
+  )
 }
 
 function mapped(error: unknown): unknown {
@@ -499,8 +568,25 @@ function httpExecution(
         throw new ErrIdempotencyLeaseLost()
       }
 
+      // Read once: the expiry check after the write must ask about the transaction the write went out with.
+      const { transaction } = options
       const status = options.status ?? route.route.statusCode ?? 200
+      // Replayed, another would be refused: the work would be committed with a receipt no retry can receive.
+      if (!Number.isInteger(status) || status < 200 || status > 599) {
+        throw new ErrIdempotencyConfiguration(
+          errMessage(`Cannot complete "${where}" with status ${status}: a response has a status from 200 to 599`)
+            .solutions('Pass an HTTP status such as 200 or 201')
+            .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+            .build(),
+        )
+      }
+
       const headers: Record<string, string> = { ...options.headers }
+      // Every casing of the name: a record can hold more than one.
+      const connection = Object.entries(headers)
+        .filter(([name]) => name.toLowerCase() === 'connection')
+        .map(([, value]) => value)
+        .join(', ')
       const hasType = Object.keys(headers).some(name => name.toLowerCase() === 'content-type')
       let bytes: Uint8Array
       if (typeof body === 'string' || body instanceof Uint8Array) {
@@ -513,7 +599,8 @@ function httpExecution(
           )
         }
 
-        bytes = typeof body === 'string' ? encoder.encode(body) : body
+        // A copy: the handler may reuse its buffer. Not `slice`, which shares the memory of a Buffer.
+        bytes = typeof body === 'string' ? encoder.encode(body) : new Uint8Array(body)
       } else {
         // As the route's serializer writes it for the status, so a field its schema leaves out is never stored.
         // `undefined`, and a value JSON writes nothing for, would replay an empty body.
@@ -540,13 +627,13 @@ function httpExecution(
 
       const response: StoredResponse = {
         status,
-        headers: storedHeaders(headers, replayHeaders),
+        headers: sentHeaders(ctx, storedHeaders(headers, replayHeaders), connection),
         body: bytes,
         ...(body instanceof Uint8Array ? {} : { text: true }),
       }
-      await execution.complete(response, { transaction: options.transaction })
+      await execution.complete(response, { transaction })
       // The timeout fired while the write was pending: its 503 is on its way, so the transaction must roll back.
-      if (options.transaction !== undefined && ctx.expired) {
+      if (transaction !== undefined && ctx.expired) {
         throw new ErrIdempotencyLeaseLost()
       }
 

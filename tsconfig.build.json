@@ -38,6 +38,9 @@
       "path": "./idempotency/tsconfig.build.json"
     },
     {
+      "path": "./o11y/tsconfig.build.json"
+    },
+    {
       "path": "./integrations/typeorm/tsconfig.build.json"
     },
     {

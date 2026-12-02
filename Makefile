@@ -8,6 +8,12 @@ CLI_ASSETS := $(shell find cli/command/scaffold/templates ai -type f)
 -include Makefile.overrides # allow user specific optional overrides
 -include .env # allow user specific optional environment variables
 
+# QUIET=1 prints only failing tests and their logs: Vitest reads AI_AGENT, bun test reads AGENT=1.
+ifeq ($(QUIET),1)
+AI_AGENT ?= quiet
+AGENT ?= 1
+endif
+
 export
 
 .PHONY: build
@@ -39,8 +45,9 @@ test\:%: ## run the test suite of a single package (e.g. test:http)
 # Firefox is left out by default: Playwright's Firefox does not launch on every machine. CI passes all three.
 BROWSERS ?= chromium webkit
 
-test-browser: ## run the fetchy core suite in the BROWSERS engines (default: chromium webkit; CI adds firefox)
+test-browser: ## run the fetchy and http browser suites in the BROWSERS engines (default: chromium webkit; CI adds firefox)
 	@npm run build -w @caffeinejs/fetchy && npm run test:browser -w @caffeinejs/fetchy -- $(addprefix --project fetchy-,$(BROWSERS))
+	@npm run build -w @caffeinejs/http-node && npm run test:browser -w @caffeinejs/http -- $(addprefix --project http-,$(BROWSERS))
 
 .PHONY: check
 check: ## run all checks
@@ -111,7 +118,7 @@ $(foreach parent,$(NESTED_WORKSPACE_PARENTS),$(eval $(call lint_nested,$(parent)
 
 .PHONY: bench
 bench: ## list available benchmarks
-	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead fetchy:bun testing resilience aspect config-read config-reload"
+	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead fetchy:bun testing resilience aspect config-read config-reload multipart"
 	@echo "Usage: make bench:<type> (e.g. make bench:helloworld)"
 
 bench\:%: ## build and run a benchmark (e.g. bench:helloworld)
@@ -173,6 +180,8 @@ postgres-down: ## stop PostgreSQL
 .PHONY: test-e2e
 test-e2e: oauthserver-up configserver-up redis-up postgres-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey and PostgreSQL
 	@status=0; npm run test:e2e || status=$$?; \
+		POSTGRES_URL=postgres://caffeine:caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
+			npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
 		docker compose -f test/services/oauthserver/docker-compose.yml down; \
 		docker compose -f test/services/configserver/docker-compose.yml down; \
 		docker compose -f test/services/redis/docker-compose.yml down; \

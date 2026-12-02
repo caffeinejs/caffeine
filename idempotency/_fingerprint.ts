@@ -87,7 +87,9 @@ function canonicalOrNull(value: unknown, path: string, ancestors: Set<object>): 
 // An object that is not bytes or a Date, already among `ancestors`.
 function canonicalMembers(object: object, path: string, ancestors: Set<object>): string | undefined {
   if (Array.isArray(object)) {
-    const items = object.map((item, i) => canonicalOrNull(item, `${path}[${i}]`, ancestors))
+    // By index: `map` skips a hole, so `[,]` would hash as `[]`, and an iterator may be the array's own.
+    const array = object as unknown[]
+    const items = Array.from({ length: array.length }, (_, i) => canonicalOrNull(array[i], `${path}[${i}]`, ancestors))
     return `[${items.join(',')}]`
   }
 

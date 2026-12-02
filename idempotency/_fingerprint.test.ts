@@ -142,6 +142,26 @@ describe('fingerprintOf', () => {
     expect(unhandled).toEqual([])
   })
 
+  // `map` skips a hole, so a one-hole array hashed as an empty one and replayed its result.
+  it('tells an array with a hole from an empty one, and reads the hole as undefined', () => {
+    const holed = new Array<unknown>(1)
+
+    expect(fingerprintOf(holed)).not.toBe(fingerprintOf([]))
+    expect(fingerprintOf(holed)).toBe(fingerprintOf([undefined]))
+  })
+
+  // Read through its iterator, two arrays whose amounts differ could hash alike.
+  it('reads an array by its indexes, whatever its iterator yields', () => {
+    const items = (amount: number) =>
+      Object.assign([{ id: 1, amount }], {
+        *[Symbol.iterator]() {
+          yield 1
+        },
+      })
+
+    expect(fingerprintOf(items(3))).not.toBe(fingerprintOf(items(7)))
+  })
+
   // A stored record keeps the fingerprint it was claimed with: a change to the canonical form would refuse every retry
   // of a record stored before it. `B` and `a` order apart by code unit and by locale, and the twins sort equal.
   it('keeps the fingerprint of a stored value stable across releases', () => {

@@ -401,6 +401,61 @@ describe('IdempotencyService.run', () => {
     expect(fn).toHaveBeenCalledTimes(4)
   })
 
+  // Every value JSON writes alike put every caller in one scope: one tenant's call replayed another's outcome.
+  for (const [label, scope, what] of [
+    ['a Promise', () => Promise.resolve('tenant-a'), 'scope part 0 is a Promise, not a string'],
+    ['a list that holds a Promise', () => ['a', Promise.resolve('b')], 'scope part 1 is a Promise, not a string'],
+    ['a list that holds undefined', () => [undefined], 'scope part 0 is undefined, not a string'],
+    ['a list with a hole', () => new Array<unknown>(1), 'scope part 0 is undefined, not a string'],
+    ['a list that holds a number', () => [1], 'scope part 0 is a number, not a string'],
+    ['null', () => null, 'scope part 0 is null, not a string'],
+  ] as const) {
+    it(`refuses ${label} as the scope, without running`, async () => {
+      const fn = vi.fn(async () => 'v')
+
+      const refused = (await caught(service.run('k1', fn, { scope: scope() as unknown as string }))) as Error & {
+        code?: string
+      }
+
+      expect(refused.code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+      expect(refused.message.split('\n')[0]).toBe(`Cannot scope the idempotency key: ${what}`)
+      expect(fn).toHaveBeenCalledTimes(0)
+    })
+  }
+
+  // Read through its iterator, two tenants' scopes could be one.
+  it('reads a scope array by its indexes, whatever its iterator yields', async () => {
+    const fn = vi.fn(async () => 'v')
+    const scope = (tenant: string) =>
+      Object.assign([tenant], {
+        *[Symbol.iterator]() {
+          yield 'shared'
+        },
+      })
+
+    await service.run('k1', fn, { scope: scope('tenant-a') })
+    await service.run('k1', fn, { scope: scope('tenant-b') })
+
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  // Node ends the process on a rejection nobody handles.
+  it('refuses a rejected Promise as the scope without leaving its rejection unhandled', async () => {
+    const unhandled: unknown[] = []
+    const track = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', track)
+    try {
+      const scope = Promise.reject(new Error('lookup failed')) as unknown as string
+      const refused = (await caught(service.run('k1', async () => 'v', { scope }))) as { code?: string }
+      expect(refused.code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      process.off('unhandledRejection', track)
+    }
+
+    expect(unhandled).toEqual([])
+  })
+
   it('stores a failure and rejects its duplicate with what the first call threw', async () => {
     const failure = Object.assign(new Error('card declined'), { code: 'CARD_DECLINED' })
     const fn = vi.fn(async () => {

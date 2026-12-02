@@ -149,7 +149,7 @@ describe('Async bindings via manual binding', function () {
     expect((conn as Connection).host).toEqual('localhost')
   })
 
-  it('should allow container.get() calls from within an async factory', async function () {
+  it('hands an async factory a synchronous dependency named in its injection list', async function () {
     class SyncDep {
       readonly value = 'sync-dep'
     }
@@ -160,12 +160,7 @@ describe('Async bindings via manual binding', function () {
 
     const di = new CaffeineIoC({ decorators: false })
     di.bind(SyncDep, t => t.toSelf().lifetime(Scopes.SINGLETON))
-    di.bind(AsyncSvc, t =>
-      t.toAsyncFactory(async ctx => {
-        const dep = ctx.container.get(SyncDep)
-        return new AsyncSvc(dep)
-      }),
-    )
+    di.bind(AsyncSvc, t => t.toAsyncFactory(async (dep: SyncDep) => new AsyncSvc(dep), [SyncDep]))
 
     await di.init()
 

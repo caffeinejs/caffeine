@@ -21,7 +21,10 @@ export interface HTTPIdempotentOptions {
   /** Reads the key in place of the header. `undefined` means the request carries none. */
   key?: (ctx: IContext) => string | undefined
   scope?: HTTPIdempotencyScope | false
-  /** Replaces the request body in the fingerprint; `false` leaves only the method, route, path parameters and query. */
+  /**
+   * Replaces the request body in the fingerprint; `false` leaves only the listener, method, route, its
+   * constraints, path parameters and query. Synchronous: a promise is refused. A route that takes `multipart/form-data` needs one, or `false`.
+   */
   fingerprint?: ((ctx: IContext) => unknown) | false
   /**
    * Whether the response is stored, asked once it is known. `false` releases the key, so a retry runs the handler
@@ -68,8 +71,9 @@ export interface HTTPIdempotentExecution {
    * the client that ran `BEGIN`, never the pool. An object is written by the route's response serializer for `status`,
    * so a field its schema leaves out is never stored, or by `JSON.stringify` when the schema declares none, under
    * `application/json; charset=utf-8`; a string or bytes need `headers['content-type']`; `undefined`, or a body JSON
-   * writes nothing for, is refused, `null` is not. `status` defaults to the route's declared status, else 200. Every
-   * refusal is a rejection.
+   * writes nothing for, is refused, `null` is not. `status` defaults to the route's declared status, else 200, and one
+   * outside 200 to 599 is refused. Every refusal is a rejection. Set a `Connection` header that nominates another before
+   * this call: a header it nominates later is still replayed.
    *
    * A response that goes out under the same status sends what was stored, so the first response and every retry carry
    * the same bytes. Once a write inside `transaction` succeeds, the transaction decides: the response that goes out is
@@ -131,7 +135,8 @@ export class IdempotencyHTTPBuilder {
 
   /**
    * Tells callers apart, so one caller never receives another's stored response. `false` shares one key namespace
-   * across every caller, on purpose. There is no default.
+   * across every caller, on purpose. There is no default. Synchronous: a promise fails the request, as any value but a
+   * string, a finite number or a bigint does.
    */
   scope(scope: HTTPIdempotencyScope | false): this {
     this.#scope = scope
@@ -229,6 +234,10 @@ export class IdempotencyHTTPBuilder {
  *   is refused with 409 rather than run again, unless `storeIf` answers `false`.
  * - A handler that outlives the server's handler timeout has the 503 stored: a retry replays it and the handler does
  *   not run again, and the late handler's `executionOf(ctx).complete(...)` is refused from the moment the timeout fires.
+ *   A transactional `complete` that resolved just before it can still commit behind the 503: a retry then receives the
+ *   committed response.
+ * - A `multipart/form-data` body `multipart()` leaves unread cannot be fingerprinted: it is answered 415 unless the route
+ *   has a `fingerprint` of its own or `fingerprint: false`.
  *
  * Scope the key by the authenticated caller, never by a header the client sends:
  *
@@ -284,7 +293,7 @@ export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<Idempot
 
         // Served here: the start-up check Idempotency() binds finds the route covered.
         route.options[kIdempotencyClaimed] = true
-        attachIdempotencyHooks(route, options, plugin, { service, logger })
+        attachIdempotencyHooks(route, options, plugin, { service, logger, listener: context.server.name })
       })
     },
   }

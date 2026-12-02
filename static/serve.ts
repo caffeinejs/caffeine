@@ -3,7 +3,6 @@ import { dirname, join, sep } from 'node:path'
 import { Readable } from 'node:stream'
 
 import {
-  ErrHTTPInternalServerError,
   ErrHTTPPreconditionFailed,
   Responder,
   appendVary,
@@ -79,11 +78,6 @@ export interface FileRequest {
   header(name: string): string | undefined
 }
 
-/** Where a failure to open a file is logged. */
-export interface FileLog {
-  error(fields: object, message: string): void
-}
-
 /** The answer {@link serveFile} decided on: written as status, headers, `Cache-Control`, then the body. */
 export interface FileDecision {
   readonly status: number
@@ -100,9 +94,6 @@ export interface ServeOptions {
   readonly via: 'route' | 'sendFile'
   /** Whether preconditions and ranges apply: a `GET` or a `HEAD` answering in place of a `200`. */
   readonly conditional: boolean
-  readonly log: FileLog
-  /** The request's ID, on what is logged. */
-  readonly reqId?: string
 }
 
 /** The stream buffer, so a slow reader holds one file descriptor and this much memory. */
@@ -201,7 +192,7 @@ export function prepareFile(disk: RootOnDisk, path: string, entry: ManifestFile,
  * whole `200`. A client that accepts no representation on disk gets identity, for a plugin that compresses to code.
  *
  * @throws {@link ErrHTTPPreconditionFailed} when `If-Match` or `If-Unmodified-Since` no longer holds
- * @throws {@link ErrHTTPInternalServerError} when the file cannot be opened, which is logged
+ * @throws ErrStaticManifest for a file it cannot open: the application's error handler answers it, a 500 by default
  */
 export async function serveFile(
   file: PreparedFile,
@@ -251,11 +242,11 @@ export async function serveFile(
         'content-range': `bytes ${start}-${end}/${selected.size}`,
       }
 
-      return { status: 206, headers, cacheControl, body: await openFile(selected, options, start, end) }
+      return { status: 206, headers, cacheControl, body: await openFile(selected, start, end) }
     }
   }
 
-  return { status: 200, headers: selected.headers, cacheControl, body: await openFile(selected, options) }
+  return { status: 200, headers: selected.headers, cacheControl, body: await openFile(selected) }
 }
 
 /**
@@ -285,7 +276,6 @@ function representationFor(file: PreparedFile, acceptEncoding: string | undefine
 
 async function openFile(
   representation: Representation,
-  { log, reqId }: ServeOptions,
   start = 0,
   // The last byte, always given: without it the stream reads once more to find the end, a read syscall per response.
   end = Math.max(representation.size - 1, 0),
@@ -295,9 +285,14 @@ async function openFile(
   try {
     fd = await openDescriptor(representation.path)
   } catch (err) {
-    // The manifest says the file is there, so the deployment changed under a running server.
-    log.error({ err, path: representation.path, reqId }, 'Cannot open a static file the manifest lists')
-    throw new ErrHTTPInternalServerError()
+    // The file was there at start-up, so the deployment changed under a running server.
+    const failure = new ErrStaticManifest(
+      representation.path,
+      'it cannot be opened, though it was there at start-up',
+      'Restart the server after replacing the files it serves',
+    )
+    failure.cause = err
+    throw failure
   }
 
   // A descriptor rather than a `FileHandle`: its stream reads with callbacks, not a promise per chunk. It closes the
@@ -416,7 +411,6 @@ export class FileResponder extends Responder {
   constructor(
     readonly file: PreparedFile,
     readonly via: 'route' | 'sendFile',
-    readonly log: FileLog,
   ) {
     super()
   }
@@ -429,7 +423,7 @@ export class FileResponder extends Responder {
     const decision = await serveFile(
       this.file,
       { method, header: name => ctx.req.header(name) },
-      { via: this.via, conditional, log: this.log, reqId: ctx.req.id },
+      { via: this.via, conditional },
     )
 
     // Nothing will send the file, so nothing would close it.

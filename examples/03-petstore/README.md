@@ -31,7 +31,8 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
   graph, configuration with secrets masked, every route and what protects it, health and more. See
   [Devtools](#devtools).
 - **Graceful shutdown** via `.shutdown()`: a drain that refuses readiness before it stops listening.
-- **Dockerised**: `docker-compose` brings up Postgres + the app, runs migrations, seeds demo data.
+- **Dockerised**: `docker-compose` brings up Postgres + the app, runs migrations, seeds demo data, and starts an
+  OpenTelemetry Collector, Prometheus and Grafana with a provisioned Petstore dashboard.
 
 ## Architecture
 
@@ -42,6 +43,7 @@ src/main.ts                        bootstrap: builds the container from the gene
 src/app.ts                         the whole wiring, in install order
 src/app.config.ts                  the entire configuration schema, its token, and the cookie names
 src/app.log.ts                     the pino logger handed to the application
+src/app.telemetry.ts               the OpenTelemetry SDK, exporting OTLP over HTTP
 src/app.container.ts               createContainer(...modules)
 src/root.gen.mod.ts                generated module graph (committed; `npm run generate` refreshes it)
 
@@ -58,10 +60,17 @@ src/util/errors/                   the global @Catch handlers and the error page
 src/util/testing/                  the stubbed GitHub OAuth flow the specs sign in with
 prisma/schema.prisma               Pet / User / Order / Payment models + enums, and the idempotency table
 prisma/migrations/                 committed migration history (applied with `migrate deploy`)
+observability/otel-collector.yaml  the collector: OTLP in, metrics to Prometheus, traces to its log
+observability/grafana/             the Prometheus datasource and the Petstore dashboard, provisioned at start
 ```
 
 The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and injected into every repository with
 `@Injectable([PrismaClient])`.
+
+Telemetry comes from `@caffeinejs/o11y`. The `O11y` feature starts the SDK built in `src/app.telemetry.ts`, and
+`o11y()`, the first plugin, records one span and one `http.server.request.duration` measurement per request.
+`@Traced()` on `PetsRepository.list` adds a child span for the query, and `telemetry(false)` on the home page leaves
+it unrecorded. A traced answer carries a `traceresponse` header.
 
 ## Two ways to declare a route
 
@@ -122,6 +131,20 @@ Postgres comes up, `prisma migrate deploy` applies migrations, the seed adds two
 (`alice` / `wonderland`), and the API listens on **<http://localhost:3000>**. Data survives restarts (named volume
 `petstore-pgdata`).
 
+The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus.
+Every port below but the application's is published on `127.0.0.1` only:
+
+| Service        | Address                 | What                                                            |
+| -------------- | ----------------------- | --------------------------------------------------------------- |
+| Petstore       | <http://localhost:3000> | the application                                                 |
+| Grafana        | <http://localhost:3001> | the Petstore dashboard; anonymous view, `admin`/`admin` to edit |
+| Prometheus     | <http://localhost:9092> | the metrics, queried with PromQL                                |
+| OTel Collector | `localhost:4318`        | OTLP over HTTP, for the app run outside Docker                  |
+
+The dashboard has four panels, from `http.server.request.duration`: requests per second by route, p95 latency by
+route, the share of 5xx responses, and responses by status code. Traces reach the collector too, but only appear in
+its log (`docker compose -f examples/03-petstore/docker-compose.yml logs otel-collector`): nothing here stores them.
+
 Running it outside Docker (`npm start`) uses the base file's port instead — **<http://localhost:9999>** — because
 the port `3000` above comes from the `docker` profile, which `docker-compose.yml` activates. Substitute it in the
 commands below if that is how you are running it.
@@ -130,11 +153,18 @@ commands below if that is how you are running it.
 
 Every setting lives in [config/application.yaml](config/application.yaml), validated against the schema in
 [src/app.config.ts](src/app.config.ts): the server address, the log level, the devtools address, the docs
-credentials and the GitHub OAuth settings. The schema declares no defaults, so a key the file misses fails the
+credentials, the GitHub OAuth settings and telemetry. The schema declares no defaults, so a key the file misses fails the
 start. Nothing in the application reads `process.env`.
 
+Telemetry is off by default (`telemetry.enabled: false`). Set it to `true` to send traces and metrics to an OTLP/HTTP
+collector at `telemetry.endpoint` (`http://localhost:4318` unless changed), under the service name
+`telemetry.serviceName`. Metrics are exported every 15 seconds. The `docker` profile turns it on and points it at the
+compose file's collector. `make example:petstore` starts the collector, Prometheus and Grafana beside Postgres and
+runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
+
 A profile file beside it, `application-<profile>.yaml`, is layered over the base when `CAFFEINE_PROFILES` names
-the profile: `docker` (port 3000) for `docker-compose.yml`, `test` (OS-assigned ports) for the tests.
+the profile: `docker` (port 3000) for `docker-compose.yml`, `telemetry` for `make example:petstore`, `test`
+(OS-assigned ports) for the tests.
 
 Secrets are not written in the file. Each is a placeholder, `'${env:NAME:-fallback}'`, read from the environment
 when the configuration loads, and falls back to a demo value so `npm start` works with no `.env` at all.
@@ -316,6 +346,15 @@ npm start -w @caffeinejs/example-petstore
 The generated module graph (`src/**/*.gen.mod.ts`) is **committed**, so a clone builds without running the CLI.
 Re-run `npm run generate -w @caffeinejs/example-petstore` after adding, moving or removing a file that declares an
 injectable, and commit what changes.
+
+The payment tests that need a real PostgreSQL are skipped unless `POSTGRES_URL` names a server. They create a database
+of their own there and drop it after, and never read `DATABASE_URL`. `make test-e2e` runs them too:
+
+```sh
+make postgres-up
+POSTGRES_URL=postgres://caffeine:caffeine@127.0.0.1:5432/caffeine \
+  npm test -w @caffeinejs/example-petstore -- payments.repository.pg
+```
 
 ## Devtools
 

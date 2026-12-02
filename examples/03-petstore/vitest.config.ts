@@ -69,6 +69,11 @@ export default defineConfig({
       '@caffeinejs/static': fileURLToPath(new URL('../../static/index.ts', import.meta.url)),
       // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
       '@caffeinejs/devtools': fileURLToPath(new URL('../../devtools/index.ts', import.meta.url)),
+      // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist. The subpaths
+      // first, for the prefix match the note above describes.
+      '@caffeinejs/o11y/http': fileURLToPath(new URL('../../o11y/http/index.ts', import.meta.url)),
+      '@caffeinejs/o11y/aop': fileURLToPath(new URL('../../o11y/aop/index.ts', import.meta.url)),
+      '@caffeinejs/o11y': fileURLToPath(new URL('../../o11y/index.ts', import.meta.url)),
       '@caffeinejs/testing/http': fileURLToPath(new URL('../../testing/http/index.ts', import.meta.url)),
       '@caffeinejs/testing': fileURLToPath(new URL('../../testing/index.ts', import.meta.url)),
       '@caffeinejs/brewer': fileURLToPath(new URL('../../brewer/index.ts', import.meta.url)),

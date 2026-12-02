@@ -9,10 +9,10 @@ import { defineConfig } from 'vitest/config'
 // (caching/store/redis/redis.e2e.ts) against the dockerized Redis and Valkey, the HTTP cache through a staged
 // Redis outage (caching.chaos.e2e.ts), and configuration against the dockerized Spring Cloud Config Server
 // (test/services/configserver), and the resilience strategies against a scripted dependency on a local socket
-// (resilience_*.e2e.ts), which needs no service, and idempotency against the dockerized PostgreSQL
-// (test/services/postgres): its store (idempotency/store/postgres/postgres.e2e.ts) and a payments API
-// (idempotency_payments.e2e.ts). Specs skip when their service is not up, unless
-// CAFFEINE_E2E_STRICT=1, which fails them instead.
+// (resilience_*.e2e.ts), which needs no service, multipart uploads from real clients (multipart.e2e.ts), which needs
+// none either, and idempotency against the dockerized PostgreSQL (test/services/postgres): its store
+// (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts). Specs skip when their
+// service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead.
 export default defineConfig({
   plugins: [
     swc.vite({
@@ -33,6 +33,7 @@ export default defineConfig({
       '@caffeinejs/http-node': fileURLToPath(new URL('../../http-node/index.ts', import.meta.url)),
       '@caffeinejs/http/platform': fileURLToPath(new URL('../../http/platform/index.ts', import.meta.url)),
       '@caffeinejs/http/compress': fileURLToPath(new URL('../../http/core/compress/index.ts', import.meta.url)),
+      '@caffeinejs/http/multipart': fileURLToPath(new URL('../../http/core/multipart/index.ts', import.meta.url)),
       // One copy of the route registry: the resilience HTTP check reads the routes the source decorators wrote.
       '@caffeinejs/http/decorators/registrar': fileURLToPath(
         new URL('../../http/decorators/registrar/index.ts', import.meta.url),

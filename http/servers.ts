@@ -3,6 +3,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { normalizeBasePath } from './base_path.js'
 import { boundTo } from './binding.js'
+import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import type { HookBatch } from './core/lifecycle/batch.js'
 import type { RouteGroupCompiler } from './core/routing/compile.js'
@@ -128,6 +129,7 @@ export class ServerSet {
       basePath: basePath ?? '',
       matcher: hosting.settings.matcher,
       address: () => entry.server?.address,
+      contextKey: input.contextKey as unknown as ContextKey<IContext>,
     }
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }

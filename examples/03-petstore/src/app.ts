@@ -16,12 +16,16 @@ import {
 import { node } from '@caffeinejs/http-node'
 import { Idempotency } from '@caffeinejs/idempotency'
 import { idempotency } from '@caffeinejs/idempotency/http'
+import { O11y, type TelemetrySDK } from '@caffeinejs/o11y'
+import { o11y, traceCorrelationID } from '@caffeinejs/o11y/http'
 import { OpenAPI, openapi } from '@caffeinejs/openapi'
 import { staticFiles } from '@caffeinejs/static'
 import { Second } from '@caffeinejs/std/duration'
+import type { ContextManager } from '@opentelemetry/api'
 
 import { GITHUB_SESSION_COOKIE, GITHUB_STATE_COOKIE, configuration } from './app.config.js'
 import { createLogger } from './app.log.js'
+import { createTelemetrySDK } from './app.telemetry.js'
 import { inventoriesRouter } from './inventories/index.js'
 import { ordersRouter } from './orders/index.js'
 import { APIErrorSchema, FallbackErrorHandler, HTTPErrorHandler } from './util/errors/index.js'
@@ -33,6 +37,8 @@ const publicRoot = fileURLToPath(new URL('../public', import.meta.url))
 export interface BuildAppOptions {
   /** The application logger, or `false` for a silent one. Tests pass `false`. */
   logger?: Logger | false
+  /** The SDK to run on instead of the configured one. Tests pass one that exports in memory. */
+  telemetry?: (contextManager: ContextManager) => TelemetrySDK
 }
 
 /**
@@ -60,7 +66,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       // The two handlers that render every thrown error: HTTPErrorHandler for an ErrHTTP, FallbackErrorHandler
       // for a validation failure or anything unexpected. Declaring them is not enough — this is what puts them
       // in front of the whole application.
-      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
+      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler).correlationID(traceCorrelationID))
       // The level follows configuration.
       .logger((b, { config }) => b.level(config.log.level))
       // Graceful shutdown: SIGTERM makes /readyz answer 503 immediately, the drain delay covers the
@@ -77,9 +83,22 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
         }
       })
 
+      // --- Telemetry first among the features: what the container creates before `Telemetry` is destroyed after the
+      // SDK has shut down, so everything installed after it can still record while it closes.
+      .install(
+        O11y((o, { config }) => {
+          if (options.telemetry !== undefined) {
+            o.sdk(options.telemetry(o.contextManager)).manage()
+          } else if (config.telemetry.enabled) {
+            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager)).manage()
+          }
+        }),
+      )
+
       // --- The authentication feature binds schemes and services into the container; where the `.install(...)`
       // sits makes no difference. The gate — `.use(authentication())` below — is what takes a slot: it lands
-      // exactly where it is written, first among the plugins, so nothing reading `req.user` registers ahead of it.
+      // exactly where it is written, ahead of every plugin that reads `req.user`: only `o11y()`, which reads nothing
+      // of the principal, is registered before it.
       .install(
         Authentication((auth, { config }) =>
           auth
@@ -152,6 +171,14 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       // Binds the IdempotencyService that the idempotency() plugin below runs on. The store is a container key, not an
       // instance: the PostgreSQL store bound in util/idempotency, which a test overrides with an in-memory one.
       .install(Idempotency(i => i.store(kIdempotencyStore)))
+      // First, so a request's span covers authentication and everything after it. Both signals follow the
+      // configuration: the application-wide switch.
+      .use(
+        o11y((o, { config }) => {
+          const enabled = options.telemetry !== undefined || config.telemetry.enabled
+          o.tracing(enabled).metrics(enabled)
+        }),
+      )
       .use(authentication())
       // Claims the Idempotency-Key of every route that declares @HTTPIdempotent (POST /payments) before its handler
       // runs, and stores the response as it goes out. The scope is the signed-in caller, whom the gate sets in its

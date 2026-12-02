@@ -117,18 +117,16 @@ di.bind(Logger, t => t.toFactory(ctx => new ConsoleLogger(ctx.container.get(AppC
 
 ```ts
 toAsyncFactory(factory)
+toAsyncFactory(factory, injections)
 ```
 
 Binds the key to an async factory function that returns a `Promise`. The
-container awaits the promise during `init()`.
+container awaits the promise during `init()`, after every async binding its
+injections reach. With `injections`, the factory gets one argument per entry, in
+order; without, it gets the `ResolutionContext`.
 
 ```ts
-di.bind(DatabasePool, t =>
-  t.toAsyncFactory(async ctx => {
-    const cfg = ctx.container.get(AppConfig)
-    return connectToDatabase(cfg.databaseUrl)
-  }),
-)
+di.bind(DatabasePool, t => t.toAsyncFactory(async (cfg: AppConfig) => connectToDatabase(cfg.databaseUrl), [AppConfig]))
 ```
 
 ### toFunction

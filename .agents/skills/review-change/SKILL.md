@@ -66,12 +66,15 @@ When unsure between two, give the lower one.
    reject, or a defect whose test you cannot make fail, goes to the user with your reason; never drop one silently.
    Then rerun the checks.
 5. **Check the fixes once, and only when the round had a blocking finding.** A round with none is the last: the checks
-   cover its fixes, not another review. Otherwise start one reviewer sub-agent afresh, and no extra reviewer. Its
-   prompt holds what step 3 lists, each blocking finding as it was reported, the files and lines each fix changed, and:
-   "Load the `review-change` skill and follow its Reviewer part on these fixes only: is each finding fixed, and did
-   its fix break anything? Raise nothing outside the lines named and the code that calls them. Change no file."
-   Act on what it reports as in step 4. This is the last round, whatever it finds: a blocking finding still open goes
-   to the user, and you start no further round unless the user asks for one.
+   cover its fixes, not another review. Otherwise start, in parallel and each with a fresh context, one reviewer
+   sub-agent and every extra reviewer your setup names, even one that did not report in step 3, run as step 3 says,
+   with a new report file each. Every
+   one gets the same prompt: what step 3 lists, each blocking finding as it was reported, the files and lines each fix
+   changed, and: "Load the `review-change` skill and follow its Reviewer part on these fixes only: is each finding
+   fixed, and did its fix break anything? Raise nothing outside the lines named and the code that calls them. Change
+   no file." An extra reviewer that cannot run or overruns is handled as in step 3. Wait for every reviewer and act on
+   what they report as in step 4. This is the last round, whatever they find: a blocking finding still open goes to the
+   user, and you start no further round unless the user asks for one.
 6. **Report** what each reviewer found in each round, any reviewer that did not report and why, what you fixed or
    rejected, and the nits you left. Say whether the change is ready to hand over. Do not offer another round.
 

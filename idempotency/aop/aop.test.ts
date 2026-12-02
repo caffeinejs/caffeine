@@ -93,6 +93,30 @@ class Payments {
   }
 }
 
+class Scoped {
+  runs = 0
+
+  @Idempotent({
+    name: 'scoped.later',
+    key: (orderID: string) => orderID,
+    scope: (async (orderID: string) => orderID) as unknown as (orderID: string) => string,
+  })
+  async later(orderID: string): Promise<string> {
+    this.runs++
+    return orderID
+  }
+
+  @Idempotent({
+    name: 'scoped.missing',
+    key: (orderID: string) => orderID,
+    scope: (() => undefined) as unknown as () => string,
+  })
+  async missing(orderID: string): Promise<string> {
+    this.runs++
+    return orderID
+  }
+}
+
 class Refunds {
   runs = 0
 
@@ -135,6 +159,26 @@ describe('@Idempotent', () => {
     expect(await payments.byAmount('o1', 10, 'second')).toBe('o1:10:first')
     expect(await codeOf(payments.byAmount('o1', 20, 'first'))).toBe('ERR_IDEMPOTENCY_KEY_REUSED')
     expect(payments.runs).toBe(1)
+  })
+
+  // A Promise scoped every caller alike, and a missing value dropped the scope: both shared one key namespace.
+  it('refuses a scope function that returns a Promise or nothing, naming the operation, without running', async () => {
+    const app = await boot([Scoped])
+    const scoped = app.container.get(Scoped)
+
+    await expect(scoped.later('o1')).rejects.toMatchObject({
+      code: 'ERR_IDEMPOTENCY_CONFIGURATION',
+      message: expect.stringContaining(
+        'Cannot scope the idempotency key of "scoped.later": scope part 0 is a Promise, not a string',
+      ) as string,
+    })
+    await expect(scoped.missing('o1')).rejects.toMatchObject({
+      code: 'ERR_IDEMPOTENCY_CONFIGURATION',
+      message: expect.stringContaining(
+        'Cannot scope the idempotency key of "scoped.missing": scope part 0 is undefined, not a string',
+      ) as string,
+    })
+    expect(scoped.runs).toBe(0)
   })
 
   it('calls a fingerprint written as a method on its options object', async () => {

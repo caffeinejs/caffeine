@@ -1,8 +1,8 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
-    reporters: ['default', 'junit'],
+    reporters: [...configDefaults.reporters, 'junit'],
     outputFile: {
       junit: './coverage/junit.xml',
     },
@@ -32,6 +32,7 @@ export default defineConfig({
       './distlock/vitest.config.ts',
       './resilience/vitest.config.ts',
       './idempotency/vitest.config.ts',
+      './o11y/vitest.config.ts',
       './integrations/typeorm/vitest.config.ts',
       './fetchy/fetchy/vitest.config.ts',
       './fetchy/fetchy-logging-interceptor/vitest.config.ts',

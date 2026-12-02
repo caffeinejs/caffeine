@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -24,14 +26,19 @@ export interface PostgresIdempotencyStoreOptions {
 const DEFAULT_TABLE = 'idempotency_records'
 const IDENTIFIER = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$/
 const ACQUIRE_ROUNDS = 3
+// PostgreSQL cuts a longer identifier, in bytes: a table name is ASCII.
+const MAX_IDENTIFIER = 63
 
 /**
  * An {@link IdempotencyStore} on a PostgreSQL table, for every instance of an application to share.
  *
  * The client is the caller's: the store never connects it, closes it or imports a driver. Give it a pool, since
- * heartbeats run beside the request, and give the pool a `connectionTimeoutMillis`: the store bounds its statements,
- * not the wait for a connection. Time is always the database's `clock_timestamp()`, so the clocks of the instances
+ * heartbeats run beside the request. Time is always the database's `clock_timestamp()`, so the clocks of the instances
  * never need to agree.
+ *
+ * `storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Give a `pg` pool a
+ * `connectionTimeoutMillis` and a `statement_timeout` that together stay below `storeTimeout`, so a blocked statement is
+ * canceled and answered first, each statement on its own when a claim runs several, and a `query_timeout` above it, so the pool drops a connection whose server never answers.
  *
  * `complete` given a `transaction` (the `pg` client that ran `BEGIN`, never the pool) writes on it, so the record
  * commits or rolls back with the effects written in it, and a holder whose lease was taken over cannot commit.
@@ -77,7 +84,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
   ttl         double precision,
   expires_at  timestamptz      NOT NULL
 )`,
-      `CREATE INDEX IF NOT EXISTS ${t.replace('.', '_')}_expires_at_idx ON ${t} (expires_at)`,
+      `CREATE INDEX IF NOT EXISTS ${indexName(t)} ON ${t} (expires_at)`,
       `CREATE OR REPLACE FUNCTION ${t}_visible() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   UPDATE ${t} SET expires_at = clock_timestamp() + NEW.ttl * interval '1 millisecond'
@@ -207,6 +214,17 @@ RETURNING 1`,
     release: `DELETE FROM ${t} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
     prune: `DELETE FROM ${t} WHERE key IN (SELECT key FROM ${t} WHERE expires_at <= clock_timestamp() LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING 1`,
   }
+}
+
+// A name cut to the limit can be one already taken, the table's own included, and IF NOT EXISTS then skips the index.
+function indexName(t: string): string {
+  const name = `${t.replace('.', '_')}_expires_at_idx`
+  if (name.length <= MAX_IDENTIFIER) {
+    return name
+  }
+
+  // Folded, as PostgreSQL folds an unquoted name.
+  return `idempotency_${createHash('sha256').update(t.toLowerCase()).digest('hex').slice(0, 16)}_expires_at_idx`
 }
 
 // The table name is the only text ever put into SQL: everything else is a parameter.

@@ -81,6 +81,9 @@ export interface JoinPoint<T = unknown> {
  *
  * An instance is woven once, by the first container that resolves it: another container that resolves the same object
  * runs the first container's aspects, not its own.
+ *
+ * An instance created after its aspect was reset runs the aspect the reset built; one created before keeps the aspect
+ * it was woven with.
  */
 export interface MethodAspect<T = unknown> {
   before?(joinPoint: JoinPoint<T>): void | Promise<void>
@@ -111,27 +114,30 @@ interface WeavingEntry {
  * resolved instance. Only targeted bindings receive an interceptor — untargeted bindings have
  * zero overhead.
  */
-export function buildAOPInterceptors(container: Container): Map<Function, PostResolutionInterceptor> {
-  const weavingMap = buildWeavingMap(container)
+export function buildAOPInterceptors(
+  container: Container,
+  weavingMap: Map<Function, WeavingEntry[]> = buildWeavingMap(container),
+): Map<Function, PostResolutionInterceptor> {
   const result = new Map<Function, PostResolutionInterceptor>()
 
   for (const [ctor, entries] of weavingMap) {
-    let resolved: ResolvedEntry[] | undefined
-    const methodMapCache = new WeakMap<object, Map<string | symbol, MethodAspect[]>>()
+    // Per binding: the aspects its method map was built from, so an aspect a reset rebuilt rebuilds it.
+    const methodMapCache = new WeakMap<
+      object,
+      { aspects: MethodAspect[]; methodMap: Map<string | symbol, MethodAspect[]> }
+    >()
 
     result.set(ctor, (ctx, instance) => {
-      resolved ??= entries.map(e => ({
-        aspect: ctx.container.get(e.aspectKey),
-        methods: e.methods,
-      }))
+      const aspects = entries.map(e => ctx.container.get(e.aspectKey))
 
-      let methodMap = methodMapCache.get(ctx.binding)
-      if (!methodMap) {
-        methodMap = buildMethodMap(instance, resolved, ctx, ctx.binding.type as AnyClass)
-        methodMapCache.set(ctx.binding, methodMap)
+      let cached = methodMapCache.get(ctx.binding)
+      if (cached === undefined || cached.aspects.some((aspect, i) => aspect !== aspects[i])) {
+        const resolved = entries.map((e, i) => ({ aspect: aspects[i], methods: e.methods }))
+        cached = { aspects, methodMap: buildMethodMap(instance, resolved, ctx, ctx.binding.type as AnyClass) }
+        methodMapCache.set(ctx.binding, cached)
       }
 
-      return weave(instance, methodMap, ctx.binding.type as AnyClass)
+      return weave(instance, cached.methodMap, ctx.binding.type as AnyClass)
     })
   }
 
@@ -499,6 +505,15 @@ function runAspect(aspect: MethodAspect, joinPoint: JoinPoint): unknown {
       result = aspect.around ? aspect.around(joinPoint) : joinPoint.proceed(...joinPoint.args)
     } catch (e) {
       return handleError(aspect, joinPoint, e as Error)
+    }
+    // An aspect with only `around` gets its result back as it returned it: the caller keeps that very object.
+    if (
+      aspect.before === undefined &&
+      aspect.afterReturn === undefined &&
+      aspect.afterThrow === undefined &&
+      aspect.after === undefined
+    ) {
+      return result
     }
     if (result instanceof Promise) {
       // Use two-arg .then so hook errors inside handleReturn don't route through handleError

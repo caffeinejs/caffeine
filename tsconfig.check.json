@@ -44,6 +44,9 @@
       "path": "./idempotency"
     },
     {
+      "path": "./o11y"
+    },
+    {
       "path": "./integrations/typeorm"
     },
     {

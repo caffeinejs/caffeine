@@ -12,6 +12,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IdempotencyCodec } from '../codec.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { IdempotencyService, type IdempotentRunOptions } from '../idempotency.js'
+import { scopeParts } from '../scope.js'
 
 /** What `@Idempotent` takes. `A` is the method's leading parameters the callbacks read; `R` what it resolves. */
 export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
@@ -108,6 +109,11 @@ function callFingerprint(options: StoredIdempotentOptions, args: unknown[]): unk
     : options.fingerprint(...args)
 }
 
+// The scope parts beside the operation's name. A scope function that returns nothing is refused, never read as no scope.
+function callScope(options: StoredIdempotentOptions, args: unknown[]): readonly string[] {
+  return options.scope === undefined ? [] : scopeParts(options.scope(...args), options.name)
+}
+
 /** Where the aspect sits among aspects: outside resilience's (`0`), so every retry of one call runs under one lease. */
 export const IDEMPOTENT_ASPECT_ORDER = -1
 
@@ -129,7 +135,7 @@ export class IdempotentAspect implements MethodAspect {
     const { options, name } = this.#plan(jp.ctor as AnyClass, jp.methodName)
     const args = jp.args
     const result = await this.#service.run(options.key(...args), () => jp.proceed(...jp.args) as Promise<unknown>, {
-      scope: [name, ...[options.scope?.(...args) ?? []].flat()],
+      scope: [name, ...callScope(options, args)],
       fingerprint: callFingerprint(options, args),
       ttl: options.ttl,
       lockTTL: options.lockTTL,

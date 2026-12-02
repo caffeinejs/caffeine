@@ -3,12 +3,14 @@ import type { Container } from '@caffeinejs/di'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
 import { kCookieSettings } from '../cookie/keys.js'
+import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import type { IRouteGroup } from '../routing/route.js'
 import { ErrAuthenticationCookies, ErrAuthenticationRequired, ErrAuthSchemeNotFound } from './auth/errors.js'
 import { OIDCRoutesRef } from './auth/oidc/oidc_routes_ref.js'
 import { mountOIDCRoutes } from './auth/oidc/routes.js'
 import { AuthenticationSchemeProvider } from './auth/scheme_provider.js'
 import { AuthenticationService } from './auth/service.js'
+import type { AuthzRouteService } from './authz/route_service.js'
 import { authenticateAndAuthorize, gateOf, ownRoute, resolveGate, type GatedRoute, type ResolvedGate } from './gate.js'
 
 /**
@@ -168,7 +170,15 @@ class AuthenticationGate implements HTTPPlugin {
     }
 
     const id = Symbol(label)
-    context.server.hook('onRoute', route => ownRoute(route, id, label))
+    // Captured as each route registers: what a later hook writes on the route changes nothing this gate enforces.
+    const authorizers = new WeakMap<RouteDefinition, AuthzRouteService>()
+    context.server.hook('onRoute', route => {
+      ownRoute(route, id, label)
+      const authorizer = route.route.authorization.authorizer
+      if (authorizer != null) {
+        authorizers.set(route, authorizer)
+      }
+    })
     context.server.hook('onRequest', ctx => {
       const route = ctx.route
       // This gate's `onRoute` saw every route its `onRequest` covers: the entry names the innermost gate. A miss has
@@ -178,7 +188,8 @@ class AuthenticationGate implements HTTPPlugin {
         return
       }
 
-      return gate(ctx, service, defaultScheme, entry?.gated, override)
+      const authorizer = route === undefined || entry === undefined ? undefined : authorizers.get(route)
+      return gate(ctx, service, defaultScheme, entry?.gated, authorizer, override)
     })
   }
 }
@@ -189,10 +200,11 @@ async function gate(
   service: AuthenticationService,
   defaultScheme: string,
   route: GatedRoute | undefined,
+  authorizer: AuthzRouteService | undefined,
   override: string | undefined,
 ): Promise<void> {
   // challenge() and forbid() set the status and headers, or a redirect: an empty body sends them.
-  if (!(await authenticateAndAuthorize(ctx, service, defaultScheme, route, override)) && !ctx.sent) {
+  if (!(await authenticateAndAuthorize(ctx, service, defaultScheme, route, authorizer, override)) && !ctx.sent) {
     ctx.body()
   }
 }

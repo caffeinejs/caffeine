@@ -15,18 +15,29 @@ example\:devtools:
 # A target-specific export, not a recipe line: make 3.81 (the macOS system make) ignores .ONESHELL, so an
 # `export` written in the recipe dies with the line's own shell and never reaches npm.
 example\:petstore: export DATABASE_URL ?= postgresql://petstore:petstore@localhost:5432/petstore?schema=public
+# config/application-telemetry.yaml: telemetry on, to the collector started below.
+example\:petstore: export CAFFEINE_PROFILES ?= telemetry
 # Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
 # that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
-example\:petstore: ## run the petstore example (Postgres in Docker, app on host at http://localhost:9999)
+example\:petstore: ## run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)
 	@$(MAKE) build:cli
-	@docker compose -f examples/03-petstore/docker-compose.yml up -d --wait --wait-timeout 60 postgres || { \
-		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres; \
+	@docker compose -f examples/03-petstore/docker-compose.yml up -d --wait --wait-timeout 60 \
+		postgres otel-collector prometheus grafana || { \
+		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres otel-collector prometheus grafana; \
 		exit 1; \
 	}
 	@npm run build
 	@npm run build -w @caffeinejs/example-petstore
 	@npm run db:migrate -w @caffeinejs/example-petstore
 	@npm run db:seed -w @caffeinejs/example-petstore
+# Right before the app starts, so the build output does not push it out of sight. The ports are the ones
+# config/application.yaml and docker-compose.yml set.
+	@printf '\n'
+	@printf '%-16s %s\n' 'Petstore' 'http://localhost:9999' 'API docs' 'http://localhost:9999/docs' \
+		'Devtools' 'http://127.0.0.1:9090/devtools (UI: make example:petstore-devtools)' \
+		'Grafana' 'http://localhost:3001' 'Prometheus' 'http://localhost:9092' \
+		'OTel Collector' 'http://localhost:4318 (OTLP over HTTP)' 'Postgres' 'localhost:5432'
+	@printf '\n'
 	@cd examples/03-petstore && ../../node_modules/.bin/tsx src/main.ts
 
 .PHONY: example\:petstore-devtools
@@ -66,7 +77,7 @@ example\:ad-exchange-load: ## load test a running ad exchange example (fails whe
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/load.ts
 
 help::
-	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres in Docker, app on host at http://localhost:9999)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:spa-dashboard" "run the SPA dashboard example (app on host at http://127.0.0.1:9010)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:watt" "run the Watt example (entrypoint at http://127.0.0.1:3042/shop, probes at http://127.0.0.1:9090)"

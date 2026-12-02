@@ -32,10 +32,11 @@ Run the checks when the change is complete, and again after every fix that follo
 
 One non-md file means the task is not docs-only: TSDoc inside `.ts`, `ai/llms.txt`, YAML, JSON, and a README next to a TypeScript change all count as code. When in doubt on code scope, run `make check`.
 
+- Run `make check`, `make test` and `make test:<pkg>` with `QUIET=1` (`make check QUIET=1`): the test runners then print only failing tests and their logs. The failure report is the same; a run without it prints every passing file into your context.
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.
 - A new production dependency or required peer must carry a license in the allowlist in `tools/check-licenses.mjs`; the `license-check` workflow fails the pull request otherwise.
 - A change to `http-node/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapter; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).
-- A code change under `fetchy/fetchy/**` also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the package's `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
+- A code change under `fetchy/fetchy/**`, `http/core/multipart/**` or `http-node/**` also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
 
 ### Build and check projects
 
@@ -256,6 +257,7 @@ The types say how a feature and a plugin are built and when each runs: read them
 - **Names.** A feature factory is PascalCase and a plugin factory camelCase. A capability that binds and also wires the server ships both under one name, cased apart: `Authentication()` and `authentication()`.
 - **Where a value goes depends on who reads it.** A setting a user tunes from the environment or a file goes in the application's configuration tree. A value the feature runs on is a field on its builder. What other code reads or injects is a container binding, made in `configure`. A plugin's own options stay in the closure the plugin is built in.
 - **No side channel.** A feature registers no configuration slice, publishes no key and adds no field to the resolved configuration. A plugin's options never go through a container key it reads back.
+- **Route options hold data.** A `RouteOptions` member, public or under a private symbol, holds settings or what a plugin resolved from them, never a function, service or object the framework calls on a request. Work on a request is a helper that takes the context and reads the route's data from `ctx.options`, such as `multipartBody(ctx)`, called by the handler or by a hook the plugin adds in `onRoute`. A function the user writes as a setting, such as `compressible`, is a setting.
 - **A fluent method is the last word.** A setter beats the block `config(...)` handed over, and configuration reaches a feature only because the application's configure callback handed it over. The existing features where `config(...)` overlays the setters are exceptions the maintainer made: a new feature is not one.
 - **A plugin that needs a feature** asks `context.hasFeature(name)` and throws `ErrFeatureNotInstalled` at start-up.
 - A start-up callback added to an application, a feature or a plugin takes the kit of the phase it runs in. It defines no context type of its own.

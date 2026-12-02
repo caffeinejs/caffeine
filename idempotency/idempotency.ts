@@ -29,6 +29,7 @@ import {
   type IdempotencyEventMap,
 } from './events.js'
 import { DEFAULT_IDEMPOTENCY_OPTIONS, resolveIdempotencyOptions, type IdempotencyOptions } from './options.js'
+import { scopeParts } from './scope.js'
 import type { IdempotencyLease, IdempotencyStore } from './store.js'
 
 /** What a failed call stored: read off the error it threw. */
@@ -162,8 +163,11 @@ const decoder = new TextDecoder()
  *     `maxLockHold`. A duplicate can run only after that, or if the store stayed unreachable for longer than
  *     `lockTTL` and the duplicate claimed the key before the next heartbeat.
  * - A handler that outlives its request (the server's handler timeout) has the 503 stored: a retry replays the 503
- *   and the handler does not run again, but the plugin cannot know how the late handler ended. With transactional
- *   completion its `complete` is refused from the moment the timeout fires, and its transaction rolls back.
+ *   and the handler does not run again, but the plugin cannot know how the late handler ended. Its `complete` is refused
+ *   from the moment the timeout fires, so a transactional handler rolls back. Three completions end otherwise: a
+ *   transactional one still writing is refused without the 503 being stored, so the key runs again once `lockTTL` lapses;
+ *   one without a transaction still writing stands; and a transaction whose `complete` resolved before the timeout can
+ *   still commit after it, and a retry then receives the committed response.
  * - A call whose key another call took over has its outcome replaced: `run` rejects with
  *   {@link ErrIdempotencyLeaseLost} rather than resolve a value the key does not hold.
  * - A store that fails at claim time fails the call with `ErrIdempotencyStore`. Nothing runs unprotected.
@@ -442,12 +446,8 @@ export class IdempotencyService implements OnDestroy {
 
 type Unsettled = Pick<IdempotentExecution, 'state' | 'keyHash'>
 
-function scopeList(scope: IdempotentCallOptions['scope']): readonly string[] {
-  if (scope === undefined) {
-    return []
-  }
-
-  return typeof scope === 'string' ? [scope] : [...scope]
+function scopeList(scope: unknown): readonly string[] {
+  return scope === undefined ? [] : scopeParts(scope)
 }
 
 function isUnsettled(execution: Unsettled): boolean {

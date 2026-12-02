@@ -1,6 +1,7 @@
-import { isValidKey, Scopes, type Binding, type Ctor, type InjectionToken } from '@caffeinejs/di'
+import { isValidKey, Scopes, type Binding, type ContextKey, type Ctor, type InjectionToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
+import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
 import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
@@ -34,6 +35,7 @@ export interface SlotIdentity {
   readonly matcher: RouteMatcherFactory
   /** Reads where the server listens, each time it is asked. */
   readonly address: () => ServerAddress | undefined
+  readonly contextKey: ContextKey<IContext>
 }
 
 /**
@@ -80,6 +82,10 @@ export class PluginSlot implements ScopedServer<any> {
 
   get address(): ServerAddress | undefined {
     return this.#server().address()
+  }
+
+  get contextKey(): ContextKey<IContext> {
+    return this.#server().contextKey
   }
 
   /** Whether the slot is a router's or a controller's, nested in its server's. */
@@ -289,6 +295,10 @@ class EntryServer implements ScopedServer<any> {
 
   get address(): ServerAddress | undefined {
     return this.#slot.address
+  }
+
+  get contextKey(): ContextKey<IContext> {
+    return this.#slot.contextKey
   }
 
   close(): void {

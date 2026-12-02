@@ -141,6 +141,24 @@ describe('authentication() on the engine', () => {
     expect(refused.headers.get('www-authenticate')).toBe('B')
   })
 
+  // What a route declares is read before onRoute runs: a later hook that rewrites it changes nothing the gate enforces.
+  it('keeps enforcing the policy a route registered with after a later onRoute hook clears its authorizer', async () => {
+    const { app } = gated()
+    app
+      .use(authentication())
+      .use({
+        register(context) {
+          context.server.hook('onRoute', route => {
+            route.route.authorization.authorizer = undefined
+          })
+        },
+      })
+      .mount(guarded('/p'))
+    await app.bootstrap()
+
+    expect((await app.request('/p')).status).toBe(401)
+  })
+
   // What a policy protects is a route, and an unknown URL is not one.
   it('answers a URL no route matches with 404, under a fallback policy', async () => {
     const { app } = gated()

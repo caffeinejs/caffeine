@@ -33,6 +33,7 @@
     "distlock",
     "resilience",
     "idempotency",
+    "o11y",
     "integrations/*",
     "fetchy/*",
     "cli",

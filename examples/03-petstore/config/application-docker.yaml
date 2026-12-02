@@ -1,3 +1,8 @@
 # The `docker` profile, which docker-compose.yml activates.
 server:
   port: 3000
+
+# Telemetry on, to the collector docker-compose.yml starts beside the app.
+telemetry:
+  enabled: true
+  endpoint: http://otel-collector:4318

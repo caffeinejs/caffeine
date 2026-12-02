@@ -229,6 +229,12 @@ jobs:
       - name: E2E
         run: npm run test:e2e
 
+      # The suite creates a database of its own there, and drops it.
+      - name: E2E Petstore
+        env:
+          POSTGRES_URL: postgres://caffeine:caffeine@127.0.0.1:5432/caffeine
+        run: npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false
+
       - name: Service Logs
         if: ${{ failure() }}
         run: |

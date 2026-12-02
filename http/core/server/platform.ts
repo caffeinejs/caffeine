@@ -58,7 +58,7 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * body to tell of is read as having none.
    */
   hasBody(native: N): boolean
-  /** Whether something other than the route started reading the body. */
+  /** Whether something other than the route started reading the body, or set it to be decoded as text. */
   bodyConsumed(native: N): boolean
   /**
    * The whole body, counted to at most `limit` bytes. Called once the engine has checked {@link bodyConsumed} and the

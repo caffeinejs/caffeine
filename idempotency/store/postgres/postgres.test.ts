@@ -99,6 +99,37 @@ describe('PostgresIdempotencyStore', { timeout: 60_000 }, () => {
     expect(index).toBe('CREATE INDEX IF NOT EXISTS billing_idem_expires_at_idx ON billing.idem (expires_at)')
   })
 
+  // PostgreSQL cuts an identifier at 63 bytes: a cut index name was the table's own, or another table's index, and
+  // IF NOT EXISTS then skipped it without a word.
+  for (const [label, schema, tables] of [
+    ['a table name of 63 characters', undefined, ['t'.repeat(63)]],
+    ['two long tables of one long schema', 's'.repeat(40), [`${'r'.repeat(30)}a`, `${'r'.repeat(30)}b`]],
+  ] as const) {
+    it(`gives ${label} an index on its expiry`, async () => {
+      const db = new PGlite()
+      try {
+        if (schema !== undefined) {
+          await db.query(`CREATE SCHEMA ${schema}`)
+        }
+
+        for (const table of [...tables, ...tables]) {
+          for (const statement of PostgresIdempotencyStore.schema(
+            schema === undefined ? table : `${schema}.${table}`,
+          )) {
+            await db.query(statement)
+          }
+        }
+
+        const indexed = await db.query<{ tablename: string }>(
+          "SELECT tablename FROM pg_indexes WHERE indexdef LIKE '%(expires_at)' ORDER BY tablename",
+        )
+        expect(indexed.rows.map(row => row.tablename)).toEqual([...tables])
+      } finally {
+        await db.close()
+      }
+    })
+  }
+
   // The trigger that dates a record from its commit has no IF NOT EXISTS: a second migration run must still pass.
   it('creates a schema-qualified table, its index and its trigger twice without failing', async () => {
     const db = new PGlite()
