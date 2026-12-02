@@ -25,18 +25,28 @@ Every finding has one, and the Author acts on it:
   A defect is blocking only when the finding names the input and the wrong result, traced in the code.
 - **should-fix**: a line the diff adds or changes breaks a rule of `AGENTS.md` or `CONVENTIONS.md`; a TSDoc or a
   message it adds states something false; or a defect the reviewer suspects and did not trace.
-- **nit**: everything else a reviewer would still mention.
+- **nit**: everything else a reviewer would still mention, and a defect that only misuse reaches.
 
-When unsure between two, give the lower one.
+**Misuse** is application code or configuration that the types or the TSDoc rule out, or that no working application
+has a reason to write. A defect only misuse reaches is a nit however wrong the result: guarding against every mistake
+never ends. The finding names the mistake; when it cannot, the defect is not misuse. Never misuse:
+
+- what comes from outside the application: a request, a token, a message, an upstream's answer;
+- a correct use that is rare: an unusual mix of supported options, concurrent calls, a failure, a shutdown. Rarity
+  alone never lowers a severity;
+- a mistake the API makes easy and does not report, when it opens a security hole or loses data.
+
+When unsure between two severities, give the lower one.
 
 ## Author
 
 1. **Run the checks** `CONVENTIONS.md` § Checks names for the scope of the diff, and fix them until they
    pass.
 2. **Run your tool's bug review** where it has one, such as `/code-review` in Claude Code, without letting it change
-   files. Fix the defects it finds, test-first (`CONVENTIONS.md` § Tests), then rerun the checks. Skip it when the diff
-   changes only tests and `*.md` files, and say so in the reviewers' prompt. Run a cleanup command such as `/simplify`
-   only when the user asks for it: it proposes refactors, which Working rules: Minimum change keeps out of the diff.
+   files. Give each defect it finds a severity (§ Severity) and fix all but the nits, test-first (`CONVENTIONS.md`
+   § Tests), then rerun the checks. Skip it when the diff changes only tests and `*.md` files, and say so in the
+   reviewers' prompt. Run a cleanup command such as `/simplify` only when the user asks for it: it proposes refactors,
+   which Working rules: Minimum change keeps out of the diff.
 3. **Start the reviewers in parallel, each with a fresh context:** one reviewer sub-agent, and every extra reviewer
    your `Agent coordination` setup names (`AGENTS.md` § Agent coordination). For the sub-agent in Claude Code: the
    Agent tool with the sub-agent type your setup names for the `yours` tier, `general-purpose` when it names none,

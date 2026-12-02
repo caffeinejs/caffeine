@@ -75,11 +75,12 @@ installed per user, so check for its agents (`egm:egm-implementation-readiness`,
    - "Read the root `AGENTS.md` (give its absolute path) and the rule sections the plan quotes. Check every claim
      against the code. Never use `docs/`, `<package>/docs/**`, a `README.md` other than `.agents/skills/README.md`, or
      `ai/` as evidence: they may be stale."
-3. Fix the plan for each Blocker and Major finding, or tell the user why you reject it. List the rest with the plan.
-4. Run a second round only when the first reported a Blocker: `egm:egm-implementation-readiness` and
-   `egm:egm-codebase-details` alone, each told what the first round found and what you changed. That round is the
-   last, whatever it reports: a Blocker still open goes to the user with the plan. A round is never repeated to get
-   a clean one.
+3. Fix the plan for each Blocker and Major finding, or tell the user why you reject it. A finding that only misuse
+   reaches (`review-change` § Severity) is listed, not fixed. List the rest with the plan.
+4. Run a second round only when the first reported a Blocker you fixed or rejected, not one you only listed:
+   `egm:egm-implementation-readiness` and `egm:egm-codebase-details` alone, each told what the first round found and
+   what you changed. That round is the last, whatever it reports: a Blocker still open goes to the user with the plan.
+   A round is never repeated to get a clean one.
 
 The EGM skills can be started only by the user. When the design itself is still open, recommend
 `/egm:egm-brainstorm`, then `/egm:egm-draft` and `/egm:egm-review`, before writing the plan:
