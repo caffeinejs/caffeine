@@ -4,31 +4,26 @@ import type { IRoute } from '@caffeinejs/http'
 import type { RequestBodyObject, SchemaObject } from '../spec/spec.js'
 import type { ComponentRegistry } from './components.js'
 
-/** Methods that carry no request body, whatever else the route declares. */
-const BODYLESS = new Set(['GET', 'HEAD', 'DELETE', 'TRACE'])
+/** Methods whose request body the HTTP engine never reads, whatever else the route declares. */
+const BODYLESS = new Set(['GET', 'HEAD', 'TRACE'])
+
+/** Whether the HTTP engine reads a request body on `method`. */
+export function carriesBody(method: string): boolean {
+  return !BODYLESS.has(method.toUpperCase())
+}
 
 /** Pickers that mean the handler reads a multipart upload. */
-const MULTIPART_PICKERS = new Set([
-  'multipart:file',
-  'multipart:files',
-  'multipart:formdata',
-  'multipart:streamfile',
-  'multipart:streamfiles',
-  'multipart:streamparts',
-  'multipart:streamfile:web',
-  'multipart:streamfiles:web',
-  'multipart:streamparts:web',
-])
+const MULTIPART_PICKERS = new Set(['multipart:file', 'multipart:files', 'multipart:formdata', 'multipart:parts'])
 
 /** Pickers naming a single file field, which is what lets the synthesized schema name its properties. */
-const NAMED_FILE_PICKERS = new Set(['multipart:file', 'multipart:streamfile', 'multipart:streamfile:web'])
+const NAMED_FILE_PICKERS = new Set(['multipart:file'])
 
 /**
  * Derives an operation's request body, or `undefined` when it has none.
  *
  * Two sources, in order: the authored `@Schema({ body })`, and — when there is no body schema but the handler
  * takes file pickers — a synthesized `multipart/form-data` schema built from the field names those pickers
- * ask for. The synthesis is the point: an upload route is fully described by `@Args([$p.file('file')])`.
+ * ask for. The synthesis is the point: an upload route is fully described by `@Args([$multipart.file('file')])`.
  *
  * A body schema declaring `$t.File()` is the other way to write an upload, and the only one available to a
  * handler that takes no pickers: it is documented as `multipart/form-data` from the schema alone.
@@ -38,7 +33,7 @@ export function deriveRequestBody(
   registry: ComponentRegistry,
   context: string,
 ): RequestBodyObject | undefined {
-  if (route.method.every(method => BODYLESS.has(method.toUpperCase()))) {
+  if (route.method.every(method => !carriesBody(method))) {
     return undefined
   }
 
@@ -93,8 +88,9 @@ function requestMediaTypes(route: IRoute<unknown>, multipart: boolean): string[]
  * Builds the `multipart/form-data` schema from the file pickers a handler declares.
  *
  * `format: 'binary'` on a string is how OpenAPI spells a file upload, and it is what makes a consumer render
- * a file picker rather than a text box. An unnamed picker (`$p.files()`, `$p.formData()`) contributes an
- * open-ended object instead, because the handler reads whatever was sent and no field name is knowable.
+ * a file picker rather than a text box. An unnamed picker (`$multipart.files()`, `$multipart.formData()`) contributes
+ * an open-ended object instead, because the handler reads whatever was sent and no field name is knowable. No file is
+ * required: a picker yields `undefined` for one the client left out.
  */
 function multipartSchema(route: IRoute<unknown>): SchemaObject {
   const properties: Record<string, SchemaObject> = {}
@@ -121,7 +117,6 @@ function multipartSchema(route: IRoute<unknown>): SchemaObject {
   return {
     type: 'object',
     properties,
-    required: Object.keys(properties),
     ...(open ? { additionalProperties: true } : {}),
   }
 }

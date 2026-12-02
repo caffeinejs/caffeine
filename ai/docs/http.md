@@ -6,7 +6,8 @@ listens on a node:http, node:https or node:http2 server. `adapter: bun()`, from 
 `Bun.serve`. With no adapter the application has no socket of its own: the runtime calls `app.fetch`, as Deno and
 workers do. `authentication()`, `csrf()`, `cors()`, `healthProbes()`, cookies and error handling are
 imported from `@caffeinejs/http` and run under every adapter. `compression()`, `decompression()` and their
-decorators are imported from `@caffeinejs/http/compress`.
+decorators are imported from `@caffeinejs/http/compress`, `multipart()`, `@Multipart` and `$multipart` from
+`@caffeinejs/http/multipart`.
 
 ```ts
 import { Controller, Get, Post, Args, $p, createWebApplication } from '@caffeinejs/http'
@@ -668,6 +669,85 @@ app.use(decompression(d => d.encodings('gzip', 'br')))
   `decompression: false` decodes nothing, `decompression: {}` keeps the plugin's, and a method's list replaces its
   controller's.
 - Register it once, where it covers the routes it should, and tune a route with `.config({ decompression: ... })`.
+
+## Multipart uploads
+
+`multipart()`, from `@caffeinejs/http/multipart`, reads `multipart/form-data` request bodies. It is off until
+registered, on the application, a listener, a router or a controller, and covers that scope's routes.
+
+```ts
+import { multipart } from '@caffeinejs/http/multipart'
+import { MiB } from '@caffeinejs/std/bytes'
+
+app.use(multipart(m => m.maxFileSize(10 * MiB).maxFiles(5)))
+```
+
+- It covers a route in its scope that carries a body, does not read it with `@BodyAsStream` or `@BodyAsBuffer`, and has
+  no body schema or one holding `$t.File()` or `$t.Files()`. A route whose body schema describes a parsed body keeps the
+  `415` for a `multipart/form-data` body. On a covered route the body is left unread: `ctx.req.body()` stays
+  `undefined` and the body schema is not validated against it.
+- Read the body with `multipartBody(ctx)`, or with `$multipart` in `@Args`. `parts()` streams it, part by part, in
+  the order sent: a field is `{ kind: 'field', name, value, type }` and a file `{ kind: 'file', name, filename, type,
+  stream }`, so a large file is never held in memory. `formData()` buffers the whole body as a `FormData`, and
+  `file(name?)` and `files()` return the first file (or the first under `name`, `undefined` when none came) and every
+  file, as `File`s, for small uploads.
+- One body is read one way, once, forward. `formData()`, `file()` and `files()` share one read, and `formData()` after a
+  few `parts()` holds the rest. Read or cancel a file's `stream` before asking for the next part: a file whose
+  next part was asked for first fails with `ErrMultipartPartSkipped`.
+
+```ts
+import { Args, BodyLimit, Controller, Post } from '@caffeinejs/http'
+import { $multipart, type MultipartPart } from '@caffeinejs/http/multipart'
+import { GiB } from '@caffeinejs/std/bytes'
+
+@Controller('/uploads')
+export class UploadController {
+  @Post('/avatar')
+  @Args([$multipart.file('avatar')])
+  async avatar(avatar: File | undefined) {
+    return { name: avatar?.name, size: avatar?.size }
+  }
+
+  @Post('/video')
+  @BodyLimit(2 * GiB)
+  @Args([$multipart.parts()])
+  async video(parts: AsyncIterableIterator<MultipartPart>) {
+    let size = 0
+    for await (const part of parts) {
+      if (part.kind === 'file') {
+        for await (const chunk of part.stream) {
+          size += chunk.byteLength
+        }
+      }
+    }
+    return { size }
+  }
+}
+```
+
+- Limits, set on `multipart(m => ...)` with `maxFileSize(size)`, `maxFieldSize(size)`, `maxFiles(count)` and
+  `maxFields(count)`; `config(config.app.multipart)` reads them from the configuration tree, and a fluent method
+  replaces the same member. Defaults: `maxFileSize` unset (only `bodyLimit` holds a file), `maxFieldSize`
+  `1 * MiB`, `maxFiles` 100, `maxFields` 1000; `0` refuses every file or field. One part's headers are capped at
+  16 KiB, not configurable. A setting that is not one, a size that is not a whole number of bytes above 0 and a
+  count that is not a whole number of 0 or more fail start-up with `ErrConfiguration`. A route sets its own with
+  `.config({ multipart: { maxFiles: 1 } })` or `@Multipart({ maxFiles: 1 })`, laid over the plugin's member by member;
+  start-up fails where a route that carries a body sets it and the `multipart()` over it does not cover the route. A
+  route outside every `multipart()` ignores it.
+- `bodyLimit` caps the whole body, files and fields together, and the server's default is `1 * MiB`. Raise it
+  on an upload route with `.bodyLimit(...)` or `@BodyLimit(...)`.
+- Answers: a body that does not parse is a `400` `ErrMultipartMalformed`, code `ERR_MULTIPART_MALFORMED`. A body over
+  `bodyLimit` is a `413` with the code `ERR_HTTP_CONTENT_TOO_LARGE`; one over a setting above, or with a part whose
+  headers pass 16 KiB, is a `413` `ErrMultipartLimit`, code `ERR_MULTIPART_LIMIT`, whose `limit` names `maxFileSize`,
+  `maxFieldSize`, `maxFiles`, `maxFields` or `partHeaders`. A `multipart/form-data` body on a route `multipart()` does
+  not cover, and `multipartBody(ctx)` on a request with another media type, are a `415`. `multipartBody(ctx)` on a
+  route `multipart()` does not cover throws `ErrMultipartNotEnabled`, code `ERR_MULTIPART_NOT_ENABLED`, which answers
+  `500`. A bad boundary and a declared `Content-Length` over the limit fail before the handler runs.
+- A file's `filename` and `type` come from the client and are never verified. `filename` is one file name, any path
+  the client sent dropped; check the bytes where the type matters. A part header folded over two lines, and a `\"`
+  escape in a quoted name, are refused as malformed.
+- Register it once, where it covers the routes it should. Over a route two `multipart()` cover, the innermost one's
+  settings hold, the route's over them.
 
 ## Plugins
 

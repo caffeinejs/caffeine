@@ -24,15 +24,7 @@ import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { nameProblem, type ManifestFile, type StaticManifest } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
 import { readFileEntry, scan } from './scan/scan.js'
-import {
-  FileResponder,
-  prepareFile,
-  rootOnDisk,
-  verifyHashes,
-  type FileLog,
-  type FilePolicy,
-  type PreparedFile,
-} from './serve.js'
+import { FileResponder, prepareFile, rootOnDisk, verifyHashes, type FilePolicy, type PreparedFile } from './serve.js'
 
 /** Authors static file serving through {@link StaticBuilder}. */
 export type StaticConfigurer<C = unknown> = HTTPPluginConfigurer<StaticBuilder, C>
@@ -43,17 +35,16 @@ export interface ServedMount {
   readonly files: ReadonlyMap<string, PreparedFile>
 }
 
-/** What `sendFile` reads for a route: its server's mounts, and where a failed open is logged. */
+/** What `sendFile` reads for a route: its server's mounts. */
 export interface ServedMounts {
   readonly mounts: readonly ServedMount[]
-  readonly log: FileLog
 }
 
 /** Where a route keeps the mounts of the `staticFiles()` covering it, for `sendFile`. */
 export const kServedMounts: unique symbol = Symbol('caffeine.static.served-mounts')
 
-/** Where the plugin logs: a failed open, and one line per mount at start-up. */
-type StaticLog = FileLog & { info(fields: object, message: string): void }
+/** Where the plugin logs: one line per mount at start-up. */
+type StaticLog = { info(fields: object, message: string): void }
 
 declare module '@caffeinejs/http' {
   interface RouteOptions {
@@ -363,13 +354,12 @@ class StaticFiles implements HTTPPlugin {
     const routes = routesOf(mounts)
     // This registration's own routes, which its checks hold.
     const mine = Symbol('caffeine.static.route')
-    const served: ServedMounts = { mounts: mounts.map(({ root, files }) => ({ root, files })), log }
+    const served: ServedMounts = { mounts: mounts.map(({ root, files }) => ({ root, files })) }
 
     context.server.hook('onRoute', route => {
       // A second `staticFiles(...)` over the route adds its mounts: `sendFile` finds either by its root.
       const prior = route.options[kServedMounts]
-      route.options[kServedMounts] =
-        prior === undefined ? served : { mounts: [...prior.mounts, ...served.mounts], log: prior.log }
+      route.options[kServedMounts] = prior === undefined ? served : { mounts: [...prior.mounts, ...served.mounts] }
     })
 
     // Once every route is in, the router's own rules say what answers each file under a directory: a longer wildcard
@@ -424,7 +414,7 @@ class StaticFiles implements HTTPPlugin {
       into
         .get(url)
         .name(`static_${n++}`)
-        .handler(target.kind === 'file' ? fileHandler(target.file, log) : directoryHandler(target.files, log))
+        .handler(target.kind === 'file' ? fileHandler(target.file) : directoryHandler(target.files))
     }
 
     context.server.mount(...mounted)
@@ -595,9 +585,9 @@ function describe(mount: PreparedMount, file: PreparedFile): string {
   return relative(process.cwd(), join(mount.root, file.path)).replaceAll('\\', '/')
 }
 
-function fileHandler(file: PreparedFile, log: FileLog): () => FileResponder {
+function fileHandler(file: PreparedFile): () => FileResponder {
   // A responder holds nothing of a request: one serves every request for the file.
-  const responder = new FileResponder(file, 'route', log)
+  const responder = new FileResponder(file, 'route')
   return () => responder
 }
 
@@ -606,7 +596,7 @@ function asRequested(url: string): string {
   return url.replaceAll('%', '%25')
 }
 
-function directoryHandler(files: ReadonlyMap<string, PreparedFile>, log: FileLog): (ctx: IContext) => FileResponder {
+function directoryHandler(files: ReadonlyMap<string, PreparedFile>): (ctx: IContext) => FileResponder {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
 
@@ -623,7 +613,7 @@ function directoryHandler(files: ReadonlyMap<string, PreparedFile>, log: FileLog
 
     let responder = responders.get(file)
     if (responder === undefined) {
-      responder = new FileResponder(file, 'route', log)
+      responder = new FileResponder(file, 'route')
       responders.set(file, responder)
     }
 

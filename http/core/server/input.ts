@@ -3,8 +3,10 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
 import { andThen, isThenable } from '../lifecycle/lifecycle.js'
+import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
@@ -26,6 +28,18 @@ export interface RouteInput {
   readonly validators: readonly (readonly [ValidationSlot, StandardSchemaV1])[]
   /** The route in failures, e.g. `POST /pets`. */
   readonly route: string
+}
+
+/**
+ * On a route's options: the limits `multipart()` resolved for a route it covers. On such a route the engine leaves a
+ * `multipart/form-data` body unread, for `multipartBody(ctx)`.
+ */
+export const kMultipart: unique symbol = Symbol('caffeine.http.multipart')
+
+declare module '../routing/options.js' {
+  interface RouteOptions {
+    [kMultipart]?: MultipartLimits
+  }
 }
 
 /**
@@ -142,6 +156,11 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
+      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s preHandler hook.
+      if (ctx.options[kMultipart] !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
+        return
+      }
+
       const parsed = parsedMediaType(type!)
       return req.readBodyBytes().then(bytes => req.setSlot('body', parseBody(parsed, bytes)))
     }

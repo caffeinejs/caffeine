@@ -12,7 +12,6 @@
   },
   "ignorePatterns": [
     "**/dist/**",
-    "multipart/**",
     "view/**",
     "parked/**",
     ".agents/**",

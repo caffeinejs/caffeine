@@ -82,21 +82,20 @@ export function send(
   })
 }
 
-/** A Bun process serving the compression fixture, and how to stop it. */
+/** A Bun process serving the named fixture under `http/platform/bun/_testdata/`, and how to stop it. */
 export interface BunFixture {
   readonly origin: string
   stop(): Promise<void>
 }
 
-// Under http/platform/bun/: only http/platform/ may import the Bun adapter.
-const BUN_FIXTURE = fileURLToPath(new URL('../../platform/bun/_testdata/compress.ts', import.meta.url))
-
 /**
- * Spawns `bun` on the fixture, which serves the built package with the Bun adapter, `compression()` and
- * `decompression()`, and resolves once it prints where it listens.
+ * Spawns `bun` on the named fixture under `http/platform/bun/_testdata/`, which serves the built package with the Bun
+ * adapter, and resolves once it prints where it listens. The fixture sits under http/platform/bun/: only
+ * http/platform/ may import the Bun adapter.
  */
-export async function startBunFixture(): Promise<BunFixture> {
-  const child = spawn('bun', [BUN_FIXTURE], { stdio: ['ignore', 'pipe', 'pipe'] })
+export async function startBunFixture(file: string = 'compress.ts'): Promise<BunFixture> {
+  const fixture = fileURLToPath(new URL(`../../platform/bun/_testdata/${file}`, import.meta.url))
+  const child = spawn('bun', [fixture], { stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => (stderr += String(chunk)))
 

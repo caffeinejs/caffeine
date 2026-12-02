@@ -45,8 +45,9 @@ test\:%: ## run the test suite of a single package (e.g. test:http)
 # Firefox is left out by default: Playwright's Firefox does not launch on every machine. CI passes all three.
 BROWSERS ?= chromium webkit
 
-test-browser: ## run the fetchy core suite in the BROWSERS engines (default: chromium webkit; CI adds firefox)
+test-browser: ## run the fetchy and http browser suites in the BROWSERS engines (default: chromium webkit; CI adds firefox)
 	@npm run build -w @caffeinejs/fetchy && npm run test:browser -w @caffeinejs/fetchy -- $(addprefix --project fetchy-,$(BROWSERS))
+	@npm run build -w @caffeinejs/http-node && npm run test:browser -w @caffeinejs/http -- $(addprefix --project http-,$(BROWSERS))
 
 .PHONY: check
 check: ## run all checks
@@ -117,7 +118,7 @@ $(foreach parent,$(NESTED_WORKSPACE_PARENTS),$(eval $(call lint_nested,$(parent)
 
 .PHONY: bench
 bench: ## list available benchmarks
-	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead fetchy:bun testing resilience aspect config-read config-reload"
+	@echo "Available benchmarks: helloworld startup memory request request:bun mixedscopes authn caching di di-compare di-compile di-perf fastify fetchy fetchy:overhead fetchy:bun testing resilience aspect config-read config-reload multipart"
 	@echo "Usage: make bench:<type> (e.g. make bench:helloworld)"
 
 bench\:%: ## build and run a benchmark (e.g. bench:helloworld)

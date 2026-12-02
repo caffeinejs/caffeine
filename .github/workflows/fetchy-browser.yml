@@ -1,4 +1,4 @@
-name: Fetchy browser tests
+name: Browser tests
 
 on:
   workflow_dispatch:

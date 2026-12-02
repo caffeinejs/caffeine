@@ -26,7 +26,7 @@ import { ComponentRegistry } from './components.js'
 import { defaultOperationId, operationSite, routerBaseName } from './naming.js'
 import { deriveParameters } from './parameters.js'
 import { translatePath } from './paths.js'
-import { deriveRequestBody } from './request_body.js'
+import { carriesBody, deriveRequestBody } from './request_body.js'
 import { deriveResponses } from './responses.js'
 import { authorizationNote, buildSecuritySchemes, deriveSecurity } from './security.js'
 
@@ -190,6 +190,9 @@ function addRoute(ctx: AddRouteInput): void {
     operation.servers = servers
   }
 
+  // A route serving a bodyless method and a body-carrying one documents the body on the latter only.
+  const { requestBody: _requestBody, ...withoutBody } = operation
+
   for (const template of templates) {
     const item = (ctx.paths[template] ??= {})
 
@@ -197,7 +200,7 @@ function addRoute(ctx: AddRouteInput): void {
       const lower = method.toLowerCase()
 
       if (FIXED_METHODS.has(lower)) {
-        item[lower as HTTPMethod] = operation
+        item[lower as HTTPMethod] = carriesBody(method) ? operation : withoutBody
         continue
       }
 
@@ -219,6 +222,7 @@ function addRoute(ctx: AddRouteInput): void {
         continue
       }
 
+      // carriesBody() is true for every method outside the fixed verbs: this operation keeps its body.
       item.additionalOperations ??= {}
       item.additionalOperations[method.toUpperCase()] = operation
     }

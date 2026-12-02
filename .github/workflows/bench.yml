@@ -23,6 +23,7 @@ on:
           - helloworld
           - memory
           - mixedscopes
+          - multipart
           - authn
           - caching
           - startup
