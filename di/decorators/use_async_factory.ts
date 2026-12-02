@@ -16,9 +16,10 @@ import { extendInjectableAttributes } from './registrar/index.js'
  * typed from the list. They replace the constructor's injections, whichever side of `@Injectable` it is written on.
  *
  * @param factory - Async factory function returning a promise of the instance.
- * @param injections - One injection per factory parameter, in order.
- * @throws ErrInvalidDecorator when `injections` does not match the factory's parameters, before any decorator of the
- * class applies.
+ * @param injections - One injection per parameter, in order: one for each parameter the function counts is
+ *   required, and a parameter with a default may take one too.
+ * @throws {@link ErrInvalidDecorator} when `injections` has fewer entries than the factory has parameters, before any
+ * decorator of the class applies.
  *
  * @example
  * ```ts
@@ -42,12 +43,13 @@ export function UseAsyncFactory<T>(
 
   // Here, not in the decorator: every decorator expression of a class runs before any decorator applies, so nothing of
   // the class is registered when the list is refused.
-  if (injections !== undefined && injections.length !== factory.length) {
+  // At least one per parameter the function counts: one with a default, or a rest parameter, takes an extra one.
+  if (injections !== undefined && injections.length < factory.length) {
     throw new ErrInvalidDecorator(
       errMessage(
-        `Cannot use @${UseAsyncFactory.name}: its factory has ${factory.length} parameter(s) but ${injections.length} injection(s) were provided`,
+        `Cannot use @${UseAsyncFactory.name}: its factory has ${factory.length} parameter(s) but only ${injections.length} injection(s) were provided`,
       )
-        .solutions(`Give @${UseAsyncFactory.name} one injection per factory parameter, in order`)
+        .solutions(`Give @${UseAsyncFactory.name} an injection for every factory parameter, in order`)
         .reference('@caffeinejs/di', ErrInvalidDecorator)
         .build(),
     )

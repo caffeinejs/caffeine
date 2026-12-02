@@ -111,8 +111,10 @@ interface WeavingEntry {
  * resolved instance. Only targeted bindings receive an interceptor — untargeted bindings have
  * zero overhead.
  */
-export function buildAOPInterceptors(container: Container): Map<Function, PostResolutionInterceptor> {
-  const weavingMap = buildWeavingMap(container)
+export function buildAOPInterceptors(
+  container: Container,
+  weavingMap: Map<Function, WeavingEntry[]> = buildWeavingMap(container),
+): Map<Function, PostResolutionInterceptor> {
   const result = new Map<Function, PostResolutionInterceptor>()
 
   for (const [ctor, entries] of weavingMap) {

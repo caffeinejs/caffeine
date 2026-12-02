@@ -584,6 +584,48 @@ describe('@Traced', () => {
     expect(h.ended.length).toBe(1)
   })
 
+  // A promise's own `then` is the application's: observing it reads none of the promise's own properties.
+  it('returns a promise whose own then getter throws, and ends its span', async () => {
+    const made = Object.defineProperty(Promise.resolve(42), 'then', {
+      get(): never {
+        throw new Error('then down')
+      },
+    })
+    class Orders {
+      @Traced()
+      place(): Promise<number> {
+        return made
+      }
+    }
+    const orders = await boot(Orders)
+
+    const result = orders.place()
+
+    expect(await Promise.prototype.then.call(result, (value: unknown) => value)).toBe(42)
+    expect((await h.spans(1)).length).toBe(1)
+  })
+
+  // Chaining reads `constructor` to pick the species: when that throws, the promise reaches the caller as it is.
+  it('returns a promise whose constructor getter throws as it is, and ends its span', async () => {
+    const made = Object.defineProperty(Promise.resolve(42), 'constructor', {
+      get(): never {
+        throw new Error('constructor down')
+      },
+    })
+    class Orders {
+      @Traced()
+      place(): Promise<number> {
+        return made
+      }
+    }
+    const orders = await boot(Orders)
+
+    const result = orders.place()
+
+    expect(result).toBe(made)
+    expect(h.ended.length).toBe(1)
+  })
+
   // Weaving the service resolves the aspect, and with it `Telemetry`: the async factory waits for both.
   it('bootstraps an async factory, bound before O11y, that injects a traced service', async () => {
     class Orders {

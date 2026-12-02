@@ -208,7 +208,8 @@ export class BindingSpec<TValue, K = unknown> {
    * order, typed from the list.
    *
    * @param factory - The async factory to bind to the key.
-   * @param injections - One injection per factory parameter, in order.
+   * @param injections - One injection per parameter, in order: one for each parameter the function counts is
+   *   required, and a parameter with a default may take one too.
    *
    * @example
    * ```ts
@@ -243,12 +244,13 @@ export class BindingSpec<TValue, K = unknown> {
       typeof dep === 'object' ? (dep as InjectionDescriptor) : { key: dep },
     )
 
-    if (normalized.length !== factory.length) {
+    // At least one per parameter the function counts: one with a default, or a rest parameter, takes an extra one.
+    if (normalized.length < factory.length) {
       throw new ErrInvalidBinding(
         errMessage(
-          `Cannot bind "${keyStr(this.key)}": its async factory has ${factory.length} parameter(s) but ${normalized.length} injection(s) were provided`,
+          `Cannot bind "${keyStr(this.key)}": its async factory has ${factory.length} parameter(s) but only ${normalized.length} injection(s) were provided`,
         )
-          .solutions('Give toAsyncFactory one injection per factory parameter, in order')
+          .solutions('Give toAsyncFactory an injection for every factory parameter, in order')
           .reference('@caffeinejs/di', ErrInvalidBinding)
           .build(),
       )
@@ -270,7 +272,8 @@ export class BindingSpec<TValue, K = unknown> {
    * `[Repository]` types the first parameter as `Repository`.
    *
    * @param fn - The function to bind to the key.
-   * @param injections - One injection per function parameter, in order.
+   * @param injections - One injection per parameter, in order: one for each parameter the function counts is
+   *   required, and a parameter with a default may take one too.
    *
    * @example
    * ```ts
@@ -296,10 +299,11 @@ export class BindingSpec<TValue, K = unknown> {
       typeof dep === 'object' ? (dep as InjectionDescriptor) : { key: dep },
     )
 
-    if (normalized.length !== fn.length) {
+    // At least one per parameter the function counts: one with a default, or a rest parameter, takes an extra one.
+    if (normalized.length < fn.length) {
       throw new ErrInvalidBinding(
         errMessage(
-          `Cannot bind function "${fn.name || '<anonymous>'}": function has ${fn.length} parameter(s) but ${normalized.length} injection(s) were provided`,
+          `Cannot bind function "${fn.name || '<anonymous>'}": function has ${fn.length} parameter(s) but only ${normalized.length} injection(s) were provided`,
         )
           .reference('@caffeinejs/di', ErrInvalidBinding)
           .build(),
@@ -325,6 +329,7 @@ export class BindingSpec<TValue, K = unknown> {
    * ```
    */
   aliasOf(targetKey: InjectionToken<TValue>): this {
+    this.binding.aliasTarget = targetKey
     this.binding.factoryCreator = (_k, _b, container): Factory<TValue> => {
       const other = container.getBinding(targetKey as TypedKey<TValue>)
       if (!other) {

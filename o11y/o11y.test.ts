@@ -7,7 +7,7 @@ import { context, createContextKey, metrics, ROOT_CONTEXT, trace, type ContextMa
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { O11y, type O11yConfigurer, type TelemetrySDK } from './o11y.js'
+import { O11y, type O11yBuilder, type O11yConfigurer, type TelemetrySDK } from './o11y.js'
 import { telemetryHarness, type TelemetryHarness } from './otel.testkit.js'
 import { Telemetry } from './telemetry.js'
 
@@ -104,6 +104,7 @@ describe('O11y', () => {
   it('shuts the SDK down once when the application closes', async () => {
     const sdk = fakeSDK()
     const booted = build(o => {
+      o.manage()
       o.sdk(sdk)
     })
 
@@ -118,6 +119,7 @@ describe('O11y', () => {
     const sdk = fakeSDK()
     const booted = build(
       o => {
+        o.manage()
         o.sdk(sdk)
       },
       { container: new CaffeineIoC({ lazy: true, decorators: false }) },
@@ -137,6 +139,7 @@ describe('O11y', () => {
     const sdk: TelemetrySDK = { start: () => undefined, shutdown: vi.fn(async () => Promise.reject(err)) }
     const booted = build(
       o => {
+        o.manage()
         o.sdk(sdk)
       },
       { logger },
@@ -152,6 +155,7 @@ describe('O11y', () => {
   // A test run, or a process that restarts its application, boots a second one after the first has closed.
   it("exports through the second application's own providers once the first has closed", async () => {
     await build(o => {
+      o.manage()
       o.sdk(registeringSDK(h, o.contextManager))
     }).bootstrap()
     await app?.close()
@@ -159,6 +163,7 @@ describe('O11y', () => {
 
     try {
       await build(o => {
+        o.manage()
         o.sdk(registeringSDK(h2, o.contextManager))
       }).bootstrap()
       const telemetry = app!.container.get(Telemetry)
@@ -205,6 +210,7 @@ describe('O11y', () => {
     const held = Promise.withResolvers<void>()
     let released = false
     const booted = build(o => {
+      o.manage()
       o.sdk({
         start: () => {
           throw startErr
@@ -236,6 +242,7 @@ describe('O11y', () => {
     let tracedDuringShutdown = false
     const booted = build(o => {
       const sdk = registeringSDK(h, o.contextManager)
+      o.manage()
       o.sdk({
         start: sdk.start,
         shutdown: async () => {
@@ -258,6 +265,7 @@ describe('O11y', () => {
       throw startErr
     })
     const booted = build(o => {
+      o.manage()
       o.sdk(sdk)
     })
 
@@ -284,6 +292,7 @@ describe('O11y', () => {
       }),
     }
     const booted = build(o => {
+      o.manage()
       o.sdk(sdk)
     })
     let settled = false
@@ -305,6 +314,7 @@ describe('O11y', () => {
 
   it("exports through a second application's providers after the first one's start failed", async () => {
     const failed = build(o => {
+      o.manage()
       o.sdk({
         start: () => {
           register(h, o.contextManager)
@@ -319,6 +329,7 @@ describe('O11y', () => {
 
     try {
       await build(o => {
+        o.manage()
         o.sdk(registeringSDK(h2, o.contextManager))
       }).bootstrap()
       app!.container.get(Telemetry).tracer('t').startSpan('s').end()
@@ -349,6 +360,7 @@ describe('O11y', () => {
   // An SDK built without the feature's manager registers its own; the next application must still be able to start.
   it('clears the context manager its SDK registered, whichever it is', async () => {
     const booted = build(o => {
+      o.manage()
       o.sdk({
         start: () => {
           trace.setGlobalTracerProvider(h.tracerProvider)
@@ -398,11 +410,88 @@ describe('O11y', () => {
     expect(context.with(ctx, () => context.active())).toBe(ctx)
   })
 
-  it('boots and closes with no SDK', async () => {
-    const booted = build(() => undefined)
+  it('boots and closes with no SDK, managed or not', async () => {
+    for (const configure of [(): void => undefined, (o: O11yBuilder): void => void o.manage()]) {
+      const booted = build(configure)
 
-    await expect(booted.bootstrap()).resolves.toBe(undefined)
-    expect(booted.container.get(Telemetry)).toBeInstanceOf(Telemetry)
-    await expect(booted.close()).resolves.toBe(undefined)
+      await expect(booted.bootstrap()).resolves.toBe(undefined)
+      expect(booted.container.get(Telemetry)).toBeInstanceOf(Telemetry)
+      await expect(booted.close()).resolves.toBe(undefined)
+    }
+  })
+
+  // Shutting the SDK down and clearing what it registered are the caller's, unless the application is handed them.
+  it('leaves the SDK running and its registrations in place on close when it does not manage it', async () => {
+    const shutdown = vi.fn(async () => undefined)
+    const booted = build(o => {
+      o.sdk({ start: () => register(h, o.contextManager), shutdown })
+    })
+    await booted.bootstrap()
+
+    await booted.close()
+    trace.getTracer('t').startSpan('s').end()
+
+    expect(shutdown).toHaveBeenCalledTimes(0)
+    expect(h.ended.length).toBe(1)
+  })
+
+  // A reset rebuilds `Telemetry`: an SDK the application does not manage is still running, and is not started again.
+  it('keeps an unmanaged SDK running when Telemetry is rebuilt', async () => {
+    const start = vi.fn(() => undefined)
+    const booted = build(o => {
+      o.sdk({
+        start: () => {
+          start()
+          register(h, o.contextManager)
+        },
+        shutdown: vi.fn(async () => undefined),
+      })
+    })
+    await booted.bootstrap()
+
+    await booted.container.resetInstance(Telemetry)
+
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('shuts a managed SDK down and starts it again when Telemetry is rebuilt', async () => {
+    const start = vi.fn(() => undefined)
+    const shutdown = vi.fn(async () => undefined)
+    const booted = build(o => {
+      o.manage()
+      o.sdk({
+        start: () => {
+          start()
+          register(h, o.contextManager)
+        },
+        shutdown,
+      })
+    })
+    await booted.bootstrap()
+
+    await booted.container.resetInstance(Telemetry)
+
+    expect(shutdown).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a failed start to the application when it does not manage the SDK', async () => {
+    const startErr = new Error('exporter misconfigured')
+    const shutdown = vi.fn(async () => undefined)
+    const booted = build(o => {
+      o.sdk({
+        start: () => {
+          register(h, o.contextManager)
+          throw startErr
+        },
+        shutdown,
+      })
+    })
+
+    await expect(booted.bootstrap()).rejects.toBe(startErr)
+    trace.getTracer('t').startSpan('s').end()
+
+    expect(shutdown).toHaveBeenCalledTimes(0)
+    expect(h.ended.length).toBe(1)
   })
 })

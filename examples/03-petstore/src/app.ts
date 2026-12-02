@@ -85,9 +85,9 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(
         O11y((o, { config }) => {
           if (options.telemetry !== undefined) {
-            o.sdk(options.telemetry(o.contextManager))
+            o.sdk(options.telemetry(o.contextManager)).manage()
           } else if (config.telemetry.enabled) {
-            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager))
+            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager)).manage()
           }
         }),
       )

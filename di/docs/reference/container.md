@@ -450,7 +450,12 @@ resetInstances(): Promise<void>
 Resets all instances. On the next resolution, fresh
 instances are created.
 
-> Note that async bindings are automatically reloaded after being disposed.
+Async bindings are rebuilt at once: torn down after the bindings that depend on
+them, and rebuilt after their own dependencies. A failing hook or factory does
+not stop the reset, and the first failure is rethrown once it has finished; an
+async binding whose rebuild failed keeps the instance it tore down, and so do
+the bindings rebuilt on it. Once start-up has failed, a reset is refused with
+that failure.
 
 ### resetInstance
 

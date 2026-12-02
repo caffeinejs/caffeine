@@ -9,7 +9,7 @@ import { ContextStorage, type ExecutionContext } from './context.js'
 import { ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
 import type { Factory } from './factory.js'
 import { $i } from './injection.js'
-import { token } from './key.js'
+import { token, type InjectionToken } from './key.js'
 import type { ResolutionContext } from './resolution_context.js'
 import { bindScope, Scopes, unbindScope, type Scope } from './scope.js'
 
@@ -520,6 +520,150 @@ describe('initializing eager singletons', function () {
     }
   })
 
+  // A factory still running after init() has rejected, and the caller has seen it, meets the same policy.
+  describe('after init() has rejected', function () {
+    function failedStart(): {
+      di: CaffeineIoC
+      resume: () => void
+      lookup: Promise<{ created: unknown; unbuilt: unknown }>
+      pools: () => number
+      created: () => unknown
+      createdKey: InjectionToken
+    } {
+      class Created {}
+      class Late {}
+      class Failing {}
+      class Pool {}
+      const held = Promise.withResolvers<void>()
+      const lookup = Promise.withResolvers<{ created: unknown; unbuilt: unknown }>()
+      let pools = 0
+      let created: unknown
+      const di = new CaffeineIoC({ decorators: false })
+      di.hooks.on('onBindingInitialized', ({ key, instance }) => {
+        if (key === Created) {
+          created = instance
+        }
+      })
+      const attempt = (key: unknown): unknown => {
+        try {
+          return di.get(key as typeof Created)
+        } catch (err) {
+          return err
+        }
+      }
+      di.bind(Created, t => t.toSelf().lifetime(Scopes.SINGLETON).lazy(false))
+      di.bind(Late, t =>
+        t
+          .toFunction(async () => {
+            await held.promise
+            lookup.resolve({ created: attempt(Created), unbuilt: attempt(Pool) })
+            return new Late()
+          })
+          .lifetime(Scopes.SINGLETON)
+          .lazy(false),
+      )
+      di.bind(Failing, t =>
+        t
+          .toFunction(() => {
+            throw new Error('start-up failed')
+          })
+          .lifetime(Scopes.SINGLETON)
+          .lazy(false),
+      )
+      di.bind(Pool, t =>
+        t
+          .toFunction(() => {
+            pools++
+            return new Pool()
+          })
+          .lifetime(Scopes.SINGLETON)
+          .lazy(true),
+      )
+      return {
+        di,
+        resume: () => held.resolve(),
+        lookup: lookup.promise,
+        pools: () => pools,
+        created: () => created,
+        createdKey: Created,
+      }
+    }
+
+    it('still resolves an instance already created', async function () {
+      const { di, resume, lookup, created } = failedStart()
+      await expect(di.init()).rejects.toThrow('start-up failed')
+
+      resume()
+
+      expect(created()).not.toBe(undefined)
+      expect((await lookup).created).toBe(created())
+    })
+
+    it('still resolves an instance already created through a resolver', async function () {
+      const { di, created, createdKey } = failedStart()
+      await expect(di.init()).rejects.toThrow('start-up failed')
+
+      expect(di.resolver(createdKey)()).toBe(created())
+    })
+
+    it('fails a binding not yet created with the start-up error, building nothing', async function () {
+      const { di, resume, lookup, pools } = failedStart()
+      await expect(di.init()).rejects.toThrow('start-up failed')
+
+      resume()
+
+      expect((await lookup).unbuilt).toEqual(new Error('start-up failed'))
+      expect(pools()).toBe(0)
+    })
+  })
+
+  it('refuses to reset once start-up has failed, building nothing', async function () {
+    class First {}
+    class Skipped {}
+    let skipped = 0
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(First, t =>
+      t.toAsyncFactory(async () => {
+        throw new Error('start-up failed')
+      }),
+    )
+    di.bind(Skipped, t =>
+      t.toAsyncFactory(async () => {
+        skipped++
+        return new Skipped()
+      }),
+    )
+    await expect(di.init()).rejects.toThrow('start-up failed')
+
+    await expect(di.resetInstance(Skipped)).rejects.toThrow('start-up failed')
+    await expect(di.resetInstances()).rejects.toThrow('start-up failed')
+
+    expect(skipped).toBe(0)
+  })
+
+  // A failure while compiling fails the container too: a reset builds nothing afterwards.
+  it('refuses to reset after compiling failed, building nothing', async function () {
+    class Pool {}
+    class Missing {}
+    class Consumer {
+      constructor(readonly missing: Missing) {}
+    }
+    let pools = 0
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Pool, t =>
+      t.toAsyncFactory(async () => {
+        pools++
+        return new Pool()
+      }),
+    )
+    di.bind(Consumer, t => t.toSelf([Missing]))
+    const failure = await di.init().catch((err: unknown) => err)
+
+    await expect(di.resetInstance(Pool)).rejects.toBe(failure)
+
+    expect(pools).toBe(0)
+  })
+
   // One eager factory may wait on another created after it, as a readiness signal does.
   it('starts every eager factory before waiting on a promise one returns', async function () {
     class First {}
@@ -683,6 +827,188 @@ describe('ordering async bindings', function () {
     expect(di.get(Warmup).service.telemetry).toEqual(Object.assign(new Telemetry(), { label: 'warmup' }))
   })
 
+  // Resolution takes the primary: a secondary that depends on the consumer closes no cycle.
+  it('resolves one after the primary async binding of a shared token, ignoring a secondary that depends on it', async function () {
+    const kStore = token<Telemetry>(Symbol('store'))
+    class Secondary {
+      constructor(readonly warmup: Warmup) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t => t.toAsyncFactory(async (store: Telemetry) => new Warmup(new Service(store)), [kStore]))
+    di.bind(kStore, t => t.toAsyncFactory(async () => new Telemetry()).primary())
+    di.bind(Secondary, t => t.toAsyncFactory(async (warmup: Warmup) => new Secondary(warmup), [Warmup]).names(kStore))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(kStore))
+  })
+
+  it('resolves one after an async binding it names through an alias', async function () {
+    const kAlias = token<Telemetry>(Symbol('telemetry-alias'))
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t => t.toAsyncFactory(async (telemetry: Telemetry) => new Warmup(new Service(telemetry)), [kAlias]))
+    di.bind(kAlias, t => t.aliasOf(Telemetry))
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  // An optional deferred key resolves at once, not through a proxy: it orders.
+  it('resolves one after an async binding it names as an optional deferred key', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Warmup, t =>
+      t.toAsyncFactory(
+        async (telemetry: Telemetry | undefined) => new Warmup(new Service(telemetry ?? new Telemetry())),
+        [$i.optional($i.defer(() => Telemetry))],
+      ),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
+  })
+
+  // Ordering reads the aspects as compile wove them, not by asking the pointcut again.
+  it('resolves one after an async binding of an aspect whose pointcut reads the class interceptors', async function () {
+    class Audit implements MethodAspect {
+      constructor(readonly telemetry: Telemetry) {}
+      around(jp: JoinPoint): unknown {
+        return jp.proceed()
+      }
+    }
+    class Plain {
+      run(): string {
+        return 'ran'
+      }
+    }
+    class Caller {
+      constructor(readonly ran: string) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Caller, t => t.toAsyncFactory(async (plain: Plain) => new Caller(plain.run()), [Plain]))
+    di.bind(Plain, t => t.toSelf())
+    di.aspect(Audit, s =>
+      s
+        .toClass(Audit, [Telemetry])
+        .pointcuts($aop.pointcut(({ binding }, cls) => cls === Plain && binding.interceptors.length === 0, 'run')),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Caller).ran).toBe('ran')
+  })
+
+  // A collection resolves every deferred key at once: only a lone, required deferred key waits behind a proxy.
+  it('resolves one after an async binding a collection of deferred keys holds', async function () {
+    class Pools {
+      constructor(readonly all: Telemetry[]) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Pools, t =>
+      t.toAsyncFactory(async (all: Telemetry[]) => new Pools(all), [$i.allOf($i.defer(() => Telemetry))]),
+    )
+    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
+
+    await di.init()
+
+    expect(di.get(Pools).all).toEqual([di.get(Telemetry)])
+  })
+
+  // A map holds named bindings only: an unnamed one that depends on the consumer closes no cycle.
+  it('resolves one after the named async bindings of a map, ignoring an unnamed one that depends on it', async function () {
+    const kGroup = token<Telemetry>(Symbol('group'))
+    class Members {
+      constructor(readonly members: Map<unknown, Telemetry>) {}
+    }
+    class Member extends Telemetry {}
+    class Unnamed extends Telemetry {
+      constructor(readonly members: Members) {
+        super()
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Members, t =>
+      t.toAsyncFactory(async (members: Map<unknown, Telemetry>) => new Members(members), [$i.mapped(kGroup)]),
+    )
+    // Through an alias, which the circular-reference check does not follow, so start-up reaches the ordering.
+    const kMembers = token<Members>(Symbol('members-alias'))
+    di.bind(kMembers, t => t.aliasOf(Members))
+    di.bind(kGroup, t => t.toAsyncFactory(async (members: Members) => new Unnamed(members), [kMembers]))
+    di.bind(Member, t => t.toAsyncFactory(async () => new Member()).names(kGroup))
+
+    await di.init()
+
+    expect([...di.get(Members).members.values()]).toEqual([di.get(Member)])
+  })
+
+  // A collection never hands a consumer the bindings that answer to its own key: they order nothing for it.
+  it('ignores, in a collection, a binding that also answers to the consumer key', async function () {
+    const kConsumer = token<Telemetry>(Symbol('consumer'))
+    const kItems = token<Telemetry>(Symbol('items'))
+    class Item extends Telemetry {}
+    class Consumer extends Telemetry {
+      constructor(readonly items: Telemetry[]) {
+        super()
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(kConsumer, t =>
+      t.toAsyncFactory(async (items: Telemetry[]) => new Consumer(items), [$i.allOf(kItems)]).primary(),
+    )
+    di.bind(Telemetry, t =>
+      t.toAsyncFactory(async (consumer: Telemetry) => new Item(), [kConsumer]).names(kItems, kConsumer),
+    )
+    di.bind(Item, t => t.toAsyncFactory(async () => new Item()).names(kItems))
+
+    await di.init()
+
+    expect((di.get(kConsumer) as Consumer).items).toEqual([di.get(Item)])
+  })
+
+  // A collection of a deferred key never hands the consumer the bindings of its own key, its own key included.
+  it('ignores, in a collection of a deferred key, the bindings that answer to the consumer key', async function () {
+    const kSelf = token<Telemetry>(Symbol('self'))
+    class Other extends Telemetry {
+      constructor(readonly self: Telemetry) {
+        super()
+      }
+    }
+    class All extends Telemetry {
+      constructor(readonly all: Telemetry[]) {
+        super()
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Other, t => t.toAsyncFactory(async (self: Telemetry) => new Other(self), [kSelf]).names(kSelf))
+    di.bind(kSelf, t =>
+      t.toAsyncFactory(async (all: Telemetry[]) => new All(all), [$i.allOf($i.defer(() => kSelf))]).primary(),
+    )
+
+    await di.init()
+
+    expect((di.get(kSelf) as All).all).toEqual([])
+    expect(di.get(Other).self).toBe(di.get(kSelf))
+  })
+
+  // A later target replaces the alias: what it no longer resolves orders nothing.
+  it('orders nothing by an alias a later target replaced', async function () {
+    class Pool extends Telemetry {}
+    class Client {
+      constructor(readonly pool: Pool) {}
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Client, t => t.toAsyncFactory(async (pool: Pool) => new Client(pool), [Pool]))
+    di.bind(Pool, t => t.aliasOf(Client as never).toAsyncFactory(async () => new Pool()))
+
+    await di.init()
+
+    expect(di.get(Client).pool).toBe(di.get(Pool))
+  })
+
   // A provider resolves later: it orders nothing, so it closes no cycle.
   it('orders nothing by a provider it injects', async function () {
     class Starter extends Telemetry {
@@ -725,5 +1051,93 @@ describe('ordering async bindings', function () {
     await di.init()
 
     expect(di.get(Caller).ran).toBe('ran')
+  })
+})
+
+describe('resetting async bindings', function () {
+  class Pool {
+    open = true
+  }
+  class Client {
+    constructor(readonly pool: Pool) {}
+  }
+
+  // Torn down after what depends on it and rebuilt before it: a client never holds a closed pool.
+  it('tears a client down before its pool, and rebuilds it on the new pool, in a bulk reset', async function () {
+    const poolOpenAtClientTeardown: boolean[] = []
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Client, t =>
+      t
+        .toAsyncFactory(async (pool: Pool) => new Client(pool), [Pool])
+        .preDestroy(client => void poolOpenAtClientTeardown.push(client.pool.open)),
+    )
+    di.bind(Pool, t =>
+      t
+        .toAsyncFactory(async () => new Pool())
+        .preDestroy(pool => {
+          pool.open = false
+        }),
+    )
+    await di.init()
+    const before = di.get(Pool)
+
+    await di.resetInstances()
+
+    expect(poolOpenAtClientTeardown).toEqual([true])
+    expect(di.get(Pool)).not.toBe(before)
+    expect(di.get(Client).pool).toBe(di.get(Pool))
+    expect(di.get(Client).pool.open).toBe(true)
+  })
+
+  // A second bulk reset waits for the first: an earlier rebuild never lands after a later one destroyed its pool.
+  it('runs overlapping bulk resets one after the other', async function () {
+    const paused: Array<Promise<void>> = []
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Client, t =>
+      t.toAsyncFactory(
+        async (pool: Pool) => {
+          await paused.shift()
+          return new Client(pool)
+        },
+        [Pool],
+      ),
+    )
+    di.bind(Pool, t =>
+      t
+        .toAsyncFactory(async () => new Pool())
+        .preDestroy(pool => {
+          pool.open = false
+        }),
+    )
+    await di.init()
+    const held = Promise.withResolvers<void>()
+    paused.push(held.promise)
+
+    const first = di.resetInstances()
+    await new Promise(resolve => setImmediate(resolve))
+    const second = di.resetInstances()
+    await new Promise(resolve => setImmediate(resolve))
+    held.resolve()
+    await Promise.all([first, second])
+
+    expect(di.get(Client).pool).toBe(di.get(Pool))
+    expect(di.get(Client).pool.open).toBe(true)
+  })
+
+  // Compiled but not yet initialized, a bulk reset still builds the async bindings, as a single reset does.
+  it('builds the async bindings in a bulk reset once compiled, before init()', async function () {
+    let pools = 0
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Pool, t =>
+      t.toAsyncFactory(async () => {
+        pools++
+        return new Pool()
+      }),
+    )
+    await di.compile()
+
+    await di.resetInstances()
+
+    expect(pools).toBe(1)
   })
 })

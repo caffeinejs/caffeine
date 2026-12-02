@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { CaffeineIoC } from './container.js'
 import { ErrInvalidBinding } from './errors.js'
 import { $i } from './injection.js'
+import { token } from './key.js'
 import { Scopes } from './scope.js'
 
 describe('toAsyncFactory with injections', function () {
@@ -78,12 +79,57 @@ describe('toAsyncFactory with injections', function () {
     expect(di.get(Pool).config.url).toBe('postgres://db')
   })
 
-  it('refuses an injection list that does not match the factory parameters', function () {
+  // A JavaScript caller can pass a short list: the types would refuse it.
+  it('refuses fewer injections than the factory has parameters', function () {
     const di = new CaffeineIoC({ decorators: false })
+    const factory = async (c: Config, _other: Config): Promise<Pool> => new Pool(c)
 
-    const bind = (): unknown => di.bind(Pool, t => t.toAsyncFactory(async () => new Pool(new Config('x')), [Config]))
+    const bind = (): unknown => di.bind(Pool, t => t.toAsyncFactory(factory as never, [Config]))
 
     expect(bind).toThrow(ErrInvalidBinding)
-    expect(bind).toThrow('Cannot bind "Pool": its async factory has 0 parameter(s) but 1 injection(s) were provided')
+    expect(bind).toThrow(
+      'Cannot bind "Pool": its async factory has 2 parameter(s) but only 1 injection(s) were provided',
+    )
+  })
+
+  // A defaulted parameter does not count in the function's length: its injection is still handed over.
+  it('hands a defaulted parameter its optional injection', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Config, t => t.toValue(new Config('bound')))
+    di.bind(Pool, t =>
+      t.toAsyncFactory(async (c: Config | undefined = new Config('default')) => new Pool(c), [$i.optional(Config)]),
+    )
+
+    await di.init()
+
+    expect(di.get(Pool).config.url).toBe('bound')
+  })
+})
+
+describe('toFunction with injections', function () {
+  class Config {
+    constructor(readonly url: string) {}
+  }
+
+  // A JavaScript caller can pass a short list: the types would refuse it.
+  it('refuses fewer injections than the function has parameters', function () {
+    const di = new CaffeineIoC({ decorators: false })
+    const fn = (c: Config, _other: Config): string => c.url
+
+    expect(() => di.bind(token<string>('short'), t => t.toFunction(fn as never, [Config]))).toThrow(
+      'function has 2 parameter(s) but only 1 injection(s) were provided',
+    )
+  })
+
+  it('hands a defaulted parameter its optional injection', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Config, t => t.toValue(new Config('bound')))
+    di.bind(token<string>('url'), t =>
+      t.toFunction((c: Config | undefined = new Config('default')) => c.url, [$i.optional(Config)]),
+    )
+
+    await di.init()
+
+    expect(di.get(token<string>('url'))).toBe('bound')
   })
 })

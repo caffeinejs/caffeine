@@ -1,7 +1,7 @@
 # @caffeinejs/o11y
 
-OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts and
-shuts down the OpenTelemetry SDK the application builds; the HTTP plugin records one span and one measurement per
+OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
+OpenTelemetry SDK the application builds, and with `o.manage()` shuts it down; the HTTP plugin records one span and one measurement per
 request; `@Traced()` puts a method in a span of its own. Nothing is instrumented unless you ask for it.
 
 ```sh
@@ -25,12 +25,14 @@ import { NodeSDK } from '@opentelemetry/sdk-node'
 
 app.install(
   O11y((o, { config }) =>
-    o.sdk(
-      new NodeSDK({
-        serviceName: config.app.name,
-        contextManager: o.contextManager,
-      }),
-    ),
+    o
+      .sdk(
+        new NodeSDK({
+          serviceName: config.app.name,
+          contextManager: o.contextManager,
+        }),
+      )
+      .manage(),
   ),
 )
 ```
@@ -40,28 +42,32 @@ on the frame Caffeine already runs each request in, so a request's span is the a
 second `AsyncLocalStorage`. An SDK built without it registers its own manager, and `o11y()` refuses to start (see
 [Start-up refusals](#start-up-refusals)).
 
-| Builder method               | What it sets                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------------- |
-| `o.sdk(sdk)`                 | The SDK to start and shut down: any object with `start()` and `shutdown()`         |
-| `o.tracerProvider(provider)` | Where tracers come from. Unset, the provider registered with the OpenTelemetry API |
-| `o.meterProvider(provider)`  | Where meters come from. Unset, the provider registered with the OpenTelemetry API  |
-| `o.contextManager`           | The context manager to build the SDK with (read-only)                              |
+| Builder method               | What it sets                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `o.sdk(sdk)`                 | The SDK to start: any object with `start()` and `shutdown()`                        |
+| `o.manage()`                 | Hands the SDK's shutdown, and the clearing of its registrations, to the application |
+| `o.tracerProvider(provider)` | Where tracers come from. Unset, the provider registered with the OpenTelemetry API  |
+| `o.meterProvider(provider)`  | Where meters come from. Unset, the provider registered with the OpenTelemetry API   |
+| `o.contextManager`           | The context manager to build the SDK with (read-only)                               |
 
 Lifecycle:
 
-- The SDK starts when the container initializes, and is shut down when the application closes, after the server has
-  stopped. A failing shutdown is logged as a warning and does not fail `app.close()`.
+- The SDK starts when the container initializes. A `start()` that returns a promise is awaited, and `bootstrap()`
+  rejects with what it throws or rejects with.
 - The feature registers nothing with the OpenTelemetry API itself: the SDK does.
-- What the SDK registered with the OpenTelemetry API is cleared once it has shut down, so an application booted in
-  the same process after this one has closed exports through its own SDK.
-- A `start()` that returns a promise is awaited. An SDK whose `start()` throws, or whose promise rejects, is shut down
-  and cleared before `bootstrap()` rejects with that error.
+- Shutting the SDK down and clearing what it registered are yours, unless `o.manage()` hands them to the application:
+  - Managed, the SDK is shut down when the application closes, after the server has stopped, and what it registered
+    with the OpenTelemetry API is then cleared, whoever owns it by then, so an application booted in the same process
+    after this one has closed exports through its own SDK. A failing shutdown is logged as a warning and does not fail
+    `app.close()`. An SDK whose start fails is shut down and cleared before `bootstrap()` rejects.
+  - Unmanaged, the application never shuts the SDK down or clears its registrations, a failed start included.
 - Start-up fails with `ErrTelemetrySDKRegistered` when an SDK is given and the OpenTelemetry API already holds a tracer
-  provider, a meter provider or another owner's context manager: the SDK could not register its own, and closing
-  would clear the other owner's.
+  provider, a meter provider or another owner's context manager: the SDK could not register its own, and a managed one
+  would clear the other owner's when it closes.
 - Without an SDK, closing unregisters the feature's context manager when you registered it. Providers you built stay
   yours.
-- What the container creates before `Telemetry` is destroyed after the SDK has shut down: install `O11y` first.
+- Managed, what the container creates before `Telemetry` is destroyed after the SDK has shut down: install `O11y`
+  first.
 
 ### Providers without an SDK
 
@@ -216,12 +222,12 @@ which is never woven, it throws `ErrInvalidDecorator` when the class is defined.
 
 ## Start-up refusals
 
-| Error                                                                                                                                                 | Fix                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrFeatureNotInstalled`: `Cannot use feature "o11y": it is not installed`                                                                            | Install `O11y(...)` on the application before using `o11y()`                                                                                                                                      |
-| `ErrConfiguration`: `Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's`                                  | Build the SDK with `contextManager: o.contextManager`; or turn tracing off with `o11y(o => o.tracing(false))`                                                                                     |
-| `ErrConfiguration`: `Cannot trace HTTP requests: no OpenTelemetry context manager is registered, ...`                                                 | Build the SDK with `contextManager: o.contextManager`; with providers you built, call `context.setGlobalContextManager(o.contextManager)`; or turn tracing off with `o11y(o => o.tracing(false))` |
-| `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Close the application that started the other SDK before bootstrapping this one; or give that SDK to `O11y((o) => o.sdk(...))`                                                                     |
-| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                        |
-| `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `telemetry({ tracing: false })` or `telemetry(false)`                                                                                                                                       |
-| `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                      |
+| Error                                                                                                                                                 | Fix                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ErrFeatureNotInstalled`: `Cannot use feature "o11y": it is not installed`                                                                            | Install `O11y(...)` on the application before using `o11y()`                                                                                                                                                     |
+| `ErrConfiguration`: `Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's`                                  | Build the SDK with `contextManager: o.contextManager`; or turn tracing off with `o11y(o => o.tracing(false))`                                                                                                    |
+| `ErrConfiguration`: `Cannot trace HTTP requests: no OpenTelemetry context manager is registered, ...`                                                 | Build the SDK with `contextManager: o.contextManager`; with providers you built, call `context.setGlobalContextManager(o.contextManager)`; or turn tracing off with `o11y(o => o.tracing(false))`                |
+| `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Call `o.manage()` on the `O11y` of the application that started the other SDK, and close it first; or shut that SDK down and clear the OpenTelemetry API yourself; or give that SDK to `O11y((o) => o.sdk(...))` |
+| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                                       |
+| `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `telemetry({ tracing: false })` or `telemetry(false)`                                                                                                                                                      |
+| `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                                     |

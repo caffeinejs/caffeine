@@ -103,16 +103,28 @@ function settle(span: Span, result: unknown): unknown {
   }
 
   if (Object.getPrototypeOf(result) === Promise.prototype) {
-    return (result as Promise<unknown>).then(
-      value => {
-        end(span)
-        return value
-      },
-      (err: unknown) => {
-        fail(span, err)
-        throw err
-      },
-    )
+    // Through the intrinsic `then`, so a `then` the promise carries itself is never read. Should observing still throw,
+    // the span ends and the method's own result reaches the caller.
+    let chained: unknown = result
+    let chainedOK = false
+    safely('then', () => {
+      chained = Promise.prototype.then.call(
+        result,
+        value => {
+          end(span)
+          return value
+        },
+        (err: unknown) => {
+          fail(span, err)
+          throw err
+        },
+      )
+      chainedOK = true
+    })
+    if (!chainedOK) {
+      end(span)
+    }
+    return chained
   }
 
   let observed = false
