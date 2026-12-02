@@ -28,10 +28,6 @@
       "types": "./dist/core/bff/index.d.ts",
       "default": "./dist/core/bff/index.js"
     },
-    "./bun": {
-      "types": "./dist/platform/bun/index.d.ts",
-      "default": "./dist/platform/bun/index.js"
-    },
     "./compress": {
       "types": "./dist/core/compress/index.d.ts",
       "default": "./dist/core/compress/index.js"
@@ -143,6 +139,7 @@
     "@caffeinejs/std": "0.0.0"
   },
   "devDependencies": {
+    "@caffeinejs/http-bun": "0.0.0",
     "@caffeinejs/http-node": "0.0.0",
     "@caffeinejs/resilience": "0.0.0",
     "@caffeinejs/testing": "0.0.0",

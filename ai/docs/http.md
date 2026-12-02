@@ -2,7 +2,7 @@
 
 Package: `@caffeinejs/http`. One application, `createWebApplication()` from `@caffeinejs/http`, serves on the
 web-standards engine, and a server adapter runs it on a runtime. `adapter: node()`, from `@caffeinejs/http-node`,
-listens on a node:http, node:https or node:http2 server. `adapter: bun()`, from `@caffeinejs/http/bun`, listens with
+listens on a node:http, node:https or node:http2 server. `adapter: bun()`, from `@caffeinejs/http-bun`, listens with
 `Bun.serve`. With no adapter the application has no socket of its own: the runtime calls `app.fetch`, as Deno and
 workers do. `authentication()`, `csrf()`, `cors()`, `healthProbes()`, cookies and error handling are
 imported from `@caffeinejs/http` and run under every adapter. `compression()`, `decompression()` and their
@@ -48,7 +48,7 @@ started it, and `.serverCallback(...)` gets it right after `Bun.serve` started i
 
 ```ts
 import { createWebApplication } from '@caffeinejs/http'
-import { bun } from '@caffeinejs/http/bun'
+import { bun } from '@caffeinejs/http-bun'
 
 const app = createWebApplication({ config, adapter: bun() }).mount(pets)
 const { address } = await app.run({ port: 3000 })

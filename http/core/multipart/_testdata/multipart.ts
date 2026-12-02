@@ -1,12 +1,11 @@
 // Run by `bun` from http/core/multipart/multipart.bun.test.ts: serves the built package with the Bun adapter and
-// `multipart()`, then prints one line with where it listens. It sits here because only http/platform/ may import the
-// Bun adapter.
+// `multipart()`, then prints one line with where it listens.
 
+import { bun } from '@caffeinejs/http-bun'
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 
 import { multipart, multipartBody } from '../../../dist/core/multipart/index.js'
 import { bodyAsStream, createWebApplication, Router } from '../../../dist/index.js'
-import { bun } from '../../../dist/platform/bun/index.js'
 
 /** The fields among a form's `entries`, by name, in the order sent. */
 function fieldsOf(entries: Iterable<[string, unknown]>): [string, string][] {

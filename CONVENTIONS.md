@@ -10,7 +10,7 @@ In this repository these names mean **this project**, not a third-party library:
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Caffeine Framework, Caffeine, CaffeineJS | This monorepo (`caffeinejs/caffeine`). npm scope `@caffeinejs/*`.                                                                                                                                                   |
 | CaffeineIoC                              | `@caffeinejs/di` — the container. Brand spelling `IoC`, not `IOC`.                                                                                                                                                  |
-| Caffeine HTTP, the HTTP package          | `@caffeinejs/http`, its own web-standards server, run on a runtime by a server adapter: one per runtime (`node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http/bun`), and none for a fetch runtime. |
+| Caffeine HTTP, the HTTP package          | `@caffeinejs/http`, its own web-standards server, run on a runtime by a server adapter: one per runtime (`node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http-bun`), and none for a fetch runtime. |
 
 This is not NestJS, Express, or Spring Boot.
 
@@ -35,7 +35,7 @@ One non-md file means the task is not docs-only: TSDoc inside `.ts`, `ai/llms.tx
 - Run `make check`, `make test` and `make test:<pkg>` with `QUIET=1` (`make check QUIET=1`): the test runners then print only failing tests and their logs. The failure report is the same; a run without it prints every passing file into your context.
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.
 - A new production dependency or required peer must carry a license in the allowlist in `tools/check-licenses.mjs`; the `license-check` workflow fails the pull request otherwise.
-- A change to `http-node/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapter; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).
+- A change to `http-node/**` or `http-bun/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapters; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).
 - A code change under `fetchy/fetchy/**`, `http/core/multipart/**` or `http-node/**` also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
 
 ### Build and check projects
@@ -97,7 +97,7 @@ A module is a directory of source files in a library package (not `benchmarks/`,
 - It has a main file named after it (`logger/logger.ts`, `circuitbreaker/circuitbreaker.ts`) and an `index.ts` barrel that only re-exports.
 - A directory of independent files with no main one (`decorators/`, `internal/`, `provider/`) has the barrel alone.
 - A barrel publishes what the package offers. A helper only the package's own code uses stays out of it and is imported by its path.
-- One capability's code and public types live in one module, and other modules call into it rather than hold parts of it, so the capability is found and changed in one place. A package that splits a capability across layers keeps each layer's half whole, as `http/` does between `core/` and `platform/bun/`.
+- One capability's code and public types live in one module, and other modules call into it rather than hold parts of it, so the capability is found and changed in one place. A package that splits a capability across layers keeps each layer's half whole.
 - Exempt: a package root, whose `index.ts` is the entry (`std/` has none); a directory holding only subdirectories; `_`-prefixed directories (`_tests/`, `_testdata/`, `_spectypes/`, `_spec/`).
 - A new or moved module follows these rules. An existing one keeps its layout until a change asks to move it.
 

@@ -18,7 +18,6 @@ import {
   type ServerAddress,
   type ServerContext,
 } from './index.js'
-import { bun } from './platform/bun/index.js'
 import { node } from './platform/node.testkit.js'
 
 /** What an application under no adapter is typed as: no server, no listen options. */
@@ -60,9 +59,6 @@ app.server(() => ({ fetchWaitUntil: () => true }))
 // @ts-expect-error The Node listener owns its background work.
 createWebApplication({ adapter: node() }).server(() => ({ fetchWaitUntil: () => undefined }))
 
-// @ts-expect-error The Bun listener owns its background work.
-createWebApplication({ adapter: bun() }).server(() => ({ fetchWaitUntil: () => undefined }))
-
 // Naming the configuration's type keeps the no-adapter types.
 expectTypeOf(createWebApplication<{ a: 1 }>().instance).toEqualTypeOf<undefined>()
 
@@ -82,11 +78,7 @@ app.server(() => ({ trustProxy: 'loopback' }))
 app.serverCallback(() => undefined)
 
 // A bare WebApplication takes an application on any adapter.
-const anyApp: WebApplication[] = [
-  app,
-  createWebApplication({ adapter: node() }),
-  createWebApplication({ adapter: bun() }),
-]
+const anyApp: WebApplication[] = [app, createWebApplication({ adapter: node() })]
 void anyApp
 
 // A bare WebApplication does not know its adapter: its run() may resolve with where it listens, or not.

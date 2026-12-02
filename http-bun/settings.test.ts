@@ -1,6 +1,6 @@
+import { ErrConfiguration } from '@caffeinejs/http'
 import { describe, expect, it } from 'vitest'
 
-import { ErrConfiguration } from '../../core/error/common.js'
 import { bunListenOptions, resolveBunServerSettings } from './settings.js'
 
 function refusal(settings: object): string {

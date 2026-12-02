@@ -1,14 +1,16 @@
 import type { ListenOptions } from 'node:net'
 
-import { configurationError, USE_NODE } from '../../core/server/error.js'
 import {
-  assertObjectSections,
-  resolveServerSettings,
-  SOCKET_SECTIONS,
   type ApplicationKind,
+  assertObjectSections,
+  configurationError,
   type ListeningServerSettings,
   type ResolvedServerSettings,
-} from '../../core/server/settings.js'
+  resolveServerSettings,
+  SOCKET_SECTIONS,
+  USE_NODE,
+} from '@caffeinejs/http/platform'
+
 import type { BunServeOptions, BunTLS } from './runtime.js'
 
 /** Where `bun()` listens, in node:net's names, so a `listen` section reads the same under `node()`. */

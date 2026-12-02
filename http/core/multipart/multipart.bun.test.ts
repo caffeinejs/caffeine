@@ -14,7 +14,7 @@ let fixture: BunFixture
 let origin: string
 
 beforeAll(async () => {
-  fixture = await startBunFixture('multipart.ts')
+  fixture = await startBunFixture(new URL('./_testdata/multipart.ts', import.meta.url))
   origin = fixture.origin
 }, 30_000)
 

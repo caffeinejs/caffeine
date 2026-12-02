@@ -1,4 +1,6 @@
-import { kHosting, type ServerAdapter } from '../../core/server/hosting.js'
+import type { ServerAdapter } from '@caffeinejs/http'
+import { kHosting } from '@caffeinejs/http/platform'
+
 import { bunRuntime, type BunServer } from './runtime.js'
 import { BunHostedServer } from './server.js'
 import { resolveBunServerSettings, type BunListen, type BunServerSettings } from './settings.js'

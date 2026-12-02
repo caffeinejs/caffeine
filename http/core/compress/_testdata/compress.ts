@@ -1,12 +1,11 @@
 // Run by `bun` from http/core/compress/compress.testkit.ts: serves the built package with the Bun adapter,
-// `compression()` and `decompression()`, then prints one line with where it listens. It sits here because only
-// http/platform/ may import the Bun adapter.
+// `compression()` and `decompression()`, then prints one line with where it listens.
 
+import { bun } from '@caffeinejs/http-bun'
 import { GiB } from '@caffeinejs/std/bytes'
 
 import { compression, decompression } from '../../../dist/core/compress/index.js'
 import { createWebApplication, Router } from '../../../dist/index.js'
-import { bun } from '../../../dist/platform/bun/index.js'
 
 const PETS = { pets: Array.from({ length: 40 }, (_, i) => ({ id: i, name: `pet number ${i}` })) }
 

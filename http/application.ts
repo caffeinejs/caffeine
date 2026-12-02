@@ -73,7 +73,7 @@ export interface WebApplicationOptions<
   A extends AnyServerAdapter = FetchAdapter,
 > extends ApplicationOptions<TConfig> {
   /**
-   * What serves the application: `node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http/bun`. Unset:
+   * What serves the application: `node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http-bun`. Unset:
    * none, and the runtime is handed {@link WebApplication.fetch}.
    */
   adapter?: A
@@ -139,7 +139,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
       throw configurationError(
         'Cannot create the application: "adapter" is not a server adapter',
         USE_ADAPTER,
-        'Install @caffeinejs/http and @caffeinejs/http-node at the same exact version, so both load one copy of @caffeinejs/http',
+        'Install @caffeinejs/http and @caffeinejs/http-node or @caffeinejs/http-bun at the same exact version, so both load one copy of @caffeinejs/http',
         'Leave adapter out to answer through app.fetch',
       )
     }

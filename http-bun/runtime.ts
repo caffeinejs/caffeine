@@ -1,4 +1,4 @@
-import { configurationError, USE_NODE } from '../../core/server/error.js'
+import { configurationError, USE_NODE } from '@caffeinejs/http/platform'
 
 /** Bun's server, as `Bun.serve` returns it: what the adapter reads, and what `app.instance` is under `bun()`. */
 export interface BunServer {

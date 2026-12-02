@@ -1,20 +1,19 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { Agent, get as httpGet, request as httpRequest } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { createWebApplication, ErrConfiguration } from '@caffeinejs/http'
 import { Byte, KiB } from '@caffeinejs/std/bytes'
+import { testTLSCertificate } from '@caffeinejs/testing/tls'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createWebApplication } from '../../application.js'
-import { ErrConfiguration } from '../../core/error/common.js'
 import { bun } from './bun.js'
 
 const fixture = fileURLToPath(new URL('./_testdata/serve.ts', import.meta.url))
-const cert = readFileSync(new URL('../../_tests/_testdata/tls/localhost.crt', import.meta.url))
 
 describe('bun() outside Bun', () => {
   it('refuses to start, so a Node process never serves nothing', async () => {
@@ -237,7 +236,7 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
     expect(origin.startsWith('https://127.0.0.1:')).toBe(true)
 
     const status = await new Promise<number>((resolve, reject) => {
-      httpsGet(`${origin}/who`, { ca: cert, servername: 'localhost' }, res => {
+      httpsGet(`${origin}/who`, { ca: testTLSCertificate(), servername: 'localhost' }, res => {
         res.resume()
         resolve(res.statusCode!)
       }).once('error', reject)

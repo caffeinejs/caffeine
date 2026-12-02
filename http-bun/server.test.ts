@@ -1,7 +1,6 @@
+import { createWebApplication, Router, type WebApplication } from '@caffeinejs/http'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { createWebApplication, type WebApplication } from '../../application.js'
-import { Router } from '../../core/routing/programmatic/programmatic.js'
 import { bun } from './bun.js'
 import type { BunServeOptions, BunServer } from './runtime.js'
 

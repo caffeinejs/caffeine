@@ -1,11 +1,12 @@
 // Run by `bun` from bun.test.ts: serves the built package with the Bun adapter, as `.server(...)` settings,
 // `run(...)` options and the fixture's own flags from argv say. Prints a line for each `serverCallback`, then one with
 // where the application and its listener listen.
-import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
-import { $p, Args, Controller, createWebApplication, Get, Post, Router, type IContext } from '../../../dist/index.js'
-import { bun } from '../../../dist/platform/bun/index.js'
+import { $p, Args, Controller, createWebApplication, Get, Post, Router, type IContext } from '@caffeinejs/http'
+import { testTLS } from '@caffeinejs/testing/tls'
+
+import { bun } from '../dist/index.js'
 
 const settings = JSON.parse(process.argv[2] ?? '{}') as Record<string, unknown>
 const runOptions = JSON.parse(process.argv[3] ?? '{}') as Record<string, unknown>
@@ -16,10 +17,7 @@ const flags = JSON.parse(process.argv[4] ?? '{}') as {
 }
 
 if (settings.https === true) {
-  settings.https = {
-    key: readFileSync(new URL('../../../_tests/_testdata/tls/localhost.key', import.meta.url)),
-    cert: readFileSync(new URL('../../../_tests/_testdata/tls/localhost.crt', import.meta.url)),
-  }
+  settings.https = testTLS()
 }
 
 @Controller('/who')

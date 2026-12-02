@@ -1,6 +1,6 @@
+import { createWebApplication, type WebApplication, type WebRunInfo } from '@caffeinejs/http'
 import { expectTypeOf } from 'vitest'
 
-import { createWebApplication, type WebRunInfo } from '../../application.js'
 import { bun } from './bun.js'
 import type { BunServer } from './runtime.js'
 import type { BunListen } from './settings.js'
@@ -24,3 +24,10 @@ app.server(() => ({ http2: true }))
 
 // @ts-expect-error Bun listens with node:net's names: `host`, never `hostname`.
 app.server(() => ({ listen: { hostname: '127.0.0.1' } }))
+
+// @ts-expect-error The Bun listener owns its background work.
+app.server(() => ({ fetchWaitUntil: () => undefined }))
+
+// A bare WebApplication takes an application under bun().
+const anyApp: WebApplication = app
+void anyApp

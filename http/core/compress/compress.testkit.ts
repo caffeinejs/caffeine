@@ -82,20 +82,20 @@ export function send(
   })
 }
 
-/** A Bun process serving the named fixture under `http/platform/bun/_testdata/`, and how to stop it. */
+/** A Bun process serving a fixture, and how to stop it. */
 export interface BunFixture {
   readonly origin: string
   stop(): Promise<void>
 }
 
 /**
- * Spawns `bun` on the named fixture under `http/platform/bun/_testdata/`, which serves the built package with the Bun
- * adapter, and resolves once it prints where it listens. The fixture sits under http/platform/bun/: only
- * http/platform/ may import the Bun adapter.
+ * Spawns `bun` on `fixture`, which serves the built package with the Bun adapter, and resolves once it prints where it
+ * listens.
  */
-export async function startBunFixture(file: string = 'compress.ts'): Promise<BunFixture> {
-  const fixture = fileURLToPath(new URL(`../../platform/bun/_testdata/${file}`, import.meta.url))
-  const child = spawn('bun', [fixture], { stdio: ['ignore', 'pipe', 'pipe'] })
+export async function startBunFixture(
+  fixture: URL = new URL('./_testdata/compress.ts', import.meta.url),
+): Promise<BunFixture> {
+  const child = spawn('bun', [fileURLToPath(fixture)], { stdio: ['ignore', 'pipe', 'pipe'] })
   let stderr = ''
   child.stderr.on('data', chunk => (stderr += String(chunk)))
 

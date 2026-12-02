@@ -14,7 +14,7 @@ import {
   type IContext,
   createWebApplication,
 } from '@caffeinejs/http'
-import { bun } from '@caffeinejs/http/bun'
+import { bun } from '@caffeinejs/http-bun'
 
 const PORT = parseInt(process.env.PORT ?? '3023', 10)
 

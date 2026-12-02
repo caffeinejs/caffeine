@@ -187,6 +187,7 @@ describe('resolveServerSettings', () => {
 
     expect(resolve).toThrow('"listen" is not a setting of the fetch application')
     expect(resolve).toThrow('"@caffeinejs/http-node"')
+    expect(resolve).toThrow('"@caffeinejs/http-bun"')
   })
 
   it('lists every setting the application takes when refusing an unknown one', () => {
