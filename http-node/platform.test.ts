@@ -2201,6 +2201,63 @@ describe('the request body on Node', () => {
     }
   })
 
+  // The route's read still waiting when the answer leaves lands on a chunk over its limit: the stream reads on once, so
+  // the 64 MiB it drops are counted by one reader, not split between two.
+  it('stops reading an HTTP/2 body after 64 MiB when a read the route left waiting lands over its limit after the answer', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/pending')
+      .bodyLimit(1 * KiB)
+      .extend(bodyAsStream())
+      .handler(ctx => {
+        void (ctx.req.body() as ReadableStream<Uint8Array>)
+          .getReader()
+          .read()
+          .catch(() => undefined)
+        return ctx.status(401).body('no')
+      })
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    // Only the byte cap may reset the stream: the clock stands still.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': '/b/pending', 'content-type': 'text/plain' })
+      stream.on('error', () => undefined)
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const closed = once(stream, 'close')
+      stream.resume()
+      expect(await status).toBe(401)
+      await once(stream, 'end')
+
+      const chunk = new Uint8Array(64 * 1024)
+      let written = 0
+      // Bounded, so a server that never stops reading fails the assertion rather than the timeout.
+      while (!stream.destroyed && written < 256 * MiB) {
+        written += chunk.byteLength
+        if (!stream.write(chunk) && !stream.destroyed) {
+          await new Promise<void>(resolve => {
+            const done = () => {
+              stream.off('drain', done)
+              stream.off('close', done)
+              resolve()
+            }
+            stream.on('drain', done)
+            stream.on('close', done)
+          })
+        }
+      }
+
+      expect(written).toBeGreaterThan(64 * MiB)
+      expect(written).toBeLessThan(96 * MiB)
+      await closed
+      expect(stream.rstCode).toBe(http2Constants.NGHTTP2_NO_ERROR)
+    } finally {
+      session.destroy()
+      vi.useRealTimers()
+    }
+  })
+
   // The cap counts the request in bytes, not in the characters a hook asked it to be decoded to.
   it('stops reading an HTTP/2 body after 64 MiB when a hook set an encoding on the request', async () => {
     const routes = new Router('/b')

@@ -222,8 +222,9 @@ function addRoute(ctx: AddRouteInput): void {
         continue
       }
 
+      // carriesBody() is true for every method outside the fixed verbs: this operation keeps its body.
       item.additionalOperations ??= {}
-      item.additionalOperations[method.toUpperCase()] = carriesBody(method) ? operation : withoutBody
+      item.additionalOperations[method.toUpperCase()] = operation
     }
   }
 }

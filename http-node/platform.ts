@@ -75,11 +75,6 @@ const LINGER_TIME: Duration = 5 * Second
  * in flight does not shrink with it.
  */
 const LINGER_BYTES: ByteSize = 64 * MiB
-/**
- * How many event-loop turns a stream's reset waits for its END_STREAM to be sent: past them it resets anyway, as when
- * the client's flow-control window holds the frame that ends the stream.
- */
-const END_STREAM_TURNS = 16
 
 /** The Node platform of one server: `logger` hears of a streamed answer whose source failed. */
 export function createNodePlatform(logger: Logger): NodePlatform {
@@ -700,14 +695,12 @@ function stop(res: NodeResponse): void {
   }
 
   if (res instanceof Http2ServerResponse) {
-    // Read on once: a later stop leaves it to the first.
-    if (state?.readingOn === true) {
+    // Read on once: a later stop leaves it to the first. A stream with no body state ended with its headers.
+    if (state === undefined || state.readingOn === true) {
       return
     }
-    if (state !== undefined) {
-      state.readingOn = true
-    }
-    if (state?.drain === undefined) {
+    state.readingOn = true
+    if (state.drain === undefined) {
       // Seen being read, Node leaves the stream to the platform: one it saw unread it would reset after the answer.
       ;(res.req as Readable).read(0)
     }
@@ -762,26 +755,14 @@ function stop(res: NodeResponse): void {
   }
 }
 
-/** Resets `res`'s stream with `NO_ERROR` once its END_STREAM has left, waiting {@link END_STREAM_TURNS} at most. */
+/**
+ * Resets `res`'s stream with `NO_ERROR`, past the limits of reading on: its answer, END_STREAM included, has long gone
+ * (RFC 9113 §8.1).
+ */
 function resetStream(res: Http2ServerResponse): void {
-  let turns = 0
-  const reset = (): void => {
-    if (res.stream.destroyed) {
-      return
-    }
-    // END_STREAM leaves a few turns after `finish`: a reset submitted first goes out first and drops it.
-    if (res.stream.state.localClose !== 1 && turns < END_STREAM_TURNS) {
-      turns++
-      setImmediate(reset)
-      return
-    }
-    if (!res.stream.closed) {
-      res.stream.close(http2Constants.NGHTTP2_NO_ERROR)
-    }
-    // What the client sent and nobody reads would keep the stream, and its session, open.
-    res.stream.destroy()
-  }
-  reset()
+  res.stream.close(http2Constants.NGHTTP2_NO_ERROR)
+  // What the client sent and nobody reads would keep the stream, and its session, open.
+  res.stream.destroy()
 }
 
 /** Whether the connection of `res` lingers as it closes: HTTP/1.1 on a socket of its own, not served in process. */
@@ -861,7 +842,8 @@ function dropRest(res: NodeResponse, close: () => void, closing: EventEmitter): 
 
 /** The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes. */
 function chunkBytes(chunk: Uint8Array | string, incoming: Readable | IncomingMessage | Http2ServerRequest): Uint8Array {
-  return typeof chunk === 'string' ? Buffer.from(chunk, incoming.readableEncoding ?? 'utf8') : chunk
+  // A chunk is text only once an encoding is set.
+  return typeof chunk === 'string' ? Buffer.from(chunk, incoming.readableEncoding as BufferEncoding) : chunk
 }
 
 // The body has been read whole: the connection may be kept as Node would have kept it.
