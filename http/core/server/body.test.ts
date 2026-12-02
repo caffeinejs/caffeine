@@ -213,5 +213,8 @@ describe('ErrRequestBodyDiscarded', () => {
     expect(err.message.split('\n')[0]).toBe(
       'Cannot read the request body of "POST /pets/42": the route answered before reading it, and it was dropped',
     )
+    expect(err.message).toContain('Read the body stream to its end before answering')
+    expect(err.message).toContain("replace @Body('stream') with @Body('buffer')")
+    expect(err.message).toContain("replace .body('stream') with .body('buffer')")
   })
 })

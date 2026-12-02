@@ -64,7 +64,9 @@ export class ErrRequestBodyDiscarded extends ErrCaffeineWebApplication {
         `Cannot read the request body of "${request}": the route answered before reading it, and it was dropped`,
       )
         .solutions(
-          "Read the body before answering: whole with $p.body() or @Body('buffer'), or with @Body('stream'); on a router, .body('buffer') or .body('stream')",
+          'Read the body stream to its end before answering',
+          "On a controller method, replace @Body('stream') with @Body('buffer'): the body is read before the handler runs",
+          "On a router, replace .body('stream') with .body('buffer'): the body is read before the handler runs",
         )
         .reference('@caffeinejs/http', ErrRequestBodyDiscarded)
         .build(),
