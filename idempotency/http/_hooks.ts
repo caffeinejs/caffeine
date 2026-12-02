@@ -545,6 +545,11 @@ function httpExecution(
         ...(body instanceof Uint8Array ? {} : { text: true }),
       }
       await execution.complete(response, { transaction: options.transaction })
+      // The timeout fired while the write was pending: its 503 is on its way, so the transaction must roll back.
+      if (options.transaction !== undefined && ctx.expired) {
+        throw new ErrIdempotencyLeaseLost()
+      }
+
       state.completed = response
     },
   }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it } from 'vitest'
 
@@ -112,6 +113,33 @@ describe('fingerprintOf', () => {
 
   it('refuses a function', () => {
     expect(() => fingerprintOf({ f: () => 1 })).toThrow(ErrIdempotencyConfiguration)
+  })
+
+  // An async fingerprint callback hands over its Promise: hashed by its keys, every one read `{}`, and a request with
+  // another amount replayed the first one's receipt.
+  it('refuses a Promise, which would hash as {} whatever it resolves to', () => {
+    expect(() => fingerprintOf(Promise.resolve(5))).toThrow(ErrIdempotencyConfiguration)
+    expect(() => fingerprintOf(Promise.resolve(5))).toThrow('$ is a Promise')
+  })
+
+  // A Promise made in another realm, such as a `node:vm` context, is no instance of this realm's Promise.
+  it('refuses a Promise from another realm', () => {
+    expect(() => fingerprintOf([runInNewContext('Promise.resolve(5)')])).toThrow('$[0] is a Promise')
+  })
+
+  // The refused Promise of a callback that rejects would otherwise reject unhandled, and Node ends the process on it.
+  it('refuses a rejected Promise without leaving its rejection unhandled', async () => {
+    const unhandled: unknown[] = []
+    const track = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', track)
+    try {
+      expect(() => fingerprintOf(Promise.reject(new Error('lookup failed')))).toThrow('$ is a Promise')
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      process.off('unhandledRejection', track)
+    }
+
+    expect(unhandled).toEqual([])
   })
 
   // A stored record keeps the fingerprint it was claimed with: a change to the canonical form would refuse every retry

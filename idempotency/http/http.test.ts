@@ -1049,6 +1049,58 @@ describe('idempotency()', () => {
     expect(runs).toBe(1)
   })
 
+  // The timeout fired while the transactional write was pending: a completion that resolved let the handler commit
+  // its payment while the caller was told 503.
+  it('refuses a transactional completion whose write the handler timeout overtook', async () => {
+    const writing = latch()
+    const writeHeld = latch()
+    const settled = latch()
+    class HeldStore extends CountingStore {
+      override async complete(
+        lease: IdempotencyLease,
+        outcome: Uint8Array,
+        ttl: number,
+        options?: IdempotencyCompleteOptions,
+      ): Promise<boolean> {
+        if (options?.transaction === undefined) {
+          return super.complete(lease, outcome, ttl, options)
+        }
+
+        writing.open()
+        await writeHeld.promise
+        return super.complete(lease, outcome, ttl)
+      }
+    }
+    let late: string | undefined
+    const router = new Router('')
+    router
+      .post('/timed')
+      .timeout(1 * Second)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        late = await executionOf(ctx)!
+          .complete({ ok: true }, { transaction: {} })
+          .then(
+            () => 'stored',
+            (error: { code?: string }) => error.code,
+          )
+        settled.open()
+        return { ok: true }
+      })
+    const { app } = await start([router], { store: new HeldStore() })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const pending = post(app, '/timed', {}, { 'idempotency-key': 'k1' })
+    await writing.promise
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    writeHeld.open()
+    await settled.promise
+    const first = await pending
+
+    expect(late).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(first.status).toBe(503)
+  })
+
   // Released, the key let a retry run beside a handler the timeout cut but that may still be charging.
   it('never releases a timed-out request, whatever storeIf answers', async () => {
     const started = latch()

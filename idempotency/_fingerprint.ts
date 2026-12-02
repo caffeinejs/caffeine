@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isPromise } from 'node:util/types'
 
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -13,7 +14,7 @@ import { ErrIdempotencyConfiguration } from './errors.js'
 // Any other object is read through `toJSON` or its own enumerable keys: a class that keeps its data in `#private` fields
 // reads as `{}`, so such a value needs a fingerprint built from plain data.
 //
-// @throws ErrIdempotencyConfiguration for a function, a symbol or a cycle, naming the member path.
+// @throws ErrIdempotencyConfiguration for a function, a symbol, a Promise or a cycle, naming the member path.
 export function fingerprintOf(value: unknown): string {
   const hash = createHash('sha256')
     .update(canonicalOrNull(value, '$', new Set()))
@@ -57,6 +58,13 @@ function canonical(value: unknown, path: string, ancestors: Set<object>): string
         ? new Uint8Array(object)
         : new Uint8Array(object.buffer, object.byteOffset, object.byteLength)
     return `{"$bytes":"${createHash('sha256').update(bytes).digest('hex')}"}`
+  }
+
+  // What an async fingerprint returns: it has no members, so every one would hash as `{}`. Its rejection is handled
+  // here, or Node would end the process on it.
+  if (isPromise(object)) {
+    object.catch(() => undefined)
+    throw unsupported(path, 'a Promise')
   }
 
   if (ancestors.has(object)) {
