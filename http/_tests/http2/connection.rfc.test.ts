@@ -7,7 +7,7 @@ import { connect as tlsConnect } from 'node:tls'
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { Router, type ContextState } from '../../index.js'
+import { Router } from '../../index.js'
 import { closeAll, exchange, goaway, open } from './client.js'
 import { closeAllRaw, FrameType, RawSession } from './frames.js'
 import { CERT, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
@@ -241,17 +241,16 @@ describe.each(TRANSPORTS)('RFC 9113 §5.1 streams multiplexed on one connection 
   }
 
   beforeAll(async () => {
-    const routes = new Router('/')
+    const routes = new Router('/').vars<{ id: string }>()
     routes.post('/echo').handler(ctx => ctx.req.body())
     routes.post('/state').handler(async ctx => {
-      const state = ctx.state as ContextState<{ id: string }>
-      state.set('id', ctx.req.header('x-id')!)
+      ctx.vars.set('id', ctx.req.header('x-id')!)
       arrived += 1
       if (arrived === STREAMS) {
         allArrived.resolve()
       }
       await allArrived.promise
-      return state.get('id')
+      return ctx.vars.id
     })
     routes.get('/head-then-tail').handler(() => {
       let headSent = false

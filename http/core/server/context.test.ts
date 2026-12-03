@@ -3,7 +3,7 @@ import { $t } from '@caffeinejs/application/schema'
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import type { IContext, ServerContext } from '../../context.js'
+import type { ContextVars, IContext, ServerContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import type { ActionResult } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
@@ -41,6 +41,22 @@ routes.get('/promise').handler(ctx => {
 })
 routes.get('/status').handler(ctx => ctx.status(101))
 routes.get('/config').handler(ctx => ({ same: ctx.config === ctx.config }))
+routes.get('/vars-inherited').handler(ctx => ({ inherited: 'constructor' in ctx.vars }))
+routes.get('/vars-reserved').handler(ctx => {
+  const vars = ctx.vars as ContextVars<Record<string, unknown>>
+  const refuses = (key: string) => {
+    try {
+      vars.set(key, 1)
+      return false
+    } catch (err) {
+      return err instanceof TypeError
+    }
+  }
+  return {
+    read: [typeof vars.get('get'), typeof vars.get('set')],
+    refused: [refuses('get'), refuses('set')],
+  }
+})
 routes.get('/plain-fetch').handler(() => 'ok')
 routes.get('/fetch-peer').handler(ctx => ctx.server.remoteAddress ?? 'no peer')
 
@@ -234,6 +250,17 @@ describe('Context', () => {
     const [server, repeated] = inspectServer.mock.calls[0]!
     expect(server).toBe(repeated)
     expect(typeof server.waitUntil).toBe('function')
+  })
+
+  it('holds no Object member in its vars', async () => {
+    expect(await (await get('/vars-inherited')).json()).toEqual({ inherited: false })
+  })
+
+  it('reads no method as a variable, and refuses to write one named get or set', async () => {
+    expect(await (await get('/vars-reserved')).json()).toEqual({
+      read: ['undefined', 'undefined'],
+      refused: [true, true],
+    })
   })
 })
 

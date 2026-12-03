@@ -330,8 +330,9 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * with `ctx.body(...)`, and fails by throwing.
    *
    * ```ts
+   * // With `started: number` declared on ContextVariableMap.
    * createWebApplication()
-   *   .hook('onRequest', ctx => { ctx.state.set('started', performance.now()) })
+   *   .hook('onRequest', ctx => { ctx.vars.set('started', performance.now()) })
    *   .hook('onResponse', ctx => metrics.observe(ctx))
    *   .hook('onReady', ({ logger }) => logger.info('ready'))
    * ```

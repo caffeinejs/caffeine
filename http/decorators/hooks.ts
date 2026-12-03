@@ -48,8 +48,9 @@ function hookDecorator<K extends RequestHookName>(point: K, fns: readonly Reques
  * hook for every route of the controller; `@OnRequest(fn)` on the controller or a route installs `fn` there.
  *
  * ```ts
+ * // With `started: number` declared on ContextVariableMap.
  * @Controller('/pets')
- * @OnRequest(ctx => { ctx.state.set('started', performance.now()) })
+ * @OnRequest(ctx => { ctx.vars.set('started', performance.now()) })
  * class PetsController {
  *   @OnRequest()
  *   tenant(ctx: IContext) { ... }

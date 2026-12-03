@@ -47,30 +47,51 @@ export class ErrWaitUntilClosed extends ErrCaffeineWebApplication {
 }
 
 /**
- * The values a request carries between the middlewares, guards and handler that serve it.
+ * The entries every request's `ctx.vars` may hold, whatever route it matched.
  *
- * `V` names what may be stored, and is declared where the routes are:
+ * Empty here. An application or an extension that writes an entry for any route augments it with its own field:
  *
  * ```ts
- * type Vars = { tenant: Tenant }
+ * import '@caffeinejs/http'
  *
- * const pets = new Router<Vars>('/pets')
- * pets.get('/', ctx => ctx.state.get('tenant'))
+ * declare module '@caffeinejs/http' {
+ *   interface ContextVariableMap {
+ *     requestTag?: string
+ *   }
+ * }
  * ```
  *
- * A key reads back `undefined` until something writes it, because whichever middleware writes it may not be
- * installed on the route being served.
+ * The import keeps the file a module, so the block adds to the package's types instead of replacing them. Every
+ * extension shares these names, so an extension picks one specific to it. An entry only some routes carry is declared
+ * where they are, with `Router.vars`.
+ *
+ * An entry holds `undefined` until something writes it, whatever its declared type: declare it optional when what
+ * writes it may not cover every route that reads it.
  */
-export class ContextState<V = Record<never, never>> {
-  #vars?: Map<string, unknown>
+export interface ContextVariableMap {}
 
-  get<K extends keyof V & string>(key: K): V[K] | undefined {
-    return this.#vars?.get(key) as V[K] | undefined
-  }
+/**
+ * The variables a request carries between the middlewares, hooks, guards and handler that serve it: what
+ * {@link ContextVariableMap} declares for every route, and what `V` adds.
+ *
+ * An entry is read as a property or with `get`, and written with `set`:
+ *
+ * ```ts
+ * ctx.vars.set('tenant', tenant)
+ * ctx.vars.tenant
+ * ```
+ *
+ * `get` and `set` are reserved: no entry can take either name. Nothing else is inherited: test for a key with
+ * `Object.hasOwn`, not `hasOwnProperty`.
+ */
+export type ContextVars<V = Record<never, never>> = Readonly<ContextVariableMap & V> &
+  VarsMethods<ContextVariableMap & V>
 
-  set<K extends keyof V & string>(key: K, value: V[K]): void {
-    ;(this.#vars ??= new Map()).set(key, value)
-  }
+// A class, never constructed, because a spread drops the methods of a class and keeps those of an interface: a copy of
+// `ctx.vars` holds the entries alone.
+declare class VarsMethods<E> {
+  get<K extends keyof E>(key: K): E[K]
+  set<K extends keyof E>(key: K, value: E[K]): void
 }
 
 /** How {@link IContext.header} writes a response header. */
@@ -105,8 +126,11 @@ export interface IContext<
    */
   get platform(): ContextPlatform
 
-  /** The values this request carries between the middlewares, guards and handler serving it. */
-  get state(): ContextState<V>
+  /**
+   * The variables this request carries between the middlewares, guards and handler serving it. One object for the life
+   * of the request.
+   */
+  get vars(): ContextVars<V>
 
   /**
    * The application configuration, as a snapshot: one object for the life of this context, taken the first time
