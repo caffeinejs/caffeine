@@ -1,7 +1,7 @@
 # Eight DSPs on VLatte, each serving the mock files of its directory under dsps/, and the exchange that calls them.
 # Every DSP answers bid requests on 810N and its admin API on 820N, in the order of `dsps` in the configuration.
 x-dsp: &dsp
-  image: ghcr.io/caffeine-projects/vlatte:1.2.0@sha256:44eee7613c0cd2ef132d058a569ec69595278664f44a41edb6e6797dab1800f1
+  image: ghcr.io/caffeine-projects/vlatte:1.4.1@sha256:311bed1663a98fa294c651f34af05f1b72077fda6f0c3db597fa1e981d8760c8
   # No journal: under load it would write every bid request to disk.
   command: ['--journal=false']
 
