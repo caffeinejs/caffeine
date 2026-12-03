@@ -125,7 +125,7 @@ export class ErrIdempotencyRecordUnreadable extends ErrIdempotency {
         'Cannot read the stored outcome of the idempotency key: it cannot be opened with the configured encryption secrets, or decoded with the configured codec',
       )
         .solutions(
-          'Keep every secret that sealed live records in .encryption(...), the new one first',
+          'Keep every secret that sealed live records in EncryptedIdempotencyStore, the new one first',
           'Keep passing a codec option that still decodes the records written before, until their ttl ends',
         )
         .reference('@caffeinejs/idempotency', ErrIdempotencyRecordUnreadable)

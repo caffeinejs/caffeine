@@ -163,12 +163,6 @@ describe('Idempotency()', () => {
     expect(app.container.get(IdempotencyService).options.lockTTL).toBe(18 * Second)
   })
 
-  it('refuses an encryption secret shorter than 32 characters at start-up', async () => {
-    expect(await codeOf(boot(i => i.store(new MemoryIdempotencyStore()).encryption('short')))).toBe(
-      'ERR_IDEMPOTENCY_CONFIGURATION',
-    )
-  })
-
   it('hands a listener added with on(...) the event of a duplicate', async () => {
     const replayed = vi.fn()
     const app = await boot(i => i.store(new MemoryIdempotencyStore()).on('replayed', replayed))

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IdempotencyContext } from '../context.js'
 import { Idempotency } from '../feature.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
-import { rejects, unhandledDuring } from '../unhandled.testkit.js'
 import { Idempotent } from './aop.js'
 
 const opened: Application[] = []
@@ -158,26 +157,6 @@ class Scoped {
     this.runs++
     return orderID
   }
-
-  @Idempotent({
-    name: 'scoped.rejectingKey',
-    key: (_orderID: string) => rejects<string>(),
-    scope: (() => undefined) as unknown as () => string,
-  })
-  async rejectingKey(orderID: string): Promise<string> {
-    this.runs++
-    return orderID
-  }
-
-  @Idempotent({
-    name: 'scoped.rejectingParts',
-    key: (orderID: string) => orderID,
-    scope: () => [rejects<string>(), rejects<string>()],
-  })
-  async rejectingParts(orderID: string): Promise<string> {
-    this.runs++
-    return orderID
-  }
 }
 
 class Refunds {
@@ -243,25 +222,6 @@ describe('@Idempotent', () => {
     })
     expect(scoped.runs).toBe(0)
   })
-
-  for (const [label, call] of [
-    ['a rejecting key comes with a refused scope', (scoped: Scoped) => scoped.rejectingKey('o1')],
-    ['two parts of the scope reject', (scoped: Scoped) => scoped.rejectingParts('o1')],
-  ] as const) {
-    it(`leaves no rejection unhandled when ${label}`, async () => {
-      const app = await boot([Scoped])
-      const scoped = app.container.get(Scoped)
-      let refused: string | undefined
-
-      const unhandled = await unhandledDuring(async () => {
-        refused = await codeOf(call(scoped))
-      })
-
-      expect(refused).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
-      expect(scoped.runs).toBe(0)
-      expect(unhandled).toEqual([])
-    })
-  }
 
   it('awaits an async fingerprint: the same value replays, another is refused', async () => {
     const app = await boot([Priced])

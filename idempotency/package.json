@@ -28,6 +28,10 @@
       "types": "./dist/http/index.d.ts",
       "default": "./dist/http/index.js"
     },
+    "./store/encrypted": {
+      "types": "./dist/store/encrypted/index.d.ts",
+      "default": "./dist/store/encrypted/index.js"
+    },
     "./store/memory": {
       "types": "./dist/store/memory/index.d.ts",
       "default": "./dist/store/memory/index.js"

@@ -12,7 +12,6 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IdempotencyCodec } from '../codec.js'
 import { ErrIdempotencyConfiguration } from '../errors.js'
 import { IdempotencyService, type IdempotentRunOptions } from '../idempotency.js'
-import { handled } from '../rejection.js'
 import { scopeParts } from '../scope.js'
 
 /** What `@Idempotent` takes. `A` is the method's leading parameters the callbacks read; `R` what it resolves. */
@@ -35,9 +34,6 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
    */
   fingerprint?: ((...args: A) => unknown) | false
   ttl?: Duration
-  lockTTL?: Duration
-  maxLockHold?: Duration
-  retryAfter?: Duration
   storeIf?: IdempotentRunOptions<R>['storeIf']
   codec?: IdempotencyCodec<R>
 }
@@ -147,8 +143,7 @@ export class IdempotentAspect implements MethodAspect {
   async around(jp: JoinPoint): Promise<unknown> {
     const { options, name } = this.#plan(jp.ctor as AnyClass, jp.methodName)
     const args = jp.args
-    // The scope can be refused before `run` reads the key.
-    const key = handled(options.key(...args))
+    const key = options.key(...args)
     const scope = [name, ...callScope(options, args)]
     const given = callFingerprint(options, args)
     const result = await this.#service.run(key, () => jp.proceed(...jp.args) as Promise<unknown>, {
@@ -156,9 +151,6 @@ export class IdempotentAspect implements MethodAspect {
       // Awaited only when it must be: a synchronous one is hashed before the caller can change an argument.
       fingerprint: isThenable(given) ? await given : given,
       ttl: options.ttl,
-      lockTTL: options.lockTTL,
-      maxLockHold: options.maxLockHold,
-      retryAfter: options.retryAfter,
       storeIf: options.storeIf,
       codec: options.codec,
     })

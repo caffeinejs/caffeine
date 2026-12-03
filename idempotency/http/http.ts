@@ -36,17 +36,12 @@ export interface HTTPIdempotentOptions {
    * whose 429 is answered before it charges. A request the
    * handler timeout cut is never released, since its handler may still be running. Default: every response.
    *
-   * May be async: the response waits for it, unless an earlier `onSend` hook threw, and the handler timeout does not
-   * bound it, so give a lookup inside it its own timeout. One still pending at `maxLockHold` lets the lease lapse, and a
-   * retry then runs again.
+   * Synchronous: do a lookup in the handler, and read its result here.
    *
-   * One that throws or rejects completes the record without the response: a retry is refused with 409, never run again.
+   * One that throws completes the record without the response: a retry is refused with 409, never run again.
    */
-  storeIf?: (ctx: IContext) => boolean | Promise<boolean>
+  storeIf?: (ctx: IContext) => boolean
   ttl?: Duration
-  lockTTL?: Duration
-  maxLockHold?: Duration
-  retryAfter?: Duration
 }
 
 declare module '@caffeinejs/http' {
@@ -76,12 +71,14 @@ export interface HTTPIdempotentExecution {
   readonly signal: AbortSignal
   /**
    * Stores, now, the response a retry will receive. With `transaction`, the record commits or rolls back with it: pass
-   * the client that ran `BEGIN`, never the pool. An object is written by the route's response serializer for `status`,
-   * so a field its schema leaves out is never stored, or by `JSON.stringify` when the schema declares none, under
-   * `application/json; charset=utf-8`; a string or bytes need `headers['content-type']`; `undefined`, or a body JSON
-   * writes nothing for, is refused, `null` is not. `status` defaults to the route's declared status, else 200, and one
-   * outside 200 to 599 is refused. Every refusal is a rejection. Set a `Connection` header that nominates another before
-   * this call: a header it nominates later is still replayed.
+   * the client that ran `BEGIN`, never the pool, and roll back when the call rejects, whatever the error.
+   *
+   * The body is JSON, written by the route's response serializer for `status`, so a field its schema leaves out is
+   * never stored, or by `JSON.stringify` when the schema declares none. A string, bytes, a `Blob`, a stream, a
+   * `Response`, a promise, `undefined` and a body JSON writes nothing for are refused; `null` is not. Headers come
+   * from the response: set them on `ctx` before this call. A content type that is not JSON is refused; left out, it
+   * is `application/json; charset=utf-8`. Its charset is the one the server sends. `status` defaults to the route's
+   * declared status, else 200, and one outside 200 to 599 is refused. Every refusal is a rejection.
    *
    * A response that goes out under the same status sends what was stored, so the first response and every retry carry
    * the same bytes. Once a write inside `transaction` succeeds, the transaction decides: the response that goes out is
@@ -90,10 +87,7 @@ export interface HTTPIdempotentExecution {
    * @throws `ErrIdempotencyLeaseLost` once the handler timeout answered the request, or when the lease was taken over:
    * roll the transaction back.
    */
-  complete(
-    body: unknown,
-    options?: { transaction?: unknown; status?: number; headers?: Record<string, string> },
-  ): Promise<void>
+  complete(body: unknown, options?: { transaction?: unknown; status?: number }): Promise<void>
 }
 
 /**
@@ -178,13 +172,11 @@ export class IdempotencyHTTPBuilder {
    * whose 429 is answered before it charges. A request the handler
    * timeout cut is never released. Default: every response.
    *
-   * May be async: the response waits for it, unless an earlier `onSend` hook threw, and the handler timeout does not
-   * bound it, so give a lookup inside it its own timeout. One still pending at `maxLockHold` lets the lease lapse, and a
-   * retry then runs again.
+   * Synchronous: do a lookup in the handler, and read its result here.
    *
-   * One that throws or rejects completes the record without the response: a retry is refused with 409, never run again.
+   * One that throws completes the record without the response: a retry is refused with 409, never run again.
    */
-  storeIf(storeIf: (ctx: IContext) => boolean | Promise<boolean>): this {
+  storeIf(storeIf: (ctx: IContext) => boolean): this {
     this.#storeIf = storeIf
     return this
   }
@@ -264,7 +256,7 @@ export class IdempotencyHTTPBuilder {
  *
  * @throws `ErrFeatureNotInstalled` at start-up without `Idempotency()`.
  * @throws {@link ErrIdempotencyConfiguration} at start-up without a scope decision, for a refused replay header, a
- * streamed body with no fingerprint of its own, or a bad per-route duration.
+ * streamed body with no fingerprint of its own, or a bad per-route `ttl`.
  */
 export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>): HTTPPlugin<C> {
   return {

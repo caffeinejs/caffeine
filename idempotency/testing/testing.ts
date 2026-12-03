@@ -98,6 +98,67 @@ export function idempotencyStoreContract(
       assert.deepEqual(Buffer.from(found.outcome), Buffer.from(outcome))
     }),
 
+    define('answers true to the owner repeating a complete, and keeps the first outcome', async h => {
+      const { store } = h
+      const l = lease()
+      await store.acquire(claim(l, 'fp-1'))
+      assert.equal(await store.complete(l, new Uint8Array([1]), ttl), true)
+      await h.elapse(ttl * 0.6)
+
+      assert.equal(await store.complete(l, new Uint8Array([2]), ttl), true)
+      assert.equal(await store.extend(l, lockTTL), false)
+      assert.equal(await store.release(l), false)
+
+      const found = await store.acquire(claim({ key: l.key, owner: newOwner() }, 'fp-1'))
+      assert.ok(found.state === 'completed')
+      assert.deepEqual([...found.outcome], [1])
+
+      // The repeat changed nothing: the record expires when it would have.
+      await h.elapse(ttl * 0.6)
+      assert.deepEqual(await store.acquire(claim({ key: l.key, owner: newOwner() }, 'fp-1')), { state: 'acquired' })
+    }),
+
+    define('answers false to a repeated complete once another owner holds or completed the key', async h => {
+      const { store } = h
+      const lapsed = lease()
+      const next: IdempotencyLease = { key: lapsed.key, owner: newOwner() }
+      await store.acquire(claim(lapsed, 'fp-1'))
+      await h.elapse(lockTTL + Second)
+      assert.deepEqual(await store.acquire(claim(next, 'fp-1')), { state: 'acquired' })
+      assert.equal(await store.complete(next, new Uint8Array([2]), ttl), true)
+
+      assert.equal(await store.complete(lapsed, new Uint8Array([1]), ttl), false)
+      const found = await store.acquire(claim({ key: lapsed.key, owner: newOwner() }, 'fp-1'))
+      assert.ok(found.state === 'completed')
+      assert.deepEqual([...found.outcome], [2])
+
+      const expired = lease()
+      await store.acquire(claim(expired, 'fp-1'))
+      assert.equal(await store.complete(expired, new Uint8Array([1]), ttl), true)
+      await h.elapse(ttl + Second)
+      assert.deepEqual(await store.acquire(claim({ key: expired.key, owner: newOwner() }, 'fp-1')), {
+        state: 'acquired',
+      })
+
+      assert.equal(await store.complete(expired, new Uint8Array([1]), ttl), false)
+    }),
+
+    define('answers false to a transactional complete of a record already completed', async h => {
+      if (h.transaction === undefined) {
+        return
+      }
+      const l = lease()
+      await h.store.acquire(claim(l, 'fp-1'))
+      assert.equal(await h.store.complete(l, new Uint8Array([1]), ttl), true)
+
+      const done = await h.transaction(tx => h.store.complete(l, new Uint8Array([2]), ttl, { transaction: tx }))
+
+      assert.equal(done, false)
+      const found = await h.store.acquire(claim({ key: l.key, owner: newOwner() }, 'fp-1'))
+      assert.ok(found.state === 'completed')
+      assert.deepEqual([...found.outcome], [1])
+    }),
+
     define('refuses complete, extend and release from another owner', async ({ store }) => {
       const l = lease()
       const other: IdempotencyLease = { key: l.key, owner: newOwner() }

@@ -13,7 +13,6 @@ import type {
   IdempotencyStoreCallOptions,
 } from './store.js'
 import { MemoryIdempotencyStore } from './store/memory/memory.js'
-import { rejects, unhandledDuring } from './unhandled.testkit.js'
 
 type Method = 'acquire' | 'extend' | 'complete' | 'release'
 type Fault = 'reject' | 'hang' | 'false'
@@ -163,46 +162,27 @@ class StagingStore implements IdempotencyStore {
   }
 }
 
-/**
- * A memory store whose `complete` writes at once and answers late, as a query already sent when storeTimeout cut it.
- * Each answer waits in `answers` for the test to release it or, with `answerOnAbort`, comes the moment the call is cut.
- * `failExtend` makes that many next `extend` calls reject.
- */
-class LateStore extends MemoryIdempotencyStore {
-  readonly answers: (() => void)[] = []
-  answerOnAbort = false
-  failExtend = 0
+/** A memory store whose first `complete` writes and never answers, as a query already sent when storeTimeout cut it. */
+class SilentStore extends MemoryIdempotencyStore {
+  #silent = true
 
-  override extend(lease: IdempotencyLease, lockTTL: Duration, options?: IdempotencyStoreCallOptions): Promise<boolean> {
-    if (this.failExtend > 0) {
-      this.failExtend--
-      return Promise.reject(new Error('extend is down'))
-    }
-
-    return super.extend(lease, lockTTL, options)
-  }
-
-  override complete(
+  override async complete(
     lease: IdempotencyLease,
     outcome: Uint8Array,
     ttl: Duration,
     options?: IdempotencyCompleteOptions,
   ): Promise<boolean> {
-    const signal = options?.signal
-    const written = super.complete(lease, outcome, ttl)
-    return new Promise<boolean>((resolve, reject) => {
-      written.then(done => {
-        if (this.answerOnAbort && signal !== undefined) {
-          signal.addEventListener('abort', () => resolve(done), { once: true })
-        } else {
-          this.answers.push(() => resolve(done))
-        }
-      }, reject)
-    })
+    const done = await super.complete(lease, outcome, ttl, options)
+    if (!this.#silent) {
+      return done
+    }
+
+    this.#silent = false
+    return new Promise<boolean>(() => {})
   }
 }
 
-type Deferrable = 'acquire' | 'extend' | 'complete'
+type Deferrable = 'acquire' | 'complete'
 
 /**
  * A memory store whose deferred methods act, and answer, only when the test opens them, whatever the signal says: a
@@ -210,16 +190,12 @@ type Deferrable = 'acquire' | 'extend' | 'complete'
  */
 class DeferredStore extends MemoryIdempotencyStore {
   readonly deferred = new Set<Deferrable>()
-  readonly waiting: Record<Deferrable, (() => void)[]> = { acquire: [], extend: [], complete: [] }
+  readonly waiting: Record<Deferrable, (() => void)[]> = { acquire: [], complete: [] }
   releases = 0
   failRelease = false
 
   override acquire(claim: IdempotencyClaim): Promise<IdempotencyAcquireResult> {
     return this.#defer('acquire', () => super.acquire(claim))
-  }
-
-  override extend(lease: IdempotencyLease, lockTTL: Duration): Promise<boolean> {
-    return this.#defer('extend', () => super.extend(lease, lockTTL))
   }
 
   override complete(lease: IdempotencyLease, outcome: Uint8Array, ttl: Duration): Promise<boolean> {
@@ -306,19 +282,23 @@ async function held(
 }
 
 /**
- * Runs `k1` on `late` until its completion is cut at storeTimeout, the store having written it: the execution is then
- * pending, its late answer still to come. `destroy` stops the heartbeats before the completion is made.
+ * Runs `k1` on `silent` until its completion is cut at storeTimeout, the store having written it without answering.
+ * `destroy` stops the heartbeats before the completion is made.
  */
 async function cutCompletion(
-  late: LateStore,
+  silent: SilentStore,
   { maxLockHold = options.maxLockHold, destroy = false }: { maxLockHold?: Duration; destroy?: boolean } = {},
-): Promise<{ execution: IdempotentExecution; events: { completed: number; lost: number } }> {
-  service = new IdempotencyService(late, { ...options, maxLockHold })
+): Promise<{
+  execution: IdempotentExecution
+  events: { completed: number; lost: number }
+  result: { value: string; replayed: boolean }
+}> {
+  service = new IdempotencyService(silent, { ...options, maxLockHold })
   const events = { completed: 0, lost: 0 }
   service.events.on('completed', () => void events.completed++)
   service.events.on('lease-lost', () => void events.lost++)
   let execution!: IdempotentExecution
-  const result = service.run('k1', async e => {
+  const running = service.run<string>('k1', async e => {
     execution = e
     if (destroy) {
       service.onDestroy()
@@ -326,8 +306,7 @@ async function cutCompletion(
     return 'v'
   })
   await vi.advanceTimersByTimeAsync(options.storeTimeout)
-  await result
-  return { execution, events }
+  return { execution, events, result: await running }
 }
 
 describe('IdempotencyService.run', () => {
@@ -347,8 +326,6 @@ describe('IdempotencyService.run', () => {
     expect(error).toBeInstanceOf(ErrIdempotencyInFlight)
     expect(error.code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
     expect((error as ErrIdempotencyInFlight).retryAfter).toBe(2 * Second)
-    const perCall = await caught(service.run('k1', async () => 'second', { retryAfter: 5 * Second }))
-    expect((perCall as ErrIdempotencyInFlight).retryAfter).toBe(5 * Second)
     first.release()
     await first.result
   })
@@ -424,79 +401,6 @@ describe('IdempotencyService.run', () => {
     })
   }
 
-  // Read through its iterator, two tenants' scopes could be one.
-  it('reads a scope array by its indexes, whatever its iterator yields', async () => {
-    const fn = vi.fn(async () => 'v')
-    const scope = (tenant: string) =>
-      Object.assign([tenant], {
-        *[Symbol.iterator]() {
-          yield 'shared'
-        },
-      })
-
-    await service.run('k1', fn, { scope: scope('tenant-a') })
-    await service.run('k1', fn, { scope: scope('tenant-b') })
-
-    expect(fn).toHaveBeenCalledTimes(2)
-  })
-
-  // Node ends the process on a rejection nobody handles.
-  it('refuses a rejected Promise as the scope without leaving its rejection unhandled', async () => {
-    const unhandled: unknown[] = []
-    const track = (reason: unknown) => unhandled.push(reason)
-    process.on('unhandledRejection', track)
-    try {
-      const scope = Promise.reject(new Error('lookup failed')) as unknown as string
-      const refused = (await caught(service.run('k1', async () => 'v', { scope }))) as { code?: string }
-      expect(refused.code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
-      await new Promise(resolve => setImmediate(resolve))
-    } finally {
-      process.off('unhandledRejection', track)
-    }
-
-    expect(unhandled).toEqual([])
-  })
-
-  // A check that refuses the call first left the Promise of a later one rejecting with nobody to handle it.
-  for (const [label, key, callOptions, code] of [
-    ['the key is a rejecting Promise', () => rejects<string>(), () => ({}), 'ERR_IDEMPOTENCY_KEY_INVALID'],
-    [
-      'an empty key comes with a rejecting scope',
-      () => '',
-      () => ({ scope: rejects<string>() }),
-      'ERR_IDEMPOTENCY_KEY_INVALID',
-    ],
-    [
-      'an empty key comes with a rejecting fingerprint',
-      () => '',
-      () => ({ fingerprint: rejects() }),
-      'ERR_IDEMPOTENCY_CONFIGURATION',
-    ],
-    [
-      'two parts of the scope reject',
-      () => 'k1',
-      () => ({ scope: [rejects<string>(), rejects<string>()] }),
-      'ERR_IDEMPOTENCY_CONFIGURATION',
-    ],
-    [
-      'a refused scope comes with a rejecting fingerprint',
-      () => 'k1',
-      () => ({ scope: [1] as unknown as string[], fingerprint: rejects() }),
-      'ERR_IDEMPOTENCY_CONFIGURATION',
-    ],
-  ] as const) {
-    it(`leaves no rejection unhandled when ${label}`, async () => {
-      let refused: string | undefined
-
-      const unhandled = await unhandledDuring(async () => {
-        refused = (await caught(service.run(key(), async () => 'v', callOptions()))).code
-      })
-
-      expect(refused).toBe(code)
-      expect(unhandled).toEqual([])
-    })
-  }
-
   // Read again after its check, a value that changed put the call in a scope nothing had checked.
   for (const [label, scopeOf] of [
     [
@@ -526,22 +430,6 @@ describe('IdempotencyService.run', () => {
       expect(await service.run('k1', fn, { scope: 'tenant-1' })).toEqual({ value: 'v', replayed: true })
     })
   }
-
-  it('leaves no rejection unhandled when a fingerprint getter rejects anew on each read', async () => {
-    let refused: string | undefined
-
-    const unhandled = await unhandledDuring(async () => {
-      const callOptions = {
-        get fingerprint() {
-          return rejects()
-        },
-      }
-      refused = (await caught(service.run('', async () => 'v', callOptions))).code
-    })
-
-    expect(refused).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
-    expect(unhandled).toEqual([])
-  })
 
   it('stores a failure and rejects its duplicate with what the first call threw', async () => {
     const failure = Object.assign(new Error('card declined'), { code: 'CARD_DECLINED' })
@@ -669,42 +557,6 @@ describe('IdempotencyService.run', () => {
     strict.onDestroy()
   })
 
-  // A Promise is truthy: an async false was read as "store it".
-  it('runs the call again when an async storeIf answers false, for a value and for a failure', async () => {
-    const value = vi.fn(async () => 'v')
-    const failure = vi.fn(async () => {
-      throw new Error('flaky')
-    })
-
-    for (let call = 0; call < 2; call++) {
-      await service.run('k1', value, { storeIf: async () => false })
-      await caught(service.run('k2', failure, { storeIf: async () => false }))
-    }
-
-    expect([value.mock.calls.length, failure.mock.calls.length]).toEqual([2, 2])
-  })
-
-  it('holds the call in flight, and its result, when an async storeIf is pending', async () => {
-    const asked = latch()
-    const answered = latch()
-    const fn = vi.fn(async () => 'v')
-    const storeIf = async () => {
-      asked.open()
-      await answered.promise
-      return true
-    }
-
-    const first = service.run('k1', fn, { storeIf })
-    await asked.promise
-    const duplicate = await caught(service.run('k1', fn))
-    answered.open()
-
-    expect(duplicate.code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
-    expect(await first).toEqual({ value: 'v', replayed: false })
-    expect(await service.run('k1', fn)).toEqual({ value: 'v', replayed: true })
-    expect(fn).toHaveBeenCalledTimes(1)
-  })
-
   for (const [label, fn] of [
     ['returned', async () => 'v'],
     [
@@ -724,21 +576,6 @@ describe('IdempotencyService.run', () => {
 
       expect((await caught(service.run('k1', work, { storeIf }))).code).toBe('ERR_IDEMPOTENCY_OUTCOME_UNAVAILABLE')
       expect(work).toHaveBeenCalledTimes(1)
-    })
-
-    it(`refuses a duplicate of a call that ${label} when an async storeIf rejects, leaving nothing unhandled`, async () => {
-      const work = vi.fn(fn)
-      const storeIf = () => rejects<Promise<boolean>>()
-      let refused: string | undefined
-
-      const unhandled = await unhandledDuring(async () => {
-        await service.run('k1', work, { storeIf }).catch(() => undefined)
-        refused = (await caught(service.run('k1', work, { storeIf }))).code
-      })
-
-      expect(refused).toBe('ERR_IDEMPOTENCY_OUTCOME_UNAVAILABLE')
-      expect(work).toHaveBeenCalledTimes(1)
-      expect(unhandled).toEqual([])
     })
   }
 
@@ -983,88 +820,51 @@ describe('IdempotencyService.run', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  // A completion cut at storeTimeout can still be taken by the store, which answers later: the record is complete,
-  // and the execution must say so rather than report its lease lost.
-  for (const when of ['before the next heartbeat', 'after the next heartbeat found the record completed'] as const) {
-    it(`settles a completion the store took after it timed out, answering ${when}`, async () => {
-      const late = new LateStore()
-      const { execution, events } = await cutCompletion(late)
+  // A completion cut at storeTimeout can still be taken by the store: the record is complete, and the execution must say
+  // so rather than report its lease lost.
+  it('settles a completion the store took without answering, on the next heartbeat', async () => {
+    const { execution, events } = await cutCompletion(new SilentStore())
+    expect(execution.state).toBe('pending')
 
-      if (when !== 'before the next heartbeat') {
-        await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
-      }
-      late.answers.shift()!()
-      await vi.advanceTimersByTimeAsync(0)
-
-      expect(execution.state).toBe('settled')
-      expect(execution.signal.aborted).toBe(false)
-      expect(events).toEqual({ completed: 1, lost: 0 })
-      expect(await service.run('k1', async () => 'again')).toEqual({ value: 'v', replayed: true })
-    })
-  }
-
-  // The store can answer in the very moment the call is cut, before the execution has turned pending.
-  it('settles a completion the store answered as storeTimeout cut it', async () => {
-    const late = new LateStore()
-    late.answerOnAbort = true
-    const { execution, events } = await cutCompletion(late)
-    await vi.advanceTimersByTimeAsync(lockTTL)
+    await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
 
     expect(execution.state).toBe('settled')
     expect(execution.signal.aborted).toBe(false)
     expect(events).toEqual({ completed: 1, lost: 0 })
+    expect(await service.run('k1', async () => 'again')).toEqual({ value: 'v', replayed: true })
   })
 
-  // A retry cut in turn must not hide the first write: any of them that landed completes the record.
-  it('settles a completion whose first cut write landed after a cut retry answered false', async () => {
-    const late = new LateStore()
-    late.failExtend = 1
-    const { execution, events } = await cutCompletion(late)
-    // The first beat cannot renew, so it retries the write, which is cut too; the second beat finds the record
-    // completed and waits for both answers.
-    await vi.advanceTimersByTimeAsync((2 * lockTTL) / 3 - options.storeTimeout)
-    const [first, retry] = late.answers
-    retry!()
-    await vi.advanceTimersByTimeAsync(0)
-    first!()
-    await vi.advanceTimersByTimeAsync(0)
-
-    expect(execution.state).toBe('settled')
-    expect(events).toEqual({ completed: 1, lost: 0 })
-  })
-
-  // No heartbeat is left to retry, but the cut write's own late answer still decides.
+  // No heartbeat is left to retry: one last write finds what the cut one stored.
   for (const ended of ['destroyed', 'past maxLockHold'] as const) {
-    it(`settles a completion the store took after it timed out, once the heartbeat ended: ${ended}`, async () => {
-      const late = new LateStore()
-      const { execution, events } = await cutCompletion(late, {
+    it(`settles a completion the store took without answering, once the heartbeat ended: ${ended}`, async () => {
+      const { execution, events, result } = await cutCompletion(new SilentStore(), {
         maxLockHold: ended === 'past maxLockHold' ? options.storeTimeout + 50 * Millisecond : options.maxLockHold,
         destroy: ended === 'destroyed',
       })
-      await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
-      late.answers.shift()!()
-      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(50 * Millisecond)
 
+      expect(result).toEqual({ value: 'v', replayed: false })
       expect(execution.state).toBe('settled')
       expect(events).toEqual({ completed: 1, lost: 0 })
     })
   }
 
-  // The wait for a late answer is bounded: a store that never answers leaves the lease lost once storeTimeout passes.
-  it('gives a completion up as lost when the store never answers its cut write', async () => {
-    const late = new LateStore()
-    const { execution, events } = await cutCompletion(late)
-    // The beat after the cut finds the record completed, by whom it cannot tell, and waits.
-    await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
-    await vi.advanceTimersByTimeAsync(options.storeTimeout - 1 * Millisecond)
+  // Nobody can tell whether the outcome is the key's: the call must not resolve as though it were.
+  it('rejects the call when its completion and the last write both fail once the heartbeat ended', async () => {
+    const lost = vi.fn()
+    service.events.on('lease-lost', lost)
+    store.fault('complete', 'reject')
 
-    expect(execution.state).toBe('pending')
-    expect(events).toEqual({ completed: 0, lost: 0 })
+    const error = await caught(
+      service.run('k1', async () => {
+        service.onDestroy()
+        return 'v'
+      }),
+    )
 
-    await vi.advanceTimersByTimeAsync(1 * Millisecond)
-
-    expect(execution.state).toBe('lost')
-    expect(events).toEqual({ completed: 0, lost: 1 })
+    expect(error.code).toBe('ERR_IDEMPOTENCY_LEASE_LOST')
+    expect(lost).toHaveBeenCalledTimes(1)
+    expect(store.calls.complete).toBe(2)
   })
 
   it('retries a completion the store refused on each heartbeat until it lands', async () => {
@@ -1183,19 +983,6 @@ describe('IdempotencyService.run', () => {
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  it('seals stored outcomes, and refuses to replay a record no configured secret opens', async () => {
-    const sealed = new IdempotencyService(store, options, { encryption: ['s'.repeat(32)] })
-    const fn = vi.fn(async () => ({ card: '4242-secret-value' }))
-
-    await sealed.run('k1', fn)
-
-    expect(Buffer.from(store.written[0]!.outcome).includes('4242-secret-value')).toBe(false)
-    expect(await sealed.run('k1', fn)).toEqual({ value: { card: '4242-secret-value' }, replayed: true })
-    const other = new IdempotencyService(store, options, { encryption: ['t'.repeat(32)] })
-    expect((await caught(other.run('k1', fn))).code).toBe('ERR_IDEMPOTENCY_RECORD_UNREADABLE')
-    expect(fn).toHaveBeenCalledTimes(1)
-  })
-
   for (const [label, bad] of [
     ['ttl 0', { ttl: 0 }],
     ['lockTTL -1', { lockTTL: -1 }],
@@ -1215,17 +1002,10 @@ describe('IdempotencyService.run', () => {
     })
   }
 
-  for (const [label, bad] of [
-    ['ttl 0', { ttl: 0 }],
-    ['lockTTL -1', { lockTTL: -1 }],
-    ['a lockTTL not above storeTimeout', { lockTTL: options.storeTimeout }],
-    ['a lockTTL of three storeTimeouts', { lockTTL: 3 * options.storeTimeout }],
-  ] as const) {
-    it(`refuses ${label} on a call, before any store call`, async () => {
-      expect((await caught(service.run('k1', async () => 'v', bad))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
-      expect(store.calls.acquire).toBe(0)
-    })
-  }
+  it('refuses ttl 0 on a call, before any store call', async () => {
+    expect((await caught(service.run('k1', async () => 'v', { ttl: 0 }))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+    expect(store.calls.acquire).toBe(0)
+  })
 
   // Validated once, when the service is built: a write past that would skip every check.
   it('keeps its resolved options from being changed, a member or the whole', () => {
@@ -1347,15 +1127,14 @@ describe('IdempotencyService.run with a transactional completion', () => {
       await tx.commit()
       return 'returned'
     })
-    // `run` does not wait for the final write after a transactional one; it lands on its own.
-    await vi.advanceTimersByTimeAsync(0)
 
     expect(execution.state).toBe('settled')
     expect(lost).not.toHaveBeenCalled()
     expect(await service.run('k1', async () => 'third')).toEqual({ value: 'committed', replayed: true })
   })
 
-  it('stores the failure when the transaction rolled back and the function then threw', async () => {
+  // The transaction decides, as it does for a request: a rollback undid the work, so a retry may run it.
+  it('runs the call again, once the lease lapses, when the transaction rolled back and the function then threw', async () => {
     const fn = vi.fn(async (e: IdempotentExecution<string>) => {
       const tx = staging.begin()
       await e.complete('committed', { transaction: tx })
@@ -1365,40 +1144,45 @@ describe('IdempotencyService.run with a transactional completion', () => {
 
     await caught(service.run('k1', fn))
 
+    expect((await caught(service.run('k1', fn))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
+    await vi.advanceTimersByTimeAsync(lockTTL + 1 * Millisecond)
+    expect((await caught(service.run('k1', fn))).message).toBe('after rollback')
+    expect(fn).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses a duplicate when the function stored its failure in a new transaction after a rollback', async () => {
+    const fn = vi.fn(async (e: IdempotentExecution<string>) => {
+      const first = staging.begin()
+      await e.complete('charged', { transaction: first })
+      first.rollback()
+
+      const error = new Error('charged, then rolled back')
+      const second = staging.begin()
+      await e.fail(error, { transaction: second })
+      await second.commit()
+      throw error
+    })
+
+    await caught(service.run('k1', fn))
+
     expect((await caught(service.run('k1', fn))).code).toBe('ERR_IDEMPOTENT_OPERATION_FAILED')
     expect(fn).toHaveBeenCalledTimes(1)
   })
 
-  // A caller's transaction around `run` holds the record until after `run` returns: the final write must not wait on it.
-  it('returns without waiting while the caller transaction is still open and an async storeIf is pending', async () => {
-    const staging = new StagingStore()
-    service = new IdempotencyService(staging, options)
-    const tx = staging.begin()
-    const answered = latch()
-    let returned = false
+  // Resolved, it would tell the caller that retries are refused, while nothing was stored and a retry charges again.
+  it('rejects a failure given without a transaction after a transactional completion', async () => {
+    const attempt = await service.begin('k1')
+    if (attempt.state !== 'acquired') {
+      throw new Error('expected the key to be acquired')
+    }
+    const { execution } = attempt
+    await execution.complete('v', { transaction: staging.begin() })
 
-    const result = service
-      .run<string>(
-        'k1',
-        async e => {
-          await e.complete('committed', { transaction: tx })
-          return 'returned'
-        },
-        { storeIf: () => answered.promise.then(() => true) },
-      )
-      .then(r => {
-        returned = true
-        return r
-      })
-    await vi.advanceTimersByTimeAsync(0)
-
-    expect(returned).toBe(true)
-    expect(await result).toEqual({ value: 'returned', replayed: false })
-    answered.open()
-    await tx.commit()
-    expect(await service.run('k1', async () => 'third')).toEqual({ value: 'committed', replayed: true })
+    expect((await caught(execution.fail(new Error('after')))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+    expect(execution.state).toBe('provisional')
   })
 
+  // A caller's transaction around `run` holds the record until after `run` returns: the final write must not wait on it.
   it('returns without waiting for the final write while the caller transaction is still open', async () => {
     class LockingStore extends StagingStore {
       override complete(
@@ -1606,31 +1390,17 @@ describe('IdempotencyService answers that come late or out of order', () => {
     expect(deferred.releases).toBe(0)
   })
 
-  it('settles the record from a cut write that lands while a renewal is out, and sends no retry', async () => {
-    const execution = await pending()
-    deferred.deferred.add('extend')
-    await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
-
-    deferred.waiting.complete[0]!()
-    await vi.advanceTimersByTimeAsync(0)
-    deferred.waiting.extend[0]!()
-    await vi.advanceTimersByTimeAsync(0)
-
-    expect(execution.state).toBe('settled')
-    expect([events.completed, events.lost, deferred.waiting.complete.length]).toEqual([1, 0, 1])
-  })
-
-  it('ignores a retry that answers after the cut write it retried landed', async () => {
+  it('settles once when a cut write landed before its retry answered', async () => {
     const execution = await pending()
     await vi.advanceTimersByTimeAsync(lockTTL / 3 - options.storeTimeout)
     expect(deferred.waiting.complete.length).toBe(2)
 
     deferred.waiting.complete[0]!()
     await vi.advanceTimersByTimeAsync(0)
-    expect(execution.state).toBe('settled')
     deferred.waiting.complete[1]!()
     await vi.advanceTimersByTimeAsync(0)
 
+    expect(execution.state).toBe('settled')
     expect([events.completed, events.lost]).toEqual([1, 0])
     deferred.deferred.clear()
     expect(await service.run('k1', async () => 'other')).toEqual({ value: 'v', replayed: true })

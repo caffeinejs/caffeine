@@ -13,7 +13,7 @@ import type {
 
 interface Entry {
   fingerprint: string
-  owner: string | null
+  owner: string
   outcome: Uint8Array | null
   expiresAt: number
 }
@@ -74,14 +74,16 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
       )
     }
 
-    const entry = this.#held(lease)
-    if (entry === undefined) {
+    const entry = this.#entries.get(lease.key)
+    if (entry === undefined || entry.owner !== lease.owner) {
       return false
     }
 
-    entry.owner = null
-    entry.outcome = new Uint8Array(outcome)
-    entry.expiresAt = Date.now() + ttl
+    if (entry.outcome === null) {
+      entry.outcome = new Uint8Array(outcome)
+      entry.expiresAt = Date.now() + ttl
+    }
+
     return true
   }
 

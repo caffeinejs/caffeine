@@ -143,6 +143,24 @@ describe.skipIf(!up)('PostgresIdempotencyStore on PostgreSQL', { timeout: 60_000
     }
   }
 
+  /** Resolves once a statement on `name` waits on a lock; rejects after ten seconds without one. */
+  async function blockedOn(name: string): Promise<void> {
+    const deadline = performance.now() + 10 * Second
+    while (performance.now() < deadline) {
+      const waiting = await pool.query(
+        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND position($1 in query) > 0`,
+        [name],
+      )
+      if (waiting.rows.length > 0) {
+        return
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+
+    throw new Error(`no statement on "${name}" waited on a lock`)
+  }
+
   // A claim that waited on the row lock held a connection for as long as the caller's transaction stayed open, after
   // its own caller had given up: duplicates of one slow payment could fill the pool.
   for (const end of ['COMMIT', 'ROLLBACK'] as const) {
@@ -182,6 +200,30 @@ describe.skipIf(!up)('PostgresIdempotencyStore on PostgreSQL', { timeout: 60_000
       }
     })
   }
+
+  // A completion cut at storeTimeout keeps running in the server, and the next heartbeat repeats it: the repeat waits on
+  // the first write's row lock, then must find what that write committed.
+  it('answers true to the owner repeating a complete that waited on its first write, and keeps that outcome', async () => {
+    const t = await table()
+    try {
+      const lease = { key: newKey(), owner: randomUUID() }
+      await t.store.acquire({ ...lease, fingerprint: 'f', lockTTL: 30 * Second })
+      let repeated: Promise<boolean> | undefined
+      await inTransaction(pool, async (client, close) => {
+        expect(await t.store.complete(lease, new Uint8Array([7]), 60 * Second, { transaction: client })).toBe(true)
+
+        repeated = t.store.complete(lease, new Uint8Array([8]), 60 * Second)
+        await blockedOn(t.name)
+        await close('COMMIT')
+      })
+
+      expect(await repeated).toBe(true)
+      const found = await t.store.acquire({ ...lease, owner: randomUUID(), fingerprint: 'f', lockTTL: 30 * Second })
+      expect(found.state === 'completed' && [...found.outcome]).toEqual([7])
+    } finally {
+      await t.drop()
+    }
+  })
 
   // The heartbeat stops once a completion is inside the caller's transaction: a transaction open past lockTTL leaves a
   // lapsed lease under the lock, which no live-record read finds.

@@ -2,7 +2,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { storeCall } from './_store_call.js'
-import { ErrIdempotencyStore } from './errors.js'
+import { ErrIdempotencyRecordUnreadable, ErrIdempotencyStore } from './errors.js'
 
 async function caught(promise: Promise<unknown>): Promise<ErrIdempotencyStore> {
   try {
@@ -59,6 +59,13 @@ describe('storeCall', () => {
     expect(await caught(storeCall('complete', Second, () => Promise.reject(original)))).toBe(original)
   })
 
+  // Wrapped, it would tell the reader to fix the store's connection.
+  it('passes an ErrIdempotencyRecordUnreadable the call rejects with through unchanged', async () => {
+    const original = new ErrIdempotencyRecordUnreadable()
+
+    expect(await caught(storeCall('acquire', Second, () => Promise.reject(original)))).toBe(original)
+  })
+
   it('wraps another rejection in ErrIdempotencyStore for the operation', async () => {
     const cause = new Error('down')
 
@@ -91,6 +98,30 @@ describe('storeCall', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect([error.operation, error.timedOut, signal.aborted]).toEqual(['complete', true, true])
-    expect(onLate.mock.calls).toEqual([[{ status: 'fulfilled', value: 'late' }]])
+    expect(onLate.mock.calls).toEqual([['late']])
+  })
+
+  it('drops a rejection that comes after the timeout', async () => {
+    let fail!: (error: Error) => void
+    const onLate = vi.fn()
+    const pending = caught(
+      storeCall(
+        'acquire',
+        Second,
+        () =>
+          new Promise<string>((_resolve, reject) => {
+            fail = reject
+          }),
+        onLate,
+      ),
+    )
+
+    await vi.advanceTimersByTimeAsync(Second)
+    const error = await pending
+    fail(new Error('down'))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(error.timedOut).toBe(true)
+    expect(onLate).not.toHaveBeenCalled()
   })
 })

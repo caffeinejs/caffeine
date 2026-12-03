@@ -44,11 +44,12 @@ describe('@Idempotent', () => {
     void Payments
   })
 
-  it('takes an async storeIf typed by what the method resolves', () => {
+  it('refuses an async storeIf', () => {
     class Payments {
       @Idempotent({
         name: 'payments.charge',
         key: (orderID: string) => orderID,
+        // @ts-expect-error -- storeIf is synchronous
         storeIf: async (error, value) => error === undefined && value?.id !== '',
       })
       async charge(orderID: string, amount: number): Promise<Receipt> {

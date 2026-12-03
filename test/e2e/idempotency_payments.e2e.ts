@@ -8,6 +8,7 @@ import { Router, version, type IContext } from '@caffeinejs/http'
 import { Idempotency } from '@caffeinejs/idempotency'
 import { Idempotent } from '@caffeinejs/idempotency/aop'
 import { executionOf, idempotency } from '@caffeinejs/idempotency/http'
+import { EncryptedIdempotencyStore } from '@caffeinejs/idempotency/store/encrypted'
 import { PostgresIdempotencyStore } from '@caffeinejs/idempotency/store/postgres'
 import { Resilience, Retry } from '@caffeinejs/resilience/aop'
 import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
@@ -228,15 +229,13 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     const app = await startApp(a => {
       a.install(
         Idempotency(i => {
-          i.store(new PostgresIdempotencyStore(db, { table: records }))
+          const store = new PostgresIdempotencyStore(db, { table: records })
+          i.store(options.encryption === undefined ? store : new EncryptedIdempotencyStore(store, [options.encryption]))
           if (options.lockTTL !== undefined) {
             i.lockTTL(options.lockTTL).storeTimeout(options.lockTTL / 4)
           }
           if (options.ttl !== undefined) {
             i.ttl(options.ttl)
-          }
-          if (options.encryption !== undefined) {
-            i.encryption(options.encryption)
           }
         }),
       )

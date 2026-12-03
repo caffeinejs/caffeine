@@ -12,14 +12,15 @@ npm install -E @caffeinejs/idempotency
 Install every `@caffeinejs/*` package at the same exact version:
 [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
-| Import                                   | What it holds                                                      |
-| ---------------------------------------- | ------------------------------------------------------------------ |
-| `@caffeinejs/idempotency`                | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types |
-| `@caffeinejs/idempotency/http`           | The `idempotency()` plugin, `@HTTPIdempotent`, `executionOf`       |
-| `@caffeinejs/idempotency/aop`            | `@Idempotent` for any service method                               |
-| `@caffeinejs/idempotency/store/postgres` | `PostgresIdempotencyStore`, for every instance to share            |
-| `@caffeinejs/idempotency/store/memory`   | `MemoryIdempotencyStore`, for one process: development and tests   |
-| `@caffeinejs/idempotency/testing`        | `idempotencyStoreContract`, the checks a custom store must pass    |
+| Import                                    | What it holds                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------ |
+| `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types |
+| `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `executionOf`       |
+| `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                               |
+| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, for every instance to share            |
+| `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests   |
+| `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps  |
+| `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass    |
 
 ## HTTP
 
@@ -99,20 +100,19 @@ Each is an RFC 9457 problem sent through the application's error handler.
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
 again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
 given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request the handler timeout cut is never
-released, since its handler may still be running. `storeIf` may be async: the response waits for it, unless an earlier
-`onSend` hook threw, and the handler timeout does not bound it, so give a lookup inside it its own timeout.
+released, since its handler may still be running. `storeIf` is synchronous: do a lookup in the handler, where the handler
+timeout bounds it, and read its result in `storeIf`.
 
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
   registered. A response the handler streamed or coded itself cannot be stored: the record completes without it, and
   a retry is answered 409 rather than run again.
 - A replay carries `content-type`, `content-language`, `content-location`, `location`, `etag` and `last-modified`,
-  plus the names given to `.replayHeaders(...)`, except a header the response nominated in `Connection`. Never
-  `Set-Cookie`.
+  plus the names given to `.replayHeaders(...)`. Never `Set-Cookie`.
 - A request claims its key, or receives its replay, after every other `preHandler` hook of the route: authentication,
   guards and the access checks plugins add run on every retry, and a request one refuses claims nothing. An access
   check a later plugin adds at position `'last'` runs after it.
-- If an `onSend` hook throws, or `storeIf` throws or rejects, the response is not stored: the record completes without it, and a
+- If an `onSend` hook throws, or `storeIf` throws, the response is not stored: the record completes without it, and a
   retry is answered 409 rather than run again. `storeIf` answering `false` there still releases the key, unless the
   request timed out.
 
@@ -189,16 +189,20 @@ async create(ctx: IContext, body: PaymentRequest): Promise<Payment> {
 }
 ```
 
-`complete` rejects with `ErrIdempotencyLeaseLost` once the handler timeout fired, or when the lease was taken over: let
-it roll the transaction back. Pass the client that ran `BEGIN`, never the pool, which `PostgresIdempotencyStore`
-refuses. In a request, an object is written by the route's response serializer for the status, so a field its schema
-leaves out is never stored, and a response that goes out under that status sends the same bytes a retry replays. In a
-service method the execution is `IdempotencyContext.execution`; in a request it is `executionOf(ctx)`.
+Roll the transaction back whenever `complete` rejects, whatever the error: it rejects with `ErrIdempotencyLeaseLost`
+once the handler timeout fired, or when the lease was taken over. Pass the client that ran `BEGIN`, never the pool,
+which `PostgresIdempotencyStore` refuses. In a request, the body is JSON: the route's response serializer for the
+status writes it, so a field its schema leaves out is never stored. A string, bytes, a `Blob`, a stream, a `Response`,
+a promise and a content type that is not JSON are refused. Set the response headers on `ctx` before the call: the
+allowed ones are stored with the body, and a response that goes out under that status sends the same bytes a retry
+replays. In a service method the execution is `IdempotencyContext.execution`; in a request it is `executionOf(ctx)`.
 
 Once the transactional `complete` succeeds, the transaction decides. The value returned, or the response that goes
 out, is not stored over it, and a rollback lets the lease lapse so a retry runs the work again. In a request that
-holds for the error response after a rollback too. A function passed to `run` that throws after a rollback still has
-its failure stored.
+holds for the error response after a rollback too. The same holds for a function passed to `run` that throws after a
+rollback: the work can run again, so give external calls a stable key. To refuse retries instead, call
+`execution.fail(error, { transaction })` in a new transaction, within `lockTTL` of the first write. Without a
+transaction `fail` rejects there, since nothing would be stored.
 
 ## Guarantees and their limits
 
@@ -233,10 +237,25 @@ its failure stored.
 | `storeTimeout(d)`   | `storeTimeout`    | `5 * Second`  | The wait for each store call, below a third of `lockTTL`       |
 | `maxOutcomeSize(n)` | `maxOutcomeSize`  | `1 * MiB`     | Larger outcomes are not stored                                 |
 
-A setter beats the same key handed through `.config(...)`. `.encryption(secret, ...older)` seals stored outcomes with
-AES-256-GCM, bound to their record key; the first secret seals and every one opens, so a secret rotates by putting the
-new one first. Each is at least 32 characters or 32 bytes. Record keys are SHA-256 hashes: neither the key nor the
-scope reaches the store.
+A setter beats the same key handed through `.config(...)`. Only `ttl` can also be set on one route, method or call.
+Record keys are SHA-256 hashes: neither the key nor the scope reaches the store.
+
+## Encryption at rest
+
+`EncryptedIdempotencyStore` wraps any store and seals each outcome, failures included, with AES-256-GCM, bound to its
+record key:
+
+```ts
+import { EncryptedIdempotencyStore } from '@caffeinejs/idempotency/store/encrypted'
+
+const records = new PostgresIdempotencyStore(pool)
+
+app.install(Idempotency(i => i.store(new EncryptedIdempotencyStore(records, [secret, previousSecret]))))
+```
+
+The first secret seals and every one opens, so a secret rotates by putting the new one first. Each is at least 32
+characters or 32 bytes. A record stored in plain text is refused, not trusted. Call `prune` on the inner store. An
+application that passes a key to `.store(key)` builds the wrapper inside the binding of that key.
 
 ## PostgreSQL
 
@@ -267,10 +286,10 @@ const pool = new Pool({
 ```
 
 - `connectionTimeoutMillis` and `statement_timeout` together stay below `storeTimeout`, so PostgreSQL cancels a blocked
-  statement and answers before the service gives up on it. Both bound one statement: a claim can run several, and the
-  store starts none once the service gave up.
-- `query_timeout` stays above `storeTimeout`: the pool then drops a connection whose server never answers, and a late
-  answer still settles the record.
+  statement and answers before the service gives up on it. Both bound one statement: a claim or a repeated completion
+  can run several, and the store starts none once the service gave up.
+- `query_timeout` stays above `storeTimeout`: the pool then drops a connection whose server never answers, and the
+  next heartbeat settles the record.
 - Give the store a pool of its own when the application runs longer statements.
 
 All time is the database's `clock_timestamp()`. Expired records stay until `prune(limit)` deletes them: call it on a
@@ -279,7 +298,8 @@ schedule.
 ## Custom stores
 
 A store implements `IdempotencyStore`: an atomic `acquire`, and `extend`, `complete` and `release` fenced by the
-lease's owner. Run the contract in your test runner:
+lease's owner. A `complete` repeated by the owner that already completed the record answers `true` and changes nothing;
+inside a transaction it answers `false`, so the caller rolls back. Run the contract in your test runner:
 
 ```ts
 import { idempotencyStoreContract } from '@caffeinejs/idempotency/testing'

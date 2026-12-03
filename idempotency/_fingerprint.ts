@@ -4,7 +4,6 @@ import { isPromise } from 'node:util/types'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrIdempotencyConfiguration } from './errors.js'
-import { handled } from './rejection.js'
 
 // `v1.` and the SHA-256, base64url, of the canonical JSON of `value`: object keys sorted by code unit, array order
 // kept, `undefined` members dropped. Typed values are tagged objects (`$bytes` by their own SHA-256 for any buffer or
@@ -62,9 +61,9 @@ function canonical(value: unknown, path: string, ancestors: Set<object>): string
     return `{"$bytes":"${createHash('sha256').update(bytes).digest('hex')}"}`
   }
 
-  // A lookup nobody awaited. A Promise has no members, so every one would hash as `{}`, and its rejection is handled here,
-  // or Node would end the process on it. A thenable, such as a query builder, would hash by its internals.
-  if (isPromise(handled(object)) || typeof (object as { then?: unknown }).then === 'function') {
+  // A lookup nobody awaited. A Promise has no members, so every one would hash as `{}`. A thenable, such as a query
+  // builder, would hash by its internals.
+  if (isPromise(object) || typeof (object as { then?: unknown }).then === 'function') {
     throw unsupported(path, 'a Promise or another thenable', AWAIT_IT)
   }
 

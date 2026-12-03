@@ -49,7 +49,7 @@ export default defineConfig({
       ),
       '@caffeinejs/resilience': fileURLToPath(new URL('../../resilience/index.ts', import.meta.url)),
       ...Object.fromEntries(
-        ['aop', 'http', 'store/memory', 'store/postgres', 'testing'].map(subpath => [
+        ['aop', 'http', 'store/encrypted', 'store/memory', 'store/postgres', 'testing'].map(subpath => [
           `@caffeinejs/idempotency/${subpath}`,
           fileURLToPath(new URL(`../../idempotency/${subpath}/index.ts`, import.meta.url)),
         ]),

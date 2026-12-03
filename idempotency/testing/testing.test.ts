@@ -45,6 +45,27 @@ class IgnoresOwnerStore implements IdempotencyStore {
   }
 }
 
+/** A memory store whose `repeated` answers every `complete` of a record already completed, whoever asks. */
+class RepeatedCompleteStore extends MemoryIdempotencyStore {
+  readonly #completed = new Set<string>()
+
+  constructor(readonly repeated: boolean) {
+    super()
+  }
+
+  override async complete(lease: IdempotencyLease, outcome: Uint8Array, ttl: number): Promise<boolean> {
+    if (this.#completed.has(lease.key)) {
+      return this.repeated
+    }
+
+    const done = await super.complete(lease, outcome, ttl)
+    if (done) {
+      this.#completed.add(lease.key)
+    }
+    return done
+  }
+}
+
 const casesFor = (store: () => IdempotencyStore): IdempotencyStoreContractCase[] =>
   idempotencyStoreContract(() => ({
     store: store(),
@@ -73,7 +94,7 @@ describe('idempotencyStoreContract', () => {
   it('passes every case on the memory store', async () => {
     const cases = casesFor(() => new MemoryIdempotencyStore())
 
-    expect(cases.length).toBe(15)
+    expect(cases.length).toBe(18)
     for (const c of cases) {
       await expect(c.run(), c.name).resolves.toBeUndefined()
     }
@@ -101,6 +122,24 @@ describe('idempotencyStoreContract', () => {
     const c = named(
       casesFor(() => new IgnoresOwnerStore()),
       'refuses complete, extend and release from another owner',
+    )
+
+    await expect(c.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it('rejects the repeated-complete case on a store that answers false to the owner that completed the record', async () => {
+    const c = named(
+      casesFor(() => new RepeatedCompleteStore(false)),
+      'answers true to the owner repeating a complete, and keeps the first outcome',
+    )
+
+    await expect(c.run()).rejects.toBeInstanceOf(AssertionError)
+  })
+
+  it('rejects the takeover case on a store that answers true for a completed record whoever asks', async () => {
+    const c = named(
+      casesFor(() => new RepeatedCompleteStore(true)),
+      'answers false to a repeated complete once another owner holds or completed the key',
     )
 
     await expect(c.run()).rejects.toBeInstanceOf(AssertionError)

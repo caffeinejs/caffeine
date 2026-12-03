@@ -4,8 +4,9 @@ import { channel } from 'node:diagnostics_channel'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { ExecutionContext, type ContextStorage, type OnDestroy } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
-import { frame, newSealer, unframe, type OutcomeKind, type Sealer } from './_envelope.js'
+import { frame, unframe, type OutcomeKind } from './_envelope.js'
 import { fingerprintOf } from './_fingerprint.js'
 import { startHeartbeat } from './_heartbeat.js'
 import { assertKey, recordKey } from './_key.js'
@@ -13,12 +14,12 @@ import { storeCall } from './_store_call.js'
 import { jsonCodec, type IdempotencyCodec } from './codec.js'
 import { kIdempotentExecution } from './context.js'
 import {
+  ErrIdempotencyConfiguration,
   ErrIdempotencyInFlight,
   ErrIdempotencyKeyReused,
   ErrIdempotencyLeaseLost,
   ErrIdempotencyOutcomeUnavailable,
   ErrIdempotencyRecordUnreadable,
-  ErrIdempotencyStore,
   ErrIdempotentOperationFailed,
   type IdempotencyStoreOperation,
 } from './errors.js'
@@ -29,8 +30,7 @@ import {
   type IdempotencyEventMap,
 } from './events.js'
 import { DEFAULT_IDEMPOTENCY_OPTIONS, resolveIdempotencyOptions, type IdempotencyOptions } from './options.js'
-import { handled } from './rejection.js'
-import { givenParts, scopeParts } from './scope.js'
+import { scopeParts } from './scope.js'
 import type { IdempotencyLease, IdempotencyStore } from './store.js'
 
 /** What a failed call stored: read off the error it threw. */
@@ -62,9 +62,6 @@ export interface IdempotentCallOptions<T = unknown> {
    */
   fingerprint?: unknown
   ttl?: Duration
-  lockTTL?: Duration
-  maxLockHold?: Duration
-  retryAfter?: Duration
   /** How the outcome is turned into bytes. Default: {@link jsonCodec}. */
   codec?: IdempotencyCodec<T>
 }
@@ -74,24 +71,23 @@ export interface IdempotentRunOptions<T = unknown> extends IdempotentCallOptions
    * Whether an outcome is stored: `error` describes what the call threw, and is `undefined` when it resolved
    * `value`. `false` releases the key, and the next call runs again. Default: always.
    *
-   * May be async: `run` waits for it, except once a write inside a transaction succeeded. Give a lookup inside it its
-   * own timeout: one still pending at `maxLockHold` lets the lease lapse, and a duplicate then runs again. The lease is
-   * no longer renewed once a write inside a transaction succeeded: after a rollback it can lapse within `lockTTL` of that
-   * write, while `storeIf` is pending.
+   * Synchronous: do a lookup in the function, and read its result here. Not asked once a write inside a transaction
+   * succeeded: that transaction decides.
    *
-   * One that throws or rejects stores the outcome as unavailable: a duplicate is refused, never run again.
+   * One that throws stores the outcome as unavailable: a duplicate is refused, never run again.
    */
-  storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean | Promise<boolean>
+  storeIf?: (error: IdempotentFailure | undefined, value: T | undefined) => boolean
 }
 
 export interface IdempotentCompleteOptions {
   /**
    * A transaction of the store's technology, such as a `pg` client inside `BEGIN`. The record then commits or
-   * rolls back with it. A store that cannot join it rejects.
+   * rolls back with it. A store that cannot join it rejects. Roll back when the call rejects, whatever the error.
    *
    * Once a write inside it succeeds, the transaction decides: a later `complete`, `completeWithoutOutcome` or
-   * `release` without one changes nothing, and a rollback lets the lease lapse so a retry runs again. A later `fail`
-   * is still written, so a failure thrown after a rollback is stored.
+   * `release` without one changes nothing, `fail` without one rejects, and a rollback lets the lease lapse so a retry
+   * runs again. To refuse retries after a rollback, call `fail` in a new transaction: the heartbeat has stopped, so do
+   * it within `lockTTL` of the first write.
    */
   transaction?: unknown
 }
@@ -99,9 +95,8 @@ export interface IdempotentCompleteOptions {
 /**
  * Where an execution stands. `open`: the lease is held and nothing is stored. `provisional`: a write inside a
  * caller's transaction succeeded, and the transaction decides whether it stands. `pending`: the store could not
- * take the completion; the heartbeat retries it, or, once no heartbeat is left, its late answer is awaited for up to
- * `storeTimeout`. `settled`: completed or released. `lost`: the lease was taken over, or the completion never
- * landed.
+ * take the completion; each heartbeat retries it, and once none is left a last write decides. `settled`: completed or
+ * released. `lost`: the lease was taken over, or the completion never landed.
  */
 export type IdempotentExecutionState = 'open' | 'provisional' | 'pending' | 'settled' | 'lost'
 
@@ -117,11 +112,18 @@ export interface IdempotentExecution<T = unknown> {
    * Stores `value` for duplicates to replay, now.
    *
    * @throws {@link ErrIdempotencyLeaseLost} when the lease was taken over, or the execution already completed.
-   * With a `transaction`, the caller rolls it back on this error.
    * @throws `ErrIdempotencyStore` when the store did not take the write.
+   *
+   * With a `transaction`, the caller rolls it back on either.
    */
   complete(value: T, options?: IdempotentCompleteOptions): Promise<void>
-  /** Stores `error` as `{ name, message, code }`: a duplicate rejects with `ErrIdempotentOperationFailed`. */
+  /**
+   * Stores `error` as `{ name, message, code }`: a duplicate rejects with `ErrIdempotentOperationFailed`.
+   *
+   * @throws {@link ErrIdempotencyConfiguration} without a `transaction` once a write inside one succeeded: that
+   * transaction decides, and nothing would be stored.
+   * @throws The same errors as {@link complete}.
+   */
   fail(error: unknown, options?: IdempotentCompleteOptions): Promise<void>
   /** Completes the record with nothing to replay: a duplicate is refused with ErrIdempotencyOutcomeUnavailable. */
   completeWithoutOutcome(options?: IdempotentCompleteOptions): Promise<void>
@@ -137,7 +139,6 @@ export type IdempotentAttempt<T> =
 interface Settings {
   readonly store: IdempotencyStore
   readonly options: Readonly<IdempotencyOptions>
-  readonly sealer: Sealer | undefined
   readonly logger: Logger
   readonly emit: <E extends keyof IdempotencyEventMap>(event: E, payload: IdempotencyEventMap[E][0]) => void
   readonly live: Set<{ shutdown(): void }>
@@ -168,6 +169,8 @@ const decoder = new TextDecoder()
  *   - the store cannot take the completion: every heartbeat renews the lease and retries the completion, until
  *     `maxLockHold`. A duplicate can run only after that, or if the store stayed unreachable for longer than
  *     `lockTTL` and the duplicate claimed the key before the next heartbeat.
+ * - A transaction that rolls back after its `complete` undoes the record with it: once the lease lapses, a duplicate runs,
+ *   also when the function given to `run` threw. Give an external effect a stable key.
  * - A handler that outlives its request (the server's handler timeout) has the 503 stored: a retry replays the 503
  *   and the handler does not run again, but the plugin cannot know how the late handler ended. Its `complete` is refused
  *   from the moment the timeout fires, so a transactional handler rolls back. Three completions end otherwise: a
@@ -188,14 +191,11 @@ export class IdempotencyService implements OnDestroy {
   readonly #storage: ContextStorage | undefined
   readonly #settings: Settings
 
-  /**
-   * @throws {@link ErrIdempotencyConfiguration} for an option that cannot work, or an encryption secret under 32
-   * characters or bytes.
-   */
+  /** @throws {@link ErrIdempotencyConfiguration} for an option that cannot work. */
   constructor(
     store: IdempotencyStore,
     options?: Partial<IdempotencyOptions>,
-    deps: { logger?: Logger; storage?: ContextStorage; encryption?: readonly (string | Uint8Array)[] } = {},
+    deps: { logger?: Logger; storage?: ContextStorage } = {},
   ) {
     const resolved = resolveIdempotencyOptions(options ?? {}, DEFAULT_IDEMPOTENCY_OPTIONS)
     const logger = deps.logger ?? newNoopLogger()
@@ -207,7 +207,6 @@ export class IdempotencyService implements OnDestroy {
     this.#settings = {
       store,
       options: resolved,
-      sealer: deps.encryption === undefined ? undefined : newSealer(deps.encryption),
       logger,
       emit(event, payload) {
         const ch = channels[event]
@@ -239,7 +238,8 @@ export class IdempotencyService implements OnDestroy {
    * @throws {@link ErrIdempotencyKeyReused} when the key came first with another `fingerprint`, or with one where this
    * call gives none, or the other way round.
    * @throws {@link ErrIdempotencyLeaseLost} when `fn` ran but another call took the key over before its outcome was
-   * stored: look up what the operation did before running it again.
+   * stored, or the store could not take the outcome and no heartbeat was left to retry it: look up what the operation
+   * did before running it again.
    * @throws {@link ErrIdempotentOperationFailed} for a duplicate of a call whose failure was stored.
    * @throws {@link ErrIdempotencyOutcomeUnavailable} for a duplicate of a call whose outcome could not be stored.
    * @throws `ErrIdempotencyStore` when the store fails at claim time: `fn` never runs.
@@ -277,7 +277,9 @@ export class IdempotencyService implements OnDestroy {
             fn(execution),
           ))
     } catch (error) {
-      if (isUnsettled(execution)) {
+      if (execution.state === 'provisional') {
+        await execution.release()
+      } else if (execution.state === 'open') {
         await this.#settle(execution, () =>
           this.#keeps(
             execution,
@@ -290,7 +292,10 @@ export class IdempotencyService implements OnDestroy {
       throw error
     }
 
-    if (isUnsettled(execution)) {
+    // A write inside the caller's transaction succeeded: the transaction decides, and nothing is left to store.
+    if (execution.state === 'provisional') {
+      await execution.release()
+    } else if (execution.state === 'open') {
       await this.#settle(execution, () =>
         this.#keeps(
           execution,
@@ -318,28 +323,15 @@ export class IdempotencyService implements OnDestroy {
    * those come back as a `completed` attempt.
    */
   async begin<T = unknown>(key: string, options: IdempotentCallOptions<T> = {}): Promise<IdempotentAttempt<T>> {
-    // Each read once. A refusal below can come before its turn, so the rejection of each Promise is handled first.
     const { scope: givenScope, fingerprint: givenFingerprint } = options
-    handled(key)
-    const parts = givenScope === undefined ? [] : givenParts(givenScope)
-
-    // Before the key and the scope are checked: hashing refuses the first Promise a fingerprint holds, and handles it.
-    const fingerprint = givenFingerprint === undefined ? '' : fingerprintOf(givenFingerprint)
     assertKey(key)
-    const scope = scopeParts(parts)
+    const scope = givenScope === undefined ? [] : scopeParts(givenScope)
+    const fingerprint = givenFingerprint === undefined ? '' : fingerprintOf(givenFingerprint)
     const keyHash = recordKey(scope, key)
-    const resolved = resolveIdempotencyOptions(
-      {
-        ttl: options.ttl,
-        lockTTL: options.lockTTL,
-        maxLockHold: options.maxLockHold,
-        retryAfter: options.retryAfter,
-      },
-      this.options,
-    )
+    const { ttl } = resolveIdempotencyOptions({ ttl: options.ttl }, this.options)
     const codec = (options.codec ?? jsonCodec) as IdempotencyCodec<T>
     const base: IdempotencyEventBase = { key, keyHash, scope }
-    const { emit, sealer } = this.#settings
+    const { emit } = this.#settings
 
     const owner = randomUUID()
     let found
@@ -347,10 +339,10 @@ export class IdempotencyService implements OnDestroy {
       found = await storeCall(
         'acquire',
         this.options.storeTimeout,
-        signal => this.#store.acquire({ key: keyHash, owner, fingerprint, lockTTL: resolved.lockTTL }, { signal }),
+        signal => this.#store.acquire({ key: keyHash, owner, fingerprint, lockTTL: this.options.lockTTL }, { signal }),
         // The claim was cut, and the store took the lease anyway: nobody holds it, so it is handed back.
         late => {
-          if (late.status === 'fulfilled' && late.value.state === 'acquired') {
+          if (late.state === 'acquired') {
             void storeCall('release', this.options.storeTimeout, signal =>
               this.#store.release({ key: keyHash, owner }, { signal }),
             ).then(
@@ -367,7 +359,7 @@ export class IdempotencyService implements OnDestroy {
 
     if (found.state === 'acquired') {
       emit('acquired', base)
-      const execution = new Execution<T>(this.#settings, base, { key: keyHash, owner }, resolved, codec)
+      const execution = new Execution<T>(this.#settings, base, { key: keyHash, owner }, ttl, codec)
       return { state: 'acquired', execution }
     }
 
@@ -379,10 +371,10 @@ export class IdempotencyService implements OnDestroy {
 
     if (found.state === 'in-flight') {
       emit('rejected', { ...base, reason: 'in-flight' })
-      throw new ErrIdempotencyInFlight(resolved.retryAfter)
+      throw new ErrIdempotencyInFlight(this.options.retryAfter)
     }
 
-    const { kind, payload } = unframe(found.outcome, keyHash, sealer)
+    const { kind, payload } = unframe(found.outcome)
     let outcome: IdempotentOutcome<T> | { readonly kind: 'unavailable' }
     try {
       switch (kind) {
@@ -404,9 +396,10 @@ export class IdempotencyService implements OnDestroy {
   }
 
   /**
-   * Stops every heartbeat still running, and starts none for a claim that lands later. The leases lapse on their own. A
-   * completion still pending waits, for up to `storeTimeout`, on a write the store may yet take, then ends `settled` or
-   * `lost`.
+   * Stops every heartbeat still running, and starts none for a claim that lands later. The leases lapse on their own.
+   *
+   * For a completion still pending, a retry already out, or else one last write, decides. It is best effort:
+   * `lease-lost` can be reported for a record the store did take.
    */
   onDestroy(): void {
     this.#settings.destroyed = true
@@ -416,18 +409,13 @@ export class IdempotencyService implements OnDestroy {
     }
   }
 
-  // Stores the outcome, or releases the key when `storeIf` answers false. A `storeIf` that throws or rejects, or a failure that
+  // Stores the outcome, or releases the key when `storeIf` answers false. A `storeIf` that throws, or a failure that
   // cannot be described, stores it as unavailable: the work ran, so a duplicate is refused rather than run again.
-  async #keeps(
-    execution: IdempotentExecution,
-    storeIf: () => boolean | Promise<boolean>,
-    store: () => Promise<void>,
-  ): Promise<void> {
-    let keep: boolean
+  async #keeps(execution: IdempotentExecution, storeIf: () => boolean, store: () => Promise<void>): Promise<void> {
+    // Only `false` releases: whatever else a mistyped `storeIf` answers must never run the work again.
+    let keep: unknown
     try {
-      const answer = storeIf()
-      // Awaited only when it is a Promise, so a boolean answer settles before anything else runs.
-      keep = typeof answer === 'object' ? await answer : answer
+      keep = storeIf()
     } catch (error) {
       const settling = execution.completeWithoutOutcome()
       quietly(() =>
@@ -439,33 +427,22 @@ export class IdempotencyService implements OnDestroy {
       return settling
     }
 
-    return keep ? store() : execution.release()
+    return keep === false ? execution.release() : store()
   }
 
-  // The work is done by now: a settle that fails is logged, and the state table decides what a duplicate sees. Once a
-  // write inside the caller's transaction succeeded, the settle is not awaited: that transaction may hold the record
-  // until after `run` returns, and the caller must not wait on its own lock.
-  async #settle(execution: Unsettled, settle: () => Promise<void>): Promise<void> {
-    const provisional = execution.state === 'provisional'
-    const settling = settle().catch((error: unknown) => {
+  // The work is done by now: a settle that fails is logged, and the state table decides what a duplicate sees.
+  async #settle(execution: IdempotentExecution, settle: () => Promise<void>): Promise<void> {
+    try {
+      await settle()
+    } catch (error) {
       quietly(() =>
         this.#settings.logger.warn(
           { err: error, keyHash: execution.keyHash },
           'Cannot settle the idempotency record after the operation ended',
         ),
       )
-    })
-
-    if (!provisional) {
-      await settling
     }
   }
-}
-
-type Unsettled = Pick<IdempotentExecution, 'state' | 'keyHash'>
-
-function isUnsettled(execution: Unsettled): boolean {
-  return execution.state === 'open' || execution.state === 'provisional'
 }
 
 // Logging never decides how a record is settled: a logger that cannot format what it is handed is ignored.
@@ -493,13 +470,6 @@ interface Write {
   readonly bytes: Uint8Array
 }
 
-// A write cut at storeTimeout, and what the store answered once it did.
-interface CutWrite {
-  readonly write: Write
-  answer: 'waiting' | 'landed' | 'refused'
-  readonly answered: Promise<void>
-}
-
 class Execution<T> implements IdempotentExecution<T> {
   readonly key: string
   readonly keyHash: string
@@ -514,13 +484,11 @@ class Execution<T> implements IdempotentExecution<T> {
   #kept: Write | undefined
   // A pending completion's retry is out: a beat renews the lease and leaves the write to it.
   #retrying = false
-  // Every write cut at storeTimeout: the store may have taken one anyway, and answer later.
-  readonly #cut: CutWrite[] = []
 
   readonly #settings: Settings
   readonly #base: IdempotencyEventBase
   readonly #lease: IdempotencyLease
-  readonly #options: Readonly<IdempotencyOptions>
+  readonly #ttl: Duration
   readonly #codec: IdempotencyCodec<T>
   readonly #controller = new AbortController()
 
@@ -528,7 +496,7 @@ class Execution<T> implements IdempotentExecution<T> {
     settings: Settings,
     base: IdempotencyEventBase,
     lease: IdempotencyLease,
-    options: Readonly<IdempotencyOptions>,
+    ttl: Duration,
     codec: IdempotencyCodec<T>,
   ) {
     this.key = base.key
@@ -536,7 +504,7 @@ class Execution<T> implements IdempotentExecution<T> {
     this.#settings = settings
     this.#base = base
     this.#lease = lease
-    this.#options = options
+    this.#ttl = ttl
     this.#codec = codec
 
     if (settings.destroyed) {
@@ -545,8 +513,8 @@ class Execution<T> implements IdempotentExecution<T> {
     }
 
     settings.live.add(this)
-    this.#heartbeat = startHeartbeat(options.lockTTL / 3, () => this.#beat())
-    this.#hold = setTimeout(() => this.#holdExpired(), Math.ceil(options.maxLockHold))
+    this.#heartbeat = startHeartbeat(settings.options.lockTTL / 3, () => this.#beat())
+    this.#hold = setTimeout(() => this.#holdExpired(), Math.ceil(settings.options.maxLockHold))
     this.#hold.unref()
   }
 
@@ -559,19 +527,34 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   complete(value: T, options?: IdempotentCompleteOptions): Promise<void> {
-    return this.#complete(() => this.#valueWrite(value), options?.transaction, false)
+    return this.#complete(() => this.#valueWrite(value), options?.transaction)
   }
 
-  fail(error: unknown, options?: IdempotentCompleteOptions): Promise<void> {
+  async fail(error: unknown, options?: IdempotentCompleteOptions): Promise<void> {
+    while (this.#writing !== undefined) {
+      await this.#writing
+    }
+
+    // Resolved, it would promise that retries are refused while nothing was stored.
+    if (this.#state === 'provisional' && options?.transaction === undefined) {
+      throw new ErrIdempotencyConfiguration(
+        errMessage(
+          'Cannot store the failure: a write inside a transaction already succeeded, and that transaction decides',
+        )
+          .solutions('Pass a new transaction after the rollback, such as execution.fail(error, { transaction })')
+          .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+          .build(),
+      )
+    }
+
     return this.#complete(
       () => this.#bounded(this.#frame('error', encoder.encode(JSON.stringify(failureOf(error))))),
       options?.transaction,
-      true,
     )
   }
 
   completeWithoutOutcome(options?: IdempotentCompleteOptions): Promise<void> {
-    return this.#complete(() => this.#frame('unavailable', new Uint8Array(0)), options?.transaction, false)
+    return this.#complete(() => this.#frame('unavailable', new Uint8Array(0)), options?.transaction)
   }
 
   async release(): Promise<void> {
@@ -617,12 +600,12 @@ class Execution<T> implements IdempotentExecution<T> {
     this.#settings.live.delete(this)
   }
 
-  // The service is destroyed: no heartbeat retries a pending completion, so its cut writes' late answers decide.
+  // The service is destroyed: no heartbeat retries a pending completion, so one last write decides.
   shutdown(): void {
     this.stopHeartbeat()
     // A retry still out decides when it answers.
     if (this.#state === 'pending' && !this.#retrying) {
-      void this.#loseUnlessLanded()
+      void this.#retry()
     }
   }
 
@@ -633,39 +616,36 @@ class Execution<T> implements IdempotentExecution<T> {
 
     // A retry still out decides when it answers.
     if (this.#state === 'pending' && !this.#retrying) {
-      void this.#loseUnlessLanded()
+      void this.#retry()
     }
     // An open execution stays open: the lease now lapses, and its owner can complete until it is taken over.
   }
 
-  // `afterTransaction`: whether this completion is written once a write inside the caller's transaction succeeded.
-  // Only a failure is: a success is the transaction's to keep or roll back, and a rolled-back one runs again.
-  async #complete(build: () => Write, transaction: unknown, afterTransaction: boolean): Promise<void> {
+  async #complete(build: () => Write, transaction: unknown): Promise<void> {
     // Checked and claimed with no await between, so two settles never both find the execution open: once a write in
     // flight ends, the check runs again.
     if (this.#writing !== undefined) {
       await this.#writing
-      return this.#complete(build, transaction, afterTransaction)
+      return this.#complete(build, transaction)
     }
 
     if (this.#state !== 'open' && this.#state !== 'provisional') {
       throw new ErrIdempotencyLeaseLost()
     }
 
-    const transactional = transaction !== undefined
-    const from = this.#state
-    if (from === 'provisional' && !transactional && !afterTransaction) {
+    // A write inside the caller's transaction succeeded: the transaction decides.
+    if (this.#state === 'provisional' && transaction === undefined) {
       this.#state = 'settled'
       return
     }
 
-    await this.#writeAlone(this.#built(build), transaction, from)
+    await this.#writeAlone(this.#built(build), transaction)
   }
 
   // Writes with `#writing` held, so a second settle waits for its outcome, and applies the answer before a waiting
-  // settle runs. A write that fails leaves an open, non-transactional execution pending, for the heartbeat to retry or
-  // a cut write's late answer to settle.
-  async #writeAlone(write: Write, transaction: unknown, from: 'open' | 'provisional'): Promise<void> {
+  // settle runs. A write that fails outside a transaction leaves the execution pending, for the heartbeat to retry, or,
+  // once none is left, for one last write to decide.
+  async #writeAlone(write: Write, transaction: unknown): Promise<void> {
     let idle!: () => void
     this.#writing = new Promise<void>(resolve => {
       idle = resolve
@@ -675,14 +655,17 @@ class Execution<T> implements IdempotentExecution<T> {
       written = await this.#write(write, transaction)
     } catch (error) {
       this.#settings.emit('store-error', { ...this.#base, operation: 'complete', error })
-      if (from === 'open' && transaction === undefined) {
-        this.#state = 'pending'
-        if (this.#heartbeatEnded) {
-          // No heartbeat is left to retry it: a cut write's own late answer decides.
-          void this.#loseUnlessLanded()
-        } else {
-          this.#kept = write
-          this.#settleIfLanded()
+      if (transaction !== undefined) {
+        throw error
+      }
+
+      this.#state = 'pending'
+      this.#kept = write
+      if (this.#heartbeatEnded) {
+        await this.#retry()
+        // The getter: `#state` is still narrowed to 'pending' here.
+        if (this.state === 'settled') {
+          return
         }
       }
 
@@ -692,40 +675,19 @@ class Execution<T> implements IdempotentExecution<T> {
       idle()
     }
 
-    this.#afterWrite(write, from, transaction !== undefined, written)
+    this.#afterWrite(write, transaction !== undefined, written)
   }
 
-  // What the store's answer to a completion means, from the state it was written in.
-  #afterWrite(write: Write, from: 'open' | 'provisional', transactional: boolean, written: boolean): void {
-    if (from === 'open') {
-      if (written) {
-        this.stopHeartbeat()
-        this.#state = transactional ? 'provisional' : 'settled'
-        this.#completed(write, transactional)
-        return
-      }
-
+  // What the store's answer to a completion means.
+  #afterWrite(write: Write, transactional: boolean, written: boolean): void {
+    if (!written) {
       this.#lose('complete')
       throw new ErrIdempotencyLeaseLost()
     }
 
-    // Provisional: a write inside a caller's transaction already succeeded.
-    if (transactional) {
-      if (written) {
-        this.#completed(write, true)
-        return
-      }
-
-      this.#lose('complete')
-      throw new ErrIdempotencyLeaseLost()
-    }
-
-    // The failure after the work: `true` means the transaction had rolled back and the failure stands; `false` means
-    // the transaction's write committed, or the lease was taken over after a rollback.
-    this.#state = 'settled'
-    if (written) {
-      this.#completed(write, false)
-    }
+    this.stopHeartbeat()
+    this.#state = transactional ? 'provisional' : 'settled'
+    this.#completed(write, transactional)
   }
 
   #valueWrite(value: T): Write {
@@ -763,78 +725,13 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   #frame(kind: OutcomeKind, payload: Uint8Array): Write {
-    return { kind, bytes: frame(kind, payload, this.keyHash, this.#settings.sealer) }
+    return { kind, bytes: frame(kind, payload) }
   }
 
   #write(write: Write, transaction: unknown): Promise<boolean> {
-    if (transaction !== undefined) {
-      return this.#call('complete', signal =>
-        this.#settings.store.complete(this.#lease, write.bytes, this.#options.ttl, { transaction, signal }),
-      )
-    }
-
-    let answered!: () => void
-    const cut: CutWrite = {
-      write,
-      answer: 'waiting',
-      answered: new Promise<void>(resolve => {
-        answered = resolve
-      }),
-    }
-    // The store can answer late before the timeout's rejection is handled: whichever comes first records the cut.
-    const record = (): void => {
-      if (!this.#cut.includes(cut)) {
-        this.#cut.push(cut)
-      }
-    }
-
-    return storeCall(
-      'complete',
-      this.#settings.options.storeTimeout,
-      signal => this.#settings.store.complete(this.#lease, write.bytes, this.#options.ttl, { transaction, signal }),
-      settled => {
-        record()
-        cut.answer = settled.status === 'fulfilled' && settled.value ? 'landed' : 'refused'
-        answered()
-        this.#settleIfLanded()
-      },
-    ).catch((error: unknown) => {
-      if (error instanceof ErrIdempotencyStore && error.timedOut) {
-        record()
-      }
-
-      throw error
-    })
-  }
-
-  // A cut write the store took after all completes the record: a pending execution settles with it.
-  #settleIfLanded(): boolean {
-    const landed = this.#state === 'pending' ? this.#cut.find(cut => cut.answer === 'landed') : undefined
-    if (landed === undefined) {
-      return false
-    }
-
-    this.stopHeartbeat()
-    this.#state = 'settled'
-    this.#kept = undefined
-    this.#completed(landed.write, false)
-    return true
-  }
-
-  // The store answers `false` for a lease taken over, and also for a record this execution completed with a write
-  // that was cut and landed: wait once, for up to storeTimeout, for every cut write still unanswered before calling
-  // the lease lost.
-  async #loseUnlessLanded(): Promise<void> {
-    const waiting = this.#cut.filter(cut => cut.answer === 'waiting').map(cut => cut.answered)
-    if (waiting.length > 0) {
-      await storeCall('complete', this.#settings.options.storeTimeout, () => Promise.all(waiting)).catch(
-        () => undefined,
-      )
-    }
-
-    if (!this.#settleIfLanded() && this.#state === 'pending') {
-      this.#lose('complete')
-    }
+    return this.#call('complete', signal =>
+      this.#settings.store.complete(this.#lease, write.bytes, this.#ttl, { transaction, signal }),
+    )
   }
 
   #call<R>(operation: IdempotencyStoreOperation, call: (signal: AbortSignal) => Promise<R>): Promise<R> {
@@ -892,62 +789,60 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   async #beatPending(): Promise<boolean> {
-    let extended: boolean | undefined
+    // The answer is left unread: `false` is a lease taken over, or this execution's own write that landed. The retry
+    // tells the two apart.
     try {
-      extended = await this.#extend()
+      await this.#extend()
     } catch (error) {
       this.#settings.emit('store-error', { ...this.#base, operation: 'extend', error })
     }
 
-    // A cut write that landed while the extend was out settled the record: the extend's `false` is about that.
     if (this.#state !== 'pending') {
       return false
     }
 
-    if (extended === false) {
-      await this.#loseUnlessLanded()
-      return false
-    }
-
-    // Still pending, so the write is still kept.
     if (!this.#retrying) {
-      this.#retry(this.#kept!)
+      // Beside the heartbeat rather than awaited by it, so the renewals keep their cadence.
+      void this.#retry()
     }
 
     return true
   }
 
-  // The kept write, retried beside the heartbeat rather than awaited by it, so the renewals keep their cadence.
-  #retry(kept: Write): void {
+  // Writes the kept completion again. `true` also means an earlier write landed whose answer never came. Never rejects.
+  async #retry(): Promise<void> {
+    // Pending, so the write is kept.
+    const kept = this.#kept!
     this.#retrying = true
-    void this.#write(kept, undefined).then(
-      written => {
-        this.#retrying = false
-        if (this.#state !== 'pending') {
-          return
-        }
+    let written: boolean
+    try {
+      written = await this.#write(kept, undefined)
+    } catch (error) {
+      this.#settings.emit('store-error', { ...this.#base, operation: 'complete', error })
+      if (!this.#heartbeatEnded) {
+        return
+      }
 
-        if (written) {
-          this.stopHeartbeat()
-          this.#state = 'settled'
-          this.#kept = undefined
-          this.#completed(kept, false)
-        } else {
-          void this.#loseUnlessLanded()
-        }
-      },
-      (error: unknown) => {
-        this.#retrying = false
-        this.#settings.emit('store-error', { ...this.#base, operation: 'complete', error })
-        // No heartbeat is left to retry it again: a cut write's own late answer decides.
-        if (this.#heartbeatEnded && this.#state === 'pending') {
-          void this.#loseUnlessLanded()
-        }
-      },
-    )
+      // No heartbeat is left to try again.
+      written = false
+    } finally {
+      this.#retrying = false
+    }
+
+    if (!written) {
+      this.#lose('complete')
+      return
+    }
+
+    this.stopHeartbeat()
+    this.#state = 'settled'
+    this.#kept = undefined
+    this.#completed(kept, false)
   }
 
   #extend(): Promise<boolean> {
-    return this.#call('extend', signal => this.#settings.store.extend(this.#lease, this.#options.lockTTL, { signal }))
+    return this.#call('extend', signal =>
+      this.#settings.store.extend(this.#lease, this.#settings.options.lockTTL, { signal }),
+    )
   }
 }

@@ -198,21 +198,6 @@ describe('fingerprintOf', () => {
     expect(() => fingerprintOf([runInNewContext('Promise.resolve(5)')])).toThrow('$[0] is a Promise')
   })
 
-  // The refused Promise of a callback that rejects would otherwise reject unhandled, and Node ends the process on it.
-  it('refuses a rejected Promise without leaving its rejection unhandled', async () => {
-    const unhandled: unknown[] = []
-    const track = (reason: unknown) => unhandled.push(reason)
-    process.on('unhandledRejection', track)
-    try {
-      expect(() => fingerprintOf(Promise.reject(new Error('lookup failed')))).toThrow('$ is a Promise')
-      await new Promise(resolve => setImmediate(resolve))
-    } finally {
-      process.off('unhandledRejection', track)
-    }
-
-    expect(unhandled).toEqual([])
-  })
-
   // `map` skips a hole, so a one-hole array hashed as an empty one and replayed its result.
   it('tells an array with a hole from an empty one, and reads the hole as undefined', () => {
     const holed = new Array<unknown>(1)

@@ -38,7 +38,7 @@ const MAX_IDENTIFIER = 63
  *
  * `storeTimeout` ends the wait for a statement, not the statement, which keeps its connection. Give a `pg` pool a
  * `connectionTimeoutMillis` and a `statement_timeout` that together stay below `storeTimeout`, so a blocked statement is
- * canceled and answered first, each statement on its own when a claim runs several, and a `query_timeout` above it, so the pool drops a connection whose server never answers.
+ * canceled and answered first, each statement on its own when a claim or a repeated completion runs several, and a `query_timeout` above it, so the pool drops a connection whose server never answers.
  *
  * `complete` given a `transaction` (the `pg` client that ran `BEGIN`, never the pool) writes on it, so the record
  * commits or rolls back with the effects written in it, and a holder whose lease was taken over cannot commit.
@@ -174,7 +174,19 @@ END $$`,
     const client =
       options?.transaction === undefined ? this.#client : transactionClient(options.transaction, this.#client)
     const result = await client.query(this.#sql.complete, [lease.key, lease.owner, outcome, ttl])
-    return result.rows.length > 0
+    if (result.rows.length > 0) {
+      return true
+    }
+
+    // Strict inside a transaction: `true` would let a second one commit its effects beside the first's.
+    if (options?.transaction !== undefined) {
+      return false
+    }
+
+    // A statement of its own: its snapshot sees what a first write, still running as the update started, committed.
+    throwIfAborted(options)
+    const landed = await this.#client.query(this.#sql.landed, [lease.key, lease.owner])
+    return landed.rows.length > 0
   }
 
   async release(lease: IdempotencyLease, options?: IdempotencyStoreCallOptions): Promise<boolean> {
@@ -210,7 +222,8 @@ RETURNING 1`,
     find: `SELECT fingerprint, outcome FROM ${t} WHERE key = $1 AND expires_at > clock_timestamp()`,
     peek: `SELECT fingerprint, outcome, expires_at > clock_timestamp() AS live FROM ${t} WHERE key = $1`,
     extend: `UPDATE ${t} SET expires_at = ${later('$3')} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
-    complete: `UPDATE ${t} SET outcome = $3, owner = NULL, ttl = $4, expires_at = ${later('$4')} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
+    complete: `UPDATE ${t} SET outcome = $3, ttl = $4, expires_at = ${later('$4')} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
+    landed: `SELECT 1 FROM ${t} WHERE key = $1 AND owner = $2 AND outcome IS NOT NULL`,
     release: `DELETE FROM ${t} WHERE key = $1 AND owner = $2 AND outcome IS NULL RETURNING 1`,
     prune: `DELETE FROM ${t} WHERE key IN (SELECT key FROM ${t} WHERE expires_at <= clock_timestamp() LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING 1`,
   }

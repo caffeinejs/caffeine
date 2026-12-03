@@ -16,7 +16,6 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import { newSealer } from './_envelope.js'
 import { IDEMPOTENT_ASPECT_ORDER, Idempotent, IdempotentAspect } from './aop/aop.js'
 import { IdempotencyContext } from './context.js'
 import { ErrIdempotencyConfiguration } from './errors.js'
@@ -44,7 +43,6 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
   #retryAfter: Duration | undefined
   #storeTimeout: Duration | undefined
   #maxOutcomeSize: ByteSize | undefined
-  #secrets: (string | Uint8Array)[] | undefined
   #logger: Logger | false | undefined
   readonly #listeners: Array<[event: keyof IdempotencyEventMap, listener: Listener]> = []
 
@@ -103,17 +101,6 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /**
-   * Seals stored outcomes with AES-256-GCM. The first secret seals, every secret opens: to rotate, put the new one
-   * first and keep the old one until its records expire. Each is at least 32 characters or 32 bytes.
-   *
-   * Once on, a record stored in plaintext is refused rather than trusted.
-   */
-  encryption(...secrets: (string | Uint8Array)[]): this {
-    this.#secrets = secrets
-    return this
-  }
-
   /** The logger the service writes to, or `false` to write none. Default: the application logger's child `idempotency`. */
   logger(logger: Logger | false): this {
     this.#logger = logger
@@ -152,12 +139,6 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
       DEFAULT_IDEMPOTENCY_OPTIONS,
     )
 
-    const secrets = this.#secrets
-    if (secrets !== undefined) {
-      // Checked here too, so a bad secret fails start-up rather than the first call.
-      newSealer(secrets)
-    }
-
     const logger = this.#logger
     const listeners = [...this.#listeners]
 
@@ -167,7 +148,6 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
           const service = new IdempotencyService(resolveStore(store, ctx.container), options, {
             logger: resolveLogger(logger, ctx.container),
             storage: ctx.container.getOptional(ContextStorage),
-            encryption: secrets,
           })
 
           for (const [event, listener] of listeners) {
