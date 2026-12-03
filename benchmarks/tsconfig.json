@@ -19,6 +19,8 @@
     "request/caffeine-request-scope/**",
     "request/caffeine-router/**",
     "request/caffeine-web-codec/**",
+    "request/caffeine-o11y/**",
+    "request/caffeine-resilience/**",
     "runtimes/bun/request/caffeine/**",
     "mixedscopes/caffeine/**",
     "authn/caffeine/**",
