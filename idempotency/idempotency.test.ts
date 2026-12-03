@@ -924,6 +924,75 @@ describe('IdempotencyService.run', () => {
     expect((await caught(service.run('k1', async () => 'second'))).code).toBe('ERR_IDEMPOTENCY_IN_FLIGHT')
   })
 
+  // The renewal of a pending completion is not what decides it: the retry runs on the same beat.
+  it('reports a renewal of a pending completion the store rejects, and still retries the completion on that beat', async () => {
+    const storeErrors: string[] = []
+    service.events.on('store-error', e => void storeErrors.push(e.operation))
+    store.fault('complete', 'reject', 1)
+    let execution!: IdempotentExecution
+    await service.run('k1', async e => {
+      execution = e
+      return 'v'
+    })
+    expect(execution.state).toBe('pending')
+    store.fault('extend', 'reject', 1)
+
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+
+    expect(storeErrors).toEqual(['complete', 'extend'])
+    expect(execution.state).toBe('settled')
+    expect(store.written).toHaveLength(1)
+  })
+
+  // The shutdown's write landed while a renewal was out: the renewal's answer is about a lease that was settled.
+  it('leaves a pending completion settled by the last write alone when a renewal answers afterwards', async () => {
+    const events = { completed: 0, lost: 0 }
+    service.events.on('completed', () => void events.completed++)
+    service.events.on('lease-lost', () => void events.lost++)
+    store.fault('complete', 'reject', 1)
+    let execution!: IdempotentExecution
+    await service.run('k1', async e => {
+      execution = e
+      return 'v'
+    })
+    const releaseExtend = store.hold('extend')
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+
+    service.onDestroy()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(execution.state).toBe('settled')
+    releaseExtend()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(execution.state).toBe('settled')
+    expect(events).toEqual({ completed: 1, lost: 0 })
+    expect(store.written).toHaveLength(1)
+  })
+
+  // The last write of a shutdown is already out when a renewal answers: sending another beside it would write twice.
+  it('sends no second retry of a pending completion when a renewal answers while the shutdown retry is out', async () => {
+    store.fault('complete', 'reject', 1)
+    let execution!: IdempotentExecution
+    await service.run('k1', async e => {
+      execution = e
+      return 'v'
+    })
+    const releaseExtend = store.hold('extend')
+    await vi.advanceTimersByTimeAsync(lockTTL / 3)
+    const releaseComplete = store.hold('complete')
+    service.onDestroy()
+
+    releaseExtend()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.written).toHaveLength(0)
+    expect(execution.state).toBe('pending')
+    releaseComplete()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(execution.state).toBe('settled')
+    expect(store.written).toHaveLength(1)
+  })
+
   it('gives the key up after maxLockHold when the completion never lands', async () => {
     const lost = vi.fn()
     service.events.on('lease-lost', lost)
@@ -1109,6 +1178,23 @@ describe('IdempotencyService.run', () => {
 describe('IdempotencyService.run with a transactional completion', () => {
   let staging: StagingStore
 
+  class GatedStore extends StagingStore {
+    gate: Promise<void> | undefined
+
+    override async complete(
+      lease: IdempotencyLease,
+      outcome: Uint8Array,
+      ttl: Duration,
+      completeOptions?: IdempotencyCompleteOptions,
+    ): Promise<boolean> {
+      if (completeOptions?.transaction !== undefined) {
+        await this.gate
+      }
+
+      return super.complete(lease, outcome, ttl, completeOptions)
+    }
+  }
+
   beforeEach(() => {
     staging = new StagingStore()
     service = new IdempotencyService(staging, options)
@@ -1179,6 +1265,27 @@ describe('IdempotencyService.run with a transactional completion', () => {
     await execution.complete('v', { transaction: staging.begin() })
 
     expect((await caught(execution.fail(new Error('after')))).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
+    expect(execution.state).toBe('provisional')
+  })
+
+  // The failure is given while the transactional write is out: it waits, and finds the transaction decides.
+  it('rejects a failure given without a transaction while a transactional completion is out', async () => {
+    const gated = new GatedStore()
+    const gate = latch()
+    gated.gate = gate.promise
+    service = new IdempotencyService(gated, options)
+    const attempt = await service.begin<string>('k1')
+    if (attempt.state !== 'acquired') {
+      throw new Error('expected the key to be acquired')
+    }
+    const { execution } = attempt
+
+    const transactional = execution.complete('v', { transaction: gated.begin() })
+    const failing = caught(execution.fail(new Error('after')))
+    gate.open()
+    await transactional
+
+    expect((await failing).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
     expect(execution.state).toBe('provisional')
   })
 
@@ -1270,22 +1377,6 @@ describe('IdempotencyService.run with a transactional completion', () => {
   // A handler's transactional write is out when the timeout's 503 is completed: the 503 waits for it, and once it
   // succeeded the transaction decides, so the 503 is not written over it.
   it('leaves the record to a transactional write that landed while a later completion waited', async () => {
-    class GatedStore extends StagingStore {
-      gate: Promise<void> | undefined
-
-      override async complete(
-        lease: IdempotencyLease,
-        outcome: Uint8Array,
-        ttl: Duration,
-        completeOptions?: IdempotencyCompleteOptions,
-      ): Promise<boolean> {
-        if (completeOptions?.transaction !== undefined) {
-          await this.gate
-        }
-
-        return super.complete(lease, outcome, ttl, completeOptions)
-      }
-    }
     const gated = new GatedStore()
     const gate = latch()
     gated.gate = gate.promise

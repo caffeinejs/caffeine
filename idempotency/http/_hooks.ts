@@ -524,11 +524,7 @@ function scopeValue(value: unknown, where: string): string {
 
   // Checked whatever its type says: a value that reads alike for every caller would put them all in one scope, where one
   // receives another's response.
-  if (
-    typeof value === 'string' ||
-    typeof value === 'bigint' ||
-    (typeof value === 'number' && Number.isFinite(value))
-  ) {
+  if (typeof value === 'string' || typeof value === 'bigint' || (typeof value === 'number' && Number.isFinite(value))) {
     return String(value)
   }
 
