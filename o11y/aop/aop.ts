@@ -20,8 +20,8 @@ type StartingWith<A extends unknown[], All = A> = number extends A['length']
 type Same<X, Y> = (<Z>() => Z extends X ? 1 : 2) extends <Z>() => Z extends Y ? 1 : 2 ? true : false
 
 /**
- * What `Traced(...)` or `Counted(...)` kept in a constant is: it goes on any method whose arguments callbacks taking
- * `A` and `V` can both be called with.
+ * What `Traced(...)`, `Counted(...)` or `Timed(...)` kept in a constant is: it goes on any method whose arguments
+ * callbacks taking `A` and `V` can both be called with.
  */
 export type ReusableTelemetryDecorator<A extends unknown[], V extends unknown[] = A> = {
   <This, P extends unknown[], R>(
@@ -40,7 +40,8 @@ export type ReusableTelemetryDecorator<A extends unknown[], V extends unknown[] 
 }
 
 /**
- * What `Traced(...)` or `Counted(...)` written on a method is: its callbacks take the method's parameters, `A`.
+ * What `Traced(...)`, `Counted(...)` or `Timed(...)` written on a method is: its callbacks take the method's
+ * parameters, `A`.
  *
  * To type a constant by hand, use {@link ReusableTelemetryDecorator}: this type does not check that the callbacks can take
  * the arguments of another method.
@@ -50,6 +51,9 @@ export type TelemetryDecorator<This, A extends unknown[], R> = ((
   context: ClassMethodDecoratorContext<This, Method<This, A, R>>,
 ) => void) &
   ReusableTelemetryDecorator<A>
+
+// The instrument name syntax of the OpenTelemetry specification, which the SDK only warns about.
+export const INSTRUMENT_NAME = /^[a-z][a-z0-9_.\-/]{0,254}$/i
 
 // `ClassName.methodName`, or the method alone when the class has no name that can be read.
 export function methodOf(jp: JoinPoint): string {

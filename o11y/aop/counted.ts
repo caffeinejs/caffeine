@@ -4,6 +4,7 @@ import type { Attributes, Counter } from '@opentelemetry/api'
 import { errorType, instrument, type Telemetry } from '../telemetry.js'
 import {
   attributesOf,
+  INSTRUMENT_NAME,
   methodOf,
   perMethod,
   refusal,
@@ -47,9 +48,6 @@ interface CountedFactory {
   ): ReusableTelemetryDecorator<A, V>
 }
 
-// The instrument name syntax of the OpenTelemetry specification, which the SDK only warns about.
-const NAME = /^[a-z][a-z0-9_.\-/]{0,254}$/i
-
 /**
  * Adds to an OpenTelemetry counter each time a call of the method completes: when it returns or throws, or, for a
  * promise, when it settles. A call that throws or rejects is counted too, and its error reaches the caller unchanged.
@@ -91,7 +89,7 @@ export const Counted: CountedFactory & Annotation<CountedOptions<[never, ...neve
     requireWoven('Counted', 'count', context)
 
     const name: unknown = options?.name
-    if (typeof name !== 'string' || !NAME.test(name)) {
+    if (typeof name !== 'string' || !INSTRUMENT_NAME.test(name)) {
       throw refusal(
         'count',
         context.name,

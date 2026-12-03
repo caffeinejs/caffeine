@@ -1,3 +1,4 @@
+import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import {
   context,
   createNoopMeter,
@@ -12,6 +13,31 @@ import {
 
 /** The instrumentation scope of everything this package records. */
 export const SCOPE = '@caffeinejs/o11y'
+
+/** The boundaries the HTTP semantic conventions give for `http.server.request.duration`. */
+export const DURATION_BUCKETS: readonly Duration[] = [
+  5 * Millisecond,
+  10 * Millisecond,
+  25 * Millisecond,
+  50 * Millisecond,
+  75 * Millisecond,
+  100 * Millisecond,
+  250 * Millisecond,
+  500 * Millisecond,
+  750 * Millisecond,
+  1 * Second,
+  2.5 * Second,
+  5 * Second,
+  7.5 * Second,
+  10 * Second,
+]
+
+/** Whether the boundaries are finite, non-negative and in ascending order. The SDK would sort them without a word. */
+export function ascendingBoundaries(boundaries: readonly Duration[]): boolean {
+  return boundaries.every(
+    (boundary, i) => Number.isFinite(boundary) && boundary >= 0 && (i === 0 || boundary > boundaries[i - 1]!),
+  )
+}
 
 /** The trace id of the span active in the current continuation; `undefined` with no span, or one with no valid id. */
 export function activeTraceID(): string | undefined {

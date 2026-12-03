@@ -1,9 +1,10 @@
+import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { metrics, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { telemetryHarness, type TelemetryHarness } from './otel.testkit.js'
-import { errorType, instrument, Telemetry } from './telemetry.js'
+import { ascendingBoundaries, errorType, instrument, Telemetry } from './telemetry.js'
 
 describe('Telemetry', () => {
   let h: TelemetryHarness
@@ -96,5 +97,24 @@ describe('errorType', () => {
     }
 
     expect(errorType(err)).toBe('_OTHER')
+  })
+})
+
+describe('ascendingBoundaries', () => {
+  it.each<{ given: Duration[] }>([{ given: [] }, { given: [0] }, { given: [10 * Millisecond, 1 * Second] }])(
+    'accepts $given',
+    ({ given }) => {
+      expect(ascendingBoundaries(given)).toBe(true)
+    },
+  )
+
+  it.each<{ given: Duration[] }>([
+    { given: [1 * Second, 10 * Millisecond] },
+    { given: [1 * Second, 1 * Second] },
+    { given: [-1] },
+    { given: [Number.NaN] },
+    { given: [Number.POSITIVE_INFINITY] },
+  ])('refuses $given', ({ given }) => {
+    expect(ascendingBoundaries(given)).toBe(false)
   })
 })

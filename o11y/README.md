@@ -2,18 +2,18 @@
 
 OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
 OpenTelemetry SDK the application builds, and with `o.manage()` shuts it down; the HTTP plugin records one span and one measurement per
-request; `@Traced()` puts a method in a span of its own, and `@Counted(...)` adds to a counter each time a method
-completes. Nothing is instrumented unless you ask for it.
+request; `@Traced()` puts a method in a span of its own, `@Counted(...)` adds to a counter each time a method
+completes, and `@Timed(...)` records how long each call takes. Nothing is instrumented unless you ask for it.
 
 ```sh
 npm install -E @caffeinejs/o11y @opentelemetry/api
 ```
 
-| Import from             | What                                                                                                                             |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered`                                          |
-| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed                                              |
-| `@caffeinejs/o11y/aop`  | `@Traced()`, `@Counted(...)`, the `TracedOptions`, `CountedOptions`, `TelemetryDecorator` and `ReusableTelemetryDecorator` types |
+| Import from             | What                                                                                                                                                            |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered`                                                                         |
+| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed                                                                             |
+| `@caffeinejs/o11y/aop`  | `@Traced()`, `@Counted(...)`, `@Timed(...)`, the `TracedOptions`, `CountedOptions`, `TimedOptions`, `TelemetryDecorator` and `ReusableTelemetryDecorator` types |
 
 ## The `O11y` feature
 
@@ -204,7 +204,7 @@ app.errorHandling(e => e.correlationID(traceCorrelationID))
 
 ## AOP: `@caffeinejs/o11y/aop`
 
-Both decorators reach methods of classes the container builds, with the `O11y` feature installed. On a static or a
+The decorators reach methods of classes the container builds, with the `O11y` feature installed. On a static or a
 private method, which is never woven, each throws `ErrInvalidDecorator` when the class is defined.
 
 ### `@Traced()`
@@ -319,6 +319,64 @@ Each measurement carries these attributes. An attribute of either name in the op
 - With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted: a retried call adds once per
   attempt, a call a circuit breaker refuses adds nothing, and one a fallback recovers counts as a failure.
 
+### `@Timed(options)`
+
+`@Timed(...)` records how long each call of the method takes, in seconds, in an OpenTelemetry histogram: until it returns
+or throws, or, for a promise, until it settles. A failed call is measured too, and its error reaches the caller
+unchanged.
+
+```ts
+import { Timed } from '@caffeinejs/o11y/aop'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+
+class Shop {
+  @Timed({
+    name: 'shop.order.duration',
+    attributes: order => ({ 'shop.order.channel': order.channel }),
+    durationBuckets: [10 * Millisecond, 100 * Millisecond, 1 * Second],
+  })
+  async place(order: Order): Promise<void> {
+    // ...
+  }
+}
+```
+
+| Option            | Default      | What it sets                                                                                            |
+| ----------------- | ------------ | ------------------------------------------------------------------------------------------------------- |
+| `name`            | Required     | The histogram's name                                                                                    |
+| `description`     | None         | The histogram's description                                                                             |
+| `attributes`      | None         | Attributes added to each measurement: an object, or a function of the call's arguments that returns one |
+| `durationBuckets` | 5 ms to 10 s | The histogram's bucket boundaries, in ascending order                                                   |
+
+Each measurement carries these attributes. An attribute of either name in the options is dropped:
+
+| Attribute            | Value                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `code.function.name` | `ClassName.methodName`, or the method's name alone when the class has none that can be read |
+| `error.type`         | On a failure: the error's `name`, or `_OTHER` when it has none                              |
+
+- `attributes` is called when the call completes, with its arguments as the method left them, and the time it takes is not
+  measured.
+- When `attributes` throws, the call is measured without them. This failure, and any other failure to record, goes to the
+  OpenTelemetry diagnostics logger, in a line that names the class and the method, such as `of "Orders.place"`, and never
+  reaches the caller.
+- Methods that share a `name` record in one histogram. Give them the same `description` and `durationBuckets`: only one
+  set of boundaries is used.
+- A View that sets an aggregation, or a metric reader's own when no View matches, wins over `durationBuckets`.
+- Give `@Timed` and `@Counted` different names: with one name the SDK exports two metrics of one name.
+- An override without `@Timed` is measured with the options of the method it overrides. It needs a `@Timed` of its own
+  when it accepts arguments the inherited `attributes` callback cannot take.
+- To reuse one, keep it in a constant: `const timed = Timed({ name: 'shop.order.duration' })`, then `@timed` on each
+  method. A callback kept this way names its parameters, such as `(order: Order) => ({ 'shop.order.channel': order.channel })`,
+  and the decorator goes on methods whose arguments it can take.
+- Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id.
+- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
+  `Promise` is measured when the method returns it, so the measurement covers the call alone.
+- With `@Traced()` and `@Counted(...)` on the same method, the call is measured inside the span, and the measurement
+  leaves out the time the callbacks of `@Counted(...)` take.
+- With a decorator of `@caffeinejs/resilience` on the same method, each attempt is measured: a retried call records once
+  per attempt, without the waits between them, and a call a circuit breaker refuses records nothing.
+
 ## Start-up refusals
 
 | Error                                                                                                                                                 | Fix                                                                                                                                                                                                              |
@@ -336,3 +394,7 @@ Each measurement carries these attributes. An attribute of either name in the op
 | `ErrInvalidDecorator`: `Cannot count "m": @Counted is on a static method, which is never woven`                                                       | Move `@Counted(...)` to a public instance method                                                                                                                                                                 |
 | `ErrInvalidDecorator`: `Cannot count "m": "1st" is not a counter name`                                                                                | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
 | `ErrInvalidDecorator`: `Cannot count "m": it already carries @Counted`                                                                                | Keep one `@Counted(...)` on the method                                                                                                                                                                           |
+| `ErrInvalidDecorator`: `Cannot time "m": @Timed is on a static method, which is never woven`                                                          | Move `@Timed(...)` to a public instance method                                                                                                                                                                   |
+| `ErrInvalidDecorator`: `Cannot time "m": "1st" is not a histogram name`                                                                               | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
+| `ErrInvalidDecorator`: `Cannot time "m": durationBuckets takes finite, non-negative boundaries ...`                                                   | Pass finite, non-negative durations in ascending order                                                                                                                                                           |
+| `ErrInvalidDecorator`: `Cannot time "m": it already carries @Timed`                                                                                   | Keep one `@Timed(...)` on the method                                                                                                                                                                             |

@@ -9,7 +9,7 @@ import {
   type IRequest,
   type RouteOptions,
 } from '@caffeinejs/http'
-import { formatDuration, Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
+import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   diag,
@@ -29,7 +29,15 @@ import {
 
 import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
-import { activeTraceID, errorType, instrument, SCOPE, Telemetry } from '../telemetry.js'
+import {
+  activeTraceID,
+  ascendingBoundaries,
+  DURATION_BUCKETS,
+  errorType,
+  instrument,
+  SCOPE,
+  Telemetry,
+} from '../telemetry.js'
 
 declare module '@caffeinejs/http' {
   interface RouteOptions {
@@ -50,23 +58,6 @@ export interface TelemetryRouteConfig {
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
-// The boundaries the HTTP semantic conventions give for `http.server.request.duration`.
-const DURATION_BUCKETS: readonly Duration[] = [
-  5 * Millisecond,
-  10 * Millisecond,
-  25 * Millisecond,
-  50 * Millisecond,
-  75 * Millisecond,
-  100 * Millisecond,
-  250 * Millisecond,
-  500 * Millisecond,
-  750 * Millisecond,
-  1 * Second,
-  2.5 * Second,
-  5 * Second,
-  7.5 * Second,
-  10 * Second,
-]
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
   'DELETE',
@@ -142,10 +133,7 @@ export class O11yHTTPBuilder {
    * order.
    */
   durationBuckets(boundaries: readonly Duration[]): this {
-    const usable = boundaries.every(
-      (boundary, i) => Number.isFinite(boundary) && boundary >= 0 && (i === 0 || boundary > boundaries[i - 1]!),
-    )
-    if (!usable) {
+    if (!ascendingBoundaries(boundaries)) {
       throw refusal(
         `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries in ascending order, got [${boundaries.map(formatDuration).join(', ')}]`,
         'Pass finite, non-negative durations in ascending order, such as durationBuckets([10 * Millisecond, 100 * Millisecond, 1 * Second])',
