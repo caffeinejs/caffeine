@@ -531,8 +531,10 @@ class Execution<T> implements IdempotentExecution<T> {
   }
 
   async fail(error: unknown, options?: IdempotentCompleteOptions): Promise<void> {
-    while (this.#writing !== undefined) {
+    // Checked and claimed with no await between, as in `release()`: once a write in flight ends, the check runs again.
+    if (this.#writing !== undefined) {
       await this.#writing
+      return this.fail(error, options)
     }
 
     // Resolved, it would promise that retries are refused while nothing was stored.

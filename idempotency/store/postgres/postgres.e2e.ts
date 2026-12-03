@@ -11,7 +11,7 @@ import { PostgresIdempotencyStore } from './postgres.js'
 
 // Copies of `test/e2e/internal`'s helpers: this spec is inside the package's check project, which takes no file
 // from outside the package.
-const POSTGRES_URL = process.env.POSTGRES_URL ?? 'postgres://caffeine:caffeine@127.0.0.1:5432/caffeine'
+const POSTGRES_URL = process.env.POSTGRES_URL ?? 'postgres://caffeine@127.0.0.1:5432/caffeine'
 
 function reachable(url: string): Promise<boolean> {
   const { hostname, port } = new URL(url)

@@ -113,6 +113,29 @@ export function attachIdempotencyHooks(
   let warnedForm = false
   let warnedUnsent = false
 
+  // The refusal of a multipart body the route cannot fingerprint, warned once.
+  const unreadFormRefusal = (): ErrHTTPUnsupportedMediaType => {
+    if (!warnedForm) {
+      warnedForm = true
+      try {
+        deps.logger.warn(
+          errMessage(`Cannot fingerprint a multipart body of "${where}": multipart() leaves it unread`)
+            .solutions(
+              'Give the route its own fingerprint, such as a digest header its schema requires',
+              'Or leave the body out with fingerprint: false',
+            )
+            .build(),
+        )
+      } catch {
+        // Logging never decides how the request is answered.
+      }
+    }
+
+    return new ErrHTTPUnsupportedMediaType(
+      'Cannot accept the request: this route takes no multipart body with an idempotency key',
+    )
+  }
+
   // Last, so every access check a plugin adds runs before a replay answers, and a request one refuses claims nothing.
   route.hook(
     'preHandler',
@@ -131,25 +154,7 @@ export function attachIdempotencyHooks(
       }
 
       if (options.fingerprint === undefined && isUnreadForm(ctx)) {
-        if (!warnedForm) {
-          warnedForm = true
-          try {
-            deps.logger.warn(
-              errMessage(`Cannot fingerprint a multipart body of "${where}": multipart() leaves it unread`)
-                .solutions(
-                  'Give the route its own fingerprint, such as a digest header its schema requires',
-                  'Or leave the body out with fingerprint: false',
-                )
-                .build(),
-            )
-          } catch {
-            // Logging never decides how the request is answered.
-          }
-        }
-
-        throw new ErrHTTPUnsupportedMediaType(
-          'Cannot accept the request: this route takes no multipart body with an idempotency key',
-        )
+        throw unreadFormRefusal()
       }
 
       const scope = scopeOf === false ? [] : [scopeValue(scopeOf(ctx), where)]
@@ -208,13 +213,11 @@ export function attachIdempotencyHooks(
   // throw from it stores the response as unavailable instead of leaving the key locked: the handler ran.
   const settle = async (
     ctx: IContext,
+    state: RequestState,
     execution: IdempotentExecution<StoredResponse>,
     response: () => StoredResponse | 'unavailable',
   ): Promise<void> => {
-    const state = stateOf(ctx)
-    if (state !== undefined) {
-      state.settling = true
-    }
+    state.settling = true
 
     let decision: Decision
     try {
@@ -306,7 +309,7 @@ export function attachIdempotencyHooks(
         return
       }
 
-      await settle(ctx, execution, () => state.completed ?? state.captured).catch((error: unknown) => {
+      await settle(ctx, state, execution, () => state.completed ?? state.captured).catch((error: unknown) => {
         // The response goes out as it is; the execution's state decides what a retry receives.
         deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot store the response of "${where}"`)
       })
@@ -321,8 +324,9 @@ export function attachIdempotencyHooks(
   // its work may still be running, so the record is left to the lease, which lapses once the service is destroyed,
   // and another instance runs it.
   route.hook('onResponse', async ctx => {
+    const state = stateOf(ctx)
     const execution = unsettledOf(ctx)
-    if (execution === undefined || stateOf(ctx)?.sendRan === true || !ctx.sent) {
+    if (state === undefined || execution === undefined || state.sendRan || !ctx.sent) {
       return
     }
 
@@ -335,7 +339,7 @@ export function attachIdempotencyHooks(
     }
 
     try {
-      await settle(ctx, execution, () => 'unavailable')
+      await settle(ctx, state, execution, () => 'unavailable')
     } catch (error) {
       deps.logger.warn({ err: error, keyHash: execution.keyHash }, `Cannot settle the record of "${where}"`)
     }
@@ -520,7 +524,11 @@ function scopeValue(value: unknown, where: string): string {
 
   // Checked whatever its type says: a value that reads alike for every caller would put them all in one scope, where one
   // receives another's response.
-  if (typeof value === 'string' || typeof value === 'bigint' || Number.isFinite(value)) {
+  if (
+    typeof value === 'string' ||
+    typeof value === 'bigint' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  ) {
     return String(value)
   }
 

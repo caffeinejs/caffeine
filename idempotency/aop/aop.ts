@@ -34,7 +34,7 @@ export interface IdempotentOptions<A extends unknown[] = never[], R = unknown> {
    */
   fingerprint?: ((...args: A) => unknown) | false
   ttl?: Duration
-  storeIf?: IdempotentRunOptions<R>['storeIf']
+  storeIf?: NonNullable<IdempotentRunOptions<R>['storeIf']>
   codec?: IdempotencyCodec<R>
 }
 

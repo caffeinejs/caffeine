@@ -352,7 +352,7 @@ of their own there and drop it after, and never read `DATABASE_URL`. `make test-
 
 ```sh
 make postgres-up
-POSTGRES_URL=postgres://caffeine:caffeine@127.0.0.1:5432/caffeine \
+POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine \
   npm test -w @caffeinejs/example-petstore -- payments.repository.pg
 ```
 

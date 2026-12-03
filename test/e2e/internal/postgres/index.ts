@@ -4,7 +4,7 @@ import { connect } from 'node:net'
 import pg from 'pg'
 
 /** The dockerized PostgreSQL of `test/services/postgres`, unless `POSTGRES_URL` names another. */
-export const POSTGRES_URL = process.env.POSTGRES_URL ?? 'postgres://caffeine:caffeine@127.0.0.1:5432/caffeine'
+export const POSTGRES_URL = process.env.POSTGRES_URL ?? 'postgres://caffeine@127.0.0.1:5432/caffeine'
 
 export function reachable(url: string): Promise<boolean> {
   const { hostname, port } = new URL(url)

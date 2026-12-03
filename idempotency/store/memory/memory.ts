@@ -75,7 +75,7 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     }
 
     const entry = this.#entries.get(lease.key)
-    if (entry === undefined || entry.owner !== lease.owner) {
+    if (entry?.owner !== lease.owner) {
       return false
     }
 

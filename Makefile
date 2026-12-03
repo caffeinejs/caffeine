@@ -180,7 +180,7 @@ postgres-down: ## stop PostgreSQL
 .PHONY: test-e2e
 test-e2e: oauthserver-up configserver-up redis-up postgres-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey and PostgreSQL
 	@status=0; npm run test:e2e || status=$$?; \
-		POSTGRES_URL=postgres://caffeine:caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
+		POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
 			npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
 		docker compose -f test/services/oauthserver/docker-compose.yml down; \
 		docker compose -f test/services/configserver/docker-compose.yml down; \
