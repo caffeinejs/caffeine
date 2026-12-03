@@ -25,6 +25,7 @@ import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from 'vitest'
 
 import { buildStatic } from './build/build.js'
+import { verifyStatic } from './build/verify.js'
 import type { MountOptions } from './config.js'
 import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { ErrStaticManifest, type StaticManifest } from './manifest/manifest.js'
@@ -484,12 +485,12 @@ describe('staticFiles', () => {
     expect(firstLine(err)).toBe(`Cannot serve "${root}": static.manifest.json is missing`)
   })
 
-  // The ETag is the manifest's hash: bytes replaced at the same length after the build would be served under the old
-  // one, and a cache holding the old bytes would revalidate them as current.
+  // Start-up checks sizes alone, so a cold start reads no file's bytes. Bytes replaced at the same length are served
+  // under the old ETag: verifyStatic, run on the release before it is deployed, is the check that refuses them.
   it.each([
     ['the file', (_manifest: StaticManifest) => 'app.js'],
     ['a variant', (manifest: StaticManifest) => manifest.files['app.js']!.variants.br!.path],
-  ])('fails start-up on %s replaced at the same length after the build', async (_case, pathOf) => {
+  ])('boots with %s replaced at the same length, which verifyStatic refuses', async (_case, pathOf) => {
     const root = join(dir, 'replaced')
     await mkdir(root)
     await writeFile(join(root, 'app.js'), 'console.log("a")\n'.repeat(100))
@@ -498,8 +499,10 @@ describe('staticFiles', () => {
     const { size } = await stat(join(root, replaced))
     await writeFile(join(root, replaced), 'x'.repeat(size))
 
-    const err = await refusal(s => s.serve(root))
+    await start(s => s.serve(root, { anonymous: true })).bootstrap()
+    const err = (await verifyStatic({ root }).catch((cause: unknown) => cause)) as Error
 
+    expect((await app!.request('/app.js')).status).toBe(200)
     expect(err).toBeInstanceOf(ErrStaticManifest)
     expect(firstLine(err)).toBe(
       `Cannot serve "${root}": "${replaced}" changed after the build, its bytes no longer match the manifest's hash`,

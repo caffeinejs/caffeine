@@ -183,7 +183,7 @@ describe('readManifest', () => {
   })
 })
 
-describe('portable manifest grammar', () => {
+describe('strict manifest grammar', () => {
   const file = {
     hash: '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=',
     lastModified: '2026-11-18T07:30:00Z',
@@ -193,26 +193,26 @@ describe('portable manifest grammar', () => {
   }
 
   it.each(['2026-11-18T07:30:00', '2026-11-18T07:30:00.001Z', '2026-02-30T07:30:00Z'])(
-    'requires the timestamp emitted by the writer for portable records (%s)',
+    'requires the timestamp emitted by the writer in a strict manifest (%s)',
     lastModified => {
       const text = JSON.stringify({ version: 1, files: { 'a.txt': { ...file, lastModified } } })
-      expect(() => parseManifest(text, 'release', 1)).toThrow('UTC timestamp to the second')
+      expect(() => parseManifest(text, 'release', true)).toThrow('UTC timestamp to the second')
       expect(parseManifest(text, 'legacy').files['a.txt']?.lastModified).toBe(lastModified)
     },
   )
 
-  it('requires distinct UTF-8 encodings for portable identity keys', () => {
+  it('requires distinct UTF-8 encodings for identity keys in a strict manifest', () => {
     const invalid = JSON.stringify({ version: 1, files: { ['\ud800']: file, '\ufffd': file } })
-    expect(() => parseManifest(invalid, 'release', 2)).toThrow('ill-formed Unicode')
+    expect(() => parseManifest(invalid, 'release', true)).toThrow('ill-formed Unicode')
     expect(Object.keys(parseManifest(invalid, 'legacy').files)).toHaveLength(2)
 
     const valid = JSON.stringify({ version: 1, files: { '📁/a': file } })
-    expect(parseManifest(valid, 'release', 1).files['📁/a']).toEqual(file)
+    expect(parseManifest(valid, 'release', true).files['📁/a']).toEqual(file)
   })
 
-  it('reserves the manifest filename in a portable release', () => {
+  it('reserves the manifest filename in a strict manifest', () => {
     const text = JSON.stringify({ version: 1, files: { [MANIFEST_FILE]: file } })
-    expect(() => parseManifest(text, 'release', 1)).toThrow('reserved for the release manifest')
+    expect(() => parseManifest(text, 'release', true)).toThrow('reserved for the release manifest')
   })
 
   it.each([
@@ -222,8 +222,8 @@ describe('portable manifest grammar', () => {
       'a stored variant path',
       { version: 1, files: { 'a.txt': { ...file, variants: { gzip: { size: 0, hash: file.hash } } } } },
     ],
-  ])('rejects a portable manifest missing %s', (_field, manifest) => {
-    expect(() => parseManifest(JSON.stringify(manifest), 'release', 1)).toThrow(
+  ])('rejects a strict manifest missing %s', (_field, manifest) => {
+    expect(() => parseManifest(JSON.stringify(manifest), 'release', true)).toThrow(
       expect.objectContaining({ code: 'ERR_STATIC_MANIFEST' }),
     )
   })

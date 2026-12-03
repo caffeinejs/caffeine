@@ -143,7 +143,7 @@ export async function readFileEntry(root: string, path: string, type: string): P
 }
 
 /** Base64 SHA-256 and size of the file at `path`, read as a stream and opened without following a symlink. */
-export async function hashFile(path: string): Promise<{ hash: string; size: number }> {
+async function hashFile(path: string): Promise<{ hash: string; size: number }> {
   const hash = createHash('sha256')
   let size = 0
 

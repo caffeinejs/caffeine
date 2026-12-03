@@ -99,8 +99,11 @@ export function assertStoredHash(root: string, key: string, actual: string, expe
   }
 }
 
-/** Parses v1 manifest text. An entry limit selects strict stored-release validation for portable sources. */
-export function parseManifest(text: string, root: string, maxEntries?: number): StaticManifest {
+/**
+ * Parses v1 manifest text. `strict` also requires every field and refuses what `buildStatic` never writes: a timestamp
+ * finer than the second, an ill-formed Unicode name, an entry named after the manifest.
+ */
+export function parseManifest(text: string, root: string, strict = false): StaticManifest {
   let parsed: unknown
 
   try {
@@ -114,8 +117,6 @@ export function parseManifest(text: string, root: string, maxEntries?: number): 
   if (!isObject(parsed)) {
     throw shape(`${MANIFEST_FILE} does not hold an object`)
   }
-
-  const strict = maxEntries !== undefined
 
   if (strict) {
     requireFields(parsed, ['version', 'files'], MANIFEST_FILE, shape)
@@ -133,14 +134,8 @@ export function parseManifest(text: string, root: string, maxEntries?: number): 
     throw shape(`"files" is not an object`)
   }
 
-  const paths = Object.keys(parsed.files)
-
-  if (maxEntries !== undefined && paths.length > maxEntries) {
-    throw shape(`"files" exceeds the limit of ${maxEntries} identities`)
-  }
-
-  for (const path of paths) {
-    if (maxEntries !== undefined && path === MANIFEST_FILE) {
+  for (const path of Object.keys(parsed.files)) {
+    if (strict && path === MANIFEST_FILE) {
       throw shape(`"${path}" is reserved for the release manifest`)
     }
 
@@ -251,7 +246,7 @@ function checkFields(at: string, value: Record<string, unknown>, shape: (detail:
 
 // A path the build could have written: POSIX segments under the root, none empty, `.` or `..`, and no character a
 // header or a file system path would read differently.
-export function isRelativePath(path: string): boolean {
+function isRelativePath(path: string): boolean {
   return (
     path !== '' &&
     !/[\\\0]/.test(path) &&

@@ -24,7 +24,7 @@ import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { nameProblem, type ManifestFile, type StaticManifest } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
 import { readFileEntry, scan } from './scan/scan.js'
-import { FileResponder, prepareFile, rootOnDisk, verifyHashes, type FilePolicy, type PreparedFile } from './serve.js'
+import { FileResponder, prepareFile, rootOnDisk, type FilePolicy, type PreparedFile } from './serve.js'
 
 /** Authors static file serving through {@link StaticBuilder}. */
 export type StaticConfigurer<C = unknown> = HTTPPluginConfigurer<StaticBuilder, C>
@@ -88,13 +88,15 @@ const COMPUTED = new Set([
  * files it lists, so a miss under a directory is a `404` and a miss elsewhere falls through to the application's
  * routes. Compressed variants are negotiated by `Accept-Encoding` and are never URLs of their own.
  *
- * Start-up fails loudly: a missing or stale manifest, a listed file that is not there, and two files answering one URL
- * each name the file and the fix. Application routes are not checked against the files: one at exactly a file's URL
- * fails start-up as a duplicate route (`ErrRouteConflict`), and one under a directory of files wins, except at a
- * top-level directory's own URL when the directory holds an index, which is a route of its own. Install it once where
- * it serves: on the application or a listener it serves at the server's paths, on a router or a controller under that
- * one's path. It asks a matcher built with the server's own factory how its routes rank, so it serves under any
- * matcher. One `staticFiles(...)` takes several `.serve(...)` calls.
+ * Start-up fails loudly: a missing manifest, a listed file that is not there, not a regular file or of another size,
+ * and two files answering one URL each name the file and the fix. In manifest mode it reads no listed file's bytes, so
+ * a file replaced at the same length is served under the old `ETag`: run `verifyStatic()` on the release before
+ * deploying it. Application routes are not checked against the files: one at exactly a file's URL fails start-up as a
+ * duplicate route (`ErrRouteConflict`), and one under a directory of files wins, except at a top-level directory's own
+ * URL when the directory holds an index, which is a route of its own. Install it once where it serves: on the
+ * application or a listener it serves at the server's paths, on a router or a controller under that one's path. It asks
+ * a matcher built with the server's own factory how its routes rank, so it serves under any matcher. One
+ * `staticFiles(...)` takes several `.serve(...)` calls.
  */
 export function staticFiles<C = unknown>(configure?: StaticConfigurer<C>): HTTPPlugin<C> {
   return {
@@ -136,13 +138,6 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
 
   for (const file of prepared) {
     files.set(file.path, file)
-  }
-
-  // A scan has just hashed the files itself. One file at a time, as the build reads them.
-  if (mode === 'manifest') {
-    for (const file of prepared) {
-      await verifyHashes(root, file, manifest.files[file.path]!)
-    }
   }
 
   const unrouted = options.unrouted ?? []
