@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { Writable } from 'node:stream'
+import { type Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { createBrotliDecompress, createGunzip } from 'node:zlib'
+import { constants as zlib, createBrotliDecompress, createGunzip, createZstdDecompress } from 'node:zlib'
 
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
@@ -17,6 +17,7 @@ import {
   type ManifestFile,
   type ManifestVariant,
 } from '../manifest/manifest.js'
+import { ZSTD_WINDOW_LOG } from './_compress.js'
 
 export interface VerifyOptions {
   /** The completed release directory. Its contents must stay immutable while verification runs. */
@@ -222,7 +223,19 @@ async function verifyDecoded(
     },
   })
 
-  const decoder = encoding === 'br' ? createBrotliDecompress() : createGunzip()
+  let decoder: Transform & { readonly bytesWritten: number }
+
+  switch (encoding) {
+    case 'br':
+      decoder = createBrotliDecompress()
+      break
+    case 'gzip':
+      decoder = createGunzip()
+      break
+    case 'zstd':
+      decoder = createZstdDecompress({ params: { [zlib.ZSTD_d_windowLogMax]: ZSTD_WINDOW_LOG } })
+      break
+  }
 
   try {
     await pipeline(chunks, decoder, sink, { signal })

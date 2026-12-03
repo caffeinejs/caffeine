@@ -1,7 +1,7 @@
 import { errMessage } from '@caffeinejs/std/err'
 
 /** A content coding a file has a variant in. The manifest keys variants by it. */
-export type Encoding = 'br' | 'gzip'
+export type Encoding = 'br' | 'gzip' | 'zstd'
 
 /** The format version this package writes and reads. */
 export const MANIFEST_VERSION = 1
@@ -9,7 +9,9 @@ export const MANIFEST_VERSION = 1
 /** The manifest's file name, at the root it describes. */
 export const MANIFEST_FILE = 'static.manifest.json'
 
-const ENCODINGS: readonly string[] = ['br', 'gzip'] satisfies readonly Encoding[]
+const ENCODINGS: readonly string[] = ['br', 'gzip', 'zstd'] satisfies readonly Encoding[]
+
+const EXTENSION: Readonly<Record<Encoding, string>> = { br: 'br', gzip: 'gz', zstd: 'zst' }
 
 /** The directory under a root where the build keeps every variant, named by the hashes of its file and its own. */
 export const VARIANT_DIRECTORY = '.static-variants'
@@ -30,7 +32,7 @@ export function variantPath(file: string, variant: string, encoding: Encoding): 
     return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
   }
 
-  return `${VARIANT_DIRECTORY}/${name(file)}.${name(variant)}.${encoding === 'br' ? 'br' : 'gz'}`
+  return `${VARIANT_DIRECTORY}/${name(file)}.${name(variant)}.${EXTENSION[encoding]}`
 }
 
 /** A compressed copy of a file, which the build keeps under {@link VARIANT_DIRECTORY}. */

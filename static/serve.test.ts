@@ -72,7 +72,7 @@ describe('serveFile', () => {
       'accept-ranges': 'bytes',
       vary: 'Accept-Encoding',
     })
-    expect(page.encodings).toEqual(['br', 'gzip'])
+    expect(page.encodings).toEqual(['br', 'zstd', 'gzip'])
     expect(page.variants[0]!.headers).toEqual({
       'content-type': 'text/html; charset=utf-8',
       'content-length': String(entry.variants.br!.size),
@@ -90,8 +90,8 @@ describe('serveFile', () => {
 
   // Each representation is its own tag: a client holding the gzip copy that now asks for brotli needs the body.
   it('answers 304 to the tag of the representation selected, with Vary, and 200 to a sibling', async () => {
-    const br = page.variants[0]!.headers.etag!
-    const gzip = page.variants[1]!.headers.etag!
+    const br = page.variants[page.encodings.indexOf('br')]!.headers.etag!
+    const gzip = page.variants[page.encodings.indexOf('gzip')]!.headers.etag!
 
     const fresh = await serveFile(page, request({ 'accept-encoding': 'br', 'if-none-match': br }), ROUTE)
     const stale = await serveFile(page, request({ 'accept-encoding': 'br', 'if-none-match': gzip }), ROUTE)
@@ -106,6 +106,23 @@ describe('serveFile', () => {
     expect(fresh.body).toBe(undefined)
     expect(stale.status).toBe(200)
     stale.body?.destroy()
+  })
+
+  it('sends the zstd variant to a client that accepts only zstd, under its own ETag', async () => {
+    const entry = manifest.files['index.html']!
+
+    const decision = await serveFile(page, request({ 'accept-encoding': 'zstd' }), ROUTE)
+
+    expect(decision.status).toBe(200)
+    expect(decision.headers['content-encoding']).toBe('zstd')
+    expect(decision.headers.etag).toBe(`"${entry.variants.zstd!.hash}"`)
+    expect(decision.headers.vary).toBe('Accept-Encoding')
+
+    const chunks: Buffer[] = []
+    for await (const chunk of decision.body!) {
+      chunks.push(chunk as Buffer)
+    }
+    expect(Buffer.concat(chunks)).toEqual(await readFile(join(spa, entry.variants.zstd!.path)))
   })
 
   // Ranges are offsets into the identity: a client that resumes a download asks for the bytes it already has.

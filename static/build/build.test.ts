@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { brotliDecompressSync, gunzipSync } from 'node:zlib'
+import { brotliDecompressSync, constants, gunzipSync, zstdDecompressSync } from 'node:zlib'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -35,6 +36,19 @@ function noise(length: number): Buffer {
   return bytes
 }
 
+/** `length` bytes of the four letters `abcd`, the same every run: a stream a coder shrinks only by looking far back. */
+function letters(length: number): Buffer {
+  const bytes = Buffer.alloc(length)
+  let state = 1
+
+  for (let i = 0; i < length; i++) {
+    state = (state * 1103515245 + 12345) >>> 0
+    bytes[i] = 97 + ((state >>> 16) % 4)
+  }
+
+  return bytes
+}
+
 describe('buildStatic', () => {
   let root: string
 
@@ -47,7 +61,7 @@ describe('buildStatic', () => {
     await rm(root, { recursive: true, force: true })
   })
 
-  it('writes both variants into its own directory, named by their hash, and lists them in the manifest', async () => {
+  it('writes every variant into its own directory, named by their hash, and lists them in the manifest', async () => {
     const report = await buildStatic({ root })
     const { files } = await readManifest(root)
     const script = files['assets/app-eZr2sdaR.js']!
@@ -60,17 +74,21 @@ describe('buildStatic', () => {
     ])
     expect(script.variants.br!.path).toBe(variantPath(script.hash, script.variants.br!.hash, 'br'))
     expect(script.variants.gzip!.path).toBe(variantPath(script.hash, script.variants.gzip!.hash, 'gzip'))
+    expect(script.variants.zstd!.path).toBe(variantPath(script.hash, script.variants.zstd!.hash, 'zstd'))
+    expect(script.variants.zstd!.path.endsWith('.zst')).toBe(true)
 
     const original = await readFile(join(root, 'assets/app-eZr2sdaR.js'))
     expect(brotliDecompressSync(await readFile(join(root, script.variants.br!.path)))).toEqual(original)
     expect(gunzipSync(await readFile(join(root, script.variants.gzip!.path)))).toEqual(original)
+    expect(zstdDecompressSync(await readFile(join(root, script.variants.zstd!.path)))).toEqual(original)
     expect(report.files).toBe(4)
-    expect(report.variants).toBe(6)
+    expect(report.variants).toBe(9)
+    expect(report.reused).toBe(0)
     expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
   })
 
   // Below 1 KiB a compressed copy saves less than the headers of the request that asks for it.
-  it('writes no variant for a file under 1 KiB, and both for one of 1 KiB', async () => {
+  it('writes no variant for a file under 1 KiB, and every one for one of 1 KiB', async () => {
     await writeFile(join(root, 'small.txt'), 'a'.repeat(1023))
     await writeFile(join(root, 'large.txt'), 'a'.repeat(1024))
 
@@ -79,7 +97,7 @@ describe('buildStatic', () => {
 
     expect(files['favicon.svg']!.variants).toEqual({})
     expect(files['small.txt']!.variants).toEqual({})
-    expect(Object.keys(files['large.txt']!.variants)).toEqual(['br', 'gzip'])
+    expect(Object.keys(files['large.txt']!.variants)).toEqual(['br', 'gzip', 'zstd'])
   })
 
   // A variant saving under 5% would cost a second file and a second ETag for nothing.
@@ -90,7 +108,7 @@ describe('buildStatic', () => {
     const { files } = await readManifest(root)
 
     expect(files['random.txt']!.variants).toEqual({})
-    expect(report.variants).toBe(6)
+    expect(report.variants).toBe(9)
     expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
   })
 
@@ -102,8 +120,156 @@ describe('buildStatic', () => {
     const report = await buildStatic({ root })
 
     expect(await snapshot(root)).toEqual(first)
-    expect(report.skipped.filter(({ reason }) => reason === 'variant')).toHaveLength(6)
+    expect(report.skipped.filter(({ reason }) => reason === 'variant')).toHaveLength(9)
     expect(report.skipped.filter(({ reason }) => reason === 'manifest')).toHaveLength(1)
+  })
+
+  // A rebuild in place keeps what it finds: only a build from scratch shows that every coder writes the same bytes.
+  it('writes the same variants and manifest when built twice from scratch', async () => {
+    await buildStatic({ root })
+    const first = await snapshot(root)
+    await rm(join(root, VARIANT_DIRECTORY), { recursive: true })
+    await rm(join(root, MANIFEST_FILE))
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(0)
+    expect(await snapshot(root)).toEqual(first)
+  })
+
+  // A rebuild of a tree nobody touched must cost reads, not compression.
+  it('keeps every variant of an unchanged tree on a rebuild, writing none of them again', async () => {
+    await buildStatic({ root })
+    const paths = await stored(root)
+    const mtimes = async () => Promise.all(paths.map(async path => (await stat(join(root, path))).mtimeMs))
+    const before = await mtimes()
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(9)
+    expect(report.reused).toBe(report.variants)
+    expect(await mtimes()).toEqual(before)
+  })
+
+  it('compresses a changed file again and removes its old variants', async () => {
+    await writeFile(join(root, 'manual.txt'), 'manual '.repeat(400))
+    await buildStatic({ root })
+    const old = listed({ 'manual.txt': (await readManifest(root)).files['manual.txt']! })
+    await writeFile(join(root, 'manual.txt'), 'other '.repeat(400))
+
+    const report = await buildStatic({ root })
+    const { files } = await readManifest(root)
+    const variants = files['manual.txt']!.variants
+
+    expect(report.reused).toBe(9)
+    expect(old).toHaveLength(3)
+    for (const path of old) {
+      expect(await stored(root)).not.toContain(path)
+    }
+    expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
+    expect(gunzipSync(await readFile(join(root, variants.gzip!.path))).toString()).toBe('other '.repeat(400))
+    expect(zstdDecompressSync(await readFile(join(root, variants.zstd!.path))).toString()).toBe('other '.repeat(400))
+  })
+
+  it('writes again a variant removed or cut short since the last build', async () => {
+    await buildStatic({ root })
+    const first = await readFile(join(root, MANIFEST_FILE))
+    const script = (await readManifest(root)).files['assets/app-eZr2sdaR.js']!
+    const original = await readFile(join(root, 'assets/app-eZr2sdaR.js'))
+    await rm(join(root, script.variants.br!.path))
+    await truncate(join(root, script.variants.zstd!.path), 1)
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(7)
+    expect(brotliDecompressSync(await readFile(join(root, script.variants.br!.path)))).toEqual(original)
+    expect(zstdDecompressSync(await readFile(join(root, script.variants.zstd!.path)))).toEqual(original)
+    expect(await readFile(join(root, MANIFEST_FILE))).toEqual(first)
+  })
+
+  // verifyStatic sends a damaged variant to a rebuild: the rebuild must not keep it because its size still matches.
+  it('writes again a variant damaged without a change of size', async () => {
+    await buildStatic({ root })
+    const script = (await readManifest(root)).files['assets/app-eZr2sdaR.js']!
+    const original = await readFile(join(root, 'assets/app-eZr2sdaR.js'))
+    const gzip = join(root, script.variants.gzip!.path)
+    const damaged = await readFile(gzip)
+    damaged[damaged.length - 1]! ^= 0xff
+    await writeFile(gzip, damaged)
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(8)
+    expect(gunzipSync(await readFile(gzip))).toEqual(original)
+  })
+
+  it('compresses every file when the previous manifest cannot be read', async () => {
+    await buildStatic({ root })
+    await writeFile(join(root, MANIFEST_FILE), 'not json')
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(0)
+    expect(report.variants).toBe(9)
+  })
+
+  // A copy the build does not compress, such as an archive of the same bytes, must not hide the text file's variants.
+  it('keeps the variants of a file whose bytes a file without variants shares', async () => {
+    await writeFile(join(root, 'manual.txt'), 'manual '.repeat(400))
+    await writeFile(join(root, 'manual.zip'), 'manual '.repeat(400))
+    await buildStatic({ root })
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(12)
+    expect(report.reused).toBe(report.variants)
+  })
+
+  // The scan leaves a link in the manifest's place out: the build must not read through it either.
+  it('reuses nothing from a manifest that is a symlink', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'caffeine-outside-'))
+
+    try {
+      await buildStatic({ root })
+      await cp(join(root, MANIFEST_FILE), join(outside, MANIFEST_FILE))
+      await rm(join(root, MANIFEST_FILE))
+      await symlink(join(outside, MANIFEST_FILE), join(root, MANIFEST_FILE))
+
+      const report = await buildStatic({ root })
+
+      expect(report.reused).toBe(0)
+      expect(report.variants).toBe(9)
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  // Opening a FIFO for reading waits for a writer that never comes.
+  it('reuses nothing from a FIFO in the manifest place, and does not wait on it', async () => {
+    await buildStatic({ root })
+    await rm(join(root, MANIFEST_FILE))
+    execFileSync('mkfifo', [join(root, MANIFEST_FILE)])
+
+    const report = await buildStatic({ root })
+
+    expect(report.reused).toBe(0)
+    expect(report.variants).toBe(9)
+  })
+
+  // RFC 9659 caps the window at 8 MiB: a level-22 frame over a larger file asks a decoder for more memory than it
+  // offers.
+  it('keeps the zstd window within the 8 MiB every decoder takes', { timeout: 60_000 }, async () => {
+    const big = letters(9 * 1024 * 1024)
+    await writeFile(join(root, 'big.txt'), big)
+
+    await buildStatic({ root })
+    const variant = (await readManifest(root)).files['big.txt']!.variants.zstd!
+
+    expect(
+      zstdDecompressSync(await readFile(join(root, variant.path)), {
+        params: { [constants.ZSTD_d_windowLogMax]: 23 },
+      }),
+    ).toEqual(big)
   })
 
   // The variants are the build's own: a rebuild must neither keep a deleted file's nor publish them as files.
@@ -118,7 +284,7 @@ describe('buildStatic', () => {
 
     expect(Object.keys(files).filter(path => path.startsWith('manual'))).toEqual([])
     expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
-    expect(listed(files)).toHaveLength(before.length - 2)
+    expect(listed(files)).toHaveLength(before.length - 3)
     expect(report.files).toBe(4)
   })
 
@@ -145,7 +311,7 @@ describe('buildStatic', () => {
 
     expect(Object.keys(files).filter(path => path.startsWith('manual'))).toEqual(['manual.txt', 'manual.txt.gz'])
     expect(files['manual.txt.gz']!.type).toBe('application/gzip')
-    expect(Object.keys(files['manual.txt']!.variants)).toEqual(['br', 'gzip'])
+    expect(Object.keys(files['manual.txt']!.variants)).toEqual(['br', 'gzip', 'zstd'])
     expect(await readFile(join(root, 'manual.txt.gz'), 'utf8')).toBe('an archive of its own')
   })
 
@@ -296,7 +462,7 @@ async function stored(root: string): Promise<string[]> {
   const names = await readdir(join(root, VARIANT_DIRECTORY))
 
   return names
-    .filter(name => /^[\w-]{43}\.[\w-]{43}\.(?:br|gz)$/.test(name))
+    .filter(name => /^[\w-]{43}\.[\w-]{43}\.(?:br|gz|zst)$/.test(name))
     .map(name => `${VARIANT_DIRECTORY}/${name}`)
 }
 

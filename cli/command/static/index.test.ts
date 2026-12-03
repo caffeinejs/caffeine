@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const cli = resolve(import.meta.dirname, '../../bin.ts')
+const staticPackage = resolve(import.meta.dirname, '../../../static')
 
 describe('caffeine static', () => {
   let project: string
@@ -67,5 +68,24 @@ describe('caffeine static', () => {
     expect(failed.status).toBe(1)
     expect(failed.stderr).toContain('app.js')
     expect(failed.stdout).toBe('')
+  })
+
+  it('builds and verifies a tree with the static package, zstd included, under Bun', async () => {
+    await mkdir(join(project, 'web'))
+    await writeFile(join(project, 'web', 'app.js'), 'console.log(1)\n'.repeat(200))
+    await mkdir(join(project, 'node_modules', '@caffeinejs'), { recursive: true })
+    await symlink(staticPackage, join(project, 'node_modules', '@caffeinejs', 'static'))
+
+    const built = run('build', '--root', 'web')
+    expect(built.stderr).toBe('')
+    expect(built.status).toBe(0)
+    expect(built.stdout.trim()).toBe('1 files, 3 variants, 3000 bytes')
+
+    const manifest = JSON.parse(await readFile(join(project, 'web', 'static.manifest.json'), 'utf8'))
+    expect(manifest.files['app.js'].variants.zstd.path.endsWith('.zst')).toBe(true)
+
+    const verified = run('verify', '--root', 'web')
+    expect(verified.stderr).toBe('')
+    expect(verified.status).toBe(0)
   })
 })

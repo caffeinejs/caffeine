@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
+import { buffer } from 'node:stream/consumers'
+import { brotliCompressSync, constants, createZstdCompress, gzipSync, zstdCompressSync } from 'node:zlib'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -36,7 +37,7 @@ describe('verifyStatic', () => {
 
     await expect(verifyStatic({ root })).resolves.toEqual({
       files: 1,
-      variants: 2,
+      variants: 3,
       bytes: identity.size + variants.reduce((sum, variant) => sum + variant.size, 0),
     })
     expect(await mtimes()).toEqual(before)
@@ -60,8 +61,8 @@ describe('verifyStatic', () => {
     return path
   }
 
-  for (const encoding of ['br', 'gzip'] as const) {
-    const encode = encoding === 'br' ? brotliCompressSync : gzipSync
+  for (const encoding of ['br', 'gzip', 'zstd'] as const) {
+    const encode = { br: brotliCompressSync, gzip: gzipSync, zstd: zstdCompressSync }[encoding]
 
     it(`rejects a valid, correctly hashed ${encoding} encoding of another same-size identity`, async () => {
       const path = await replaceVariant(encoding, encode('y'.repeat(contents.length)))
@@ -90,6 +91,19 @@ describe('verifyStatic', () => {
       await expect(verifyStatic({ root })).rejects.toThrow(`cannot be decoded as ${encoding}`)
     })
   }
+
+  it('rejects a zstd variant whose window is over 8 MiB, which a browser cannot decode', async () => {
+    // Two writes leave the size unknown to the coder, so the window stays at 2^24.
+    const coder = createZstdCompress({ params: { [constants.ZSTD_c_windowLog]: 24 } })
+    const frame = buffer(coder)
+    coder.write(contents.slice(0, 1))
+    coder.end(contents.slice(1))
+    const path = await replaceVariant('zstd', await frame)
+    const check = verifyStatic({ root })
+
+    await expect(check).rejects.toThrow(path)
+    await expect(check).rejects.toThrow('cannot be decoded as zstd')
+  })
 
   it('refuses a file of another length than the manifest declares', async () => {
     await writeFile(join(root, 'app.js'), contents.slice(1))

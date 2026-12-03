@@ -19,7 +19,7 @@ await buildStatic({ root: 'web/dist' })
 const { files, variants, bytes } = await verifyStatic({ root: 'staged/web' })
 ```
 
-`verifyStatic` reads the release without modifying it. It checks each stored object's length and SHA-256, then checks that each gzip or Brotli representation decodes to its identity's length and SHA-256. Its byte count includes the stored variants. A failure rejects with `ErrStaticManifest` and identifies the failing object. Install `@caffeinejs/cli` as a development dependency to run the same operations from a build tool. The command loads the selected project's `@caffeinejs/static/build` implementation.
+`verifyStatic` reads the release without modifying it. It checks each stored object's length and SHA-256, then checks that each gzip, Brotli or zstd representation decodes to its identity's length and SHA-256. Its byte count includes the stored variants. A failure rejects with `ErrStaticManifest` and identifies the failing object. Install `@caffeinejs/cli` as a development dependency to run the same operations from a build tool. The command loads the selected project's `@caffeinejs/static/build` implementation.
 
 ```sh
 caffeine static build --root web/dist

@@ -128,8 +128,8 @@ describe('readManifest', () => {
     ],
     [
       'an encoding it does not read',
-      { 'a.svg': { ...file, variants: { zstd: {} } } },
-      '"files.a.svg.variants.zstd" is not an encoding this server reads',
+      { 'a.svg': { ...file, variants: { deflate: {} } } },
+      '"files.a.svg.variants.deflate" is not an encoding this server reads',
     ],
     [
       'a variant out of the root',
@@ -147,6 +147,11 @@ describe('readManifest', () => {
       'a variant at a file of the site',
       { 'a.svg': { ...file, variants: { br: { hash: file.hash, path: 'a.svg.br', size: 1 } } } },
       '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.br", the path the build writes it at',
+    ],
+    [
+      'a zstd variant at a file of the site',
+      { 'a.svg': { ...file, variants: { zstd: { hash: file.hash, path: 'a.svg.zst', size: 1 } } } },
+      '"files.a.svg.variants.zstd.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.zst", the path the build writes it at',
     ],
     // Bytes that do hash as listed, built for another file: sent as this one's, they would answer with that file.
     [
