@@ -14,6 +14,11 @@ import type { Logger } from './logger.js'
 
 export interface LoggingInterceptorInit {
   level?: Level
+  /**
+   * Logs the value of these headers as `***`, whatever the case of their names.
+   *
+   * The names are read once, when the interceptor is built: add one later with `redactHeader()`.
+   */
   headersToRedact?: Set<string>
   /**
    * Logs the query string on the request line and the status lines. The query is left out by default, since it often
@@ -27,15 +32,26 @@ export interface LoggingInterceptorInit {
   logger?: Logger
 }
 
-const TEXTUAL_CONTENT_TYPES = [MediaTypes.JSON, MediaTypes.FORM_URL_ENCODED, MediaTypes.TEXT_PLAIN]
-
+// Read by the media type alone, without its parameters.
 function isTextual(contentType: string | null): boolean {
-  if (!contentType) {
+  // `Headers` joins a content-type sent twice with a comma, and the body may be of either type.
+  if (contentType === null || contentType.includes(',')) {
     return false
   }
 
-  const lower = contentType.toLowerCase()
-  return TEXTUAL_CONTENT_TYPES.some(type => lower.includes(type)) || lower.includes('text/') || lower.includes('+json')
+  const mediaType = contentType.split(';', 1)[0].trim().toLowerCase()
+
+  // These are text, but may never end, and logging a body reads it whole.
+  if (mediaType === 'text/event-stream' || mediaType === 'application/stream+json') {
+    return false
+  }
+
+  return (
+    mediaType === MediaTypes.JSON ||
+    mediaType === MediaTypes.FORM_URL_ENCODED ||
+    mediaType.startsWith('text/') ||
+    mediaType.endsWith('+json')
+  )
 }
 
 // A failed call's body as the response converter read it, as text: undefined for a value JSON cannot write, such as a
@@ -55,6 +71,9 @@ function errorBodyText(body: unknown): string | undefined {
 /**
  * OkHttp-style request/response logging interceptor for `@caffeinejs/fetchy`.
  *
+ * At `Level.BODY`, a request body is logged when it is a string, and a response body when its content-type names text,
+ * other than an event stream. Any other body is left out, and never read.
+ *
  * A call that fails with {@link ErrFetchyHTTP} is logged as its response would be: the status line, the headers,
  * redacted as set, and at `Level.BODY` the body. The logger is not handed that error, which it would write whole. Any
  * other error is handed over, so its type, code, stack and cause reach the log.
@@ -69,13 +88,9 @@ export class LoggingInterceptor implements Interceptor {
 
   constructor(init: LoggingInterceptorInit = {}) {
     this.level = init.level ?? Level.BASIC
-    this.headersToRedact = init.headersToRedact ?? new Set()
+    this.headersToRedact = new Set(Array.from(init.headersToRedact ?? [], name => name.toLowerCase()))
     this.queryString = init.queryString ?? false
     this.logger = init.logger ?? new ConsoleLogger()
-  }
-
-  setLevel(level: Level): void {
-    this.level = level
   }
 
   redactHeader(...names: string[]): void {
@@ -104,7 +119,9 @@ export class LoggingInterceptor implements Interceptor {
     )
 
     if (logHeaders) {
-      this.logRequestHeaders(request)
+      for (const [name, value] of request.headers) {
+        this.logger.info(this.headerLine(name, value))
+      }
     }
 
     if (logBody) {
@@ -119,16 +136,7 @@ export class LoggingInterceptor implements Interceptor {
       const response = await chain.proceed(request)
       const took = performance.now() - start
 
-      this.logger.info(
-        `<-- ${response.status}${response.statusText ? ` ${response.statusText}` : ''} ${this.loggedURL(request)}`,
-      )
-
-      if (logHeaders) {
-        for (const [name, value] of response.headers) {
-          this.logHeader(name, value)
-        }
-      }
-
+      this.logHead(response, request, logHeaders, line => this.logger.info(line))
       this.logger.info(`Took: ${took}ms`)
       this.logger.info(`Body Size: ${response.headers.get('content-length') ?? 'unknown-length'}`)
 
@@ -147,13 +155,7 @@ export class LoggingInterceptor implements Interceptor {
       const took = performance.now() - start
 
       if (err instanceof ErrFetchyHTTP) {
-        this.logger.error(`<-- ${err.status}${err.statusText ? ` ${err.statusText}` : ''} ${this.loggedURL(request)}`)
-
-        if (logHeaders) {
-          for (const [name, value] of err.headers) {
-            this.logHeader(name, value, true)
-          }
-        }
+        this.logHead(err, request, logHeaders, line => this.logger.error(line))
 
         if (logBody) {
           this.logErrorBody(err.body)
@@ -173,25 +175,6 @@ export class LoggingInterceptor implements Interceptor {
     }
   }
 
-  private logRequestHeaders(request: FetchyRequest): void {
-    const contentType = request.headers.get('content-type')
-    const contentLength = request.headers.get('content-length')
-
-    if (request.body !== null && request.body !== undefined) {
-      if (contentType) {
-        this.logger.info(`Content-Type: ${contentType}`)
-      }
-
-      if (contentLength) {
-        this.logger.info(`Content-Length: ${contentLength}`)
-      }
-    }
-
-    for (const [name, value] of request.headers) {
-      this.logHeader(name, value)
-    }
-  }
-
   private logRequestBody(request: FetchyRequest, endLine: string): void {
     const { body } = request
 
@@ -200,30 +183,30 @@ export class LoggingInterceptor implements Interceptor {
       return
     }
 
-    if (typeof body !== 'string' || !isTextual(request.headers.get('content-type'))) {
+    if (typeof body === 'string') {
+      this.logBodyText(body, new TextEncoder().encode(body).length, endLine)
+    } else {
       this.logger.info(`${endLine} (body omitted)`)
-      return
     }
-
-    this.logBodyText(body, endLine)
   }
 
-  // Reading the body consumes it, so the caller gets a fresh response carrying the text that was read.
+  // Reading the body consumes it, so the caller gets a fresh response carrying the bytes that were read.
   private async logResponseBody(response: FetchyResponse, endLine: string): Promise<FetchyResponse> {
     if (response.body === null) {
       this.logger.info(endLine)
       return response
     }
 
-    if (!isTextual(response.headers.get('content-type'))) {
+    // A Response takes no status outside 200 to 599, so a body read here could not be handed on.
+    if (response.status < 200 || response.status > 599 || !isTextual(response.headers.get('content-type'))) {
       this.logger.info(`${endLine} (body omitted)`)
       return response
     }
 
-    const text = await response.text()
-    this.logBodyText(text, endLine)
+    const bytes = await response.arrayBuffer()
+    this.logBodyText(new TextDecoder().decode(bytes), bytes.byteLength, endLine)
 
-    return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers })
+    return new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
 
   // The response converter has read the bytes the server sent into a value by now, so the end line counts none.
@@ -244,19 +227,29 @@ export class LoggingInterceptor implements Interceptor {
     this.logger.error('<-- END HTTP')
   }
 
-  private logBodyText(text: string, endLine: string): void {
+  private logBodyText(text: string, size: number, endLine: string): void {
     this.logger.info(text)
-    this.logger.info(`${endLine} (${new TextEncoder().encode(text).length}-byte body)`)
+    this.logger.info(`${endLine} (${size}-byte body)`)
   }
 
-  private logHeader(name: string, value: string, isErr = false): void {
-    const line = this.headersToRedact.has(name.toLowerCase()) ? `${name}: ***` : `${name}: ${value}`
+  // The status line, and the headers when the level logs them, of a response or of the error it became.
+  private logHead(
+    head: Pick<FetchyResponse, 'status' | 'statusText' | 'headers'>,
+    request: FetchyRequest,
+    logHeaders: boolean,
+    log: (line: string) => void,
+  ): void {
+    log(`<-- ${head.status}${head.statusText ? ` ${head.statusText}` : ''} ${this.loggedURL(request)}`)
 
-    if (isErr) {
-      this.logger.error(line)
-    } else {
-      this.logger.info(line)
+    if (logHeaders) {
+      for (const [name, value] of head.headers) {
+        log(this.headerLine(name, value))
+      }
     }
+  }
+
+  private headerLine(name: string, value: string): string {
+    return this.headersToRedact.has(name.toLowerCase()) ? `${name}: ***` : `${name}: ${value}`
   }
 
   // Drops the query the way requestLabel in @caffeinejs/fetchy does, so a log line and an error name a request alike.

@@ -2,29 +2,11 @@ import { Readable } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 
 import type { FetchyRequest, FetchyResponse, Transport } from '@caffeinejs/fetchy'
+import { isFormDataLike } from '@caffeinejs/fetchy/internals'
 import type { Dispatcher } from 'undici'
 
 import { encodeFormData } from './form_data_body.js'
 import { UndiciResponse } from './undici_response.js'
-
-type FormDataMethod = 'append' | 'delete' | 'get' | 'getAll' | 'has' | 'set'
-
-// undici's own test for a FormData. Whatever passes it, undici would hand to an encoder that reads every part into
-// memory first and waits forever on a FormData of any class but its own. A stream that calls itself FormData, as the
-// form-data package's do, fails it and is still sent as a stream.
-function isFormDataLike(body: object): body is FormData {
-  const form = body as Partial<Record<FormDataMethod, unknown>> & { [Symbol.toStringTag]?: unknown }
-
-  return (
-    form[Symbol.toStringTag] === 'FormData' &&
-    typeof form.append === 'function' &&
-    typeof form.delete === 'function' &&
-    typeof form.get === 'function' &&
-    typeof form.getAll === 'function' &&
-    typeof form.has === 'function' &&
-    typeof form.set === 'function'
-  )
-}
 
 // A body that can be read once, a web stream or an iterator, as a Node stream. undici's redirect handling follows a 307
 // or a 308 with a copy of the body, and cannot tell the first send read the original: the copy went out empty. A Node
@@ -71,8 +53,9 @@ export class UndiciTransport implements Transport {
     let body = requestBody as Dispatcher.RequestOptions['body']
 
     // undici sends a string, a Blob, an ArrayBuffer and any (async) iterable as it is. A URLSearchParams it would write
-    // entry by entry, so it goes as the string fetch would have sent. A FormData goes under the boundary its encoding
-    // names, whatever content-type the request carries.
+    // entry by entry, so it goes as the string fetch would have sent. A FormData it would hand to an encoder that reads
+    // every part into memory first and waits forever on a FormData of any class but its own, so it is encoded here, and
+    // goes under the boundary its encoding names, whatever content-type the request carries.
     if (typeof requestBody === 'object' && requestBody !== null) {
       if (requestBody instanceof URLSearchParams) {
         body = requestBody.toString()

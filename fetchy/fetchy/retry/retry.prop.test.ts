@@ -1,8 +1,8 @@
 import { fc, it } from '@fast-check/vitest'
 import { describe, expect } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API, GET, Param, Params, RawResponse } from '../decorators/index.js'
+import { newClient } from '../fetchy_builder.js'
 import type { FetchyRequest } from '../request.js'
 import type { Transport } from '../transport.js'
 import { fakeJSONResponse, TestTransportFactory, undiciFailure } from '../transport.testkit.js'

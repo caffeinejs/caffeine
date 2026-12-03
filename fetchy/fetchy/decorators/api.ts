@@ -2,7 +2,7 @@ import { ErrFetchyInvalidDecoratorTarget } from '../errors.js'
 import { configureClass } from './registrar/registrar.js'
 
 /**
- * Marks a class as a fetchy API client. `FetchyClient.create()` accepts a class that carries it, or
+ * Marks a class as a fetchy API client. `Fetchy.create()` accepts a class that carries it, or
  * that extends one that does. The other class decorators may be listed above or below it.
  *
  * `path`, when given, prefixes the path of every operation the client serves, inherited ones

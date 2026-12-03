@@ -11,7 +11,8 @@ import {
   transportCodeOf,
 } from '../errors.js'
 import { discard } from '../internal/discard.js'
-import { isFormData, isFormDataLike } from '../internal/form_data.js'
+import { isAnyFormData, isFormData } from '../internal/form_data.js'
+import { encodeMultipart } from '../internal/multipart.js'
 import { isReplayable } from '../internal/replayable.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
@@ -21,15 +22,6 @@ import type { Transport } from '../transport.js'
 // content-type does not name, and on Node 24 reads every part ahead of the server and leaves a part it cannot read as an
 // unhandled rejection. Where it runs, the transport encodes the FormData itself; elsewhere fetch encodes it.
 const UNDICI_FETCH = typeof process === 'object' && typeof process.versions?.undici === 'string'
-
-// The escapes and line breaks of the HTML multipart/form-data encoding, as undici's fetch writes them.
-function escapeQuoted(value: string): string {
-  return value.replaceAll('\n', '%0A').replaceAll('\r', '%0D').replaceAll('"', '%22')
-}
-
-function normalizeLineBreaks(value: string): string {
-  return value.replace(/\r?\n|\r/g, '\r\n')
-}
 
 // A Blob as the platform built it. One that overrides `size` or `stream()`, as a file made up as it is read does, holds
 // other bytes than the ones a Blob composed of it would send.
@@ -43,50 +35,15 @@ function isPlainBlob(value: Blob): boolean {
   )
 }
 
-function newBoundary(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-
-  return `----fetchy-${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`
-}
-
-// Encodes a FormData of any implementation as undici's fetch does, apart from the boundary, into a Blob composed of the
-// parts: fetch reads it as the connection takes it, and sends the same bytes again after a 307 or a 308. A part that is
-// a Blob of another implementation would go in as text, and is refused. A body holding a part that makes its own bytes
-// is left to fetch, which reads them through `stream()`: `undefined`.
+// A FormData of any implementation as a Blob composed of its parts: fetch reads it as the connection takes it, and sends
+// the same bytes again after a 307 or a 308. A body holding a part that makes its own bytes is left to fetch, which reads
+// them through `stream()`: `undefined`.
 function encodeFormData(form: FormData): { contentType: string; body: Blob } | undefined {
-  const boundary = newBoundary()
-  const parts: (string | Blob)[] = []
+  const { contentType, parts } = encodeMultipart(form)
 
-  for (const [name, value] of form as Iterable<[unknown, unknown]>) {
-    const disposition = `--${boundary}\r\nContent-Disposition: form-data; name="${escapeQuoted(normalizeLineBreaks(String(name)))}"`
-
-    if (typeof value === 'string') {
-      parts.push(`${disposition}\r\n\r\n${normalizeLineBreaks(value)}\r\n`)
-      continue
-    }
-
-    if (!(value instanceof Blob)) {
-      throw new ErrFetchyInvalidMultipartBody(value, String(name))
-    }
-
-    if (!isPlainBlob(value)) {
-      return undefined
-    }
-
-    // FormData names a Blob that is not a File "blob". As undici's fetch does, a File named '' gets no filename, which
-    // makes it a text part.
-    const filename = value instanceof File ? value.name : 'blob'
-
-    parts.push(
-      `${disposition}${filename ? `; filename="${escapeQuoted(filename)}"` : ''}\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`,
-      value,
-      '\r\n',
-    )
-  }
-
-  parts.push(`--${boundary}--\r\n`)
-
-  return { contentType: `multipart/form-data; boundary=${boundary}`, body: new Blob(parts) }
+  return parts.every(part => typeof part === 'string' || isPlainBlob(part))
+    ? { contentType, body: new Blob(parts) }
+    : undefined
 }
 
 // fetch encodes a FormData of its own class only, and sends one of any other, undici's included, as the text
@@ -199,7 +156,7 @@ export class FetchTransport implements Transport {
     let body = request.body
     let headers = request.headers.record
 
-    if (typeof body === 'object' && body !== null && (isFormData(body) || isFormDataLike(body))) {
+    if (isAnyFormData(body)) {
       try {
         const encoded = UNDICI_FETCH ? encodeFormData(body) : undefined
         // No content-type or content-length set before the parts are encoded can be theirs, and an interceptor may have

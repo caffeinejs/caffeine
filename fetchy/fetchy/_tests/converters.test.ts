@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Body } from '../decorators/params/body.js'
@@ -11,6 +10,7 @@ import { UseResponseConverter } from '../decorators/response_converter.js'
 import { UseResponseHandler } from '../decorators/response_handler.js'
 import { GET, HEAD, POST } from '../decorators/verbs.js'
 import { ErrFetchyHTTP, ErrFetchyInvalidFormBody } from '../errors.js'
+import { newClient } from '../fetchy_builder.js'
 import { OtherFormData } from '../formdata.testkit.js'
 import { noop } from '../noop.js'
 import {

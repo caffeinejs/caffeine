@@ -1,1 +1,2 @@
-export type { ParamDescriptor } from './param_descriptor.js'
+export { isFormDataLike } from './form_data.js'
+export { encodeMultipart } from './multipart.js'

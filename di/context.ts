@@ -46,16 +46,43 @@ export class ExecutionContext {
 
   /** The value of `key` in this context, `undefined` when it is unset. */
   get<T>(key: ContextKey<T>): T | undefined {
-    return this.#key === key ? (this.#value as T) : this.#parent?.get(key)
+    if (this.#key === key) {
+      return this.#value as T
+    }
+    for (let slot = this.#parent; slot !== undefined; slot = slot.#parent) {
+      if (slot.#key === key) {
+        return slot.#value as T
+      }
+    }
+    return undefined
   }
 
   /**
    * A context with `key` set to `value` and every other slot as here. This one is left as it was.
    *
-   * A value `key` held here is shadowed, not dropped: it stays alive as long as the new context does.
+   * A value `key` held here is not carried into the new context.
    */
   with<T>(key: ContextKey<T>, value: T): ExecutionContext {
-    return new ExecutionContext(key, value, this)
+    // The newest slot is the one set again by nested work, such as a span inside a span.
+    if (this.#key === key) {
+      return new ExecutionContext(key, value, this.#parent)
+    }
+
+    let held = this.#parent
+    while (held !== undefined && held.#key !== key) {
+      held = held.#parent
+    }
+    if (held === undefined) {
+      return new ExecutionContext(key, value, this)
+    }
+
+    // A key sits on the chain once, so the chain is never longer than the number of distinct keys. The slots set since
+    // `held` are carried over, in any order.
+    let rest = new ExecutionContext(this.#key, this.#value, held.#parent)
+    for (let slot = this.#parent!; slot !== held; slot = slot.#parent!) {
+      rest = new ExecutionContext(slot.#key, slot.#value, rest)
+    }
+    return new ExecutionContext(key, value, rest)
   }
 }
 

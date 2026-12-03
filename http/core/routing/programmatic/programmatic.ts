@@ -75,7 +75,7 @@ export class Router<
   /** Phantom — names the routes this router declares, for `RoutesOf`. Never assigned, never read. */
   declare readonly __routes?: R
 
-  /** Phantom — names what `ctx.state` carries under this router, for `VarsOf`. Never assigned, never read. */
+  /** Phantom — names what `ctx.vars` carries under this router, for `VarsOf`. Never assigned, never read. */
   declare readonly __vars?: V
 
   /** Phantom — names what `ctx.config` is typed as under this router. Never assigned, never read. */
@@ -108,13 +108,16 @@ export class Router<
   }
 
   /**
-   * Declares what `ctx.state` carries for every route of the group and of the groups nested under it.
+   * Declares what `ctx.vars` carries for every route of the group and of the groups nested under it.
    *
    * ```ts
    * const pets = new Router('/pets/:petID').vars<{ tenant: Tenant }>()
    *
-   * pets.get('/:id').handler(ctx => ctx.state.get('tenant'))
+   * pets.get('/:id').handler(ctx => ctx.vars.tenant)
    * ```
+   *
+   * Added to what `ContextVariableMap` declares for every route. An entry reads with the type given here, so write
+   * `tenant?: Tenant` when the middleware that sets it does not cover every route.
    *
    * Written as a call rather than `new Router<Vars>(path)` because naming one type argument stops the compiler
    * inferring the rest, which would drop the group's path and with it the handler's parameter types.

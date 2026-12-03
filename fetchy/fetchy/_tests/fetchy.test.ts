@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { Accept } from '../decorators/accept.js'
 import { API } from '../decorators/api.js'
 import { FormURLEncoded } from '../decorators/form_url_encoded.js'
@@ -25,6 +24,7 @@ import {
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
 } from '../errors.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { JSONRequestBodyConverter, MultipartRequestBodyConverter } from '../request_body_converter.js'
 import { type ResponseConverter as ResponseConverterInstance, TextResponseConverter } from '../response_converter.js'
@@ -36,7 +36,7 @@ interface User {
   name: string
 }
 
-describe('FetchyClient end-to-end (fake TransportFactory)', () => {
+describe('Fetchy end-to-end (fake TransportFactory)', () => {
   it('builds a request from decorators, dispatches it, and converts the JSON response', async () => {
     @API('/users')
     class UsersAPI {
@@ -731,6 +731,34 @@ describe('the URL an operation calls', () => {
   ])("%s under a class path of '/'", async (_case, baseURL, TargetAPI, expected) => {
     expect(await urlOf(baseURL, TargetAPI)).toBe(expected)
   })
+
+  // The query and the fragment are never sent, so a slash right before one is the base URL's trailing slash.
+  it.each([
+    ['a query, for an operation path', 'http://example.test/v1/?k=1', RootUsers, 'http://example.test/v1/users'],
+    ['a fragment, for an operation path', 'http://example.test/v1/#f', RootUsers, 'http://example.test/v1/users'],
+    ['a query, for an operation with no path', 'http://example.test/v1/?k=1', Bare, 'http://example.test/v1'],
+    ["a query, keeping the operation's own", 'http://example.test/v1/?k=1', Slash, 'http://example.test/v1/'],
+  ])('drops the slash of the base URL before %s', async (_case, baseURL, TargetAPI, expected) => {
+    expect(await urlOf(baseURL, TargetAPI)).toBe(expected)
+  })
+
+  // A transport factory may read the query it is given, where a slash is part of a value.
+  it('hands the transport factory a query with its slashes', () => {
+    const given: string[] = []
+    const provide = (baseURL: string) => {
+      given.push(baseURL)
+      return new TestTransportFactory().provide(baseURL)
+    }
+
+    newClient().baseURL('http://example.test/v1?to=/docs/#f').transportFactory({ provide }).build()
+    newClient().baseURL('http://example.test/v1/?to=/docs/#f').transportFactory({ provide }).build()
+
+    expect(given).toEqual(['http://example.test/v1?to=/docs/#f', 'http://example.test/v1?to=/docs/#f'])
+  })
+
+  it('drops one slash of a base URL that ends in two', async () => {
+    expect(await urlOf('http://example.test/v1//', Users)).toBe('http://example.test/v1//users')
+  })
 })
 
 // A path argument is encoded to stay one segment, but encoding leaves a dot alone. A URL parser drops a "." segment and
@@ -1148,7 +1176,7 @@ describe('a client behaves like an instance of its class', () => {
   })
 })
 
-describe('FetchyClient.close()', () => {
+describe('Fetchy.close()', () => {
   function closingTransport(onClose: () => void): Transport {
     return {
       send: () => Promise.reject(new Error('no request expected')),

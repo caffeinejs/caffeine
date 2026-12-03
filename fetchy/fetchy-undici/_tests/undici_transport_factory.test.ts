@@ -128,9 +128,7 @@ describe('UndiciTransportFactory', () => {
 
   // A limit that reached the pool is one a server can trip: undici refuses a response whose headers pass it.
   it('hands the options PoolOptionsBuilder built to the pool it creates', async () => {
-    const options = PoolOptionsBuilder.newBuilder()
-      .maxHeaderSize(1 * KiB)
-      .build()
+    const options = new PoolOptionsBuilder().maxHeaderSize(1 * KiB).build()
     const transport = new UndiciTransportFactory(options).provide(server.baseURL)
 
     await expect(
@@ -142,7 +140,7 @@ describe('UndiciTransportFactory', () => {
   })
 
   it('honors PoolOptionsBuilder-built options', async () => {
-    const options = PoolOptionsBuilder.newBuilder().connections(1).pipelining(1).build()
+    const options = new PoolOptionsBuilder().connections(1).pipelining(1).build()
     const factory = new UndiciTransportFactory(options)
     const transport = factory.provide(server.baseURL)
 
@@ -160,7 +158,7 @@ describe('PoolOptionsBuilder', () => {
     const tls = { rejectUnauthorized: false }
     const factory = (origin: URL, opts: object) => new Pool(origin, opts)
 
-    const options = PoolOptionsBuilder.newBuilder()
+    const options = new PoolOptionsBuilder()
       .connections(4)
       .socketPath('/tmp/api.sock')
       .keepAliveTimeout(1 * Second)
@@ -191,7 +189,7 @@ describe('PoolOptionsBuilder', () => {
 
   // undici refuses a headers or body timeout that is not a whole number of milliseconds, and a Duration may be one.
   it('rounds the headers and body timeouts up to whole milliseconds', () => {
-    const options = PoolOptionsBuilder.newBuilder()
+    const options = new PoolOptionsBuilder()
       .headersTimeout(1.5 * Millisecond)
       .bodyTimeout(2 * Second + 1 * Microsecond)
       .build()

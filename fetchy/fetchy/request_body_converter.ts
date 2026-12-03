@@ -1,5 +1,5 @@
 import { ErrFetchyInvalidFormBody, ErrFetchyInvalidMultipartBody } from './errors.js'
-import { isFormData, isFormDataLike } from './internal/form_data.js'
+import { isAnyFormData, isFormData, isFormDataLike } from './internal/form_data.js'
 import { MediaTypes } from './media_types.js'
 
 // `BodyInit` is a DOM-lib-only type name, unavailable in this package's `lib` set. `RequestInit`
@@ -86,7 +86,8 @@ export const RawRequestBodyConverter: RequestBodyConverter = {
   },
 }
 
-function appendFormValue(params: URLSearchParams, key: string, value: unknown): void {
+// Adds a form field the way `@Field()` takes it: `undefined` and `null` add none.
+export function appendFormValue(params: URLSearchParams, key: string, value: unknown): void {
   if (value !== undefined && value !== null) {
     params.append(key, String(value))
   }
@@ -194,21 +195,11 @@ function appendPartValue(form: FormData, name: string, value: unknown): void {
 // Adds a part the way `@Part()` takes it: an array as one part per element, one level deep, and `undefined` or `null`,
 // alone or in an array, as no part at all.
 export function appendPart(form: FormData, name: string, value: unknown): void {
-  if (value === undefined || value === null) {
-    return
-  }
-
-  if (Array.isArray(value)) {
-    for (const element of value) {
-      if (element !== undefined && element !== null) {
-        appendPartValue(form, name, element)
-      }
+  for (const element of Array.isArray(value) ? value : [value]) {
+    if (element !== undefined && element !== null) {
+      appendPartValue(form, name, element)
     }
-
-    return
   }
-
-  appendPartValue(form, name, value)
 }
 
 // `Object.entries` reads a Map or a Date as empty, a typed array as its indexes, and a class instance as its own fields
@@ -236,7 +227,7 @@ export const MultipartRequestBodyConverter: RequestBodyConverter = {
       return null
     }
 
-    if (isFormData(value) || (typeof value === 'object' && isFormDataLike(value))) {
+    if (isAnyFormData(value)) {
       return value
     }
 

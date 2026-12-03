@@ -3,7 +3,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
-import { ContextState, type HeaderOptions, type IContext, type ServerContext } from '../../context.js'
+import type { ContextVars, HeaderOptions, IContext, ServerContext } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
@@ -94,6 +94,21 @@ function serverView(
   })
 }
 
+// What every `ctx.vars` inherits: its two methods and nothing of `Object`. Defined by descriptor, so neither is
+// enumerable and no entry can replace one.
+const varsMethods = Object.create(null, {
+  get: {
+    value(this: Record<PropertyKey, unknown>, key: PropertyKey): unknown {
+      return Object.hasOwn(this, key) ? this[key] : undefined
+    },
+  },
+  set: {
+    value(this: Record<PropertyKey, unknown>, key: PropertyKey, value: unknown): void {
+      this[key] = value
+    },
+  },
+}) as object
+
 /**
  * The {@link IContext} the engine builds for every request. Also what routes compile against, and what a group's
  * `onRequest` hook is handed as both its request and its reply.
@@ -129,7 +144,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #server?: ServerContext
   #serverFailure?: { reason: unknown }
   #context?: ContextPlatform
-  #state?: ContextState
+  #vars?: ContextVars
   #config?: ConfigSnapshot<Record<never, never>>
 
   #status = 200
@@ -236,8 +251,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#server
   }
 
-  get state(): ContextState {
-    return (this.#state ??= new ContextState())
+  get vars(): ContextVars {
+    return (this.#vars ??= Object.create(varsMethods) as ContextVars)
   }
 
   /** The application configuration, as the snapshot current the first time this reads. */

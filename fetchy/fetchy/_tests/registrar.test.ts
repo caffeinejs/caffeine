@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { Accept } from '../decorators/accept.js'
 import { API } from '../decorators/api.js'
 import { HeaderMap } from '../decorators/header_map.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
 import { GET, POST } from '../decorators/verbs.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 

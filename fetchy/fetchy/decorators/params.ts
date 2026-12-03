@@ -1,6 +1,5 @@
-import { ErrFetchyInvalidDecoratorTarget } from '../errors.js'
+import { configureMember } from './decorator_util.js'
 import type { APIParameterSpec } from './params/api_parameter_spec.js'
-import { configureMethod } from './registrar/registrar.js'
 
 /**
  * Binds a method's arguments to request parts, in declaration order. TC39 has no parameter
@@ -9,11 +8,7 @@ import { configureMethod } from './registrar/registrar.js'
  */
 export function Params(specs: APIParameterSpec[]) {
   return function (_value: unknown, context: ClassMethodDecoratorContext | ClassFieldDecoratorContext): void {
-    if ((context.kind !== 'method' && context.kind !== 'field') || context.static) {
-      throw new ErrFetchyInvalidDecoratorTarget('Params', 'an instance method or field')
-    }
-
-    configureMethod(context, spec => {
+    configureMember('Params', context, spec => {
       specs.forEach((s, index) => s.apply({ spec, index }))
     })
   }

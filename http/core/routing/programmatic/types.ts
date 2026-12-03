@@ -273,7 +273,7 @@ export type PrefixRoutePaths<R, Prefix extends string> =
 export type RoutesOf<T> = T extends { readonly __routes?: infer R } ? NonNullable<R> : never
 
 /**
- * What `ctx.state` carries under a `Router`, as the router declared it.
+ * What `ctx.vars` carries under a `Router`, as the router declared it.
  *
  * Read back the same way {@link RoutesOf} reads routes, so that combining routers with `blend` keeps the
  * variables typed rather than resetting them to what an undeclared router has.

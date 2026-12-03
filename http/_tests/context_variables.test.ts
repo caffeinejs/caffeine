@@ -2,14 +2,20 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Args, Catch, type IContext, Controller, ContextState, Get, type MiddlewareFn, Router, $p } from '../index.js'
+import { Args, Catch, type IContext, Controller, Get, type MiddlewareFn, Router, $p } from '../index.js'
 import { node } from '../platform/node.testkit.js'
+
+declare module '../context.js' {
+  interface ContextVariableMap {
+    testRequestTag?: string
+  }
+}
 
 // Controllers are registered globally at decoration time and a container snapshots them when it is
 // constructed, so every controller in this file is declared up front rather than inside the test that uses
 // it.
 
-type Vars = { tenant: string }
+type Vars = { tenant?: string }
 
 class ErrBoom extends Error {}
 
@@ -18,26 +24,26 @@ class StateController {
   @Get('/read')
   @Args([$p.context()])
   read(ctx: IContext<Vars>) {
-    return { tenant: ctx.state.get('tenant') ?? null }
+    return { tenant: ctx.vars.tenant ?? null }
   }
 
   @Get('/missing')
   @Args([$p.context()])
   missing(ctx: IContext<Vars>) {
-    return { tenant: ctx.state.get('tenant') ?? null }
+    return { tenant: ctx.vars.tenant ?? null }
   }
 
   @Get('/identity')
   @Args([$p.context()])
   identity(ctx: IContext<Vars>) {
-    return { same: ctx.state === ctx.state }
+    return { same: ctx.vars === ctx.vars }
   }
 
   @Get('/slow')
   @Args([$p.context()])
   async slow(ctx: IContext<Vars>) {
     await new Promise(resolve => setTimeout(resolve, 20))
-    return { tenant: ctx.state.get('tenant') ?? null }
+    return { tenant: ctx.vars.get('tenant') ?? null }
   }
 
   @Get('/boom')
@@ -47,7 +53,7 @@ class StateController {
 
   @Catch(ErrBoom)
   onBoom(ctx: IContext<Vars>) {
-    ctx.status(500).body({ tenant: ctx.state.get('tenant') ?? null })
+    ctx.status(500).body({ tenant: ctx.vars.get('tenant') ?? null })
   }
 }
 void [StateController]
@@ -57,7 +63,7 @@ const tenancy: MiddlewareFn<Vars> = (ctx, next) => {
   const header = ctx.req.header('x-tenant')
 
   if (header !== undefined) {
-    ctx.state.set('tenant', header)
+    ctx.vars.set('tenant', header)
   }
 
   return next()
@@ -68,22 +74,6 @@ function newApp() {
   app.use(tenancy, { hook: 'onRequest' })
   return app
 }
-
-describe('ContextState', () => {
-  it('reads back undefined for a key nothing wrote', () => {
-    const state = new ContextState<Vars>()
-
-    expect(state.get('tenant')).toBeUndefined()
-  })
-
-  it('reads back what was written', () => {
-    const state = new ContextState<Vars>()
-
-    state.set('tenant', 'acme')
-
-    expect(state.get('tenant')).toBe('acme')
-  })
-})
 
 describe('request variables', () => {
   it('carries a value from a middleware to the handler', async () => {
@@ -121,7 +111,7 @@ describe('request variables', () => {
     await application.close()
   })
 
-  it('hands out one state per request, not a fresh one per access', async () => {
+  it('hands out one vars object per request, not a fresh one per access', async () => {
     const application = newApp()
     await application.bootstrap()
 
@@ -149,7 +139,7 @@ describe('request variables', () => {
 
   it('carries a value into a programmatic handler', async () => {
     const pets = new Router('/pets').vars<Vars>()
-    const routes = pets.get('/', ctx => ({ tenant: ctx.state.get('tenant') ?? null }))
+    const routes = pets.get('/', ctx => ({ tenant: ctx.vars.tenant ?? null }))
 
     const application = newApp().mount(routes)
     await application.bootstrap()
@@ -157,6 +147,23 @@ describe('request variables', () => {
     const response = await application.request('/pets', { headers: { 'x-tenant': 'acme' } })
 
     expect(await response.json()).toEqual({ tenant: 'acme' })
+
+    await application.close()
+  })
+
+  it('carries a value an extension declared into a router that declared none', async () => {
+    const application = newApp()
+      .use({
+        register({ server }) {
+          server.hook('onRequest', ctx => ctx.vars.set('testRequestTag', 'a1'))
+        },
+      })
+      .mount(new Router('/tagged').get('/', ctx => ({ tag: ctx.vars.testRequestTag ?? null })))
+    await application.bootstrap()
+
+    const response = await application.request('/tagged')
+
+    expect(await response.json()).toEqual({ tag: 'a1' })
 
     await application.close()
   })

@@ -38,7 +38,7 @@ new Router('/hooks')
   .vars<{ tenant: string }>()
   .hook('onSend', (ctx, payload) => {
     expectTypeOf(payload).toEqualTypeOf<SendPayload>()
-    expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+    expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
   })
   .hook('onRequest', ctx => {
     expectTypeOf(ctx.platform).toEqualTypeOf<ContextPlatform>()

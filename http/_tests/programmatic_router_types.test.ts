@@ -560,14 +560,17 @@ describe('mount', () => {
 })
 
 describe('request variables', () => {
-  type Vars = { tenant: string; count: number }
+  type Vars = { tenant: string; count: number; trace?: string }
 
-  it('types what the handler reads back, as possibly unwritten', () => {
+  it('types what the handler reads back as the router declared it', () => {
     const router = new Router('/pets').vars<Vars>()
 
     router.get('/').handler(ctx => {
-      expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
-      expectTypeOf(ctx.state.get('count')).toEqualTypeOf<number | undefined>()
+      expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
+      expectTypeOf(ctx.vars.get('count')).toEqualTypeOf<number>()
+      expectTypeOf(ctx.vars.get('trace')).toEqualTypeOf<string | undefined>()
+      expectTypeOf(ctx.vars.tenant).toEqualTypeOf<string>()
+      expectTypeOf(ctx.vars.trace).toEqualTypeOf<string | undefined>()
       return ctx.body()
     })
   })
@@ -577,9 +580,11 @@ describe('request variables', () => {
 
     router.get('/').handler(ctx => {
       // @ts-expect-error 'nope' is not a declared variable
-      ctx.state.get('nope')
+      ctx.vars.get('nope')
+      // @ts-expect-error 'nope' is not a declared variable
+      void ctx.vars.nope
       // @ts-expect-error tenant is a string
-      ctx.state.set('tenant', 1)
+      ctx.vars.set('tenant', 1)
       return ctx.body()
     })
   })
@@ -589,7 +594,7 @@ describe('request variables', () => {
 
     router.get('/').handler(ctx => {
       // @ts-expect-error the router declared no variables, so there is no key to write
-      ctx.state.set('tenant', 'acme')
+      ctx.vars.set('tenant', 'acme')
       return ctx.body()
     })
   })
@@ -611,13 +616,13 @@ describe('request variables', () => {
       .schema({ params: $t.Object({ id: $t.Integer() }) })
       .inject({ greeter: Greeter })
       .handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       })
 
     router.group('/nested', r =>
       r.get('/x').handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       }),
     )
@@ -627,7 +632,7 @@ describe('request variables', () => {
     blend(one)
       .get('/b')
       .handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       })
   })

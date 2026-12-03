@@ -14,13 +14,10 @@ const BODY_USED = 'Body is unusable: Body has already been read'
 // nothing before the first read: a body nobody read stays open, and one still arriving keeps its connection. This one
 // destroys the readable, as cancelling a fetch body aborts it.
 function webStream(readable: Dispatcher.ResponseData['body']): ReadableStream<Uint8Array> {
-  let iterator: AsyncIterator<Uint8Array>
+  const iterator: AsyncIterator<Uint8Array> = readable[Symbol.asyncIterator]()
 
   return new ReadableStream({
     type: 'bytes',
-    start() {
-      iterator = readable[Symbol.asyncIterator]()
-    },
     async pull(controller) {
       const { done, value } = await iterator.next()
 

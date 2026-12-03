@@ -225,7 +225,7 @@ declare const options: MiddlewareOptions | undefined
 typed.useFn(() => rateLimit(1), options)
 
 new Router().vars<{ tenant: string }>().use((ctx, next) => {
-  expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+  expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
   next()
 })
 

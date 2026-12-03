@@ -2,23 +2,24 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { AuthenticatingTransport, type Authenticator } from './authenticator.js'
 import type { CallAdapterFactory } from './call_adapter.js'
+import { ClassBuilder } from './decorators/registrar/builders.js'
 import type { ClassSpec, MethodSpec } from './decorators/registrar/index.js'
 import { type DeclaringClass, getDeclaringClasses } from './decorators/registrar/registrar.js'
 import { ErrFetchyEmptyClient, ErrFetchyInvalidRoute, ErrFetchyMissingAPIDecorator } from './errors.js'
 import { mergeHeaders } from './headers_util.js'
 import type { Interceptor } from './interceptor.js'
-import { joinPaths } from './internal/path_util.js'
+import { joinPaths, PLACEHOLDER } from './internal/path_util.js'
 import { MultipartRequestBodyConverter } from './request_body_converter.js'
 import { JSONResponseConverter } from './response_converter.js'
 import type { ResponseConverter } from './response_converter.js'
 import { checkRetry } from './retry/retry.js'
-import { buildInvoker, type Invoker } from './service_invoker.js'
+import { buildInvoker } from './service_invoker.js'
 import { checkTimeout, DEFAULT_TIMEOUT } from './timeout/timeout.js'
 import { checkedTransport, type Transport, type TransportFactory } from './transport.js'
 
 type AnyCtor = new (...args: any[]) => any
 
-export interface FetchyClientOptions {
+export interface FetchyOptions {
   baseURL: string
   transportFactory: TransportFactory
   interceptors: readonly Interceptor[]
@@ -80,40 +81,31 @@ function resolveOperations(target: Function): readonly Operation[] {
   return operations
 }
 
-// Root to leaf: a subclass replaces what its base classes set where it sets something itself, headers merge by name,
-// and `@FormURLEncoded()` and `@Multipart()` apply from any level. The result serves every operation in the chain,
-// inherited ones included, so a base class's operation is sent under its subclass's path.
-function mergeClassSpecs(chain: readonly DeclaringClass[]): ClassSpec {
-  const merged: ClassSpec = {
-    path: undefined,
-    headers: new Headers(),
-    formURLEncoded: false,
-    multipart: false,
-    responseConverter: undefined,
-    requestBodyConverter: undefined,
-    responseHandler: undefined,
-    retry: undefined,
-    timeout: undefined,
+// What two levels make of the settings both carry: the closer one, `over`, replaces what it sets itself, headers merge by
+// name, and `@FormURLEncoded()` and `@Multipart()` apply from either. The path is the caller's: a class replaces it, an
+// operation adds to it.
+function overlay(base: ClassSpec, over: ClassSpec | MethodSpec): Omit<ClassSpec, 'path'> {
+  return {
+    headers: mergeHeaders(base.headers, over.headers),
+    formURLEncoded: base.formURLEncoded || over.formURLEncoded,
+    multipart: base.multipart || over.multipart,
+    responseConverter: over.responseConverter ?? base.responseConverter,
+    requestBodyConverter: over.requestBodyConverter ?? base.requestBodyConverter,
+    responseHandler: over.responseHandler ?? base.responseHandler,
+    retry: over.retry ?? base.retry,
+    timeout: over.timeout ?? base.timeout,
   }
+}
+
+// Root to leaf. The result serves every operation in the chain, inherited ones included, so a base class's operation is
+// sent under its subclass's path.
+function mergeClassSpecs(chain: readonly DeclaringClass[]): ClassSpec {
+  let merged = new ClassBuilder().toClassSpec()
 
   for (const { classBuilder } of chain) {
-    if (classBuilder === undefined) {
-      continue
-    }
-
-    const spec = classBuilder.toClassSpec()
-
-    merged.path = spec.path ?? merged.path
-    merged.formURLEncoded ||= spec.formURLEncoded
-    merged.multipart ||= spec.multipart
-    merged.responseConverter = spec.responseConverter ?? merged.responseConverter
-    merged.requestBodyConverter = spec.requestBodyConverter ?? merged.requestBodyConverter
-    merged.responseHandler = spec.responseHandler ?? merged.responseHandler
-    merged.retry = spec.retry ?? merged.retry
-    merged.timeout = spec.timeout ?? merged.timeout
-
-    for (const [name, value] of spec.headers) {
-      merged.headers.set(name, value)
+    if (classBuilder !== undefined) {
+      const spec = classBuilder.toClassSpec()
+      merged = { ...overlay(merged, spec), path: spec.path ?? merged.path }
     }
   }
 
@@ -121,17 +113,13 @@ function mergeClassSpecs(chain: readonly DeclaringClass[]): ClassSpec {
 }
 
 function mergeClassIntoMethod(defaults: ClassSpec, spec: MethodSpec): MethodSpec {
+  const merged = overlay(defaults, spec)
+
   return {
     ...spec,
+    ...merged,
     path: joinPaths(defaults.path ?? '', spec.path),
-    headers: mergeHeaders(defaults.headers, spec.headers),
-    responseConverter: spec.responseConverter ?? defaults.responseConverter,
-    requestBodyConverter: spec.requestBodyConverter ?? defaults.requestBodyConverter,
-    responseHandler: spec.responseHandler ?? defaults.responseHandler,
-    formURLEncoded: spec.formURLEncoded || defaults.formURLEncoded,
-    multipart: spec.multipart || defaults.multipart,
-    retry: spec.retry ?? defaults.retry,
-    timeout: spec.timeout ?? defaults.timeout,
+    retry: spec.noRetry ? undefined : merged.retry,
   }
 }
 
@@ -192,10 +180,8 @@ function validateMethodSpec(name: string, spec: MethodSpec): void {
     }
   }
 
-  const pathKeys = new Set(
-    spec.params.filter(param => param.kind === 'path').map(param => (param as { key: string }).key),
-  )
-  const placeholders = new Set(Array.from(spec.path.matchAll(/\{(\w+)\}/g), match => match[1]))
+  const pathKeys = new Set(spec.params.filter(param => param.kind === 'path').map(param => param.key))
+  const placeholders = new Set(Array.from(spec.path.matchAll(PLACEHOLDER), match => match[1]))
 
   for (const key of pathKeys) {
     if (!placeholders.has(key)) {
@@ -220,14 +206,14 @@ function validateMethodSpec(name: string, spec: MethodSpec): void {
  * Builds API clients from classes decorated with `@API()`, all sharing this client's base URL,
  * transport, interceptors and call adapters. Make one with {@link FetchyBuilder}.
  */
-export class FetchyClient {
+export class Fetchy {
   private readonly transport: Transport
   // What every operation sends through: the transport, behind the authenticator when the client has one.
   private readonly sender: Transport
   private readonly timeout: Duration
   private closing: Promise<void> | undefined
 
-  constructor(private readonly options: FetchyClientOptions) {
+  constructor(private readonly options: FetchyOptions) {
     this.timeout =
       options.timeout === undefined ? DEFAULT_TIMEOUT : checkTimeout('FetchyBuilder.timeout', options.timeout)
     this.transport = options.transportFactory.provide(options.baseURL)
@@ -280,29 +266,25 @@ export class FetchyClient {
    */
   create<T extends AnyCtor>(TargetAPI: T, ...args: ConstructorParameters<T>): InstanceType<T> {
     const operations = operationsOf(TargetAPI)
-    const invokers: Invoker[] = []
-
-    for (const { label, spec } of operations) {
+    const invokers = operations.map(({ label, spec }) => {
       const responseConverter = spec.responseConverter ?? this.options.responseConverter ?? JSONResponseConverter
       // The timeout the client's calls run under, so an interceptor reads it through `chain.meta()`.
-      const meta: MethodSpec = { ...spec, timeout: spec.timeout ?? this.timeout }
+      const meta = { ...spec, timeout: spec.timeout ?? this.timeout }
 
       checkRetry(label, meta, this.options.interceptors)
 
-      invokers.push(
-        buildInvoker(
-          {
-            baseURL: this.options.baseURL,
-            transport: this.sender,
-            interceptors: this.options.interceptors,
-            responseConverter,
-            callAdapterFactories: this.options.callAdapterFactories,
-          },
-          meta,
-          label,
-        ),
+      return buildInvoker(
+        {
+          baseURL: this.options.baseURL,
+          transport: this.sender,
+          interceptors: this.options.interceptors,
+          responseConverter,
+          callAdapterFactories: this.options.callAdapterFactories,
+        },
+        meta,
+        label,
       )
-    }
+    })
 
     const instance = new TargetAPI(...args) as InstanceType<T>
 

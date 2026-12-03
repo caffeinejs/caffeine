@@ -1,6 +1,5 @@
 import { MultipartRequestBodyConverter } from '../request_body_converter.js'
 import { classOrMember } from './decorator_util.js'
-import { configureClass, configureMethod } from './registrar/registrar.js'
 
 /**
  * Sends a method's (or every method's, at class level) request body as `multipart/form-data`: a
@@ -14,21 +13,13 @@ import { configureClass, configureMethod } from './registrar/registrar.js'
  * is refused when the client is built, on an operation with `Part()` parameters or a `@Body()` that
  * {@link MultipartRequestBodyConverter} converts.
  *
- * On Node, `fetch` reads every part into memory before it sends the request. The transport of
- * `@caffeinejs/fetchy-undici` streams each part as the connection takes it.
+ * On Node, `FetchTransport` and the transport of `@caffeinejs/fetchy-undici` read each file as the
+ * connection takes it. `FetchTransport` leaves to `fetch` a body whose `FormData` yields an instance of
+ * a custom subclass of `Blob` or `File`, or a `Blob` or `File` that overrides `size` or `stream()`.
  */
 export function Multipart() {
-  return classOrMember(
-    'Multipart',
-    (_target, context) =>
-      configureClass(context, spec => {
-        spec.multipart()
-        spec.requestBodyConverter(MultipartRequestBodyConverter)
-      }),
-    context =>
-      configureMethod(context, spec => {
-        spec.multipart()
-        spec.requestBodyConverter(MultipartRequestBodyConverter)
-      }),
-  )
+  return classOrMember('Multipart', spec => {
+    spec.multipart()
+    spec.requestBodyConverter(MultipartRequestBodyConverter)
+  })
 }

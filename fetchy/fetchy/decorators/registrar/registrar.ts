@@ -40,14 +40,6 @@ export function configureClass(ctx: ClassDecoratorContext, mut: (spec: ClassBuil
   mut(cur)
 }
 
-export function getMethodBuilders(metadata: object): ReadonlyMap<string | symbol, MethodBuilder> {
-  return MethodRegistry.get(metadata) ?? new Map()
-}
-
-export function getClassBuilder(metadata: object): ClassBuilder | undefined {
-  return ClassRegistry.get(metadata)
-}
-
 /**
  * A class in a client's constructor chain that carries fetchy configuration.
  */

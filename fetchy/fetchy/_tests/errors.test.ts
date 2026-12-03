@@ -2,7 +2,6 @@ import { Readable } from 'node:stream'
 
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
@@ -36,6 +35,7 @@ import {
   ErrFetchyTransport,
 } from '../errors.js'
 import { FetchTransportFactory } from '../fetch/index.js'
+import { newClient } from '../fetchy_builder.js'
 import type { InterceptorFunction } from '../interceptor.js'
 import { FetchyRequest } from '../request.js'
 import type { TransportFactory } from '../transport.js'

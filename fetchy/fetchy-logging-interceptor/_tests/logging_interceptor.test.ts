@@ -199,7 +199,7 @@ describe('LoggingInterceptor', () => {
     expect(logger.lines.some(line => line.includes('HTTP Failed: network down'))).toBe(true)
   })
 
-  it('omits the body for a non-textual content type at Level.BODY', async () => {
+  it('omits a request body of bytes at Level.BODY', async () => {
     const logger = new SpyLogger()
     const interceptor = new LoggingInterceptor({ level: Level.BODY, logger })
     const request = new FetchyRequest(
@@ -213,13 +213,22 @@ describe('LoggingInterceptor', () => {
 
     await interceptor.intercept(chain)
 
-    expect(logger.lines.some(line => line.includes('(body omitted)'))).toBe(true)
+    expect(
+      logger.lines.slice(
+        0,
+        logger.lines.findIndex(line => line.startsWith('<-- ')),
+      ),
+    ).toEqual([
+      '--> POST http://example.test/upload',
+      'content-type: application/octet-stream',
+      '--> END POST (body omitted)',
+    ])
   })
 
-  it('setLevel() changes behavior for the next intercept() call', async () => {
+  it('a level set on the interceptor applies to the next intercept() call', async () => {
     const logger = new SpyLogger()
     const interceptor = new LoggingInterceptor({ level: Level.BASIC, logger })
-    interceptor.setLevel(Level.NONE)
+    interceptor.level = Level.NONE
 
     const request = new FetchyRequest('GET', ORIGIN, '/users/1')
     const chain = fakeChain(request, () => Promise.resolve(jsonResponse({ id: '1' })))
@@ -254,15 +263,15 @@ describe('LoggingInterceptor lines', () => {
     return { logger, interceptor: new LoggingInterceptor({ level, logger }) }
   }
 
-  // Without a content-type there is no telling text from bytes, and bytes printed as text are noise or a leak.
-  it('omits a string body that names no content-type', async () => {
+  // A string is text, whatever its content-type says.
+  it('logs a string body that names no content-type', async () => {
     const { logger, interceptor } = intercepting(Level.BODY)
     const request = new FetchyRequest('POST', ORIGIN, '/tokens', new FetchyHeaders(), 'grant_type=secret')
 
     await interceptor.intercept(fakeChain(request, () => Promise.resolve(jsonResponse({}))))
 
-    expect(logger.lines).toContain('--> END POST (body omitted)')
-    expect(logger.lines).not.toContain('grant_type=secret')
+    expect(logger.lines).toContain('grant_type=secret')
+    expect(logger.lines).toContain('--> END POST (17-byte body)')
   })
 
   it.each([
@@ -305,7 +314,7 @@ describe('LoggingInterceptor lines', () => {
     expect(logger.lines.some(line => line.includes('x-trace'))).toBe(false)
   })
 
-  it("logs the content-type and content-length of a request's body at Level.HEADERS, when it has them", async () => {
+  it("logs the content-type and content-length of a request's body once at Level.HEADERS, when it has them", async () => {
     const { logger, interceptor } = intercepting(Level.HEADERS)
     const labelled = new FetchyRequest(
       'POST',
@@ -316,11 +325,13 @@ describe('LoggingInterceptor lines', () => {
     )
     const unlabelled = new FetchyRequest('POST', ORIGIN, '/users', new FetchyHeaders(), new Uint8Array([1]))
 
-    await interceptor.intercept(fakeChain(labelled, () => Promise.resolve(jsonResponse({}))))
-    await interceptor.intercept(fakeChain(unlabelled, () => Promise.resolve(jsonResponse({}))))
+    await interceptor.intercept(fakeChain(labelled, () => Promise.resolve(new Response(null, { status: 204 }))))
+    await interceptor.intercept(fakeChain(unlabelled, () => Promise.resolve(new Response(null, { status: 204 }))))
 
-    expect(logger.lines.filter(line => line.startsWith('Content-Type: '))).toEqual(['Content-Type: application/json'])
-    expect(logger.lines.filter(line => line.startsWith('Content-Length: '))).toEqual(['Content-Length: 14'])
+    expect(logger.lines.filter(line => /^content-(type|length):/i.test(line))).toEqual([
+      'content-type: application/json',
+      'content-length: 14',
+    ])
   })
 
   it.each([

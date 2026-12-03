@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import { logToken, type Logger } from '@caffeinejs/application/logger'
-import { $i, ContextStorage, Scopes } from '@caffeinejs/di'
+import { $aop, $i, ContextStorage, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   context,
@@ -21,12 +21,13 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api'
 
-import { registerTracedAspect } from './aop/aop.js'
+import { Counted, CountedAspect } from './aop/counted.js'
+import { InFlightCounted, InFlightCountedAspect } from './aop/in_flight_counted.js'
+import { Timed, TimedAspect } from './aop/timed.js'
+import { Traced, TracedAspect } from './aop/traced.js'
 import { FrameContextManager, kAttachStorage, probeManager } from './context_manager.js'
 import { ServerOwners } from './server_owners.js'
-import { Telemetry } from './telemetry.js'
-
-const SCOPE = '@caffeinejs/o11y'
+import { SCOPE, Telemetry } from './telemetry.js'
 
 /**
  * Thrown at start-up when the OpenTelemetry API already holds a tracer provider, a meter provider or a context manager
@@ -42,7 +43,7 @@ export class ErrTelemetrySDKRegistered extends Error {
         'Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered with the OpenTelemetry API',
       )
         .solutions(
-          'Call o.manage() on the O11y of the application that started the other SDK, and close it before bootstrapping this one',
+          'Call o.manageLifecycle() on the O11y of the application that started the other SDK, and close it before bootstrapping this one',
           'Shut the other SDK down and clear the OpenTelemetry API (trace.disable(), metrics.disable(), context.disable()) before bootstrapping this one',
           'Give that SDK to O11y((o) => o.sdk(...)) instead of starting it yourself',
         )
@@ -76,7 +77,7 @@ function registered(manager: ContextManager): boolean {
 }
 
 /**
- * What the `O11y` feature starts, and shuts down once {@link O11yBuilder.manage} hands it the lifecycle: an
+ * What the `O11y` feature starts, and shuts down once {@link O11yBuilder.manageLifecycle} hands it the lifecycle: an
  * OpenTelemetry SDK, such as `NodeSDK` from `@opentelemetry/sdk-node`.
  */
 export interface TelemetrySDK {
@@ -105,7 +106,10 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
     return this.#manager
   }
 
-  /** The SDK to start when the container initializes; {@link O11yBuilder.manage} also has it shut down on close. */
+  /**
+   * The SDK to start when the container initializes; {@link O11yBuilder.manageLifecycle} also has it shut down on
+   * close.
+   */
   sdk(sdk: TelemetrySDK): this {
     this.#sdk = sdk
     return this
@@ -117,7 +121,7 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
    * by then. Unset, the application starts the SDK and leaves shutting it down, and clearing its registrations, to the
    * caller. It changes nothing without an SDK.
    */
-  manage(): this {
+  manageLifecycle(): this {
     this.#manage = true
     return this
   }
@@ -196,7 +200,15 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
           }
         }),
     )
-    registerTracedAspect(kit.container)
+
+    kit.container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Traced)))
+    kit.container.aspect(CountedAspect, s =>
+      s.toClass(CountedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Counted)),
+    )
+    kit.container.aspect(InFlightCountedAspect, s =>
+      s.toClass(InFlightCountedAspect, [Telemetry]).pointcuts($aop.annotatedWith(InFlightCounted)),
+    )
+    kit.container.aspect(TimedAspect, s => s.toClass(TimedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Timed)))
   }
 }
 
@@ -208,7 +220,7 @@ export type O11yConfigurer<C = unknown> = FeatureConfigurer<O11yBuilder<C>, C>
  *
  * The SDK starts when the container initializes. The feature registers nothing with the OpenTelemetry API itself: the
  * SDK does, and it must be built with {@link O11yBuilder.contextManager}. Shutting the SDK down and clearing what it
- * registered are the caller's, unless {@link O11yBuilder.manage} hands them to the application:
+ * registered are the caller's, unless {@link O11yBuilder.manageLifecycle} hands them to the application:
  * - managed, the SDK is shut down when the application closes, after the server has stopped, and what it registered
  *   is cleared from the API, so an application booted after this one closed exports through its own SDK. A failing
  *   shutdown is logged as a warning and does not fail `close()`. An SDK whose start fails is shut down and cleared
@@ -223,7 +235,7 @@ export type O11yConfigurer<C = unknown> = FeatureConfigurer<O11yBuilder<C>, C>
  *
  * @example
  * ```ts
- * .install(O11y((o, { config }) => o.sdk(new NodeSDK({ contextManager: o.contextManager, serviceName: config.app.name })).manage()))
+ * .install(O11y((o, { config }) => o.sdk(new NodeSDK({ contextManager: o.contextManager, serviceName: config.app.name })).manageLifecycle()))
  * ```
  */
 export function O11y<C = unknown>(configure?: O11yConfigurer<C>): Feature<C> {

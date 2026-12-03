@@ -25,7 +25,7 @@ export interface Transport {
   send(request: FetchyRequest): Promise<FetchyResponse>
 
   /**
-   * Releases what the transport owns, such as pooled connections. `FetchyClient.close()` calls it once.
+   * Releases what the transport owns, such as pooled connections. `Fetchy.close()` calls it once.
    */
   close?(): Promise<void>
 }

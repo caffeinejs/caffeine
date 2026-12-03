@@ -1,3 +1,6 @@
+// A path's placeholders, such as `{id}`. Global, for `matchAll`, which keeps no state on it.
+export const PLACEHOLDER = /\{(\w+)\}/g
+
 // A path as written, led by one slash. A trailing slash is kept: a server may route `/users/` apart from `/users`.
 export function normalizePath(path: string): string {
   if (!path) {

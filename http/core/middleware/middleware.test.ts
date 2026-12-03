@@ -539,7 +539,7 @@ describe('application middleware registration with a path', () => {
     let arrivals = 0
     const tenancy: MiddlewareFn<State> = async (ctx, next) => {
       const tenant = ctx.req.header('x-tenant') ?? ''
-      ctx.state.set('tenant', tenant)
+      ctx.vars.set('tenant', tenant)
       if (++arrivals === 2) {
         barrier.resolve()
       }
@@ -549,7 +549,7 @@ describe('application middleware registration with a path', () => {
     server.use('/tenants', tenancy)
     server.mount(
       new Router().vars<State>().get('/tenants/:tenant/orders', ctx => ({
-        tenant: ctx.state.get('tenant'),
+        tenant: ctx.vars.get('tenant'),
         url: ctx.req.url,
       })),
     )

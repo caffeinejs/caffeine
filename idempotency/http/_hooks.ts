@@ -3,7 +3,6 @@ import {
   ErrHTTPUnsupportedMediaType,
   mediaTypeEssence,
   SAFE_METHODS,
-  type ContextState,
   type IContext,
   type RouteDefinition,
 } from '@caffeinejs/http'
@@ -49,19 +48,21 @@ export interface RequestState {
   settling: boolean
 }
 
-const STATE_KEY = '@caffeinejs/idempotency'
+const kRequestState: unique symbol = Symbol('@caffeinejs/idempotency:request-state')
 
-type PluginState = ContextState<{ [STATE_KEY]: RequestState }>
-
-// `IContext.state` is typed by the application's own variables, which know nothing of the plugin's.
-const stateBag = (ctx: IContext): PluginState => ctx.state as unknown as PluginState
+declare module '@caffeinejs/http' {
+  interface ContextVariableMap {
+    /** Written by the idempotency plugin for each request that claims or replays a key. */
+    [kRequestState]?: RequestState
+  }
+}
 
 export function stateOf(ctx: IContext): RequestState | undefined {
-  return stateBag(ctx).get(STATE_KEY)
+  return ctx.vars[kRequestState]
 }
 
 export function setState(ctx: IContext, state: RequestState): void {
-  stateBag(ctx).set(STATE_KEY, state)
+  ctx.vars.set(kRequestState, state)
 }
 
 const encoder = new TextEncoder()
