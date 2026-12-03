@@ -1,5 +1,5 @@
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 export interface ScaffoldContext {
   templateDir: string
@@ -7,7 +7,7 @@ export interface ScaffoldContext {
   projectName: string
   /** When false, skip AGENTS.md, CLAUDE.md, and `.agents/skills/`. Defaults to true. */
   agentsMd?: boolean
-  /** Agent pack root (`ai/`). Tests pass this; the CLI resolves it by walking up to `ai/llms.txt`. */
+  /** Agent pack root. When omitted, the scaffolder discovers the pack automatically. */
   aiDir?: string
 }
 
@@ -40,6 +40,10 @@ async function copy(src: string, dest: string): Promise<void> {
 async function copyTree(srcDir: string, destDir: string): Promise<void> {
   const files = await walk(srcDir)
   for (const src of files) {
+    if (basename(src) === '.gitkeep') {
+      continue
+    }
+
     const rel = src.slice(srcDir.length + 1)
     const dest = join(destDir, rel)
     await mkdir(dirname(dest), { recursive: true })
@@ -47,12 +51,12 @@ async function copyTree(srcDir: string, destDir: string): Promise<void> {
   }
 }
 
-/** Walks from `start` toward the filesystem root until `ai/llms.txt` exists. */
+/** Walks from `start` toward the filesystem root until `ai/templates` exists. */
 export async function findAiDir(start: string): Promise<string | undefined> {
   let dir = start
   for (;;) {
     const candidate = join(dir, 'ai')
-    if (await exists(join(candidate, 'llms.txt'))) {
+    if (await exists(join(candidate, 'templates'))) {
       return candidate
     }
 
@@ -104,7 +108,7 @@ export async function scaffold(ctx: ScaffoldContext): Promise<void> {
 
   const aiDir = ctx.aiDir ?? (await findAiDir(import.meta.dirname))
   if (aiDir === undefined) {
-    console.error('[caffeine] skipping agent files: cannot find ai/llms.txt (pass --no-agents-md to silence this)')
+    console.error('[caffeine] skipping agent files: cannot find ai/templates (pass --no-agents-md to silence this)')
     return
   }
 

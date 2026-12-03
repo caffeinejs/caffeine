@@ -1,8 +1,7 @@
 # 04 — SPA Dashboard (caffeine + a single-page application)
 
-A single-page application and the API it talks to, on one origin, with one authentication scheme. It is the
-worked example behind [`ai/docs/spa.md`](../../ai/docs/spa.md): `@caffeinejs/static` serves files and nothing
-else, and every client route is a route the application wrote.
+A single-page application and the API it talks to, on one origin, with one authentication scheme.
+`@caffeinejs/static` serves files and nothing else, and every client route is a route the application wrote.
 
 - **One authentication scheme for both halves** — `addCookie(...)`. Its session cookie is an encrypted JWT,
   `HttpOnly`, `SameSite=Lax`, so no token is ever in JavaScript and the browser attaches it to same-origin

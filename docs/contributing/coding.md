@@ -68,7 +68,7 @@ A span of time in a public API (an option, a builder method, an SPI parameter, a
 
 TC39 ECMAScript decorators only. Root `tsconfig.json` sets `"lib": ["Decorators", "esnext.decorators"]`. Never add `experimentalDecorators` or `emitDecoratorMetadata` to main-package tsconfigs, and never use `reflect-metadata` or Nest's `@Module` / `forRoot`. The NestJS benchmark configs use the legacy flags for comparison only — do not copy them.
 
-An **application** that must use a library shipping only legacy decorators (TypeORM, class-validator) reaches for the library's decorator-free API, or compiles those files as a separate TypeScript project and consumes only its output — [`ai/docs/mixing-decorators.md`](../../ai/docs/mixing-decorators.md).
+An **application** that must use a library shipping only legacy decorators (TypeORM, class-validator) reaches for the library's decorator-free API, or compiles those files as a separate TypeScript project and consumes only its output.
 
 ## Features and plugins
 

@@ -14,7 +14,7 @@ Run the checks when the change is complete, and again after every fix that follo
 - **Anything wider** — two or more workspace packages, or any non-md file outside every package directory (root `tsconfig*.json`, `.oxlintrc.json`, `.oxfmtrc.json`, root `package.json`, `vitest.config.ts`, `.github/**`):
   1. `make check`, and nothing else. It builds, fixes lint and formatting in place, type-checks and runs the tests, so running any of those first only runs it twice. It does not run the license check or the end-to-end tests.
 
-One non-md file means the task is not docs-only: TSDoc inside `.ts`, `ai/llms.txt`, YAML, JSON, and a README next to a TypeScript change all count as code. When in doubt on code scope, run `make check`.
+One non-md file means the task is not docs-only: TSDoc inside `.ts`, YAML, JSON, and a README next to a TypeScript change all count as code. When in doubt on code scope, run `make check`.
 
 - Run `make check`, `make test` and `make test:<pkg>` with `QUIET=1` (`make check QUIET=1`): the test runners then print only failing tests and their logs. The failure report is the same; a run without it prints every passing file into your context.
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.

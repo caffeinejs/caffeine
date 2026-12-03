@@ -18,8 +18,6 @@ Beside `node`, the package exports the types of what it serves: `NodeAdapter`, `
 npm install -E @caffeinejs/http @caffeinejs/http-node
 ```
 
-Documentation: [ai/docs/http.md](https://github.com/caffeinejs/caffeine/blob/main/ai/docs/http.md).
-
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
 ## License

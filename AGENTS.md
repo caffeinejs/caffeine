@@ -2,7 +2,7 @@
 
 Rules for changing **this** monorepo. User-app and framework-usage agent files live in [`ai/`](ai/). Do not copy this file into application repos.
 
-Before any edit, read the files the [Rule map](#rule-map) names for it: they and this file are "these files" below. Contributions are subject to [`AI_POLICY.md`](AI_POLICY.md).
+Before any edit, read the files the [Rule map](#rule-map) names for it: they and this file are "these files" below.
 
 Every rule holds unless explicitly overridden. Where a rule gives its reason, apply it to every case the reason covers, not only to the words.
 

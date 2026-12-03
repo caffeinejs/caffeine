@@ -9,7 +9,6 @@
   - [`testing.md`](docs/contributing/testing.md): tests and time in tests
   - [`documentation.md`](docs/contributing/documentation.md): TSDoc, READMEs and doc pages
   - [`security.md`](docs/contributing/security.md): pins, workflows and secrets
-- AI-assisted contributions: [`AI_POLICY.md`](AI_POLICY.md)
 
 ## Prerequisites
 
@@ -72,6 +71,5 @@ Keep the description short (under 72 characters), imperative mood, no trailing p
   release notes. A `!` lists it under "Breaking changes"
 - Add or update tests for any changed behaviour
 - All checks must pass before requesting review (`make check`, or `make lint-markdown` when every changed file is `*.md`)
-- AI-assisted PRs must follow [`AI_POLICY.md`](AI_POLICY.md)
 - Pin actions to a commit SHA and images to a digest (`make pincheck`); see [`docs/contributing/security.md`](docs/contributing/security.md)
 - Link to a related issue when one exists
