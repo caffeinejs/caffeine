@@ -3,6 +3,7 @@ import { join, posix, relative } from 'node:path'
 
 import {
   accessControlExempt,
+  appendVary,
   ErrConfiguration,
   ErrHTTPNotFound,
   ErrRouteConflict,
@@ -26,6 +27,7 @@ import { nameProblem, type ManifestFile, type StaticManifest } from './manifest/
 import { readManifest } from './manifest/read.js'
 import { readFileEntry, scan } from './scan/scan.js'
 import { FileResponder, prepareFile, rootOnDisk, type FilePolicy, type PreparedFile } from './serve.js'
+import { isDocumentRequest } from './spa.js'
 
 /** Authors static file serving through {@link StaticBuilder}. */
 export type StaticConfigurer<C = unknown> = HTTPPluginConfigurer<StaticBuilder, C>
@@ -61,6 +63,8 @@ interface PreparedMount extends ServedMount {
   readonly prefix: string
   readonly anonymous: boolean
   readonly index: string | false
+  /** The file `fallback` names, which answers a navigation under the prefix no route claims. */
+  readonly fallback: PreparedFile | undefined
   readonly mode: 'manifest' | 'scan'
   /** The files registered as routes: every file `unrouted` does not match. */
   readonly routed: readonly PreparedFile[]
@@ -80,6 +84,9 @@ const COMPUTED = new Set([
   'x-content-type-options',
 ])
 
+// The request headers `isDocumentRequest` decides on: a fallback's answer varies with them.
+const NAVIGATION_HEADERS = ['Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Accept'] as const
+
 /**
  * Serves static files from a manifest, as a plugin: `.use(staticFiles(s => s.serve(root)))`.
  *
@@ -87,17 +94,18 @@ const COMPUTED = new Set([
  * the files it lists and nothing else, every header computed at start-up: a request reads no file system metadata.
  * A file at the mount's root is a route of its own, and each directory under it is one route answering from the
  * files it lists, so a miss under a directory is a `404` and a miss elsewhere falls through to the application's
- * routes. Compressed variants are negotiated by `Accept-Encoding` and are never URLs of their own.
+ * routes, or, on a mount with a `fallback`, answers a navigation with that file. Compressed variants are negotiated by
+ * `Accept-Encoding` and are never URLs of their own.
  *
  * Start-up fails loudly: a missing manifest, a listed file that is not there, not a regular file or of another size,
  * and two files answering one URL each name the file and the fix. In manifest mode it reads no listed file's bytes, so
  * a file replaced at the same length is served under the old `ETag`: run `verifyStatic()` on the release before
- * deploying it. Application routes are not checked against the files: one at exactly a file's URL fails start-up as a
- * duplicate route (`ErrRouteConflict`), and one under a directory of files wins, except at a top-level directory's own
- * URL when the directory holds an index, which is a route of its own. Install it once where it serves: on the
- * application or a listener it serves at the server's paths, on a router or a controller under that one's path. It asks
- * a matcher built with the server's own factory how its routes rank, so it serves under any matcher. One
- * `staticFiles(...)` takes several `.serve(...)` calls.
+ * deploying it. Application routes are not checked against the files: one at exactly a file's URL, or at a fallback's
+ * prefix or a wildcard there, fails start-up as a duplicate route (`ErrRouteConflict`), and one under a directory of
+ * files wins, except at a top-level directory's own URL when the directory holds an index, which is a route of its own.
+ * Install it once where it serves: on the application or a listener it serves at the server's paths, on a router or a
+ * controller under that one's path. It asks a matcher built with the server's own factory how its routes rank, so it
+ * serves under any matcher. One `staticFiles(...)` takes several `.serve(...)` calls.
  */
 export function staticFiles<C = unknown>(configure?: StaticConfigurer<C>): HTTPPlugin<C> {
   return {
@@ -141,6 +149,17 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
     files.set(file.path, file)
   }
 
+  const fallback = options.fallback === undefined ? undefined : files.get(options.fallback)
+
+  if (options.fallback !== undefined && fallback === undefined) {
+    throw new ErrConfiguration(
+      errMessage(`Cannot serve "${root}": fallback "${options.fallback}" names no file the mount lists`)
+        .solutions('Set fallback to a file the mount lists, as its manifest key, such as "index.html"')
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
+
   const unrouted = options.unrouted ?? []
 
   return {
@@ -149,6 +168,7 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
     prefix,
     anonymous: options.anonymous === true,
     index: options.index ?? 'index.html',
+    fallback,
     mode,
     routed: unrouted.includes('**')
       ? []
@@ -327,11 +347,19 @@ type RouteTarget =
       /** The URL of each index's directory, ending in `/`, by the key its index has in `files`. */
       readonly indexes: Map<string, string>
     }
+  | {
+      /** A mount's `fallback`: its file answers a navigation under the prefix no other route claims. */
+      readonly kind: 'fallback'
+      readonly file: PreparedFile
+      readonly mount: PreparedMount
+    }
 
 /** A URL the plugin claims, and the file that answers it. */
 interface Claim {
   readonly mount: PreparedMount
   readonly file: PreparedFile
+  /** Whether the file answers as its mount's fallback, at the mount's prefix. */
+  readonly fallback: boolean
 }
 
 /** The router as the plugin models it, to ask which route answers a URL. */
@@ -355,7 +383,7 @@ class StaticFiles implements HTTPPlugin {
     // A URL the plugin answers, as a refusal names it: where the server serves it.
     const atServer = (url: string): string => `${prefix}${url}`
 
-    const routes = routesOf(mounts)
+    const routes = routesOf(mounts, prefix !== '')
     // This registration's own routes, which its checks hold.
     const mine = Symbol('caffeine.static.route')
     const served: ServedMounts = { mounts: mounts.map(({ root, files }) => ({ root, files })) }
@@ -401,6 +429,7 @@ class StaticFiles implements HTTPPlugin {
                   atServer(url),
                   describe(mount, file),
                   describe(nested.mount, firstOf(nested)),
+                  nested.kind === 'fallback',
                 )
           }
         }
@@ -428,10 +457,12 @@ class StaticFiles implements HTTPPlugin {
         .handler(
           target.kind === 'file'
             ? fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
-            : directoryHandler(
-                target.files,
-                new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
-              ),
+            : target.kind === 'directory'
+              ? directoryHandler(
+                  target.files,
+                  new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
+                )
+              : fallbackHandler(target.file),
         )
     }
 
@@ -468,8 +499,8 @@ function paramsOf(matcher: StaticMatcher, method: string, url: string): Record<s
 }
 
 /**
- * The directory route of another mount that the router hands `url` to, if one does: only to name its file in the
- * error, since the router has already said the URL is not the mount's.
+ * The directory or fallback route of another mount that the router hands `url` to, if one does: only to name its file
+ * in the error, since the router has already said the URL is not the mount's.
  */
 function nestedDirectory(
   matcher: StaticMatcher,
@@ -487,7 +518,7 @@ function nestedDirectory(
   const taken = url.slice(0, url.length - star.length)
 
   for (const [other, target] of routes) {
-    if (target.kind === 'directory' && target.mount !== mount && other.slice(0, -1) === taken) {
+    if (target.kind !== 'file' && target.mount !== mount && other.slice(0, -1) === taken) {
       return target
     }
   }
@@ -513,19 +544,27 @@ function answeredByMount(matcher: StaticMatcher, url: string, rest: string): boo
 /**
  * The routes every mount registers, checked for two files answering one URL as the router would match it: a file at a
  * mount's root, the index at a mount's root and the index of a top-level directory have their own route, and each
- * directory under the root one route answering from its files, the URLs of deeper indexes included.
+ * directory under the root one route answering from its files, the URLs of deeper indexes included, and a mount's
+ * fallback the wildcard at its prefix and the prefix itself where its own index does not answer it.
+ *
+ * @param nested - Whether the routes start under a router's or a controller's path, not at the server's root
  */
-function routesOf(mounts: readonly PreparedMount[]): Map<string, RouteTarget> {
+function routesOf(mounts: readonly PreparedMount[], nested: boolean): Map<string, RouteTarget> {
   const claimed = new Map<string, Claim>()
-  const claim = (url: string, mount: PreparedMount, file: PreparedFile) => {
+  const claim = (url: string, mount: PreparedMount, file: PreparedFile, fallback = false) => {
     const normalized = normalizeRoutePath(url)
     const held = claimed.get(normalized)
 
     if (held !== undefined) {
-      throw new ErrStaticRouteConflict(url, describe(held.mount, held.file), describe(mount, file))
+      throw new ErrStaticRouteConflict(
+        url,
+        describe(held.mount, held.file),
+        describe(mount, file),
+        held.fallback || fallback,
+      )
     }
 
-    claimed.set(normalized, { mount, file })
+    claimed.set(normalized, { mount, file, fallback })
   }
   const routes = new Map<string, RouteTarget>()
 
@@ -558,6 +597,30 @@ function routesOf(mounts: readonly PreparedMount[]): Map<string, RouteTarget> {
           route!.files.set(lookup, file)
           route!.indexes.set(lookup, directory)
         }
+      }
+    }
+
+    if (mount.fallback !== undefined) {
+      const url = `${mount.prefix}*`
+      const held = routes.get(url)
+
+      if (held !== undefined) {
+        throw new ErrStaticRouteConflict(
+          url,
+          describe(held.mount, firstOf(held)),
+          describe(mount, mount.fallback),
+          true,
+        )
+      }
+
+      routes.set(url, { kind: 'fallback', file: mount.fallback, mount })
+
+      // The router reads the prefix itself without its trailing slash, which the wildcard misses everywhere but at the
+      // server's root: unless the mount's own index answers there, the fallback does, and claims it as a file would.
+      const root = normalizeRoutePath(mount.prefix)
+      if ((nested || mount.prefix !== '/') && routes.get(root)?.mount !== mount) {
+        claim(root, mount, mount.fallback, true)
+        routes.set(root, { kind: 'fallback', file: mount.fallback, mount })
       }
     }
   }
@@ -593,8 +656,14 @@ function directoryRoute(
     return route
   }
 
-  // One route has one config: mounts that disagree on `anonymous` cannot share a directory.
-  throw new ErrStaticRouteConflict(url, describe(route.mount, firstOf(route)), describe(mount, file))
+  // One route has one config: mounts that disagree on `anonymous` cannot share a directory, and a fallback at the
+  // directory's URL is another route.
+  throw new ErrStaticRouteConflict(
+    url,
+    describe(route.mount, firstOf(route)),
+    describe(mount, file),
+    route.kind === 'fallback',
+  )
 }
 
 /** The directory URL an index file answers at. */
@@ -683,6 +752,25 @@ function directoryHandler(
     if (responder === undefined) {
       responder = new FileResponder(file, 'route')
       responders.set(file, responder)
+    }
+
+    return responder
+  }
+}
+
+/**
+ * The handler of a mount's fallback: the file for a browser navigation, and a 404 for anything else, a missing
+ * file included. Both answers name in `Vary` the headers that chose them.
+ */
+function fallbackHandler(file: PreparedFile): (ctx: IContext) => FileResponder {
+  // A responder holds nothing of a request: one serves every request for the file.
+  const responder = new FileResponder(file, 'route')
+
+  return ctx => {
+    appendVary(ctx, NAVIGATION_HEADERS)
+
+    if (!isDocumentRequest(ctx)) {
+      throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
     }
 
     return responder

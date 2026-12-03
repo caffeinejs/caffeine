@@ -36,6 +36,15 @@ export interface MountOptions {
    */
   unrouted?: readonly string[]
   /**
+   * Manifest key of a document, such as a single-page application's shell `'index.html'`, that answers a browser
+   * navigation to any URL under the prefix no route claims. Default: none.
+   *
+   * `isDocumentRequest` decides: a URL whose last segment has an extension other than `.html` names a file and stays
+   * a 404, and so does a request whose Fetch Metadata, or failing that `Accept`, says it is not a navigation. A
+   * request that sends neither header gets the document.
+   */
+  fallback?: string
+  /**
    * `Cache-Control` of a file `immutable` does not match, after the `public` or `private` the mount derives. It may
    * not name either. Default `'no-cache'`, so every reuse is revalidated against the `ETag`.
    */

@@ -101,6 +101,7 @@ describe('staticFiles', () => {
   }
 
   const firstLine = (err: Error) => err.message.split('\n')[0]
+  const NAVIGATE = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
 
   // Thousands of files must not mean thousands of routes: start-up and router memory grow with directories instead.
   it('registers a route per file at the root, per directory under it, and per index URL', async () => {
@@ -372,6 +373,18 @@ describe('staticFiles', () => {
 
       expect((await app!.request('/favicon.svg')).status).toBe(401)
     })
+
+    it("serves an anonymous mount's fallback to a navigation with no identity", async () => {
+      await gated({ anonymous: true, fallback: 'index.html' }).bootstrap()
+
+      expect((await app!.request('/deep/link', { headers: NAVIGATE })).status).toBe(200)
+    })
+
+    it('puts the fallback of a mount that is not anonymous under the policy', async () => {
+      await gated({ fallback: 'index.html' }).bootstrap()
+
+      expect((await app!.request('/deep/link', { headers: { 'sec-fetch-mode': 'cors' } })).status).toBe(401)
+    })
   })
 
   // Without anonymous the response may depend on a cookie, and only private keeps it out of a shared cache.
@@ -594,6 +607,80 @@ describe('staticFiles', () => {
       expect(firstLine(err)).toBe(
         `Cannot register "/assets/*": "${name(open, 'assets/a.js')}" and "${name(closed, 'assets/b.js')}" both answer it`,
       )
+    })
+
+    it("from a fallback at another mount's directory", async () => {
+      const outer = await tree('outer', ['b/x.js'])
+      const inner = await tree('inner', ['index.html'])
+
+      const err = await refusal(s => s.serve(outer).serve(inner, { prefix: '/b', fallback: 'index.html' }))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/b/*": "${name(outer, 'b/x.js')}" and "${name(inner, 'index.html')}" both answer it`,
+      )
+      expect(err.message).toContain('Remove fallback from the mount that sets it')
+      expect(err.message).not.toContain('unrouted')
+    })
+
+    it("from a fallback at another mount's directory, registered first", async () => {
+      const outer = await tree('outer', ['b/x.js'])
+      const inner = await tree('inner', ['index.html'])
+
+      const err = await refusal(s => s.serve(inner, { prefix: '/b', fallback: 'index.html' }).serve(outer))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/b/*": "${name(inner, 'index.html')}" and "${name(outer, 'b/x.js')}" both answer it`,
+      )
+      expect(err.message).toContain('Remove fallback from the mount that sets it')
+    })
+
+    it('from two fallbacks at one prefix', async () => {
+      const one = await tree('one', ['index.html'])
+      const two = await tree('two', ['shell.html'])
+
+      const err = await refusal(s => s.serve(one, { fallback: 'index.html' }).serve(two, { fallback: 'shell.html' }))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/*": "${name(one, 'index.html')}" and "${name(two, 'shell.html')}" both answer it`,
+      )
+    })
+
+    // A prefix with no index there is the fallback's URL too: one equal to another mount's file would take it over.
+    it.each([
+      ['after', 'outer first'],
+      ['before', 'inner first'],
+    ])("from a fallback whose prefix is another mount's file, registered %s it", async (_order, which) => {
+      const outer = await tree('outer', ['assets/a.js'])
+      const inner = await tree('inner', ['index.html'])
+      const shell = { prefix: '/assets/a.js', unrouted: ['index.html'], fallback: 'index.html' }
+
+      const err = await refusal(s =>
+        which === 'outer first' ? s.serve(outer).serve(inner, shell) : s.serve(inner, shell).serve(outer),
+      )
+
+      const [first, second] =
+        which === 'outer first'
+          ? [name(outer, 'assets/a.js'), name(inner, 'index.html')]
+          : [name(inner, 'index.html'), name(outer, 'assets/a.js')]
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(`Cannot register "/assets/a.js": "${first}" and "${second}" both answer it`)
+      expect(err.message).toContain('Remove fallback from the mount that sets it')
+    })
+
+    it("from a fallback that takes in another mount's files", async () => {
+      const outer = await tree('outer', ['b/c/x.js'])
+      const inner = await tree('inner', ['index.html'])
+
+      const err = await refusal(s => s.serve(outer).serve(inner, { prefix: '/b/c', fallback: 'index.html' }))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/b/c/x.js": "${name(outer, 'b/c/x.js')}" and "${name(inner, 'index.html')}" both answer it`,
+      )
+      expect(err.message).toContain('Remove fallback from the mount that sets it')
     })
 
     // The mount answers GET and HEAD alone: a form posting to a file's URL takes nothing from it.
@@ -834,6 +921,101 @@ describe('staticFiles', () => {
     )
   })
 
+  describe('with a fallback', () => {
+    it('answers a navigation no route claims with the file', async () => {
+      await start(s => s.serve(spa, { fallback: 'index.html' })).bootstrap()
+      const index = await readFile(join(spa, 'index.html'), 'utf8')
+
+      const { hash } = (await readManifest(spa)).files['index.html']!
+
+      const res = await app!.request('/deep/link', { headers: { ...NAVIGATE, 'accept-encoding': 'identity' } })
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe(index)
+      expect(res.headers.get('etag')).toBe(`"${hash}"`)
+      expect(res.headers.get('vary')).toBe('Sec-Fetch-Mode, Sec-Fetch-Dest, Accept, Accept-Encoding')
+    })
+
+    it('answers 404 for a request that is not a navigation, varying on the headers that said so', async () => {
+      await start(s => s.serve(spa, { fallback: 'index.html' })).bootstrap()
+
+      const res = await app!.request('/deep/link', { headers: { 'sec-fetch-mode': 'cors' } })
+
+      expect(res.status).toBe(404)
+      expect(res.headers.get('vary')).toBe('Sec-Fetch-Mode, Sec-Fetch-Dest, Accept')
+    })
+
+    it('answers 404 for a missing file, even to a navigation', async () => {
+      await start(s => s.serve(spa, { fallback: 'index.html' })).bootstrap()
+
+      expect((await app!.request('/missing.js', { headers: NAVIGATE })).status).toBe(404)
+    })
+
+    // A directory of files is a route that ranks above the fallback: a navigation under it is that route's miss.
+    it('leaves a directory of files its own 404', async () => {
+      await start(s => s.serve(spa, { fallback: 'index.html' })).bootstrap()
+
+      expect((await app!.request('/assets/deep', { headers: NAVIGATE })).status).toBe(404)
+    })
+
+    it('serves a file unrouted keeps off the router', async () => {
+      await start(s => s.serve(spa, { unrouted: ['index.html'], fallback: 'index.html' })).bootstrap()
+      const index = await readFile(join(spa, 'index.html'), 'utf8')
+
+      const named = await app!.request('/index.html', { headers: NAVIGATE })
+      const root = await app!.request('/', { headers: NAVIGATE })
+
+      expect([named.status, await named.text()]).toEqual([200, index])
+      expect([root.status, await root.text()]).toEqual([200, index])
+    })
+
+    it("answers under its mount's prefix", async () => {
+      await start(s => s.serve(spa, { prefix: '/app', fallback: 'index.html' })).bootstrap()
+      const index = await readFile(join(spa, 'index.html'), 'utf8')
+
+      const inside = await app!.request('/app/deep/link', { headers: NAVIGATE })
+
+      expect([inside.status, await inside.text()]).toEqual([200, index])
+      expect((await app!.request('/other', { headers: NAVIGATE })).status).toBe(404)
+    })
+
+    // With no index routed there, the prefix itself is a URL no route claims: the wildcard alone would miss it.
+    it('answers at its prefix when no index does', async () => {
+      await start(s => s.serve(spa, { prefix: '/app', unrouted: ['index.html'], fallback: 'index.html' })).bootstrap()
+      const index = await readFile(join(spa, 'index.html'), 'utf8')
+
+      const bare = await app!.request('/app', { headers: NAVIGATE })
+      const slashed = await app!.request('/app/', { headers: NAVIGATE })
+
+      expect([bare.status, await bare.text()]).toEqual([200, index])
+      expect([slashed.status, await slashed.text()]).toEqual([200, index])
+    })
+
+    it('leaves an application route its own answer', async () => {
+      app = start(s => s.serve(spa, { fallback: 'index.html' })).mount(
+        new Router().get('/api/x', () => 'api'),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+
+      expect(await (await app.request('/api/x', { headers: NAVIGATE })).text()).toBe('api')
+    })
+
+    it('fails start-up on a fallback the mount does not list', async () => {
+      const err = await refusal(s => s.serve(spa, { fallback: 'missing.html' }))
+
+      expect(err).toBeInstanceOf(ErrConfiguration)
+      expect(firstLine(err)).toBe(`Cannot serve "${spa}": fallback "missing.html" names no file the mount lists`)
+    })
+
+    it("refuses an application route at the fallback's URL", async () => {
+      app = start(s => s.serve(spa, { fallback: 'index.html' })).mount(
+        new Router().get('/*', () => 'app'),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+
+      await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_ROUTE_CONFLICT' })
+    })
+  })
+
   describe('on a router', () => {
     function routed(router: Router<any, any, any, any, any>): WebApplication<never, never, unknown, NodeAdapter> {
       app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) }).mount(
@@ -872,6 +1054,20 @@ describe('staticFiles', () => {
         ])
       },
     )
+
+    // The router's path is the mount's prefix as a request reads it: the wildcard alone would miss it there too.
+    it("answers a fallback at the router's path when no index does", async () => {
+      await routed(
+        new Router('/r').use(staticFiles(s => s.serve(spa, { unrouted: ['index.html'], fallback: 'index.html' }))),
+      ).bootstrap()
+      const index = await readFile(join(spa, 'index.html'), 'utf8')
+
+      const bare = await app!.request('/r', { headers: NAVIGATE })
+      const slashed = await app!.request('/r/', { headers: NAVIGATE })
+
+      expect([bare.status, await bare.text()]).toEqual([200, index])
+      expect([slashed.status, await slashed.text()]).toEqual([200, index])
+    })
 
     // What the router's path holds is the router's: a "/" inside its parentheses is no segment of the file's URL.
     it('finds a file under a directory under a router path holding a "/" in parentheses', async () => {

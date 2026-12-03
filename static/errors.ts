@@ -24,11 +24,14 @@ export class ErrStaticScanInProduction extends ErrCaffeineWebApplication {
 /**
  * ErrStaticRouteConflict is thrown at start-up when two files of one `staticFiles(...)` registration answer one URL:
  * two mounts listing one path, an index directory equal to another file's URL, or a nested mount whose directory
- * route takes in another's files. Without `second`, another route of the registration answers the file's URL, as the
- * router matches it.
+ * route takes in another's files, or a mount's fallback at another's directory route or taking in its files. Without
+ * `second`, another route of the registration answers the file's URL, as the router matches it.
  */
 export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
-  constructor(url: string, first: string, second?: string) {
+  /**
+   * @param fallback - Whether one of the two is a mount's fallback, which unrouted does not take off the router
+   */
+  constructor(url: string, first: string, second?: string, fallback = false) {
     const message =
       second === undefined
         ? errMessage(`Cannot register "${url}": "${first}" answers another route at that URL`).solutions(
@@ -38,7 +41,7 @@ export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
           )
         : errMessage(`Cannot register "${url}": "${first}" and "${second}" both answer it`).solutions(
             'Serve one of the directories under its own prefix',
-            'Add one of the files to unrouted on its mount',
+            fallback ? 'Remove fallback from the mount that sets it' : 'Add one of the files to unrouted on its mount',
           )
 
     super(message.reference('@caffeinejs/static', ErrStaticRouteConflict).build(), 'ERR_STATIC_ROUTE_CONFLICT')

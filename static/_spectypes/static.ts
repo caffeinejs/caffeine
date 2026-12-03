@@ -11,6 +11,7 @@ const mountSchema = $t.Object({
   mode: $t.Optional($t.UnionEnum(['manifest', 'scan'])),
   index: $t.Optional($t.Union([$t.String(), $t.Literal(false)])),
   unrouted: $t.Optional($t.Array($t.String())),
+  fallback: $t.Optional($t.String()),
   cacheControl: $t.Optional($t.String()),
   immutableMaxAge: $t.Optional($t.Duration()),
   immutable: $t.Optional($t.Array($t.String())),
