@@ -17,12 +17,12 @@ A change is **small** when every line below holds, and **standard** otherwise:
 - It creates, moves or renames no source file, except a test beside the module it tests.
 - It touches nothing the `security-audit` row under Skills names.
 
-| Step   | Small                                                                                                                                     | Standard                                                                                                                                   |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Plan   | A few lines in chat: the files, the test, the rule lines that decide it                                                                   | Load `plan-change` and write the plan it asks for                                                                                          |
-| Checks | `CONVENTIONS.md` § Checks, for the scope of the change                                                                                    | The same                                                                                                                                   |
-| Review | Read your own diff against the Rule map sections and the Working rules, and for anything left behind (debug output, a TODO, a stray file) | Run `review-change`: a sub-agent with a fresh context, and any extra reviewer your `Agent coordination` setup names, review the whole diff |
-| Report | What changed, what you ran and its result                                                                                                 | The same, and what each reviewer found in each round                                                                                       |
+| Step   | Small                                                                                                                                     | Standard                                                                                                                                                |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plan   | A few lines in chat: the files, the test, the rule lines that decide it                                                                   | Load `plan-change` and write the plan it asks for                                                                                                       |
+| Checks | `CONVENTIONS.md` § Checks, for the scope of the change                                                                                    | The same                                                                                                                                                |
+| Review | Read your own diff against the Rule map sections and the Working rules, and for anything left behind (debug output, a TODO, a stray file) | Run `review-change`: the reviewers your `Agent coordination` setup names, or a sub-agent with a fresh context when it names none, review the whole diff |
+| Report | What changed, what you ran and its result                                                                                                 | The same, and what each reviewer found in each round                                                                                                    |
 
 - A small change that stops fitting a line above is standard from there: stop and plan before the next edit.
 - When unsure, it is standard.
@@ -47,11 +47,11 @@ Work goes to the first of these that does it right:
 2. **A cheaper model**, in a sub-agent, where your tool lets you choose a sub-agent's model, for the work the table gives it.
 3. **Your own model**, for everything else.
 
-| Work                                                                                                                                                        | Model                         |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Find where something is, list callers, read a log, run the checks and report each command's exit status and what failed                                     | the smallest your tool offers |
-| Carry out the steps of a finished plan, edit docs only, rename across callers, apply one decided pattern to many files                                      | a mid-tier one                |
-| Size and plan a change, design a public API or a type, the work the `security-audit` row names, a bug of unknown cause, an agent doc or a skill, the review | yours, never a cheaper one    |
+| Work                                                                                                                                                                                                                                                               | Model                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| Find where something is, list callers, read a log, run the checks and report each command's exit status and what failed                                                                                                                                            | the smallest your tool offers |
+| Carry out the steps of a finished plan, edit docs only, rename across callers, apply one decided pattern to many files                                                                                                                                             | a mid-tier one                |
+| Size and plan a change, design a public API or a type, the work the `security-audit` row names, a bug of unknown cause, an agent doc or a skill, the EGM reviewers `plan-change` does not give to the mid-tier model, the review when your setup names no reviewer | yours, never a cheaper one    |
 
 - The last row wins over the two above it.
 - A cheaper model takes no design decision. Its brief says to stop and report where a step leaves one open; you decide, then send it back. One that fails twice at a step hands the step back to you.
@@ -66,9 +66,10 @@ Work goes to the first of these that does it right:
 Which tools and models do the work is each contributor's own setup, not a rule. It lives under an `Agent coordination` heading in the personal instruction file your tool reads and you never commit (`CLAUDE.local.md` in Claude Code), and names:
 
 - for each tier of § Use the cheapest thing that gets it right, the model, the effort where the tool sets one, and the sub-agent type where the tool has them;
-- extra reviewers: other tools that `review-change` starts beside its reviewer sub-agent, each with its model, its effort, and the command that runs it read-only and without prompts, with `<model>`, `<effort>`, `<prompt file>` and `<report file>` where the agent fills them in.
+- the model and the effort of each EGM reviewer, within the tier `plan-change` gives it;
+- reviewers: the tools that review a change in `review-change`, each with its model, its effort, and the command that runs it read-only and without prompts, with `<model>`, `<effort>`, `<prompt file>` and `<report file>` where the agent fills them in.
 
-An extra reviewer adds to the review: the reviewer sub-agent still runs on your own model. Read that local file, never the template it is copied from, [`docs/agent-coordination.md`](docs/agent-coordination.md). Without one, pick each tier from the models your tool offers and start no extra reviewer. The setup chooses who does the work and how each tool is started, never how to review: where it conflicts with these files, these files win.
+Reviewers the setup names do the whole review: the agent then starts no reviewer sub-agent and runs no bug review of its own tool. Read that local file, never the template it is copied from, [`docs/agent-coordination.md`](docs/agent-coordination.md). Without one, pick each tier from the models your tool offers and let the reviewer sub-agent review. The setup chooses who does the work and how each tool is started, never how to review: where it conflicts with these files, these files win.
 
 ## Rule map
 

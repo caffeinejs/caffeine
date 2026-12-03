@@ -75,6 +75,10 @@ installed per user, so check for its agents (`egm:egm-implementation-readiness`,
    - "Read the root `AGENTS.md` (give its absolute path) and the rule sections the plan quotes. Check every claim
      against the code. Never use `docs/`, `<package>/docs/**`, a `README.md` other than `.agents/skills/README.md`, or
      `ai/` as evidence: they may be stale."
+
+   Start `egm:egm-codebase-details` on the mid-tier model, in every round. Where the change touches what the
+   `security-audit` row of `AGENTS.md` names, start it on yours. The other reviewers always run on yours. Give each the
+   effort your `Agent coordination` setup names for it, or your tool's default when it names none.
 3. Fix the plan for each Blocker and Major finding, or tell the user why you reject it. A finding that only misuse
    reaches (`review-change` § Severity) is listed, not fixed. List the rest with the plan.
 4. Run a second round only when the first reported a Blocker you fixed or rejected, not one you only listed:

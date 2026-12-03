@@ -3,7 +3,8 @@
 This guide sets up which AI tools and models work on your changes to this repository. [`AGENTS.md`](../AGENTS.md)
 defines the roles: the model tiers under "Use the cheapest thing that gets it right", and the reviewers that
 `review-change` starts. Contributors have different tools, so each one fills those roles in a file git ignores, under
-an `Agent coordination` heading. Without that heading, your agent picks the models itself and starts no extra reviewer.
+an `Agent coordination` heading. Without that heading, your agent picks the models itself, and its own reviewer
+sub-agent reviews.
 
 ## Before you start
 
@@ -13,21 +14,22 @@ an `Agent coordination` heading. Without that heading, your agent picks the mode
 - In Codex, keep the setup out of `AGENTS.override.md`: Codex reads that file instead of the repository's `AGENTS.md`.
   Put it in a git-ignored file in this repository, and have your global `~/.codex/AGENTS.md` name that file for this
   repository only.
-- Install every tool you want as an extra reviewer, sign in, and put it on your `PATH`.
-- Allow your agent to run each extra reviewer's command without a permission prompt, and outside its own sandbox when
-  the reviewer needs the network or a sandbox of its own, as Codex does.
+- Install every tool you want as a reviewer, sign in, and put it on your `PATH`.
+- Allow your agent to run each reviewer's command without a permission prompt, and outside its own sandbox when the
+  reviewer needs the network or a sandbox of its own, as Codex does.
 
 ## Set it up
 
 1. Copy the template below into your personal instruction file.
 2. Fill `### Models`: for each tier, a model your tool offers, its effort (`—` keeps the tool's default), and
    the sub-agent type where the tool has them.
-3. Fill `### Extra reviewers`, or delete that part to keep only your tool's own reviewer. Each command must run the
-   reviewer read-only and without prompts, read the review prompt from `<prompt file>`, and write its report to
-   `<report file>`. Keep `<model>`, `<effort>`, `<prompt file>` and `<report file>` in the command, quoted where a
-   path goes: the agent fills them when it runs it. Fill the row's Model and Effort: `—` would reach the command as
-   it is.
-4. Make a change of your own and ask your agent to hand it over through `review-change`. Check that its report names
+3. If you use the EGM plugin, fill `### EGM reviewers`: `plan-change` says which tier each reviewer runs on.
+4. Fill `### Reviewers`, or delete that part to keep your tool's own reviewer sub-agent. Reviewers named there replace
+   it. Each command must run the reviewer read-only and without prompts, read the review prompt from `<prompt file>`,
+   and write its report to `<report file>`. Keep `<model>`, `<effort>`, `<prompt file>` and `<report file>` in the
+   command, quoted where a path goes: the agent fills them when it runs it. Fill the row's Model and Effort: `—` would
+   reach the command as it is.
+5. Make a change of your own and ask your agent to hand it over through `review-change`. Check that its report names
    every reviewer with its findings.
 
 ## Template
@@ -43,7 +45,13 @@ an `Agent coordination` heading. Without that heading, your agent picks the mode
 | mid-tier |       |        |                |
 | yours    |       |        |                |
 
-### Extra reviewers
+### EGM reviewers
+
+| Reviewer | Model | Effort |
+| -------- | ----- | ------ |
+|          |       |        |
+
+### Reviewers
 
 | Reviewer | Command | Model | Effort |
 | -------- | ------- | ----- | ------ |
@@ -63,7 +71,7 @@ an `Agent coordination` heading. Without that heading, your agent picks the mode
 | mid-tier | `sonnet`     | —      | `general-purpose`                                               |
 | yours    | omit `model` | —      | `general-purpose`                                               |
 
-### Extra reviewers
+### Reviewers
 
 | Reviewer | Command                                                                                                        | Model           | Effort  |
 | -------- | -------------------------------------------------------------------------------------------------------------- | --------------- | ------- |
