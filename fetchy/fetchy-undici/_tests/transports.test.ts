@@ -24,7 +24,7 @@ import {
   ErrFetchyInvalidMultipartBody,
   ErrFetchyInvalidPathArgument,
   type FetchyBuilder,
-  type FetchyClient,
+  type Fetchy,
   type FetchyResponse,
   Field,
   FormURLEncoded,
@@ -103,7 +103,7 @@ let otherURL: string
 const received: Received[] = []
 const replies: Reply[] = []
 const latches: Latch[] = []
-const clients: FetchyClient[] = []
+const clients: Fetchy[] = []
 
 // What the server answers unless a test queued a reply: the request line it read, as JSON.
 function echo(req: { method?: string; url?: string }): Answer {
@@ -197,7 +197,7 @@ afterEach(async () => {
 function clientOver(
   factory: TransportFactory,
   configure: (builder: FetchyBuilder) => FetchyBuilder = builder => builder,
-): FetchyClient {
+): Fetchy {
   const client = configure(newClient().baseURL(baseURL).transportFactory(factory)).build()
   clients.push(client)
   return client
@@ -511,11 +511,11 @@ describe.each(TRANSPORTS)('a call over %s', (_name, factory) => {
     // undici's FormData is no instance of the global class: the JSON converter sent it as `{}`, @Multipart() refused it,
     // and fetch sent it as the text "[object FormData]". Its parts reach the server whichever converter takes it.
     it.each([
-      ['the JSON converter', (client: FetchyClient, form: UndiciFormData) => client.create(ItemsAPI).create(form)],
-      ['@Multipart()', (client: FetchyClient, form: UndiciFormData) => client.create(ItemsAPI).upload(form)],
+      ['the JSON converter', (client: Fetchy, form: UndiciFormData) => client.create(ItemsAPI).create(form)],
+      ['@Multipart()', (client: Fetchy, form: UndiciFormData) => client.create(ItemsAPI).upload(form)],
       [
         'RawRequestBodyConverter',
-        (client: FetchyClient, form: UndiciFormData) => client.create(DocumentsAPI).replace('1', form),
+        (client: Fetchy, form: UndiciFormData) => client.create(DocumentsAPI).replace('1', form),
       ],
     ])("sends every part of undici's own FormData under %s", async (_converter, send) => {
       await send(clientOver(factory()), reportForm())

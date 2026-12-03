@@ -13,8 +13,9 @@ import { classOrMember } from './decorator_util.js'
  * is refused when the client is built, on an operation with `Part()` parameters or a `@Body()` that
  * {@link MultipartRequestBodyConverter} converts.
  *
- * On Node, `fetch` reads every part into memory before it sends the request. The transport of
- * `@caffeinejs/fetchy-undici` streams each part as the connection takes it.
+ * On Node, `FetchTransport` and the transport of `@caffeinejs/fetchy-undici` read each file as the
+ * connection takes it. `FetchTransport` leaves to `fetch` a body whose `FormData` yields an instance of
+ * a custom subclass of `Blob` or `File`, or a `Blob` or `File` that overrides `size` or `stream()`.
  */
 export function Multipart() {
   return classOrMember('Multipart', spec => {

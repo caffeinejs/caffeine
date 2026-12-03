@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { FormURLEncoded } from '../decorators/form_url_encoded.js'
 import { HeaderMap } from '../decorators/header_map.js'
@@ -14,6 +13,7 @@ import { QueryName } from '../decorators/params/query_name.js'
 import { Signal } from '../decorators/params/signal.js'
 import { DELETE, GET, POST } from '../decorators/verbs.js'
 import { ErrFetchyMissingPathArgument } from '../errors.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 

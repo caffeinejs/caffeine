@@ -3,7 +3,6 @@ import { Readable } from 'node:stream'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { HeaderMap } from '../decorators/header_map.js'
 import { Params } from '../decorators/params.js'
@@ -23,6 +22,7 @@ import {
   ErrFetchyTransport,
 } from '../errors.js'
 import { FetchTransportFactory } from '../fetch/index.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'

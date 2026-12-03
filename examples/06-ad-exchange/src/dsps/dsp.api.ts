@@ -3,7 +3,7 @@ import { API, Body, Params, POST, Signal } from '@caffeinejs/fetchy'
 import type { BidRequest, BidResponse, WinNotice } from './dsp.schemas.js'
 
 /**
- * The two calls the exchange makes to a DSP. `FetchyClient.create(DSPAPI)` fills the fields in, one client per DSP.
+ * The two calls the exchange makes to a DSP. `Fetchy.create(DSPAPI)` fills the fields in, one client per DSP.
  *
  * A 204 converts to `undefined`, a DSP that passes; any other status that is not 2xx rejects with `ErrFetchyHTTP`,
  * and a body that is not JSON rejects from the converter. Nothing here retries: the resilience policies decide that.

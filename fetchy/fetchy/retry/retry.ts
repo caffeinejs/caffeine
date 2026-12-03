@@ -81,7 +81,7 @@ interface Call {
 /**
  * Retries a request per its operation's `@Retry()`: on a response that is not ok whose status is in `statusCodes`, or a
  * network failure (an `ErrFetchyNetwork`, or an error whose code names one), for a method in `methods`, waiting
- * `backoff` between attempts. Every `@Retry()` operation needs it: `FetchyClient.create()` throws
+ * `backoff` between attempts. Every `@Retry()` operation needs it: `Fetchy.create()` throws
  * {@link ErrFetchyRetryNotInstalled} otherwise. Add it with `FetchyBuilder.addInterceptor(RetryInterceptor.INSTANCE)`,
  * or a `new RetryInterceptor({ budget })`.
  *

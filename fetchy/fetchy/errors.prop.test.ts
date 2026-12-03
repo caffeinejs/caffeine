@@ -2,7 +2,6 @@ import { fc, it } from '@fast-check/vitest'
 import { describe, expect } from 'vitest'
 
 import type { Authenticator } from './authenticator.js'
-import { newClient } from './client_builder.js'
 import { API } from './decorators/api.js'
 import { Params } from './decorators/params.js'
 import { Param } from './decorators/params/param.js'
@@ -20,6 +19,7 @@ import {
   ErrFetchyTooManyAuthenticationAttempts,
   ErrFetchyTransport,
 } from './errors.js'
+import { newClient } from './fetchy_builder.js'
 import { noop } from './noop.js'
 import { fakeJSONResponse, fetchFailure, TestTransportFactory, undiciFailure } from './transport.testkit.js'
 

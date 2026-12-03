@@ -159,7 +159,7 @@ function resolveRetryOptions(options: Partial<RetryOptions>): RetryOptions {
  * a jittered exponential backoff from 500 ms. A method-level `@Retry()` replaces a class-level one whole; options are
  * not merged across levels. `RetryInterceptor` says what is retried and when.
  *
- * The client must carry a `RetryInterceptor`: `FetchyClient.create()` throws `ErrFetchyRetryNotInstalled` otherwise.
+ * The client must carry a `RetryInterceptor`: `Fetchy.create()` throws `ErrFetchyRetryNotInstalled` otherwise.
  * @throws {@link ErrFetchyInvalidRetryOptions} when an option cannot work, such as `maxAttempts: 0`, a negative
  * `backoff`, a method that is not an HTTP token, or a header option that is not a valid header name.
  */

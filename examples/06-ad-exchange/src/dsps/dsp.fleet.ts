@@ -1,7 +1,7 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import { logToken } from '@caffeinejs/application/logger'
 import { Injectable, type OnDestroy } from '@caffeinejs/di'
-import { type FetchyClient, newClient } from '@caffeinejs/fetchy'
+import { type Fetchy, newClient } from '@caffeinejs/fetchy'
 import { UndiciTransportFactory } from '@caffeinejs/fetchy-undici'
 import { compose, type Operation, type PolicyLike } from '@caffeinejs/resilience'
 import { ResilienceRegistry } from '@caffeinejs/resilience/aop'
@@ -59,7 +59,7 @@ export class DSP {
   readonly tmax: number
   readonly #bids: DSPAPI
   readonly #notices: DSPAPI
-  readonly #clients: readonly FetchyClient[]
+  readonly #clients: readonly Fetchy[]
   readonly #registry: ResilienceRegistry
   readonly #bid: Operation<BidResult, BidRequest>
   readonly #outcomes = Object.fromEntries(OUTCOMES.map(outcome => [outcome, 0])) as Record<Outcome, number>
@@ -72,7 +72,7 @@ export class DSP {
     // One connection per call the bulkhead lets through, so no bid waits for a socket. Win notices pass no bulkhead,
     // so they get connections of their own: a DSP that holds its notices would otherwise hold every bid's socket.
     const connections = registry.bulkhead(config.id).metrics().maxAllowedConcurrentCalls
-    const client = (): FetchyClient =>
+    const client = (): Fetchy =>
       newClient().baseURL(config.url).transportFactory(new UndiciTransportFactory({ connections })).build()
     const bids = client()
     const notices = client()

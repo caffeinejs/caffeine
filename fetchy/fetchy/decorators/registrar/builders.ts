@@ -102,7 +102,7 @@ export class ClassBuilder extends SpecBuilder {
 export class MethodBuilder extends SpecBuilder {
   /** The member that declares the operation. */
   readonly name: string | symbol
-  /** The key under which a client built by `FetchyClient.create()` holds this operation's invoker. */
+  /** The key under which a client built by `Fetchy.create()` holds this operation's invoker. */
   readonly key: symbol
 
   #httpMethod?: string

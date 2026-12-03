@@ -19,7 +19,7 @@ import { checkedTransport, type Transport, type TransportFactory } from './trans
 
 type AnyCtor = new (...args: any[]) => any
 
-export interface FetchyClientOptions {
+export interface FetchyOptions {
   baseURL: string
   transportFactory: TransportFactory
   interceptors: readonly Interceptor[]
@@ -206,14 +206,14 @@ function validateMethodSpec(name: string, spec: MethodSpec): void {
  * Builds API clients from classes decorated with `@API()`, all sharing this client's base URL,
  * transport, interceptors and call adapters. Make one with {@link FetchyBuilder}.
  */
-export class FetchyClient {
+export class Fetchy {
   private readonly transport: Transport
   // What every operation sends through: the transport, behind the authenticator when the client has one.
   private readonly sender: Transport
   private readonly timeout: Duration
   private closing: Promise<void> | undefined
 
-  constructor(private readonly options: FetchyClientOptions) {
+  constructor(private readonly options: FetchyOptions) {
     this.timeout =
       options.timeout === undefined ? DEFAULT_TIMEOUT : checkTimeout('FetchyBuilder.timeout', options.timeout)
     this.transport = options.transportFactory.provide(options.baseURL)

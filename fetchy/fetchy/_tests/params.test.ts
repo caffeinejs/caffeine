@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Header } from '../decorators/params/header.js'
@@ -8,6 +7,7 @@ import { Param } from '../decorators/params/param.js'
 import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
 import { GET } from '../decorators/verbs.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 

@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { CallbackCallAdapterFactory } from '../callback/index.js'
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Callback } from '../decorators/callback.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
 import { GET } from '../decorators/verbs.js'
 import { ErrFetchyClientNotBuilt, ErrFetchyHTTP, ErrFetchyMissingCallbackArgument } from '../errors.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 

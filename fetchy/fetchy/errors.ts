@@ -884,7 +884,7 @@ export class ErrFetchyInvalidMultipartBody extends ErrFetchy {
 
 /**
  * Thrown, synchronously, when an operation is called on something other than a client built by
- * `FetchyClient.create()` that serves it:
+ * `Fetchy.create()` that serves it:
  *
  * - an instance constructed with `new` rather than `create()`;
  * - the class's own constructor, which runs before `create()` wires the client;
@@ -894,7 +894,7 @@ export class ErrFetchyInvalidMultipartBody extends ErrFetchy {
 export class ErrFetchyClientNotBuilt extends ErrFetchy {
   constructor(method: string) {
     super(
-      errMessage(`Cannot call "${method}": "this" is not a client built by FetchyClient.create() that includes it`)
+      errMessage(`Cannot call "${method}": "this" is not a client built by Fetchy.create() that includes it`)
         .reference('@caffeinejs/fetchy', ErrFetchyClientNotBuilt)
         .build(),
       'ERR_FETCHY_CLIENT_NOT_BUILT',
