@@ -21,7 +21,8 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api'
 
-import { Traced, TracedAspect } from './aop/aop.js'
+import { Counted, CountedAspect } from './aop/counted.js'
+import { Traced, TracedAspect } from './aop/traced.js'
 import { FrameContextManager, kAttachStorage, probeManager } from './context_manager.js'
 import { ServerOwners } from './server_owners.js'
 import { SCOPE, Telemetry } from './telemetry.js'
@@ -196,6 +197,9 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
     )
 
     kit.container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Traced)))
+    kit.container.aspect(CountedAspect, s =>
+      s.toClass(CountedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Counted)),
+    )
   }
 }
 

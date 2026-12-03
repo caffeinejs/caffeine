@@ -2,17 +2,18 @@
 
 OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
 OpenTelemetry SDK the application builds, and with `o.manage()` shuts it down; the HTTP plugin records one span and one measurement per
-request; `@Traced()` puts a method in a span of its own. Nothing is instrumented unless you ask for it.
+request; `@Traced()` puts a method in a span of its own, and `@Counted(...)` adds to a counter each time a method
+completes. Nothing is instrumented unless you ask for it.
 
 ```sh
 npm install -E @caffeinejs/o11y @opentelemetry/api
 ```
 
-| Import from             | What                                                                                    |
-| ----------------------- | --------------------------------------------------------------------------------------- |
-| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered` |
-| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed     |
-| `@caffeinejs/o11y/aop`  | `@Traced()`                                                                             |
+| Import from             | What                                                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered`                                          |
+| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed                                              |
+| `@caffeinejs/o11y/aop`  | `@Traced()`, `@Counted(...)`, the `TracedOptions`, `CountedOptions`, `TelemetryDecorator` and `ReusableTelemetryDecorator` types |
 
 ## The `O11y` feature
 
@@ -134,7 +135,9 @@ adds no status and no `error.type` of its own.
 
 One `http.server.request.duration` measurement, a histogram in seconds, with `http.request.method`, `http.route`,
 `url.scheme`, `http.response.status_code` and, on a 5xx, `error.type`. The span and the measurement cover the same
-interval, so the time an exporter spends on the span is in neither.
+interval, so the time an exporter spends on the span is in neither. Without
+`o.meterProvider(...)`, a meter provider registered with the OpenTelemetry API after start-up is picked up by the next
+measured request.
 
 The span is the active one inside the handler, in everything it awaits, and in work the request leaves behind, a
 `ctx.server.waitUntil(...)` task included. An incoming `traceparent` is continued through the propagator the SDK
@@ -168,6 +171,20 @@ class HomeController {
 
 With tracing off application-wide, `telemetry({ tracing: true })` traces only the routes that ask.
 
+### Duration buckets
+
+`o.durationBuckets(...)` sets the bucket boundaries of `http.server.request.duration`, in ascending order. Unset, they are
+those of the HTTP semantic conventions, 5 ms to 10 s:
+
+```ts
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+
+app.use(o11y(o => o.durationBuckets([10 * Millisecond, 100 * Millisecond, 1 * Second, 30 * Second])))
+```
+
+- Give every `o11y()` on one meter provider the same boundaries: they share one histogram, and only one set is used.
+- A View that sets an aggregation, or a metric reader's own when no View matches, wins over them.
+
 ### `traceresponse`
 
 A traced answer carries a W3C `traceresponse` header, `00-<trace id>-<span id>-<flags>`, so a client can find the trace
@@ -187,9 +204,15 @@ app.errorHandling(e => e.correlationID(traceCorrelationID))
 
 ## AOP: `@caffeinejs/o11y/aop`
 
+Both decorators reach methods of classes the container builds, with the `O11y` feature installed. On a static or a
+private method, which is never woven, each throws `ErrInvalidDecorator` when the class is defined.
+
+### `@Traced()`
+
 `@Traced()` runs a method in a span that is a child of the span active when it is called, named
-`ClassName.methodName`, or the name given. What the method throws, or rejects with, is recorded with status `ERROR`
-and reaches the caller unchanged. What it returns reaches the caller as follows:
+`ClassName.methodName`, or the method's name alone when the class has none that can be read, or the name given. What the
+method throws, or rejects with, is recorded with status `ERROR` and reaches the caller unchanged. What it returns
+reaches the caller as follows:
 
 | The method returns   | The caller gets                                                   | The span ends                                                                                                 |
 | -------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -198,8 +221,8 @@ and reaches the caller unchanged. What it returns reaches the caller as follows:
 | A `Promise` subclass | The very same object, its own methods included                    | When it settles. Observing it calls its `then`, which starts a lazy one, and counts as handling its rejection |
 | Any other thenable   | The same object, never subscribed to, so lazy work does not start | When the method returns                                                                                       |
 
-A failure to record the span, such as a span processor that throws, goes to the OpenTelemetry diagnostics logger and
-never reaches the caller.
+A failure to record the span, such as a span processor that throws, goes to the OpenTelemetry diagnostics logger, in a
+line that names the class and the method, such as `of "Orders.place"`, and never reaches the caller.
 
 ```ts
 import { Traced } from '@caffeinejs/o11y/aop'
@@ -210,15 +233,91 @@ class PetsRepository {
     // ...
   }
 
-  @Traced('pets.count')
+  @Traced({ name: 'pets.count' })
   async count(): Promise<number> {
     // ...
   }
 }
 ```
 
-It reaches methods of classes the container builds, with the `O11y` feature installed. On a static or a private method,
-which is never woven, it throws `ErrInvalidDecorator` when the class is defined.
+| Option       | Default                | What it sets                                                                                       |
+| ------------ | ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `name`       | `ClassName.methodName` | The span's name                                                                                    |
+| `kind`       | `SpanKind.INTERNAL`    | The span's kind                                                                                    |
+| `attributes` | None                   | Attributes the span starts with: an object, or a function of the call's arguments that returns one |
+
+Each span carries these attributes. An attribute of either name in the options is dropped:
+
+| Attribute            | Value                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `code.function.name` | `ClassName.methodName`, or the method's name alone when the class has none that can be read |
+| `error.type`         | On a failure: the error's `name`, or `_OTHER` when it has none                              |
+
+- `attributes` is called before the method runs, with the arguments of the call, and for a span that is then not sampled
+  too, so a sampler sees them. When it throws, the span starts without them, and the failure goes to the OpenTelemetry
+  diagnostics logger and never reaches the caller.
+- To reuse one, keep it in a constant: `const traced = Traced({ name: 'shop.call' })`, then `@traced` on each method. Each
+  span has its own `code.function.name`. A callback kept this way names its parameters, such as
+  `(order: Order) => ({ 'shop.order.channel': order.channel })`, and the decorator goes on methods whose arguments it can
+  take.
+
+### `@Counted(options)`
+
+`@Counted(...)` adds to an OpenTelemetry counter each time a call of the method completes: when it returns or throws, or,
+for a promise, when it settles. A failed call is counted too, and its error reaches the caller unchanged.
+
+```ts
+import { Counted } from '@caffeinejs/o11y/aop'
+
+class Shop {
+  @Counted({
+    name: 'shop.orders',
+    unit: '{order}',
+    attributes: order => ({ 'shop.order.channel': order.channel }),
+  })
+  async place(order: Order): Promise<void> {
+    // ...
+  }
+
+  @Counted({ name: 'shop.items', unit: '{item}', value: items => items.length })
+  restock(items: Item[]): void {
+    // ...
+  }
+}
+```
+
+| Option        | Default  | What it sets                                                                                            |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| `name`        | Required | The counter's name                                                                                      |
+| `description` | None     | The counter's description                                                                               |
+| `unit`        | None     | What is counted, such as `{order}`                                                                      |
+| `errorsOnly`  | `false`  | Counts only the calls that throw or reject                                                              |
+| `attributes`  | None     | Attributes added to each measurement: an object, or a function of the call's arguments that returns one |
+| `value`       | 1        | How much one call adds: a function of the call's arguments that returns a finite number of 0 or more    |
+
+Each measurement carries these attributes. An attribute of either name in the options is dropped:
+
+| Attribute            | Value                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `code.function.name` | `ClassName.methodName`, or the method's name alone when the class has none that can be read |
+| `error.type`         | On a failure: the error's `name`, or `_OTHER` when it has none                              |
+
+- `attributes` and `value` are called when the call completes, with its arguments as the method left them, and only for a
+  call that is counted.
+- When `attributes` throws, the call is counted without them. When `value` throws, or gives a negative or non-finite
+  number, nothing is added. These failures, and any other failure to record, go to the OpenTelemetry diagnostics logger,
+  in a line that names the class and the method, such as `of "Orders.place"`, and never reach the caller.
+- Methods that share a `name` add to one counter. Give them the same `unit` and `description`: with another unit the SDK
+  exports two metrics of one name.
+- To reuse one, keep it in a constant: `const counted = Counted({ name: 'shop.orders' })`, then `@counted` on each method.
+  A callback kept this way names its parameters, such as `(order: Order) => order.items.length`, and the decorator goes on
+  methods whose arguments every callback can take.
+- Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id.
+- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
+  `Promise` counts as a success when the method returns it.
+- With `@Traced()` on the same method, the call is counted inside the span.
+- With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted: a retried call adds once per
+  attempt, a call a circuit breaker refuses adds nothing, and one a fallback recovers counts as a failure.
 
 ## Start-up refusals
 
@@ -230,4 +329,10 @@ which is never woven, it throws `ErrInvalidDecorator` when the class is defined.
 | `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Call `o.manage()` on the `O11y` of the application that started the other SDK, and close it first; or shut that SDK down and clear the OpenTelemetry API yourself; or give that SDK to `O11y((o) => o.sdk(...))` |
 | `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                                       |
 | `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `telemetry({ tracing: false })` or `telemetry(false)`                                                                                                                                                      |
+| `ErrConfiguration`: `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries ...`                            | Pass finite, non-negative durations in ascending order                                                                                                                                                           |
 | `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                                     |
+| `ErrInvalidDecorator`: `Cannot trace "m": it already carries @Traced`                                                                                 | Keep one `@Traced()` on the method                                                                                                                                                                               |
+| `ErrInvalidDecorator`: `Cannot trace "m": its span name is empty`                                                                                     | Pass a name that is not empty, or leave it out                                                                                                                                                                   |
+| `ErrInvalidDecorator`: `Cannot count "m": @Counted is on a static method, which is never woven`                                                       | Move `@Counted(...)` to a public instance method                                                                                                                                                                 |
+| `ErrInvalidDecorator`: `Cannot count "m": "1st" is not a counter name`                                                                                | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
+| `ErrInvalidDecorator`: `Cannot count "m": it already carries @Counted`                                                                                | Keep one `@Counted(...)` on the method                                                                                                                                                                           |

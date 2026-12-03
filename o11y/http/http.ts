@@ -9,7 +9,7 @@ import {
   type IRequest,
   type RouteOptions,
 } from '@caffeinejs/http'
-import { Second } from '@caffeinejs/std/duration'
+import { formatDuration, Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   diag,
@@ -22,13 +22,14 @@ import {
   trace,
   type Attributes,
   type Context,
+  type MetricOptions,
   type Span,
   type TextMapGetter,
 } from '@opentelemetry/api'
 
 import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
-import { activeTraceID, SCOPE, Telemetry } from '../telemetry.js'
+import { activeTraceID, errorType, instrument, SCOPE, Telemetry } from '../telemetry.js'
 
 declare module '@caffeinejs/http' {
   interface RouteOptions {
@@ -49,7 +50,23 @@ export interface TelemetryRouteConfig {
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
-const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+// The boundaries the HTTP semantic conventions give for `http.server.request.duration`.
+const DURATION_BUCKETS: readonly Duration[] = [
+  5 * Millisecond,
+  10 * Millisecond,
+  25 * Millisecond,
+  50 * Millisecond,
+  75 * Millisecond,
+  100 * Millisecond,
+  250 * Millisecond,
+  500 * Millisecond,
+  750 * Millisecond,
+  1 * Second,
+  2.5 * Second,
+  5 * Second,
+  7.5 * Second,
+  10 * Second,
+]
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
   'DELETE',
@@ -74,6 +91,11 @@ const HEADERS: TextMapGetter<IRequest> = {
 
 type OwnSettings = Readonly<Required<TelemetryRouteConfig>>
 
+interface HTTPSettings {
+  readonly own: OwnSettings
+  readonly durationBuckets: readonly Duration[]
+}
+
 interface RoutePolicy extends OwnSettings {
   /** The route template without the base path; `undefined` for a request no route matched. */
   readonly route: string | undefined
@@ -95,6 +117,7 @@ interface RequestState {
 export class O11yHTTPBuilder {
   #tracing = true
   #metrics = true
+  #durationBuckets: readonly Duration[] = DURATION_BUCKETS
 
   /** One server span per request, on unless a route says otherwise. */
   tracing(enabled = true): this {
@@ -108,8 +131,32 @@ export class O11yHTTPBuilder {
     return this
   }
 
-  [kBuild](): OwnSettings {
-    return { tracing: this.#tracing, metrics: this.#metrics }
+  /**
+   * Sets the bucket boundaries of `http.server.request.duration`, in ascending order, such as
+   * `[10 * Millisecond, 1 * Second]`; unset, those of the HTTP semantic conventions, 5 ms to 10 s.
+   *
+   * Give every `o11y()` on one meter provider the same boundaries: they share one histogram, and only one set is used. A
+   * View that sets an aggregation, or a metric reader's own when no View matches, wins over them.
+   *
+   * @throws ErrConfiguration at start-up when a boundary is negative or not finite, or the boundaries are not in ascending
+   * order.
+   */
+  durationBuckets(boundaries: readonly Duration[]): this {
+    const usable = boundaries.every(
+      (boundary, i) => Number.isFinite(boundary) && boundary >= 0 && (i === 0 || boundary > boundaries[i - 1]!),
+    )
+    if (!usable) {
+      throw refusal(
+        `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries in ascending order, got [${boundaries.map(formatDuration).join(', ')}]`,
+        'Pass finite, non-negative durations in ascending order, such as durationBuckets([10 * Millisecond, 100 * Millisecond, 1 * Second])',
+      )
+    }
+    this.#durationBuckets = [...boundaries]
+    return this
+  }
+
+  [kBuild](): HTTPSettings {
+    return { own: { tracing: this.#tracing, metrics: this.#metrics }, durationBuckets: this.#durationBuckets }
   }
 }
 
@@ -118,16 +165,16 @@ function attempt(point: string, fn: () => void): void {
   try {
     fn()
   } catch (error) {
-    diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+    try {
+      diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+    } catch {
+      // The application's diagnostics logger may throw.
+    }
   }
 }
 
 function guarded<A extends unknown[]>(point: string, fn: (...args: A) => void): (...args: A) => void {
   return (...args) => attempt(point, () => fn(...args))
-}
-
-function errorType(err: Error): string {
-  return typeof err.name === 'string' && err.name !== '' ? err.name : '_OTHER'
 }
 
 function refusal(problem: string, ...solutions: string[]): ErrConfiguration {
@@ -168,7 +215,7 @@ function resolveSetting(where: string, value: unknown, own: OwnSettings): OwnSet
   )
 }
 
-function register(own: OwnSettings, context: HTTPSetupContext): void {
+function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupContext): void {
   if (!context.hasFeature('o11y')) {
     throw new ErrFeatureNotInstalled('o11y', 'Install it with .install(O11y(...)) on the application')
   }
@@ -180,11 +227,17 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
   // Read here: a hook that captured `context` would keep the whole application reachable from the context manager.
   const serverName = context.server.name
   const tracer = telemetry.tracer(SCOPE)
-  const duration = telemetry.meter(SCOPE).createHistogram('http.server.request.duration', {
+  const options: MetricOptions = {
     unit: 's',
     description: 'Duration of HTTP server requests',
-    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
-  })
+    advice: { explicitBucketBoundaries: durationBuckets.map(boundary => boundary / Second) },
+  }
+  const duration = instrument(telemetry, meter => meter.createHistogram('http.server.request.duration', options))
+  // With metrics off, made only once a route that turned them on is measured: the first made on a meter provider fixes
+  // the boundaries for every other `o11y()` there.
+  if (own.metrics) {
+    duration()
+  }
   const states = new WeakMap<IContext, RequestState>()
 
   // The server span is the active context of every continuation its request's frame carries.
@@ -329,7 +382,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
         if (type !== undefined) {
           attributes['error.type'] = type
         }
-        duration.record((end - state.start) / Second, attributes)
+        duration().record((end - state.start) / Second, attributes)
       })
     }
 
@@ -406,7 +459,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
  *
  * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
  * @throws ErrConfiguration at start-up when tracing is on and another context manager is registered, or none is while a
- * tracer provider records, and for a route whose `telemetry` setting is not one.
+ * tracer provider records, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
  */
 export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
   return {

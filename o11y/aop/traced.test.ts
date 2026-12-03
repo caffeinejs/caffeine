@@ -8,20 +8,22 @@ import {
   diag,
   DiagLogLevel,
   ROOT_CONTEXT,
+  SpanKind,
   SpanStatusCode,
   trace,
   type Context,
   type ContextManager,
   type SpanOptions,
+  type Tracer,
   type TracerProvider,
 } from '@opentelemetry/api'
-import { TracerProvider as SDKTracerProvider } from '@opentelemetry/sdk-trace'
+import { SamplingDecision, TracerProvider as SDKTracerProvider, type ReadableSpan } from '@opentelemetry/sdk-trace'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { O11y } from '../o11y.js'
 import { telemetryHarness, type TelemetryHarness } from '../otel.testkit.js'
 import { Telemetry } from '../telemetry.js'
-import { Traced } from './aop.js'
+import { Traced } from './traced.js'
 
 describe('@Traced', () => {
   let h: TelemetryHarness
@@ -80,7 +82,7 @@ describe('@Traced', () => {
 
   it('names the span as given', async () => {
     class Orders {
-      @Traced('orders.place')
+      @Traced({ name: 'orders.place' })
       place(): string {
         return 'placed'
       }
@@ -90,6 +92,202 @@ describe('@Traced', () => {
     orders.place()
 
     expect((await h.spans(1))[0]?.name).toBe('orders.place')
+  })
+
+  it('gives the span the kind set, and INTERNAL without one', async () => {
+    class Orders {
+      @Traced({ kind: SpanKind.CLIENT })
+      place(): string {
+        return 'placed'
+      }
+
+      @Traced()
+      ship(): string {
+        return 'shipped'
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+    orders.ship()
+
+    expect((await h.spans(2)).map(span => span.kind)).toEqual([SpanKind.CLIENT, SpanKind.INTERNAL])
+  })
+
+  it('adds fixed attributes, and those computed from the arguments', async () => {
+    class Orders {
+      @Traced({ attributes: { 'shop.order.channel': 'web' } })
+      place(): string {
+        return 'placed'
+      }
+
+      @Traced({ attributes: id => ({ 'shop.order.id': id }) })
+      ship(id: string): string {
+        return id
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+    orders.ship('o-1')
+
+    expect((await h.spans(2)).map(span => span.attributes)).toEqual([
+      { 'shop.order.channel': 'web', 'code.function.name': 'Orders.place' },
+      { 'shop.order.id': 'o-1', 'code.function.name': 'Orders.ship' },
+    ])
+  })
+
+  // A sampler decides on the attributes the span starts with: computed after the method, they would hold 2.
+  it('computes attributes before the method runs, and gives them to the sampler', async () => {
+    const sampled: unknown[] = []
+    const ended: ReadableSpan[] = []
+    const provider = new SDKTracerProvider({
+      sampler: {
+        shouldSample: (_context, _traceId, _spanName, _spanKind, attributes) => {
+          sampled.push({ ...attributes })
+          return { decision: SamplingDecision.RECORD_AND_SAMPLED }
+        },
+        toString: () => 'KeepingSampler',
+      },
+      spanProcessors: [
+        {
+          onStart: () => undefined,
+          onEnd: span => {
+            ended.push(span)
+          },
+          forceFlush: async () => undefined,
+          shutdown: async () => undefined,
+        },
+      ],
+    })
+    class Orders {
+      @Traced({ attributes: items => ({ 'shop.items': items.length }) })
+      place(items: string[]): void {
+        items.push('b')
+      }
+    }
+    const orders = await boot(Orders, provider)
+
+    orders.place(['a'])
+
+    expect(sampled).toEqual([{ 'shop.items': 1, 'code.function.name': 'Orders.place' }])
+    expect(ended.map(span => span.attributes)).toEqual([{ 'shop.items': 1, 'code.function.name': 'Orders.place' }])
+  })
+
+  it('keeps its own attributes over those of the options', async () => {
+    class Orders {
+      @Traced({ attributes: { 'code.function.name': 'x', 'error.type': 'x' } })
+      place(): string {
+        return 'placed'
+      }
+
+      @Traced({ attributes: { 'code.function.name': 'x', 'error.type': 'x' } })
+      ship(): string {
+        throw new TypeError('out of stock')
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+    expect(() => orders.ship()).toThrow(TypeError)
+
+    expect((await h.spans(2)).map(span => span.attributes)).toEqual([
+      { 'code.function.name': 'Orders.place' },
+      { 'code.function.name': 'Orders.ship', 'error.type': 'TypeError' },
+    ])
+  })
+
+  // The SDK drops the attributes over its limit, the last ones first.
+  it('keeps code.function.name when the options fill the attribute limit of the span', async () => {
+    const ended: ReadableSpan[] = []
+    const provider = new SDKTracerProvider({
+      spanLimits: { attributeCountLimit: 1 },
+      spanProcessors: [
+        {
+          onStart: () => undefined,
+          onEnd: span => {
+            ended.push(span)
+          },
+          forceFlush: async () => undefined,
+          shutdown: async () => undefined,
+        },
+      ],
+    })
+    class Orders {
+      @Traced({ attributes: { 'shop.order.channel': 'web' } })
+      place(): string {
+        return 'placed'
+      }
+    }
+    const orders = await boot(Orders, provider)
+
+    orders.place()
+
+    expect(ended.map(span => span.attributes)).toEqual([{ 'code.function.name': 'Orders.place' }])
+  })
+
+  it('marks a failed span with the error type', async () => {
+    class Orders {
+      @Traced()
+      place(): string {
+        throw new TypeError('out of stock')
+      }
+
+      @Traced()
+      async ship(): Promise<string> {
+        throw new RangeError('too far')
+      }
+    }
+    const orders = await boot(Orders)
+
+    expect(() => orders.place()).toThrow(TypeError)
+    await expect(orders.ship()).rejects.toBeInstanceOf(RangeError)
+
+    expect((await h.spans(2)).map(span => span.attributes['error.type'])).toEqual(['TypeError', 'RangeError'])
+  })
+
+  it('traces each method one decorator is reused on under its own method name', async () => {
+    const traced = Traced({ name: 'shop.call' })
+    class Orders {
+      @traced
+      place(): string {
+        return 'placed'
+      }
+
+      @traced
+      ship(): string {
+        return 'shipped'
+      }
+    }
+    const orders = await boot(Orders)
+
+    orders.place()
+    orders.ship()
+
+    expect((await h.spans(2)).map(span => [span.name, span.attributes['code.function.name']])).toEqual([
+      ['shop.call', 'Orders.place'],
+      ['shop.call', 'Orders.ship'],
+    ])
+  })
+
+  it('uses the @Traced of a subclass that overrides a traced method', async () => {
+    class Orders {
+      @Traced({ name: 'orders.place' })
+      place(): string {
+        return 'placed'
+      }
+    }
+    class ExpressOrders extends Orders {
+      @Traced({ name: 'express.place' })
+      override place(): string {
+        return 'placed fast'
+      }
+    }
+    const orders = await boot(ExpressOrders)
+
+    orders.place()
+
+    expect((await h.spans(1)).map(span => span.name)).toEqual(['express.place'])
   })
 
   it('ends the span when an async method settles, and resolves to its value', async () => {
@@ -311,6 +509,33 @@ describe('@Traced', () => {
     expect(definePrivate).toThrow(/^Cannot trace "#m": @Traced is on a private method/)
   })
 
+  it('refuses a second @Traced on one method', () => {
+    const defineTwice = (): unknown =>
+      class X {
+        @Traced()
+        @Traced({ name: 'orders.place' })
+        m(): void {
+          return undefined
+        }
+      }
+
+    expect(defineTwice).toThrow(expect.objectContaining({ code: 'ERR_INVALID_DECORATOR' }))
+    expect(defineTwice).toThrow(/^Cannot trace "m": it already carries @Traced/)
+  })
+
+  it('refuses an empty span name', () => {
+    const defineEmpty = (): unknown =>
+      class X {
+        @Traced({ name: '' })
+        m(): void {
+          return undefined
+        }
+      }
+
+    expect(defineEmpty).toThrow(expect.objectContaining({ code: 'ERR_INVALID_DECORATOR' }))
+    expect(defineEmpty).toThrow(/^Cannot trace "m": its span name is empty/)
+  })
+
   it('names every call of a method, not only the first', async () => {
     class Orders {
       @Traced()
@@ -326,6 +551,23 @@ describe('@Traced', () => {
     expect((await h.spans(2)).map(span => span.name)).toEqual(['Orders.place', 'Orders.place'])
   })
 
+  it.each([
+    ['is anonymous', ''],
+    ['has a static name that is not text', Symbol('orders')],
+  ])('names the span after the method alone when the class %s', async (_case, name) => {
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    Object.defineProperty(Orders, 'name', { value: name })
+    const orders = await boot(Orders)
+
+    expect(orders.place()).toBe('placed')
+    expect(h.ended.map(span => span.name)).toEqual(['place'])
+  })
+
   describe('when a span cannot be recorded', () => {
     let error: ReturnType<typeof vi.fn<(message: string, ...args: unknown[]) => void>>
 
@@ -336,6 +578,27 @@ describe('@Traced', () => {
 
     afterEach(() => {
       diag.disable()
+    })
+
+    it('runs the method in its span when attributes throws, and reports it', async () => {
+      class Orders {
+        @Traced({
+          attributes: () => {
+            throw new Error('attributes down')
+          },
+        })
+        place(): string | undefined {
+          return trace.getActiveSpan()?.spanContext().spanId
+        }
+      }
+      const orders = await boot(Orders)
+
+      const active = orders.place()
+
+      const [span] = await h.spans(1)
+      expect(active).toBe(span?.spanContext().spanId)
+      expect(span?.attributes).toEqual({ 'code.function.name': 'Orders.place' })
+      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "attributes" of "Orders.place"')
     })
 
     it('runs the method once, untraced, when the tracer cannot start a span', async () => {
@@ -359,7 +622,34 @@ describe('@Traced', () => {
 
       expect(orders.place()).toBe('placed')
       expect(calls).toBe(1)
-      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "start"')
+      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "start" of "Orders.place"')
+    })
+
+    it('runs the method once when the tracer cannot start a span and the diagnostics logger throws', async () => {
+      error.mockImplementation(() => {
+        throw new Error('sink down')
+      })
+      const broken: TracerProvider = {
+        getTracer: () =>
+          ({
+            startSpan: () => {
+              throw new Error('tracer down')
+            },
+          }) as never,
+      }
+      let calls = 0
+      class Orders {
+        @Traced()
+        place(): string {
+          calls++
+          return 'placed'
+        }
+      }
+      const orders = await boot(Orders, broken)
+
+      expect(orders.place()).toBe('placed')
+      expect(calls).toBe(1)
+      expect(error).toHaveBeenCalledTimes(1)
     })
 
     it('returns a Promise subclass whose then throws, and ends its span', async () => {
@@ -381,7 +671,52 @@ describe('@Traced', () => {
 
       expect(result).toBe(made)
       expect(h.ended.length).toBe(1)
-      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "then"')
+      expect(error.mock.calls[0]?.[0]).toBe('Cannot record @Traced telemetry on "then" of "Orders.place"')
+    })
+
+    it('ends the span once when a Promise subclass subscribes and then throws', async () => {
+      let ends = 0
+      const counting: TracerProvider = {
+        getTracer: scope =>
+          ({
+            startSpan: (...args: Parameters<Tracer['startSpan']>) => {
+              const span = h.tracerProvider.getTracer(scope).startSpan(...args)
+              const end = span.end.bind(span)
+              span.end = time => {
+                ends++
+                end(time)
+              }
+              return span
+            },
+          }) as never,
+      }
+      class Broken<T> extends Promise<T> {
+        override then<A = T, B = never>(
+          onFulfilled?: ((value: T) => A | PromiseLike<A>) | null,
+          onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+        ): Promise<A | B> {
+          void super.then(onFulfilled, onRejected)
+          throw new Error('then down')
+        }
+      }
+      let settle!: (value: string) => void
+      const made = new Broken<string>(resolve => {
+        settle = resolve
+      })
+      class Orders {
+        @Traced()
+        place(): Broken<string> {
+          return made
+        }
+      }
+      const orders = await boot(Orders, counting)
+
+      expect(orders.place()).toBe(made)
+      expect(ends).toBe(1)
+
+      settle('placed')
+      await new Promise(resolve => setImmediate(resolve))
+      expect(ends).toBe(1)
     })
   })
 
@@ -449,6 +784,28 @@ describe('@Traced', () => {
 
       await expect(orders.place()).resolves.toBe('placed')
       expect(calls).toBe(1)
+    })
+
+    it('reports the span it cannot end, naming the class and the method', async () => {
+      const error = vi.fn<(message: string, ...args: unknown[]) => void>()
+      diag.setLogger({ error, warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }, DiagLogLevel.ERROR)
+      try {
+        class Orders {
+          @Traced()
+          place(): string {
+            return 'placed'
+          }
+        }
+        const orders = await boot(Orders, throwingProvider())
+
+        orders.place()
+
+        expect(error.mock.calls.map(([message]) => message)).toContain(
+          'Cannot record @Traced telemetry on "end" of "Orders.place"',
+        )
+      } finally {
+        diag.disable()
+      }
     })
 
     it("rethrows the method's own error, not the processor's", async () => {
@@ -646,7 +1003,7 @@ describe('@Traced', () => {
       expect(calls).toBe(1)
       expect(endedBefore).toBe(0)
       expect(h.ended.map(span => span.name)).toEqual(['Orders.place'])
-      expect(reported()).toContain('Cannot record @Traced telemetry on "with"')
+      expect(reported()).toContain('Cannot record @Traced telemetry on "with" of "Orders.place"')
     })
 
     it('records what the method throws when the manager fails before calling it', async () => {
@@ -721,7 +1078,7 @@ describe('@Traced', () => {
       expect(orders.place()).toBe('placed')
       expect(calls).toBe(1)
       expect(h.ended.length).toBe(0)
-      expect(reported()).toContain('Cannot record @Traced telemetry on "start"')
+      expect(reported()).toContain('Cannot record @Traced telemetry on "start" of "Orders.place"')
     })
 
     it("keeps the method's value when the manager fails after calling it", async () => {
@@ -739,7 +1096,7 @@ describe('@Traced', () => {
       expect(orders.place()).toBe('placed')
       expect(calls).toBe(1)
       expect(h.ended.map(span => span.name)).toEqual(['Orders.place'])
-      expect(reported()).toContain('Cannot record @Traced telemetry on "with"')
+      expect(reported()).toContain('Cannot record @Traced telemetry on "with" of "Orders.place"')
     })
   })
 

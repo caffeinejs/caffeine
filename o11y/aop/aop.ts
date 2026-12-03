@@ -1,187 +1,195 @@
 import { types } from 'node:util'
 
-import { ErrInvalidDecorator, reflect, type Annotation, type JoinPoint, type MethodAspect } from '@caffeinejs/di'
+import { ErrInvalidDecorator, type JoinPoint } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
-import { context, diag, SpanStatusCode, trace, type Context, type Span, type Tracer } from '@opentelemetry/api'
-
-import { SCOPE, type Telemetry } from '../telemetry.js'
-
-/** What `@Traced` stores. */
-interface TracedAnnotation {
-  readonly name: string | undefined
-}
+import { diag, type Attributes } from '@opentelemetry/api'
 
 type Method<This, A extends unknown[], R> = (this: This, ...args: A) => R
-type TracedDecorator = <This, A extends unknown[], R>(
-  target: Method<This, A, R>,
-  context: ClassMethodDecoratorContext<This, Method<This, A, R>>,
-) => void
+
+// What a method's arguments must start with for a callback taking `A` to be called with them. Each list of a union is
+// taken as it is: one list and anything after it would let in what another refuses.
+type StartingWith<A extends unknown[], All = A> = number extends A['length']
+  ? A
+  : A extends unknown
+    ? [All] extends [A]
+      ? [...A, ...unknown[]]
+      : A
+    : never
+
+// `true` when both are the same type, and not only assignable to each other.
+type Same<X, Y> = (<Z>() => Z extends X ? 1 : 2) extends <Z>() => Z extends Y ? 1 : 2 ? true : false
 
 /**
- * Runs the method in a span that is a child of the span active when it is called, named `name` or
- * `ClassName.methodName`. What the method throws, or rejects with, is recorded on the span as an exception with status
- * `ERROR`, and reaches the caller unchanged.
- *
- * What the method returns reaches the caller as follows:
- * - a value ends the span;
- * - a `Promise` ends it when it settles;
- * - a `Promise` subclass, or a promise of another realm such as a `node:vm` context, is returned as it is, its own
- *   methods included, and ends the span when it settles. Observing it calls its `then`, which starts a subclass that is
- *   lazy, and counts as handling its rejection;
- * - any other thenable is returned untouched and never subscribed to, so lazy work does not start: its span covers the
- *   call alone.
- *
- * A failure to record the span goes to the OpenTelemetry diagnostics logger and never reaches the caller.
- *
- * It reaches methods of classes the container builds, with the `O11y` feature installed.
- *
- * @throws ErrInvalidDecorator when the class is defined, on a static or a private method: neither is ever woven.
+ * What `Traced(...)` or `Counted(...)` kept in a constant is: it goes on any method whose arguments callbacks taking
+ * `A` and `V` can both be called with.
  */
-export const Traced: ((name?: string) => TracedDecorator) & Annotation<TracedAnnotation, 'method'> =
-  name => (_target, context) => {
-    if (context.static || context.private) {
-      const kind = context.static ? 'static' : 'private'
-      throw new ErrInvalidDecorator(
-        errMessage(`Cannot trace "${String(context.name)}": @Traced is on a ${kind} method, which is never woven`)
-          .solutions('Move @Traced to a public instance method')
-          .reference('@caffeinejs/di', ErrInvalidDecorator)
-          .build(),
-      )
-    }
+export type ReusableTelemetryDecorator<A extends unknown[], V extends unknown[] = A> = {
+  <This, P extends unknown[], R>(
+    target: Method<This, P, R>,
+    context: [(...args: A) => void, (...args: V) => void] extends [(...args: P) => void, (...args: P) => void]
+      ? ClassMethodDecoratorContext<This, Method<This, P, R>>
+      : never,
+  ): void
+  // For a parameter typed by the class or the method, such as `T extends Order`, which the check above cannot decide. On a
+  // method that does not fit, `P` is inferred as its constraint.
+  <This, P extends StartingWith<A> & StartingWith<V>, R>(
+    target: Method<This, P, R>,
+    context: ClassMethodDecoratorContext<This, Method<This, P, R>> &
+      (Same<P, StartingWith<A> & StartingWith<V>> extends true ? never : unknown),
+  ): void
+}
 
-    reflect.annotate(context as ClassMethodDecoratorContext, Traced, { name })
-  }
+/**
+ * What `Traced(...)` or `Counted(...)` written on a method is: its callbacks take the method's parameters, `A`.
+ *
+ * To type a constant by hand, use {@link ReusableTelemetryDecorator}: this type does not check that the callbacks can take
+ * the arguments of another method.
+ */
+export type TelemetryDecorator<This, A extends unknown[], R> = ((
+  target: Method<This, A, R>,
+  context: ClassMethodDecoratorContext<This, Method<This, A, R>>,
+) => void) &
+  ReusableTelemetryDecorator<A>
 
-// What the span records for a thrown value; one that cannot be printed, such as `Object.create(null)`, is named only.
-function asError(err: unknown): Error {
-  if (err instanceof Error) {
-    return err
-  }
+// `ClassName.methodName`, or the method alone when the class has no name that can be read.
+export function methodOf(jp: JoinPoint): string {
   try {
-    return new Error(String(err))
+    const name: unknown = jp.ctor.name
+    if (typeof name === 'string' && name !== '') {
+      return `${name}.${String(jp.methodName)}`
+    }
   } catch {
-    return new Error('A value that is not an Error was thrown')
+    // A static `name` getter may throw.
+  }
+  return String(jp.methodName)
+}
+
+export function report(annotation: string, point: string, jp: JoinPoint, err: unknown, problem = ''): void {
+  try {
+    diag.error(`Cannot record @${annotation} telemetry on "${point}" of "${methodOf(jp)}"${problem}`, err)
+  } catch {
+    // The application's diagnostics logger may throw.
   }
 }
 
 // A failure to record never reaches the caller: it goes to the OpenTelemetry diagnostics logger.
-function safely(point: string, fn: () => void): void {
+export function safely(annotation: string, point: string, jp: JoinPoint, fn: () => void): void {
   try {
     fn()
   } catch (err) {
-    diag.error(`Cannot record @Traced telemetry on "${point}"`, err)
+    report(annotation, point, jp, err)
   }
 }
 
-function end(span: Span): void {
-  safely('end', () => span.end())
+export function refusal(verb: string, method: string | symbol, problem: string, solution: string): ErrInvalidDecorator {
+  return new ErrInvalidDecorator(
+    errMessage(`Cannot ${verb} "${String(method)}": ${problem}`)
+      .solutions(solution)
+      .reference('@caffeinejs/di', ErrInvalidDecorator)
+      .build(),
+  )
 }
 
-function fail(span: Span, err: unknown): void {
-  safely('recordException', () => span.recordException(asError(err)))
-  safely('setStatus', () => span.setStatus({ code: SpanStatusCode.ERROR }))
-  end(span)
+// Refuses a method the container never weaves: a static or a private one.
+export function requireWoven(annotation: string, verb: string, context: ClassMethodDecoratorContext): void {
+  if (context.static || context.private) {
+    const kind = context.static ? 'static' : 'private'
+    throw refusal(
+      verb,
+      context.name,
+      `@${annotation} is on a ${kind} method, which is never woven`,
+      `Move @${annotation} to a public instance method`,
+    )
+  }
 }
 
-// The method's result, observed: a plain promise chained, a subclass beside it, anything else as it is.
-function settle(span: Span, result: unknown): unknown {
+// What `make` gives for a method of a class, made on its first call and kept.
+export function perMethod<T extends object>(make: (jp: JoinPoint) => T): (jp: JoinPoint) => T {
+  const byClass = new WeakMap<object, Map<string | symbol, T>>()
+  return jp => {
+    let byMember = byClass.get(jp.ctor)
+    if (byMember === undefined) {
+      byMember = new Map()
+      byClass.set(jp.ctor, byMember)
+    }
+    let made = byMember.get(jp.methodName)
+    if (made === undefined) {
+      made = make(jp)
+      byMember.set(jp.methodName, made)
+    }
+    return made
+  }
+}
+
+// What the options add, under this package's own `code.function.name`. `error.type` is the caller's to set, on a
+// failure.
+export function attributesOf(
+  annotation: string,
+  jp: JoinPoint,
+  options: { readonly attributes?: Attributes | ((...args: unknown[]) => Attributes) },
+  method: string,
+): Attributes {
+  // First, so a span's attribute limit drops those of the options before it.
+  const attributes: Attributes = { 'code.function.name': method }
+  safely(annotation, 'attributes', jp, () => {
+    Object.assign(
+      attributes,
+      typeof options.attributes === 'function' ? options.attributes(...jp.args) : options.attributes,
+    )
+  })
+  attributes['code.function.name'] = method
+  delete attributes['error.type']
+  return attributes
+}
+
+// The method's result, observed: a plain promise chained, a subclass beside it, anything else as it is. The callbacks
+// must not throw.
+export function settle(
+  annotation: string,
+  jp: JoinPoint,
+  result: unknown,
+  succeeded: () => void,
+  failed: (err: unknown) => void,
+): unknown {
+  // A `Promise` subclass may call back more than once, or subscribe and then throw: the first outcome stands.
+  let ended = false
+  const once = (record: () => void): void => {
+    if (!ended) {
+      ended = true
+      record()
+    }
+  }
+  const onSuccess = (): void => once(succeeded)
+  const onFailure = (err: unknown): void => once(() => failed(err))
+
   // A promise of this realm or of another, such as a `node:vm` context's, told by its internal slot: no getter of the
   // result runs, and a thenable that only calls itself a promise is not one.
   if (!types.isPromise(result)) {
-    end(span)
+    onSuccess()
     return result
   }
 
-  // Should observing throw, the span ends and the method's own result reaches the caller.
+  // Should observing throw, the call counts as ended and the method's own result reaches the caller.
   try {
     if (Object.getPrototypeOf(result) === Promise.prototype) {
       // Through the intrinsic `then`, so a `then` the promise carries itself is never read.
       return Promise.prototype.then.call(
         result,
         value => {
-          end(span)
+          onSuccess()
           return value
         },
         (err: unknown) => {
-          fail(span, err)
+          onFailure(err)
           throw err
         },
       )
     }
 
-    void (result as Promise<unknown>).then(
-      () => end(span),
-      (err: unknown) => fail(span, err),
-    )
+    void (result as Promise<unknown>).then(onSuccess, onFailure)
   } catch (err) {
-    diag.error('Cannot record @Traced telemetry on "then"', err)
-    end(span)
+    report(annotation, 'then', jp, err)
+    onSuccess()
   }
   return result
-}
-
-/** The aspect behind `@Traced`: one span around each call of an annotated method. */
-export class TracedAspect implements MethodAspect {
-  readonly #telemetry: Telemetry
-  readonly #names = new WeakMap<object, Map<string | symbol, string>>()
-  #tracer: Tracer | undefined
-
-  constructor(telemetry: Telemetry) {
-    this.#telemetry = telemetry
-  }
-
-  around(jp: JoinPoint): unknown {
-    let parent: Context
-    let span: Span
-    try {
-      const tracer = (this.#tracer ??= this.#telemetry.tracer(SCOPE))
-      parent = context.active()
-      span = tracer.startSpan(this.#nameOf(jp), undefined, parent)
-    } catch (err) {
-      diag.error('Cannot record @Traced telemetry on "start"', err)
-      return jp.proceed()
-    }
-
-    // Where a throw came from: the context manager before it ran the method, the method, or the manager after it.
-    const call: { stage: 'before' | 'running' | 'after'; result: unknown } = { stage: 'before', result: undefined }
-    try {
-      context.with(trace.setSpan(parent, span), () => {
-        call.stage = 'running'
-        call.result = jp.proceed()
-        call.stage = 'after'
-      })
-    } catch (err) {
-      if (call.stage === 'running') {
-        fail(span, err)
-        throw err
-      }
-      diag.error('Cannot record @Traced telemetry on "with"', err)
-      // The method has not run yet: it runs without its span as the active one, and the span still covers it.
-      if (call.stage === 'before') {
-        try {
-          call.result = jp.proceed()
-        } catch (thrown) {
-          fail(span, thrown)
-          throw thrown
-        }
-      }
-    }
-    return settle(span, call.result)
-  }
-
-  #nameOf(jp: JoinPoint): string {
-    let byMember = this.#names.get(jp.ctor)
-    if (byMember === undefined) {
-      byMember = new Map()
-      this.#names.set(jp.ctor, byMember)
-    }
-
-    let name = byMember.get(jp.methodName)
-    if (name === undefined) {
-      name = reflect.effective(jp.ctor, Traced, jp.methodName)?.name ?? `${jp.ctor.name}.${String(jp.methodName)}`
-      byMember.set(jp.methodName, name)
-    }
-
-    return name
-  }
 }
