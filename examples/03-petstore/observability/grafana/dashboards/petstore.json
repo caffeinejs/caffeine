@@ -3,7 +3,7 @@
   "title": "Petstore",
   "description": "What the petstore records through @caffeinejs/o11y: its HTTP requests, and the repository methods decorated with @Timed, @InFlightCounted, @Counted and @Traced.",
   "editable": true,
-  "refresh": "15s",
+  "refresh": "1s",
   "schemaVersion": 41,
   "tags": ["petstore"],
   "templating": {
@@ -26,8 +26,11 @@
     ]
   },
   "time": {
-    "from": "now-30m",
+    "from": "now-5m",
     "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": ["1s", "5s", "10s", "30s", "1m"]
   },
   "panels": [
     {
@@ -209,7 +212,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Pet queries in flight",
-      "description": "@InFlightCounted on PetsRepository.list and PetsRepository.search. Sampled every 15 s, so it stays at 0 without sustained load.",
+      "description": "@InFlightCounted on PetsRepository.list and PetsRepository.search. Sampled every second, so it stays at 0 without sustained load.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -244,7 +247,7 @@
       "id": 7,
       "type": "stat",
       "title": "User registrations since start",
-      "description": "@Counted on UsersRepository.create; a failure is counted under its error. A previous run still counts for up to 5 minutes after its last sample.",
+      "description": "@Counted on UsersRepository.create; a failure is counted under its error. A previous run still counts for up to 5 seconds after its last sample.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -301,7 +304,7 @@
       "id": 8,
       "type": "stat",
       "title": "Orders since start",
-      "description": "@Counted on OrdersRepository.create; a failure is counted under its error. A previous run still counts for up to 5 minutes after its last sample.",
+      "description": "@Counted on OrdersRepository.create; a failure is counted under its error. A previous run still counts for up to 5 seconds after its last sample.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

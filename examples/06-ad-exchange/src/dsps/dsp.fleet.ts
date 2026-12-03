@@ -3,6 +3,7 @@ import { logToken } from '@caffeinejs/application/logger'
 import { Injectable, type OnDestroy } from '@caffeinejs/di'
 import { type Fetchy, newClient } from '@caffeinejs/fetchy'
 import { UndiciTransportFactory } from '@caffeinejs/fetchy-undici'
+import { InFlightCounted } from '@caffeinejs/o11y/aop'
 import { compose, type Operation, type PolicyLike } from '@caffeinejs/resilience'
 import { ResilienceRegistry } from '@caffeinejs/resilience/aop'
 import { ErrBulkheadFull } from '@caffeinejs/resilience/bulkhead'
@@ -165,6 +166,20 @@ export class DSPFleet implements OnDestroy {
   /** The DSP with this id. */
   get(id: string): DSP | undefined {
     return this.dsps.find(dsp => dsp.id === id)
+  }
+
+  /**
+   * The DSP's answer to one auction, as {@link DSP.bid} gives it, counted as in flight until then. Here rather than on
+   * `DSP`: a decorator reaches only classes the container builds, and the fleet builds each `DSP` itself.
+   */
+  @InFlightCounted({
+    name: 'exchange.active_bids',
+    unit: '{bid}',
+    description: 'Bids an auction is waiting for now, by DSP',
+    attributes: dsp => ({ 'exchange.dsp.id': dsp.id }),
+  })
+  bid(dsp: DSP, request: BidRequest, signal: AbortSignal): Promise<BidResult> {
+    return dsp.bid(request, signal)
   }
 
   async onDestroy(): Promise<void> {

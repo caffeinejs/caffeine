@@ -20,3 +20,8 @@ dsps:
     url: http://dsp-slow:8080
   - id: dsp-flaky
     url: http://dsp-flaky:8080
+
+# Telemetry on, to the collector docker-compose.yml starts beside the exchange.
+telemetry:
+  enabled: true
+  endpoint: http://otel-collector:4318

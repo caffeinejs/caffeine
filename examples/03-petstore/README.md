@@ -165,10 +165,10 @@ Tempo publishes no port: query it through Grafana. The dashboard has nine panels
   `admin`/`admin`: an anonymous viewer cannot use Grafana's Explore.
 
 To see the panels move, send some traffic (port `9999` outside Docker). Metrics are exported
-every 15 seconds, and a trace takes about half a minute to show:
+and the dashboard refreshes every second, and a trace takes about 3 seconds to show:
 
 ```sh
-# The pet query panels. In-flight queries are sampled every 15 seconds, so they need sustained load to show.
+# The pet query panels. In-flight queries are sampled every second, so they need sustained load to show.
 npx autocannon -c 50 -d 60 http://localhost:3000/pets
 
 # One registration, then a failed one: run it twice, and the username is taken the second time.
@@ -193,7 +193,7 @@ start. Nothing in the application reads `process.env`.
 
 Telemetry is off by default (`telemetry.enabled: false`). Set it to `true` to send traces and metrics to an OTLP/HTTP
 collector at `telemetry.endpoint` (`http://localhost:4318` unless changed), under the service name
-`telemetry.serviceName`. Metrics are exported every 15 seconds. The `docker` profile turns it on and points it at the
+`telemetry.serviceName`. Metrics are exported every second. The `docker` profile turns it on and points it at the
 compose file's collector. `make example:petstore` starts the collector, Prometheus, Tempo and Grafana beside Postgres
 and runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
 

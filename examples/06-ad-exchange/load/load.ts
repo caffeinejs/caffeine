@@ -1,8 +1,21 @@
+import { setTimeout } from 'node:timers/promises'
+
 import autocannon from 'autocannon'
 
-import type { AdRequest } from '../src/auction/auction.schemas.js'
 import type { DSPStatus, Outcome } from '../src/dsps/dsp.schemas.js'
+import { adRequest } from './ads.js'
+import { staggered } from './streams.js'
 import { measure, percent, verdict } from './verdict.js'
+
+declare module 'autocannon' {
+  // Missing from @types/autocannon: what a run made with `skipAggregateResult` resolves with, as far as it is told from a
+  // `Result`, and what merges such runs.
+  interface RawResult {
+    readonly latencies: string
+    readonly totalCompletedRequests: number
+  }
+  function aggregateResult(results: autocannon.RawResult[], options: autocannon.Options): autocannon.Result
+}
 
 /**
  * Puts the running exchange under the load of a busy ad server, then checks what a production exchange must hold to:
@@ -23,42 +36,33 @@ const warmup = Number(process.env.LOAD_WARMUP ?? 10)
 const duration = Number(process.env.LOAD_DURATION ?? 30)
 const baseline = process.env.BASELINE === '1'
 
-const SIZES = [
-  [300, 250],
-  [728, 90],
-  [160, 600],
-  [320, 50],
-] as const
-
-function adRequest(n: number): AdRequest {
-  const [w, h] = SIZES[n % SIZES.length] ?? SIZES[0]
-  return {
-    slot: { id: `slot-${n % 16}`, w, h },
-    floor: Math.round((0.5 + Math.random()) * 100) / 100,
-    site: { domain: `site-${n % 32}.test` },
-    user: { id: `user-${n % 1024}` },
-  }
-}
-
-function run(seconds: number): Promise<autocannon.Result> {
+async function run(seconds: number): Promise<autocannon.Result> {
+  const url = `${origin}/ad`
   let n = 0
-  return autocannon({
-    url: `${origin}/ad`,
-    connections,
-    duration: seconds,
-    // A steady rate, as an ad server's traffic is, rather than as fast as the exchange answers: an exchange that
-    // stopped calling its DSPs would answer fastest of all.
-    overallRate: rate,
-    // An ad server gives up on an exchange after a second at most; the baseline shows how many it would lose.
-    timeout: 1,
-    requests: [
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        setupRequest: request => ({ ...request, body: JSON.stringify(adRequest(n++)) }),
-      },
-    ],
-  })
+  const results = await Promise.all(
+    staggered(rate, connections).map(async stream => {
+      await setTimeout(stream.delay)
+      return autocannon({
+        url,
+        connections: stream.connections,
+        duration: seconds,
+        // A steady rate, as an ad server's traffic is, rather than as fast as the exchange answers: an exchange that
+        // stopped calling its DSPs would answer fastest of all.
+        overallRate: stream.rate,
+        // An ad server gives up on an exchange after a second at most; the baseline shows how many it would lose.
+        timeout: 1,
+        requests: [
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            setupRequest: request => ({ ...request, body: JSON.stringify(adRequest(n++)) }),
+          },
+        ],
+        skipAggregateResult: true,
+      }) as unknown as Promise<autocannon.RawResult>
+    }),
+  )
+  return autocannon.aggregateResult(results, { url })
 }
 
 async function dsps(): Promise<DSPStatus[]> {
@@ -95,7 +99,8 @@ const summary = measure(result, outcomes)
 const others = [...summary.others].map(([status, count]) => `${count} answered ${status}`).join(', ')
 
 console.log()
-console.log(`Auctions:   ${result.requests.total} answered, ${Math.round(result.requests.average)}/s`)
+// Not `requests.average`, which a merged result leaves at 0.
+console.log(`Auctions:   ${result.requests.total} answered, ${Math.round(result.requests.total / result.duration)}/s`)
 console.log(
   `Latency:    p50 ${result.latency.p50}ms, p90 ${result.latency.p90}ms, p99 ${result.latency.p99}ms, max ${result.latency.max}ms`,
 )

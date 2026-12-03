@@ -3,11 +3,16 @@ import type { Logger } from '@caffeinejs/application/logger'
 import type { Container } from '@caffeinejs/di'
 import { healthProbes, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
+import { O11y, type TelemetrySDK } from '@caffeinejs/o11y'
+import { o11y } from '@caffeinejs/o11y/http'
 import { Resilience } from '@caffeinejs/resilience/aop'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
+import type { ContextManager } from '@opentelemetry/api'
 
 import { type Config, configuration, WIN_NOTICE } from './app.config.js'
 import { createLogger } from './app.log.js'
+import { createTelemetrySDK } from './app.telemetry.js'
+import { AUCTION_BUCKETS } from './auction/auctioneer.js'
 import { retryWinNotice } from './wins/win.notifier.js'
 
 export interface BuildAppOptions {
@@ -15,6 +20,8 @@ export interface BuildAppOptions {
   logger?: Logger | false
   /** The configuration to start with. Tests add a source of their own, which lists the fake DSPs they start. */
   config?: ConfigDefinition<Config>
+  /** The SDK to run on instead of the configured one. Tests pass one that exports in memory. */
+  telemetry?: (contextManager: ContextManager) => TelemetrySDK
 }
 
 /**
@@ -41,6 +48,16 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
           s.drainDelay(5 * Second)
         }
       })
+      // First among the features: what is installed after it can still record while it closes.
+      .install(
+        O11y((o, { config }) => {
+          if (options.telemetry !== undefined) {
+            o.sdk(options.telemetry(o.contextManager)).manageLifecycle()
+          } else if (config.telemetry.enabled) {
+            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager)).manageLifecycle()
+          }
+        }),
+      )
       .install(
         Resilience((r, { config }) => {
           r.config(config.resilience)
@@ -57,6 +74,13 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
           }
           // The retry's other options come from the configuration; which errors to retry is code.
           r.preset(WIN_NOTICE, p => p.retry({ retryOn: retryWinNotice }))
+        }),
+      )
+      // One span and one duration per request. Both follow the configuration.
+      .use(
+        o11y((o, { config }) => {
+          const enabled = options.telemetry !== undefined || config.telemetry.enabled
+          o.tracing(enabled).metrics(enabled).durationBuckets(AUCTION_BUCKETS)
         }),
       )
       // Kubernetes probes: /livez, /readyz, /startupz.

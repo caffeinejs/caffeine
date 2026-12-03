@@ -37,6 +37,17 @@ describe('the configuration', () => {
       'http://127.0.0.1:8108',
     ])
     expect(config.resilience.defaults.timeLimiter?.timeoutDuration).toBe(80)
+    expect(config.telemetry.enabled).toBe(false)
+  })
+
+  it('sends telemetry to the collector published on the host under the telemetry profile', async () => {
+    const config = await load('telemetry')
+
+    expect(config.telemetry).toEqual({
+      enabled: true,
+      serviceName: 'ad-exchange',
+      endpoint: 'http://127.0.0.1:9503',
+    })
   })
 
   it('calls the DSPs by their compose service names under the docker profile', async () => {
@@ -54,6 +65,7 @@ describe('the configuration', () => {
       'http://dsp-flaky:8080',
     ])
     expect(config.dsps.find(dsp => dsp.id === 'dsp-echo')?.qps).toBe(500)
+    expect(config.telemetry).toMatchObject({ enabled: true, endpoint: 'http://otel-collector:4318' })
   })
 
   it('turns resilience off under the bare profile, on top of docker', async () => {
@@ -61,6 +73,7 @@ describe('the configuration', () => {
 
     expect(config.exchange.resilience).toBe(false)
     expect(config.dsps[0]?.url).toBe('http://dsp-alpha:8080')
+    expect(config.telemetry.enabled).toBe(true)
   })
 
   it('shrinks every window under the test profile', async () => {

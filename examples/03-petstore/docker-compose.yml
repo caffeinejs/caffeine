@@ -57,6 +57,8 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--web.enable-otlp-receiver'
+      # Five exports. With the default of 5 minutes, an app that stopped would keep its last in-flight counts.
+      - '--query.lookback-delta=5s'
     # 9090 and 9091 are the devtools and their UI on the host.
     ports:
       - '127.0.0.1:9092:9090'
@@ -78,6 +80,8 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: 'true'
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # The dashboard refreshes every second; Grafana refuses less than 5 by default.
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/petstore.json
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro

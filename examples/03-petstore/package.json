@@ -32,6 +32,7 @@
     "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
     "@opentelemetry/sdk-metrics": "^3.1.1",
     "@opentelemetry/sdk-node": "^0.301.2",
+    "@opentelemetry/sdk-trace": "^3.1.1",
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
     "dotenv": "^17.0.0",
@@ -43,7 +44,6 @@
     "@caffeinejs/brewer": "0.0.0",
     "@caffeinejs/cli": "0.0.0",
     "@caffeinejs/testing": "0.0.0",
-    "@opentelemetry/sdk-trace": "^3.1.1",
     "@types/node": "^26.6.6",
     "prisma": "^7.10.1",
     "tsx": "^4.23.15"

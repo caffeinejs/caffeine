@@ -18,5 +18,16 @@ storage:
     local:
       path: /var/tempo/blocks
 
+# The defaults hold a trace back for about half a minute: it waits 5 s for more spans, and a search leaves out the last
+# 30 s.
+live_store:
+  max_trace_idle: 1s
+  flush_check_period: 1s
+  # Needs a cutoff, which is off below.
+  fail_on_high_lag: false
+
+query_frontend:
+  query_end_cutoff: 0s
+
 usage_report:
   reporting_enabled: false
