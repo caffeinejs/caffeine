@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
-import { bodyAsStream, createWebApplication, Router } from '@caffeinejs/http'
+import { createWebApplication, Router } from '@caffeinejs/http'
 import { multipart, multipartBody } from '@caffeinejs/http/multipart'
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { bench, do_not_optimize, group, run, summary } from 'mitata'
@@ -78,7 +78,7 @@ const app = createWebApplication()
     new Router('/baseline')
       .post('/')
       .bodyLimit(128 * MiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const body = ctx.req.body() as ReadableStream<Uint8Array>
         const form = await new Response(body, { headers: { 'content-type': TYPE } }).formData()

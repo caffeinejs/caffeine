@@ -230,8 +230,7 @@ const app = createWebApplication({ adapter: node() }).basePath(
 )
 ```
 
-`.basePath(...)` drops the trailing slash. The example's `web` is served under `/shop` this way. See
-[Serving under a base path](../ai/docs/http.md#serving-under-a-base-path).
+`.basePath(...)` drops the trailing slash. The example's `web` is served under `/shop` this way.
 
 ## Handing Watt the OpenAPI document
 

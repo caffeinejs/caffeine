@@ -91,3 +91,11 @@ new Router().use('/a', new Audit())
 new Router().use(Audit)
 // @ts-expect-error A register typed for another configuration
 new Router().useFn(() => new Audit())
+
+// A route's raw body is read in one of two modes, named each time.
+new Router('/raw').post('/').body('buffer')
+new Router('/raw').post('/').body('stream')
+// @ts-expect-error The mode is required
+new Router('/raw').post('/').body()
+// @ts-expect-error Not a mode
+new Router('/raw').post('/').body('bytes')

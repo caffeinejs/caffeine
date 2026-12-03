@@ -12,7 +12,6 @@ import {
   type ActionResult,
   type AnyRouter,
   Args,
-  bodyAsStream,
   Catch,
   Controller,
   createWebApplication,
@@ -547,14 +546,14 @@ describe('the Node platform', () => {
     expect(received.split('\r\n\r\n')[1]!.startsWith('HTTP/1.1 200 OK')).toBe(true)
   })
 
-  // Read by the handler: a route reading its body with @BodyAsStream.
+  // Read by the handler: a route reading its body with @Body('stream').
   it('fails the body read of a client that aborts its upload', async () => {
     const reading = Promise.withResolvers<void>()
     const failed = Promise.withResolvers<boolean>()
     const routes = new Router('/a')
     routes
       .post('/upload')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         reading.resolve()
         try {
@@ -1044,7 +1043,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .bodyLimit(limit)
       .handler(ctx => {
         void new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer().catch(() => undefined)
@@ -1095,7 +1094,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .bodyLimit(4 * MiB)
       .handler(ctx => {
         ;(ctx.req.body() as ReadableStream<Uint8Array>).getReader()
@@ -1129,7 +1128,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(ctx => {
         const body = ctx.req.body() as ReadableStream<Uint8Array>
         cancelled = head.promise.then(() => body.cancel())
@@ -1160,7 +1159,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(ctx => {
         failure = readAll(ctx.req.body() as ReadableStream<Uint8Array>).then(
           () => undefined,
@@ -1211,7 +1210,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .bodyLimit(6 * Byte)
       .handler(ctx => {
         failure = readAll(ctx.req.body() as ReadableStream<Uint8Array>).then(
@@ -1250,7 +1249,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
         await reader.read()
@@ -1347,7 +1346,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
         await reader.read()
@@ -1368,7 +1367,7 @@ describe('the request body on Node', () => {
     routes
       .post('/stream')
       .bodyLimit(1 * MiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         for await (const _ of ctx.req.body() as ReadableStream<Uint8Array>) {
           // Read until the limit fails the read.
@@ -1399,7 +1398,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         await (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
         return ctx.status(401).body('no')
@@ -1417,7 +1416,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         await (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
         return ctx.status(401).body('no')
@@ -1438,7 +1437,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(ctx => {
         const body = ctx.req.body() as ReadableStream<Uint8Array>
         return new ReadableStream<Uint8Array>({
@@ -1467,7 +1466,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .hook('onRequest', ctx => {
         assert(ctx.platform.name === 'node')
         server = ctx.platform.incoming.socket as Socket
@@ -1676,7 +1675,7 @@ describe('the request body on Node', () => {
     routes
       .post('/late')
       .bodyLimit(6 * Byte)
-      .extend(bodyAsStream())
+      .body('stream')
       .hook('onRequest', ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming as IncomingMessage
@@ -1730,7 +1729,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .bodyLimit(6 * Byte)
       .hook('onRequest', ctx => {
         assert(ctx.platform.name === 'node')
@@ -1938,7 +1937,7 @@ describe('the request body on Node', () => {
     routes
       .post('/stream')
       .bodyLimit(1 * KiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         // Over the limit: the body is refused, and the connection closes after the answer.
         await readAll(ctx.req.body() as ReadableStream<Uint8Array>).catch(() => undefined)
@@ -2019,7 +2018,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/early')
-      .extend(bodyAsStream())
+      .body('stream')
       .hook('onRequest', ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming
@@ -2069,7 +2068,7 @@ describe('the request body on Node', () => {
       let server: { readonly destroyed: boolean } | undefined
       const routes = new Router('/b')
       const route = routes.post('/slow')
-      ;(streamed ? route.extend(bodyAsStream()) : route)
+      ;(streamed ? route.body('stream') : route)
         .hook('onRequest', ctx => {
           assert(ctx.platform.name === 'node')
           server = (ctx.platform.outgoing as Http2ServerResponse).stream
@@ -2208,7 +2207,7 @@ describe('the request body on Node', () => {
     routes
       .post('/pending')
       .bodyLimit(1 * KiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(ctx => {
         void (ctx.req.body() as ReadableStream<Uint8Array>)
           .getReader()
@@ -2348,11 +2347,11 @@ describe('the request body on Node', () => {
   it.each([
     ['a parsed body', (routes: AnyRouter, ran: () => void) => void routes.post('/read').handler(ran)],
     [
-      'a @BodyAsStream body',
+      "a @Body('stream') body",
       (routes: AnyRouter, ran: () => void) =>
         void routes
           .post('/read')
-          .extend(bodyAsStream())
+          .body('stream')
           .handler(ctx => {
             ctx.req.body()
             ran()
@@ -2420,7 +2419,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/hold')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         assert(ctx.platform.name === 'node')
         server = ctx.platform.incoming.socket as Socket
@@ -2467,7 +2466,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .extend(bodyAsStream())
+      .body('stream')
       .hook('onRequest', ctx => {
         assert(ctx.platform.name === 'node')
         incoming ??= ctx.platform.incoming
@@ -2653,7 +2652,7 @@ describe('the request body on Node', () => {
     routes
       .post('/slow')
       .bodyLimit(1 * MiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .hook('onRequest', () => started.resolve())
       .handler(async ctx => {
         await readAll(ctx.req.body() as ReadableStream<Uint8Array>)
@@ -2711,7 +2710,7 @@ describe('the request body on Node', () => {
     routes
       .post('/big')
       .bodyLimit(10 * Byte)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         try {
           for await (const _ of ctx.req.body() as ReadableStream<Uint8Array>) {
@@ -2871,11 +2870,11 @@ describe('the request body on Node', () => {
   it.each([
     ['a parsed body', (routes: AnyRouter) => void routes.post('/read').handler(() => 'never')],
     [
-      'a @BodyAsStream body',
+      "a @Body('stream') body",
       (routes: AnyRouter) =>
         void routes
           .post('/read')
-          .extend(bodyAsStream())
+          .body('stream')
           .handler(() => 'never'),
     ],
   ])('answers 500 to %s an onRequest hook started reading', async (_case, declare) => {

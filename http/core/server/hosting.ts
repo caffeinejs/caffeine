@@ -51,7 +51,7 @@ export interface ServerHosting<I = unknown, L = unknown> {
 }
 
 /**
- * What serves an application on a runtime: `node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http/bun`.
+ * What serves an application on a runtime: `node()` from `@caffeinejs/http-node`, `bun()` from `@caffeinejs/http-bun`.
  * `S` is what `.server(...)` returns under it, `I` what `app.instance` is, `L` what `run(options)` takes. An
  * application given none answers through `fetch` alone.
  */

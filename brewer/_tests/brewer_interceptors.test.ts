@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
 
 import { $t } from '@caffeinejs/application/schema'
-import { Router, bodyAsBuffer, bodyAsStream, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { KiB } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
@@ -95,13 +95,13 @@ const api = new Router('/api')
   .get('/echo')
   .handler(ctx => record(ctx))
   .post('/echo')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => record(ctx, ctx.req.body() as Uint8Array))
   .put('/echo')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => record(ctx, ctx.req.body() as Uint8Array))
   .query('/echo')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => record(ctx, ctx.req.body() as Uint8Array))
   // HEAD on a path no GET answers: a GET's own HEAD twin would collide with it.
   .head('/peek')
@@ -116,7 +116,7 @@ const api = new Router('/api')
     return undefined
   })
   .post('/flaky')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => {
     record(ctx, ctx.req.body() as Uint8Array)
     const status = script.shift() ?? 200
@@ -138,7 +138,7 @@ const api = new Router('/api')
     return Response.json({ pets: ['Rex', 'Tom'] }, { headers: { etag: '"v1"' } })
   })
   .post('/signed')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .handler(ctx => {
     const bytes = ctx.req.body() as Uint8Array
     record(ctx, bytes)
@@ -153,7 +153,7 @@ const api = new Router('/api')
   .get('/events')
   .handler(() => new Response(feeding, { headers: { 'content-type': 'text/event-stream' } }))
   .post('/stream')
-  .extend(bodyAsStream())
+  .body('stream')
   .handler(async ctx => {
     let size = 0
     for await (const chunk of ctx.req.body() as ReadableStream<Uint8Array>) {
@@ -170,7 +170,7 @@ const forms: Part[][] = []
 
 const uploads = new Router('/uploads')
   .post('/form')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(64 * KiB)
   .handler(async ctx => {
     const parts: Part[] = []

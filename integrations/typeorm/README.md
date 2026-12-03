@@ -130,7 +130,7 @@ export const UserEntity = new EntitySchema<User>({
 
 Relations name their target by string (`target: 'Address'`), so entity modules never import each other's
 values. An application that must keep legacy-decorated entities compiles them as a separate TypeScript
-project — see [mixing decorators](../../ai/docs/mixing-decorators.md).
+project.
 
 ## Start-up errors
 

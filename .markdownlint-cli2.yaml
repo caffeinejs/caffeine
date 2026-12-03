@@ -19,6 +19,8 @@ ignores:
   - '**/node_modules/**'
   - '.agents/**'
   - '.claude/**'
+  - 'CLAUDE.local.md'
+  - 'docs/agent-coordination.md'
   - '.local/**'
   - 'graphify-out/**'
   - 'docs/.ai/**'

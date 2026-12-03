@@ -107,7 +107,7 @@ export interface IRoute<R = unknown> {
   header: Map<string, string | string[]>
   hasHeader?: boolean
   statusCode?: number
-  /** How the raw body reaches the handler. Set by `@BodyAsBuffer` / `@BodyAsStream`. */
+  /** How the raw body reaches the handler. Set by `@Body(...)` or `.body(...)`. */
   bodyAs?: BodyMode
   /**
    * What the route and its groups set with `config(...)`, frozen shallowly: nested values are the inputs' own.

@@ -39,7 +39,7 @@ export class ErrMultipartNotEnabled extends ErrCaffeineWebApplication {
         .solutions(
           'Register it where it covers the route: .use(multipart())',
           'Declare the upload in the body schema with $t.File(), or remove the body schema: a route that validates a parsed body takes no multipart body',
-          'Remove @BodyAsStream or @BodyAsBuffer from the route: multipart() leaves such a route to them',
+          'Remove @Body(...) or .body(...) from the route: multipart() leaves such a route to it',
         )
         .reference('@caffeinejs/http', ErrMultipartNotEnabled)
         .build(),

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
 import { Controller } from '../../decorators/controller.js'
-import { Args, BodyAsStream } from '../../decorators/index.js'
+import { Args, Body } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
 import { node } from '../../platform/node.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -113,7 +113,7 @@ describe('@Multipart', () => {
     @Multipart({ maxFiles: 1 })
     class Streamed {
       @Post('/')
-      @BodyAsStream()
+      @Body('stream')
       post(): string {
         return 'stream'
       }

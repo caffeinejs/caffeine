@@ -6,8 +6,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { bodyAsBuffer } from '../../decorators/body_as_buffer.js'
-import { bodyAsStream } from '../../decorators/body_as_stream.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { ServerSettings } from './settings.js'
 
@@ -183,11 +181,11 @@ describe('reading the body', () => {
   })
 })
 
-describe('@BodyAsBuffer and @BodyAsStream', () => {
-  it('hands a @BodyAsBuffer route the bytes, whatever their type', async () => {
+describe("@Body('buffer') and @Body('stream')", () => {
+  it("hands a @Body('buffer') route the bytes, whatever their type", async () => {
     const router = new Router('/raw')
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => Array.from(ctx.req.body() as Uint8Array))
     const served = await serve(router)
 
@@ -196,10 +194,10 @@ describe('@BodyAsBuffer and @BodyAsStream', () => {
     expect(await res.json()).toEqual([7, 8, 9])
   })
 
-  it('holds a @BodyAsBuffer body to the limit', async () => {
+  it("holds a @Body('buffer') body to the limit", async () => {
     const router = new Router('/raw')
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(() => 'ok')
     const served = await serve(router, { bodyLimit: 2 * Byte })
 
@@ -208,11 +206,11 @@ describe('@BodyAsBuffer and @BodyAsStream', () => {
     expect(res.status).toBe(413)
   })
 
-  it('hands a @BodyAsStream route a stream that fails with a 413 past the limit', async () => {
+  it("hands a @Body('stream') route a stream that fails with a 413 past the limit", async () => {
     const outcome = Promise.withResolvers<number>()
     const router = new Router('/raw')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         try {
           await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()
@@ -229,9 +227,9 @@ describe('@BodyAsBuffer and @BodyAsStream', () => {
     expect(await outcome.promise).toBe(413)
   })
 
-  it('answers 413 to a @BodyAsStream request declaring too much, before its handler', async () => {
+  it("answers 413 to a @Body('stream') request declaring too much, before its handler", async () => {
     const handled = vi.fn(() => 'ok')
-    const router = new Router('/raw').post('/').extend(bodyAsStream()).handler(handled)
+    const router = new Router('/raw').post('/').body('stream').handler(handled)
     const served = await serve(router, { bodyLimit: 2 * Byte })
 
     const res = await streamed(served, '/raw', counted(3).stream, {
@@ -246,7 +244,7 @@ describe('@BodyAsBuffer and @BodyAsStream', () => {
   it('fails bootstrap() for a body schema on a route that reads its own body', async () => {
     const router = new Router('/raw')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .schema({ body: $t.Object({ a: $t.String() }) })
       .handler(() => 'ok')
     app = createWebApplication().mount(router)
@@ -254,10 +252,10 @@ describe('@BodyAsBuffer and @BodyAsStream', () => {
     await expect(app.bootstrap()).rejects.toThrow('its body schema needs a parsed body')
   })
 
-  it('boots a @BodyAsStream route whose $t.File() body documents the upload', async () => {
+  it("boots a @Body('stream') route whose $t.File() body documents the upload", async () => {
     const router = new Router('/raw')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .schema({ body: $t.File() })
       .handler(() => 'ok')
     const served = await serve(router)

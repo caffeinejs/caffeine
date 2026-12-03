@@ -5,7 +5,7 @@ import { $t } from '@caffeinejs/application/schema'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { CaffeineIoC, Profile } from '@caffeinejs/di'
 import {
-  BodyAsStream,
+  Body,
   Catch,
   Controller,
   createWebApplication,
@@ -1996,7 +1996,7 @@ class OrdersController {
 @Controller('/uploads')
 class UploadsController {
   @HTTPIdempotent()
-  @BodyAsStream()
+  @Body('stream')
   @Post('/')
   upload(): ActionResult {
     return { ok: true }
@@ -2007,7 +2007,7 @@ class UploadsController {
 @Controller('/uploads')
 class LooseUploadsController {
   @HTTPIdempotent({ fingerprint: false })
-  @BodyAsStream()
+  @Body('stream')
   @Post('/')
   upload(): ActionResult {
     return { ok: true }

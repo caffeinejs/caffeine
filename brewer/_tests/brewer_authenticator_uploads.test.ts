@@ -3,7 +3,7 @@ import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Router, bodyAsBuffer, bodyAsStream, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { MiB } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
@@ -75,7 +75,7 @@ function refused(ctx: Exchange): boolean {
 
 const files = new Router('/files')
   .post('/raw')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(2 * LARGE)
   .handler(ctx => {
     const bytes = ctx.req.body() as Uint8Array
@@ -88,7 +88,7 @@ const files = new Router('/files')
     return refused(ctx) ? { error: 'invalid_token' } : { stored: bytes.byteLength }
   })
   .post('/form')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(LARGE)
   .handler(async ctx => {
     const parts: Part[] = []
@@ -104,7 +104,7 @@ const files = new Router('/files')
   })
   // An authorization check that answers before the upload is read, as a gateway in front of the handler would.
   .put('/early')
-  .extend(bodyAsStream())
+  .body('stream')
   .bodyLimit(2 * LARGE)
   .handler(async ctx => {
     if (refused(ctx)) {
@@ -129,7 +129,7 @@ const files = new Router('/files')
     return { stored: size }
   })
   .put('/held')
-  .extend(bodyAsStream())
+  .body('stream')
   .handler(async ctx => {
     const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
     await reader.read()

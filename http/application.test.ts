@@ -170,7 +170,7 @@ describe('createWebApplication({ adapter })', () => {
     const fromAnotherCopy = { [Symbol('@caffeinejs/http:hosting')]: () => ({}) }
 
     expect(() => createWebApplication({ adapter: fromAnotherCopy as never })).toThrow(
-      'Install @caffeinejs/http and @caffeinejs/http-node at the same exact version, so both load one copy of @caffeinejs/http',
+      'Install @caffeinejs/http and @caffeinejs/http-node or @caffeinejs/http-bun at the same exact version, so both load one copy of @caffeinejs/http',
     )
   })
 })

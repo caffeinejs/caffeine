@@ -14,6 +14,9 @@
       "path": "./http"
     },
     {
+      "path": "./http-bun"
+    },
+    {
       "path": "./http-node"
     },
     {

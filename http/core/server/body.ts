@@ -39,7 +39,6 @@ export class ErrRequestBodyConsumed extends ErrCaffeineWebApplication {
       errMessage(`Cannot read the request body of "${route}": something read or decoded it before the route did`)
         .solutions(
           'Read the body with ctx.req.body() or $p.body() rather than ctx.req.raw',
-          'Read it yourself with @BodyAsStream or @BodyAsBuffer',
           'Leave the encoding of the request unset in hooks that run before the route reads its body',
         )
         .reference('@caffeinejs/http', ErrRequestBodyConsumed)
@@ -64,7 +63,11 @@ export class ErrRequestBodyDiscarded extends ErrCaffeineWebApplication {
       errMessage(
         `Cannot read the request body of "${request}": the route answered before reading it, and it was dropped`,
       )
-        .solutions('Read the body before answering: whole with @BodyAsBuffer() or $p.body(), or with @BodyAsStream()')
+        .solutions(
+          'Read the body stream to its end before answering',
+          "On a controller method, replace @Body('stream') with @Body('buffer'): the body is read before the handler runs",
+          "On a router, replace .body('stream') with .body('buffer'): the body is read before the handler runs",
+        )
         .reference('@caffeinejs/http', ErrRequestBodyDiscarded)
         .build(),
       'ERR_REQUEST_BODY_DISCARDED',

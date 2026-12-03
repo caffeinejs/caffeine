@@ -9,7 +9,7 @@ import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { $p, Args, bodyAsStream, Controller, Post } from '../../index.js'
+import { $p, Args, Controller, Post } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -272,12 +272,12 @@ describe('multipart()', () => {
     expect(line).toBe('Cannot read the multipart body of "POST /nowhere": multipart() does not cover the route')
   })
 
-  it('leaves a @BodyAsStream route its raw stream', async () => {
+  it("leaves a @Body('stream') route its raw stream", async () => {
     const app = await served(
       undefined,
       new Router('/raw')
         .post('/')
-        .extend(bodyAsStream())
+        .body('stream')
         .handler(async ctx => {
           const body = ctx.req.body() as ReadableStream<Uint8Array>
           return { stream: body instanceof ReadableStream, size: (await new Response(body).arrayBuffer()).byteLength }
@@ -653,7 +653,7 @@ describe('multipart() settings', () => {
       () =>
         new Router('/form')
           .post('/')
-          .extend(bodyAsStream())
+          .body('stream')
           .config({ multipart: { maxFiles: 1 } })
           .handler(() => 'ok'),
     ],
@@ -692,7 +692,7 @@ describe('multipart() settings', () => {
       createWebApplication({ adapter: node() }).mount(
         new Router('/raw')
           .post('/')
-          .extend(bodyAsStream())
+          .body('stream')
           .config({ multipart: { maxFiles: -1 } })
           .handler(() => 'ok'),
       ),

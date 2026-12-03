@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { $t } from '@caffeinejs/application/schema'
-import { Router, bodyAsBuffer, bodyAsStream, createWebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { MiB } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
@@ -50,15 +50,15 @@ let reading: { received: () => void; broken: () => void } | undefined
 const uploads = new Router('/uploads')
   .post('/profile')
   .schema({ body: $t.Object({ caption: $t.String(), avatar: $t.File(), photos: $t.Optional($t.Files()) }) })
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(2 * LARGE)
   .handler(async ctx => ({ parts: await partsOf(await formOf(ctx)) }))
   .post('/files')
-  .extend(bodyAsBuffer())
+  .body('buffer')
   .bodyLimit(2 * LARGE)
   .handler(async ctx => ({ parts: await partsOf(await formOf(ctx)) }))
   .post('/raw')
-  .extend(bodyAsStream())
+  .body('stream')
   .bodyLimit(2 * LARGE)
   .handler(async ctx => {
     const hash = createHash('sha256')
@@ -71,7 +71,7 @@ const uploads = new Router('/uploads')
     return { type: ctx.req.header('content-type') ?? null, size, sha256: hash.digest('hex') }
   })
   .post('/held')
-  .extend(bodyAsStream())
+  .body('stream')
   .handler(async ctx => {
     const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
     await reader.read()

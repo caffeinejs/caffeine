@@ -18,8 +18,8 @@ import {
   createWebApplication,
   type WebApplication,
 } from '@caffeinejs/http'
+import { bun } from '@caffeinejs/http-bun'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
-import { bun } from '@caffeinejs/http/bun'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DevTools, devTools, type DevToolsBuilder, type DevToolsRoutes } from './devtools.js'

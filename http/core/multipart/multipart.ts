@@ -91,7 +91,7 @@ export class MultipartBuilder {
 /**
  * `multipart/form-data` request bodies: `.use(multipart())`, imported from `@caffeinejs/http/multipart`.
  *
- * It covers the routes of its scope that carry a body, do not read it with `@BodyAsStream` or `@BodyAsBuffer`, and
+ * It covers the routes of its scope that carry a body, do not read it with `@Body(...)` or `.body(...)`, and
  * declare no body schema or one that holds `$t.File()` or `$t.Files()`: only those mark a body schema as an upload, and
  * a Standard Schema body never does. On a covered route a `multipart/form-data` body is left unread for
  * {@link multipartBody} and `$multipart`: `ctx.req.body()` stays `undefined`, and the body schema is not validated
@@ -138,7 +138,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
               where,
               'multipart() does not cover the route, so its multipart settings never apply',
               'Remove the multipart setting from the route, or from the router or controller over it',
-              'Drop @BodyAsStream or @BodyAsBuffer, and declare no body schema or one that holds $t.File() or $t.Files()',
+              'Drop @Body(...) or .body(...), and declare no body schema or one that holds $t.File() or $t.Files()',
             )
           }
           return

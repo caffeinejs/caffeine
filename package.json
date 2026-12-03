@@ -23,6 +23,7 @@
     "std",
     "application",
     "http",
+    "http-bun",
     "http-node",
     "caching",
     "html",

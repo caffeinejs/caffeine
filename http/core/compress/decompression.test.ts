@@ -5,7 +5,6 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { bodyAsBuffer, bodyAsStream } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrHTTP } from '../error/http.js'
@@ -114,7 +113,7 @@ describe('decompression() decoding request bodies', () => {
     async coding => {
       const streamed = new Router('/stream')
         .post('/')
-        .extend(bodyAsStream())
+        .body('stream')
         .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
       const res = await (
         await serve(streamed)
@@ -136,11 +135,11 @@ describe('decompression() decoding request bodies', () => {
     async coding => {
       const buffered = new Router('/raw')
         .post('/')
-        .extend(bodyAsBuffer())
+        .body('buffer')
         .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
       const streamed = new Router('/stream')
         .post('/')
-        .extend(bodyAsStream())
+        .body('stream')
         .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
       const app = await serve(buffered, streamed)
       const coded = ENCODE[coding](Buffer.from(PETS_JSON))
@@ -158,11 +157,11 @@ describe('decompression() decoding request bodies', () => {
   it('decodes zstd content of two frames sent together, buffered and streamed', async () => {
     const buffered = new Router('/raw')
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => (ctx.req.body() as Buffer).toString())
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(buffered, streamed)
     const body = Buffer.concat([zstdCompressSync(PETS_JSON.slice(0, 100)), zstdCompressSync(PETS_JSON.slice(100))])
@@ -179,11 +178,11 @@ describe('decompression() decoding request bodies', () => {
   it('answers zstd content that ends inside a second frame header with a 400, buffered and streamed', async () => {
     const buffered = new Router('/raw')
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(buffered, streamed)
     const body = Buffer.concat([zstdCompressSync(PETS_JSON), zstdCompressSync(PETS_JSON).subarray(0, 3)])
@@ -200,12 +199,12 @@ describe('decompression() decoding request bodies', () => {
     const buffered = new Router('/sized-raw')
       .post('/')
       .bodyLimit(128 * KiB)
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
     const streamed = new Router('/sized-stream')
       .post('/')
       .bodyLimit(128 * KiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(buffered, streamed)
     const body = Buffer.concat([zstdCompressSync(random), zstdCompressSync(random).subarray(0, 3)])
@@ -222,7 +221,7 @@ describe('decompression() decoding request bodies', () => {
     const padded = Buffer.concat([gzipSync('{"a":1}'), Buffer.alloc(4)])
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(echo(), streamed)
 
@@ -240,7 +239,7 @@ describe('decompression() decoding request bodies', () => {
     const tail = Buffer.concat([gzipSync('{"a":1}'), Buffer.from([0]), Buffer.from('junk')])
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(echo(), streamed)
 
@@ -288,7 +287,7 @@ describe('decompression() decoding request bodies', () => {
     })
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
         const first = await reader.read()
@@ -326,7 +325,7 @@ describe('decompression() decoding request bodies', () => {
     })
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const app = await serve(streamed)
 
@@ -374,7 +373,7 @@ describe('decompression() decoding request bodies', () => {
     const raw = new Router('/raw')
       .config({ decompression: false })
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
     const res = await (await serve(raw)).request(...post('gzip', coded, '/raw'))
 
@@ -390,7 +389,7 @@ describe('decompression() decoding request bodies', () => {
       const sized = new Router('/sized')
         .post('/')
         .bodyLimit(128 * KiB)
-        .extend(bodyAsBuffer())
+        .body('buffer')
         .handler(ctx => ({ same: Buffer.compare(ctx.req.body() as Buffer, random) === 0 }))
       const app = await serve(sized)
       const coded = ENCODE[coding](random)
@@ -421,7 +420,7 @@ describe('decompression() decoding request bodies', () => {
   it.each(['gzip', 'br', 'zstd', 'deflate'])('reads an empty body sent as %s as empty', async coding => {
     const raw = new Router('/empty')
       .post('/')
-      .extend(bodyAsBuffer())
+      .body('buffer')
       .handler(ctx => ({ size: (ctx.req.body() as Buffer).byteLength }))
     const res = await (await serve(raw)).request(...post(coding, new Uint8Array(0), '/empty'))
 
@@ -432,7 +431,7 @@ describe('decompression() decoding request bodies', () => {
   it('reads an empty streamed body sent as gzip as empty', async () => {
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => ({
         size: (await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()).byteLength,
       }))
@@ -453,7 +452,7 @@ describe('decompression() decoding request bodies', () => {
   it('lets a streamed body that fails reach the route as its own failure, not as invalid content', async () => {
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => {
         try {
           await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()
@@ -489,7 +488,7 @@ describe('decompression() decoding request bodies', () => {
   it('hands a stream route the decoded stream', async () => {
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const res = await (await serve(streamed)).request(...post('br', brotliCompressSync(PETS_JSON), '/stream'))
 
@@ -504,7 +503,7 @@ describe('decompression() decoding request bodies', () => {
     const streamed = new Router('/stream')
       .post('/')
       .bodyLimit(1 * KiB)
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => (await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()).byteLength)
     const chunked = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -551,7 +550,7 @@ describe('decompression() under node()', () => {
   it('decodes a request body streamed through the Node platform', async () => {
     const streamed = new Router('/stream')
       .post('/')
-      .extend(bodyAsStream())
+      .body('stream')
       .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text())
     const origin = await listen(streamed)
     const res = await send(origin, '/stream', {

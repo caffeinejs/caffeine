@@ -9,8 +9,7 @@ CaffeineIoC uses standard TC39 (stage 3) decorators, available in TypeScript 5.0
 setup; for the full decorator API, see the [Decorators reference](../reference/decorators.md).
 
 A library that ships only TypeScript's legacy decorators — TypeORM, class-validator — cannot
-share a program with these. See [Mixing legacy and TC39 decorators](../../../ai/docs/mixing-decorators.md)
-for what to do about it.
+share a program with these.
 
 ---
 

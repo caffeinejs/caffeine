@@ -833,7 +833,7 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * The body as a stream held to the route's limit, for `@BodyAsStream`.
+   * The body as a stream held to the route's limit, for `@Body('stream')`.
    *
    * @throws ErrRequestBodyConsumed when something started reading the body first.
    * @throws ErrHTTPContentTooLarge when the body declares more than the limit.
