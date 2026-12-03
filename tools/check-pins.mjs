@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Fails when a GitHub Action is not pinned to a commit SHA or a container image is not pinned to a digest.
-// Scope and rationale: CONVENTIONS.md "Security".
+// Scope and rationale: docs/contributing/security.md.
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,6 +149,6 @@ if (violations.length > 0) {
   for (const v of violations) {
     console.error(v)
   }
-  console.error('Pin every action to a commit SHA and every image to a digest (CONVENTIONS.md "Security")')
+  console.error('Pin every action to a commit SHA and every image to a digest (docs/contributing/security.md)')
   process.exit(1)
 }

@@ -154,9 +154,10 @@ CLAUDE.local.md
 skills-lock.json
 
 .codex/
-.agents/*
-!.agents/skills/
-.claude/plans/*
+/.agents/
+/.claude/
+/.mcp.json
+/docs/agent-coordination.md
 .cursor/
 
 # Java

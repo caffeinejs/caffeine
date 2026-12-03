@@ -1,10 +1,15 @@
 # Contributing
 
 - Agent behavior: [`AGENTS.md`](AGENTS.md)
-- Coding conventions: [`CONVENTIONS.md`](CONVENTIONS.md)
+- Coding conventions, in [`docs/contributing/`](docs/contributing/):
+  - [`checks.md`](docs/contributing/checks.md): which checks to run, and the build projects
+  - [`naming.md`](docs/contributing/naming.md): project terms and acronym casing
+  - [`coding.md`](docs/contributing/coding.md): imports and modules, durations and sizes, decorators, features and plugins
+  - [`errors.md`](docs/contributing/errors.md): error messages
+  - [`testing.md`](docs/contributing/testing.md): tests and time in tests
+  - [`documentation.md`](docs/contributing/documentation.md): TSDoc, READMEs and doc pages
+  - [`security.md`](docs/contributing/security.md): pins, workflows and secrets
 - AI-assisted contributions: [`AI_POLICY.md`](AI_POLICY.md)
-- Agent coordination setup: [`docs/agent-coordination.md`](docs/agent-coordination.md)
-- MCP servers: [`.mcp.json`](.mcp.json). Export the environment variables it names in the shell that launches the client.
 
 ## Prerequisites
 
@@ -31,8 +36,8 @@ make build          # compile
 make check          # full quality gate
 ```
 
-Docs-only changes (`*.md` and nothing else) need `make lint-markdown`, not `make check`. The per-scope check chain agents follow is
-"Checks" in [`CONVENTIONS.md`](CONVENTIONS.md); `make check` is the full gate CI runs. `make build` is a forced
+Docs-only changes (`*.md` and nothing else) need `make lint-markdown`, not `make check`. The per-scope check chain is in
+[`docs/contributing/checks.md`](docs/contributing/checks.md); `make check` is the full gate CI runs. `make build` is a forced
 rebuild (`npm run build:force`), while `npm run build` is incremental.
 
 End-to-end tests are not part of `make check`. `make test-e2e` needs Docker: it starts the services under
@@ -68,5 +73,5 @@ Keep the description short (under 72 characters), imperative mood, no trailing p
 - Add or update tests for any changed behaviour
 - All checks must pass before requesting review (`make check`, or `make lint-markdown` when every changed file is `*.md`)
 - AI-assisted PRs must follow [`AI_POLICY.md`](AI_POLICY.md)
-- Pin actions to a commit SHA and images to a digest (`make pincheck`); see [`CONVENTIONS.md`](CONVENTIONS.md) "Security"
+- Pin actions to a commit SHA and images to a digest (`make pincheck`); see [`docs/contributing/security.md`](docs/contributing/security.md)
 - Link to a related issue when one exists

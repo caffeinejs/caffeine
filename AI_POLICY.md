@@ -2,11 +2,11 @@
 
 Assistants may be used for any contribution to this repository: code, tests, review, and documentation. Using one is not the concern. Submitting output nobody read is.
 
-Agents working in this tree follow [`AGENTS.md`](AGENTS.md) and [`CONVENTIONS.md`](CONVENTIONS.md). This file is the human side.
+Agents working in this tree follow [`AGENTS.md`](AGENTS.md) and [`docs/contributing/`](docs/contributing/). This file is the human side.
 
 ## Same bar as hand-written work
 
-[`CONVENTIONS.md`](CONVENTIONS.md), tests where behavior changes, and green CI. Maintainers review the change, not the tool that produced it.
+[`docs/contributing/`](docs/contributing/), tests where behavior changes, and green CI. Maintainers review the change, not the tool that produced it.
 
 ## Human review
 
