@@ -43,7 +43,7 @@ function stamping(name: string, ran: string[]): HTTPPluginFactory {
   return () =>
     new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
-        server.hook('onRequest', ctx => {
+        server.onRequest(ctx => {
           ran.push(name)
           ctx.header(`x-${name}`, 'yes')
         })

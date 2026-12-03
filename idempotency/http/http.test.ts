@@ -99,7 +99,7 @@ class SettlingStore extends CountingStore {
 function brokenSend(broken: { on: boolean }): HTTPPlugin {
   return {
     register({ server }) {
-      server.hook('onSend', async (_ctx, payload) => {
+      server.onSend(async (_ctx, payload) => {
         if (broken.on) {
           throw new Error('cannot sign the response')
         }
@@ -485,7 +485,7 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
-  // Validation answers 422 before any preHandler of the plugin runs.
+  // Validation answers 422 before any onBeforeHandler of the plugin runs.
   it('never claims a key for a request whose body fails validation', async () => {
     const router = new Router('')
     router
@@ -526,7 +526,7 @@ describe('idempotency()', () => {
       const errors: Error[] = []
       const { app, store } = await start([payments(counter)], {
         plugin: i => i.scope(scope as unknown as () => string),
-        before: a => a.hook('onError', (_ctx, error) => void errors.push(error as Error)),
+        before: a => a.onError((_ctx, error) => void errors.push(error as Error)),
       })
 
       const response = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
@@ -1242,7 +1242,7 @@ describe('idempotency()', () => {
       })
     const slowOnError: HTTPPlugin = {
       register({ server }) {
-        server.hook('onError', async () => {
+        server.onError(async () => {
           erring.open()
           await answered.promise
         })
@@ -1318,7 +1318,7 @@ describe('idempotency()', () => {
     const counter = { runs: 0 }
     const pendingSend: HTTPPlugin = {
       register({ server }) {
-        server.hook('onSend', async () => {
+        server.onSend(async () => {
           sending.open()
           await new Promise<never>(() => {})
         })
@@ -1369,7 +1369,7 @@ describe('idempotency()', () => {
     let asks = 0
     const heldSend: HTTPPlugin = {
       register({ server }) {
-        server.hook('onSend', async () => {
+        server.onSend(async () => {
           sending.open()
           await sendHeld.promise
         })
@@ -1467,7 +1467,7 @@ describe('idempotency()', () => {
       })
     const { app } = await start([router], {
       before: a =>
-        a.hook('onError', async () => {
+        a.onError(async () => {
           erring.open()
           await errorHeld.promise
         }),
@@ -1636,7 +1636,7 @@ describe('idempotency()', () => {
   it('replays a body to the onSend hooks in the form it was first sent', async () => {
     const counter = { runs: 0 }
     const shout = (_ctx: IContext, payload: unknown) => (typeof payload === 'string' ? payload.toUpperCase() : payload)
-    const { app } = await start([payments(counter)], { before: a => a.hook('onSend', shout as never) })
+    const { app } = await start([payments(counter)], { before: a => a.onSend(shout as never) })
 
     const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
     const firstBody = await first.text()
@@ -1658,8 +1658,8 @@ describe('idempotency()', () => {
       })
     const bump: HTTPPlugin = {
       register({ server }) {
-        server.hook('onRoute', route => {
-          route.hook('onSend', (_ctx, payload) => {
+        server.onRoute(route => {
+          route.onSend((_ctx, payload) => {
             if (payload instanceof Uint8Array) {
               payload[0] = payload[0]! + 10
             }
@@ -1706,8 +1706,8 @@ describe('idempotency()', () => {
     const denied = { on: false }
     const access: HTTPPlugin = {
       register({ server }) {
-        server.hook('onRoute', route => {
-          route.hook('preHandler', () => {
+        server.onRoute(route => {
+          route.onBeforeHandler(() => {
             if (denied.on) {
               throw new ErrHTTPForbidden('Access revoked')
             }
@@ -1741,7 +1741,7 @@ describe('idempotency()', () => {
         typeof payload === 'string' ? payload : payload instanceof Uint8Array ? decoder.decode(payload) : undefined
       return text === undefined ? payload : `{"data":${text}}`
     }
-    const { app } = await start([payments(counter)], { before: a => a.hook('onSend', wrap as never) })
+    const { app } = await start([payments(counter)], { before: a => a.onSend(wrap as never) })
 
     const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
     const firstBody = await first.text()
@@ -1759,8 +1759,8 @@ describe('idempotency()', () => {
     const store = new SettlingStore()
     const failing: HTTPPlugin = {
       register({ server }) {
-        server.hook('onRoute', route => {
-          route.hook('onSend', (_ctx, payload) => {
+        server.onRoute(route => {
+          route.onSend((_ctx, payload) => {
             if (broken.on) {
               throw new Error('cannot sign the response')
             }
@@ -2082,7 +2082,7 @@ describe('idempotency() on paths a request rarely takes', () => {
     const { app } = await start([router], {
       plugin: i => i.scope(false).replayHeaders('x-multi'),
       before: a =>
-        a.hook('preHandler', (ctx: IContext) => {
+        a.onBeforeHandler((ctx: IContext) => {
           if (ctx.req.header('x-pre') !== undefined) {
             ctx.header('x-multi', 'pre')
           }
@@ -2311,7 +2311,7 @@ describe('idempotency() on paths a request rarely takes', () => {
     const counter = { runs: 0 }
     const seen: Error[] = []
     const { app } = await start([payments(counter, { fingerprint: () => ({ call: () => 1 }) })], {
-      before: a => a.hook('onError', (_ctx: IContext, error: Error) => void seen.push(error)),
+      before: a => a.onError((_ctx: IContext, error: Error) => void seen.push(error)),
     })
 
     const refused = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })

@@ -10,6 +10,7 @@ import {
   type HTTPPlugin,
   type HTTPSetupContext,
   type IContext,
+  Responder,
   type RouteDefinition,
   Router,
 } from '../index.js'
@@ -34,6 +35,65 @@ class RecordingHandler implements ErrorHandler<Error> {
     return ctx.status(418).body({ handled: error.message })
   }
 }
+
+/** Answers with a plain object, under whatever status the answer has. */
+@Catch(Error)
+class PlainHandler implements ErrorHandler<Error> {
+  handle(_ctx: IContext, error: Error): ActionResult {
+    return { handled: error.message }
+  }
+}
+
+@Catch(Error)
+class SigningHandler implements ErrorHandler<Error> {
+  handle(ctx: IContext): ActionResult {
+    ctx.cookie('s', 'v', { signed: true })
+    return ctx.status(418).body('signed')
+  }
+}
+
+/** Answers through the context, and settles later. */
+class LateResponder extends Responder {
+  async respond(ctx: IContext): Promise<void> {
+    ctx.body('late')
+    await Promise.resolve()
+  }
+}
+
+class SyncResponder extends Responder {
+  respond(ctx: IContext): ActionResult {
+    return ctx.body('late')
+  }
+}
+
+/** An `onSend` hook that throws on its first run, counting every run. */
+function failsOnce(): { hook: () => void; runs: () => number } {
+  let runs = 0
+  return {
+    hook: () => {
+      if (++runs === 1) {
+        throw new Error('send')
+      }
+    },
+    runs: () => runs,
+  }
+}
+
+/** An `onError` hook held until `release`, and what tells it has started. */
+function heldObserver(): { hook: () => Promise<void>; started: Promise<void>; release: () => void } {
+  const started = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  return {
+    hook: () => {
+      started.resolve()
+      return held.promise
+    },
+    started: started.promise,
+    release: held.resolve,
+  }
+}
+
+const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
 /** An `HTTPPlugin` whose `register` is `fn`. */
 function plugin(fn: (context: HTTPSetupContext) => void): () => HTTPPlugin {
@@ -72,21 +132,17 @@ describe('lifecycle hooks', () => {
   // then the route's, then what onRoute added.
   it('runs onRequest hooks in the fixed order', async () => {
     const pets = new Router('/pets')
-      .useFn(plugin(({ server: ops }) => ops.hook('onRequest', () => void trace.push('router plugin'))))
+      .useFn(plugin(({ server: ops }) => ops.onRequest(() => void trace.push('router plugin'))))
       .guards([TracingGuard])
-      .hook('onRequest', () => void trace.push('router'))
+      .onRequest(() => void trace.push('router'))
       .get('/')
-      .hook('onRequest', () => void trace.push('route'))
+      .onRequest(() => void trace.push('route'))
       .handler(() => 'ok')
 
     const a = await boot(a =>
       a
-        .hook('onRequest', () => void trace.push('app'))
-        .useFn(
-          plugin(({ server: ops }) =>
-            ops.hook('onRoute', route => route.hook('onRequest', () => void trace.push('onRoute'))),
-          ),
-        )
+        .onRequest(() => void trace.push('app'))
+        .useFn(plugin(({ server: ops }) => ops.onRoute(route => route.onRequest(() => void trace.push('onRoute')))))
         .mount(pets),
     )
 
@@ -96,7 +152,7 @@ describe('lifecycle hooks', () => {
     expect(trace).toEqual(['app', 'router plugin', 'guard', 'router', 'route', 'onRoute'])
   })
 
-  it('runs a middleware at preHandler after every onRequest hook', async () => {
+  it('runs a middleware at onBeforeHandler after every onRequest hook', async () => {
     const a = await boot(a =>
       a
         .use(
@@ -104,9 +160,9 @@ describe('lifecycle hooks', () => {
             trace.push('middleware')
             next()
           },
-          { hook: 'preHandler' },
+          { hook: 'onBeforeHandler' },
         )
-        .hook('onRequest', () => void trace.push('onRequest'))
+        .onRequest(() => void trace.push('onRequest'))
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
 
@@ -119,7 +175,7 @@ describe('lifecycle hooks', () => {
   it('lets onSend set a header that goes out', async () => {
     const a = await boot(a =>
       a
-        .hook('onSend', ctx => {
+        .onSend(ctx => {
           ctx.header('x-sent', 'yes')
         })
         .mount(new Router('/x').get('/').handler(() => 'x')),
@@ -134,7 +190,7 @@ describe('lifecycle hooks', () => {
   it('lets onSend replace the payload, and the length follows it', async () => {
     const a = await boot(a =>
       a
-        .hook('onSend', (_ctx, payload) => (typeof payload === 'string' ? payload.toUpperCase() + '!' : payload))
+        .onSend((_ctx, payload) => (typeof payload === 'string' ? payload.toUpperCase() + '!' : payload))
         .mount(new Router('/x').get('/').handler(() => 'hello')),
     )
 
@@ -145,7 +201,7 @@ describe('lifecycle hooks', () => {
   })
 
   it('sends no body when onSend returns null', async () => {
-    const a = await boot(a => a.hook('onSend', () => null).mount(new Router('/x').get('/').handler(() => 'hello')))
+    const a = await boot(a => a.onSend(() => null).mount(new Router('/x').get('/').handler(() => 'hello')))
 
     const res = await a.request('/x')
 
@@ -156,10 +212,10 @@ describe('lifecycle hooks', () => {
   it('skips the handler after an onRequest hook answered, and still runs onSend', async () => {
     const a = await boot(a =>
       a
-        .hook('onRequest', ctx => {
+        .onRequest(ctx => {
           ctx.body('cached')
         })
-        .hook('onSend', () => void trace.push('onSend'))
+        .onSend(() => void trace.push('onSend'))
         .mount(
           new Router('/x').get('/').handler(() => {
             trace.push('handler')
@@ -178,7 +234,7 @@ describe('lifecycle hooks', () => {
     const a = await boot(a =>
       a
         .errorHandling(e => e.globalHandlers(RecordingHandler))
-        .hook('onError', (_ctx, err) => void trace.push(`onError:${err.message}`))
+        .onError((_ctx, err) => void trace.push(`onError:${err.message}`))
         .mount(
           new Router('/x').get('/').handler(() => {
             throw new Error('boom')
@@ -197,7 +253,7 @@ describe('lifecycle hooks', () => {
     const a = await boot(a =>
       a
         .errorHandling(e => e.globalHandlers(RecordingHandler))
-        .hook('onError', () => {
+        .onError(() => {
           throw new Error('observer')
         })
         .mount(
@@ -216,8 +272,8 @@ describe('lifecycle hooks', () => {
   it('answers 500 after onError ran when an onSend hook throws', async () => {
     const a = await boot(a =>
       a
-        .hook('onError', (_ctx, err) => void trace.push(`onError:${err.message}`))
-        .hook('onSend', () => {
+        .onError((_ctx, err) => void trace.push(`onError:${err.message}`))
+        .onSend(() => {
           throw new Error('send')
         })
         .mount(new Router('/x').get('/').handler(() => 'x')),
@@ -230,13 +286,265 @@ describe('lifecycle hooks', () => {
     expect(trace).toEqual(['onError:send'])
   })
 
+  it('answers a failed onSend with the error handlers, and runs onSend once over their answer', async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(RecordingHandler))
+        .onError((_ctx, err) => void trace.push(`onError:${err.message}`))
+        .onSend(send.hook)
+        .mount(new Router('/x').get('/').handler(() => 'x')),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(418)
+    expect(await res.json()).toEqual({ handled: 'send' })
+    expect(trace).toEqual(['onError:send', 'handler:send'])
+    expect(send.runs()).toBe(2)
+  })
+
+  // The refusal is taken back while the error handler answers: what made it must not let the request through.
+  it('never runs the later hooks or the handler of a request a hook refused before its onSend failed', async () => {
+    const send = failsOnce()
+    const observer = heldObserver()
+    const gate = Promise.withResolvers<void>()
+    const reached = (name: string) => () => void trace.push(name)
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(RecordingHandler))
+        .onSend(send.hook)
+        .onError(observer.hook)
+        .onRequest(async ctx => {
+          ctx.status(401).body('no')
+          await gate.promise
+        })
+        .onRequest(reached('onRequest'))
+        .use((_ctx, next) => {
+          trace.push('middleware')
+          next()
+        })
+        .onBeforeHandler(reached('onBeforeHandler'))
+        .mount(new Router('/x').get('/').handler(reached('handler'))),
+    )
+
+    const answering = a.request('/x')
+    await observer.started
+    gate.resolve()
+    await tick()
+    observer.release()
+    const res = await answering
+
+    expect(res.status).toBe(418)
+    expect(trace).toEqual(['handler:send'])
+  })
+
+  // Each is refused at the last step before the handler, where nothing but the step's own check stops the request.
+  it.each(['onRequest', 'onBeforeHandler'] as const)(
+    'never runs the handler of a request the last %s hook refused before its onSend failed',
+    async point => {
+      const send = failsOnce()
+      const observer = heldObserver()
+      const gate = Promise.withResolvers<void>()
+      const refuse = async (ctx: IContext): Promise<void> => {
+        ctx.status(401).body('no')
+        await gate.promise
+      }
+      const a = await boot(a =>
+        a
+          .errorHandling(e => e.globalHandlers(RecordingHandler))
+          .onSend(send.hook)
+          .onError(observer.hook)
+          [point](refuse)
+          .mount(new Router('/x').get('/').handler(() => void trace.push('handler'))),
+      )
+
+      const answering = a.request('/x')
+      await observer.started
+      gate.resolve()
+      await tick()
+      observer.release()
+      const res = await answering
+
+      expect(res.status).toBe(418)
+      expect(trace).toEqual(['handler:send'])
+    },
+  )
+
+  it('never runs the middleware after one that answered, though it calls next once its onSend failed', async () => {
+    const send = failsOnce()
+    const observer = heldObserver()
+    const gate = Promise.withResolvers<void>()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(RecordingHandler))
+        .onSend(send.hook)
+        .onError(observer.hook)
+        .use(async (ctx, next) => {
+          ctx.status(401).body('no')
+          await gate.promise
+          next()
+        })
+        .use((_ctx, next) => {
+          trace.push('middleware')
+          next()
+        })
+        .mount(new Router('/x').get('/').handler(() => void trace.push('handler'))),
+    )
+
+    const answering = a.request('/x')
+    await observer.started
+    gate.resolve()
+    await tick()
+    observer.release()
+    const res = await answering
+
+    expect(res.status).toBe(418)
+    expect(trace).toEqual(['handler:send'])
+  })
+
+  it.each<{ name: string; asyncHook?: boolean; handler: (ctx: IContext) => unknown }>([
+    { name: 'an async handler that answered', handler: async ctx => void ctx.body('late') },
+    { name: 'a sync handler behind an async hook', asyncHook: true, handler: ctx => ctx.body('late') },
+    { name: 'a sync handler with an async Responder', handler: () => new LateResponder() },
+    { name: 'an async handler with an async Responder', handler: async () => new LateResponder() },
+    { name: 'an async handler with a sync Responder', handler: async () => new SyncResponder() },
+  ])('drops what $name settles with, once its answer was taken back', async ({ asyncHook, handler }) => {
+    const send = failsOnce()
+    const observer = heldObserver()
+    const a = await boot(a => {
+      a.errorHandling(e => e.globalHandlers(RecordingHandler))
+        .onSend(send.hook)
+        .onError(observer.hook)
+      if (asyncHook === true) {
+        a.onRequest(() => Promise.resolve())
+      }
+      a.mount(new Router('/x').get('/').handler(handler as () => string))
+    })
+
+    const answering = a.request('/x')
+    await observer.started
+    await tick()
+    observer.release()
+    const res = await answering
+
+    expect(res.status).toBe(418)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  // A 204 refuses a body: kept, it would drop the error handler's. A handler's own throw never carries it.
+  it('answers a failed onSend under the status of a fresh answer, not the one taken back', async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(PlainHandler))
+        .onSend(send.hook)
+        .mount(new Router('/x').get('/').handler(() => new Response(null, { status: 204 }))),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  // The route's status is written right before its handler runs: an answer made before that never had it.
+  it('answers under 200 when the onSend that failed was over an answer made before the handler', async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(PlainHandler))
+        .onSend(send.hook)
+        .onRequest(ctx => void ctx.body('early'))
+        .mount(
+          new Router('/x')
+            .get('/')
+            .status(204)
+            .handler(() => null),
+        ),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  it("answers a failed onSend under the route's own status once its handler ran", async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(PlainHandler))
+        .onSend(send.hook)
+        .mount(
+          new Router('/x')
+            .get('/')
+            .status(201)
+            .handler(() => 'made'),
+        ),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(201)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  it('answers the plain 500 when onSend fails over the error answer too', async () => {
+    let runs = 0
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(RecordingHandler))
+        .onError((_ctx, err) => void trace.push(`onError:${err.message}`))
+        .onSend(() => {
+          runs++
+          throw new Error('send')
+        })
+        .mount(new Router('/x').get('/').handler(() => 'x')),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(trace).toEqual(['onError:send', 'handler:send'])
+    expect(runs).toBe(2)
+  })
+
+  it('keeps the cookies of the answer taken back, and lets the error handler sign one', async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .cookie(k => k.secret('s'.repeat(32)))
+        .errorHandling(e => e.globalHandlers(SigningHandler))
+        .onSend(send.hook)
+        .mount(
+          new Router('/x')
+            .get('/', ctx => {
+              ctx.cookie('a', '1')
+              return 'x'
+            })
+            .get('/read', async ctx => ({ signed: await ctx.req.signedCookie('s') })),
+        ),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(418)
+    const [kept, signed] = res.headers.getSetCookie().map(line => line.slice(0, line.indexOf(';')))
+    expect(kept).toBe('a=1')
+    // Read back by the server that signed it: an unsigned or forged value does not verify.
+    const read = await a.request('/x/read', { headers: { cookie: signed! } })
+    expect(await read.json()).toEqual({ signed: 'v' })
+  })
+
   // An earlier onSend hook piped the handler's stream: the 500 cancels the pipe, so the stream's source is released.
   it('releases the handler stream an earlier onSend hook piped when a later one throws', async () => {
     const released = Promise.withResolvers<void>()
     const a = await boot(a =>
       a
-        .hook('onSend', (_ctx, payload) => (payload as ReadableStream).pipeThrough(new TransformStream()))
-        .hook('onSend', () => {
+        .onSend((_ctx, payload) => (payload as ReadableStream).pipeThrough(new TransformStream()))
+        .onSend(() => {
           throw new Error('send')
         })
         .mount(
@@ -256,7 +564,7 @@ describe('lifecycle hooks', () => {
   it('drops the representation headers of the answer a failed onSend replaced', async () => {
     const a = await boot(a =>
       a
-        .hook('onSend', ctx => {
+        .onSend(ctx => {
           ctx.header('content-encoding', 'gzip').header('content-disposition', 'attachment').header('etag', '"v1"')
           throw new Error('send')
         })
@@ -278,12 +586,12 @@ describe('lifecycle hooks', () => {
       a
         .useFn(
           plugin(({ server: ops }) =>
-            ops.hook('onSend', () => {
+            ops.onSend(() => {
               throw new Error('send')
             }),
           ),
         )
-        .useFn(plugin(({ server: ops }) => ops.hook('onSend', ctx => void ctx.header('x-later', 'ran'))))
+        .useFn(plugin(({ server: ops }) => ops.onSend(ctx => void ctx.header('x-later', 'ran'))))
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
 
@@ -296,7 +604,7 @@ describe('lifecycle hooks', () => {
   it('skips a middleware at onSend once an onSend hook threw', async () => {
     const a = await boot(a =>
       a
-        .hook('onSend', () => {
+        .onSend(() => {
           throw new Error('send')
         })
         .use(
@@ -323,14 +631,14 @@ describe('lifecycle hooks', () => {
       a
         .useFn(
           plugin(({ server: ops }) =>
-            ops.hook('onResponse', () => {
+            ops.onResponse(() => {
               throw new Error('observer')
             }),
           ),
         )
         .useFn(
           plugin(({ server: ops }) =>
-            ops.hook('onResponse', ctx => {
+            ops.onResponse(ctx => {
               trace.push(`onResponse:${ctx.statusCode}`)
               answered()
             }),
@@ -349,7 +657,7 @@ describe('lifecycle hooks', () => {
   it('runs onReady before the first request', async () => {
     const a = await boot(a =>
       a
-        .hook('onReady', () => void trace.push('ready'))
+        .onReady(() => void trace.push('ready'))
         .mount(
           new Router('/x').get('/').handler(() => {
             trace.push('request')
@@ -368,7 +676,7 @@ describe('lifecycle hooks', () => {
 
     const a = await boot(a =>
       a
-        .hook('onRequest', ctx => void seen.push(ctx.route))
+        .onRequest(ctx => void seen.push(ctx.route))
         .mount(
           new Router('/pets')
             .get('/:id')

@@ -508,12 +508,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#send('body', body, status)
   }
 
-  /** Whether the request's timeout fired: what its handler settles with later is dropped. */
+  /**
+   * Whether the first pass is over: the timeout fired, a forced close cut the request, or its answer was taken back.
+   * What its hooks, middleware and handler settle with later is dropped, and `waitUntil` is closed.
+   */
   get expired(): boolean {
     return this.#expired
   }
 
-  /** Marks the timeout fired. */
+  /** Ends the first pass. */
   expire(): void {
     this.#expired = true
   }
@@ -537,10 +540,13 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What described
-   * the answer it replaces goes with it; the rest of the head, `Vary` and CORS among it, stays.
+   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What
+   * described the answer it replaces goes with it, its status included: `status` stands again, as when a hook or the
+   * handler throws. The first pass is over. The rest of the head, `Vary` and CORS among it, stays.
    */
-  reopen(): void {
+  reopen(status: number): void {
+    this.#expired = true
+    this.#status = status
     this.#payload = undefined
     this.#answered = false
     for (const name of REPRESENTATION_HEADERS) {

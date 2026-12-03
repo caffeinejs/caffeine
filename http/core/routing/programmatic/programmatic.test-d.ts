@@ -36,21 +36,21 @@ const _list: AnyRouter = [typed]
 // the engine's.
 new Router('/hooks')
   .vars<{ tenant: string }>()
-  .hook('onSend', (ctx, payload) => {
+  .onSend((ctx, payload) => {
     expectTypeOf(payload).toEqualTypeOf<SendPayload>()
     expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
   })
-  .hook('onRequest', ctx => {
+  .onRequest(ctx => {
     expectTypeOf(ctx.platform).toEqualTypeOf<ContextPlatform>()
   })
   .get('/')
-  .hook('onError', (_ctx, err) => {
+  .onError((_ctx, err) => {
     expectTypeOf(err).toEqualTypeOf<Error>()
   })
   .handler(() => 'ok')
 
 // @ts-expect-error -- onRoute is a server hook: it is added on an application, a listener or a plugin
-new Router('/hooks').hook('onRoute', () => undefined)
+new Router('/hooks').onRoute(() => undefined)
 
 // @ts-expect-error A function given to use() takes (ctx, next)
 new Router('/u').use((_context: HTTPSetupContext) => undefined)

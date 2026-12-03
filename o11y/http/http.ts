@@ -267,7 +267,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   }
 
   // Of two registrations over one route, the first registered records it.
-  context.server.hook('onRoute', route => {
+  context.server.onRoute(route => {
     if (route.options[kPolicy] !== undefined) {
       return
     }
@@ -344,25 +344,32 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   }
 
   // Both signals cover the same interval, taken before either is recorded, and neither one's failure costs the other.
-  const finish = (ctx: IContext): void => {
+  // An aborted request may end before its `onRequest` began it. Its state comes first: the SDK discards a negative
+  // duration.
+  const finish = (ctx: IContext, aborted: boolean): void => {
+    const state = aborted ? stateOf(ctx) : states.get(ctx)
     const end = performance.now()
-    const state = states.get(ctx)
     if (state === undefined) {
       return
     }
 
     const policy = policyOf(ctx)
     const status = ctx.statusCode
+    // An aborted request nobody answered has no status: the context's is only the default.
+    const answered = !aborted || ctx.sent
+    const point = aborted ? 'onRequestAborted' : 'onResponse'
     let type: string | undefined
-    if (status >= 500) {
+    if (aborted) {
+      type = 'aborted'
+    } else if (status >= 500) {
       type = state.error === undefined ? String(status) : errorType(state.error)
     }
 
     if (policy.metrics) {
-      attempt('onResponse', () => {
-        const attributes: Attributes = {
-          'http.request.method': state.method,
-          'http.response.status_code': status,
+      attempt(point, () => {
+        const attributes: Attributes = { 'http.request.method': state.method }
+        if (answered) {
+          attributes['http.response.status_code'] = status
         }
         if (state.route !== undefined) {
           attributes['http.route'] = state.route
@@ -377,10 +384,14 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
 
     const span = state.span
     if (span !== undefined) {
-      attempt('onResponse', () => {
-        span.setAttribute('http.response.status_code', status)
+      attempt(point, () => {
+        if (answered) {
+          span.setAttribute('http.response.status_code', status)
+        }
         if (type !== undefined) {
           span.setAttribute('error.type', type)
+        }
+        if (type !== undefined && !aborted) {
           if (state.error !== undefined) {
             span.recordException(state.error)
           }
@@ -391,14 +402,12 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     }
   }
 
-  context.server.hook(
-    'onRequest',
+  context.server.onRequest(
     guarded('onRequest', (ctx: IContext) => {
       stateOf(ctx)
     }),
   )
-  context.server.hook(
-    'onError',
+  context.server.onError(
     guarded('onError', (ctx: IContext, err: Error) => {
       const state = stateOf(ctx)
       if (state !== undefined) {
@@ -406,8 +415,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       }
     }),
   )
-  context.server.hook(
-    'onSend',
+  context.server.onSend(
     guarded('onSend', (ctx: IContext) => {
       const span = states.get(ctx)?.span
       if (span === undefined) {
@@ -423,7 +431,8 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       }
     }),
   )
-  context.server.hook('onResponse', guarded('onResponse', finish))
+  context.server.onResponse(guarded('onResponse', (ctx: IContext) => finish(ctx, false)))
+  context.server.onRequestAborted(guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true)))
 }
 
 /**
@@ -440,6 +449,9 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * trace context is continued through the propagator the SDK registered; a context active around the server is not, so
  * a request made inside a span continues it only through its headers. A 5xx sets status `ERROR`, records `error.type`
  * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
+ *
+ * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when
+ * it had been answered; its span status stays unset.
  *
  * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
  * route, or two on one server for a request no route matched, the first registered records it. Register it first, so

@@ -47,22 +47,22 @@ describe('ServerSet', () => {
     }
   })
 
-  // `.hook(...)` and `.use(...)` share one list: a hook runs where it was written.
+  // The `on…` methods and `.use(...)` share one list: a hook runs where it was written.
   it('runs hooks and plugin hooks in the order written', async () => {
     const order: string[] = []
     const fetchApp = createWebApplication()
-      .hook('onRequest', () => void order.push('first'))
+      .onRequest(() => void order.push('first'))
       .useFn(
         () =>
           new (class implements HTTPPlugin {
             register({ server: ops }: HTTPSetupContext): void {
-              ops.hook('onRequest', () => void order.push('plugin'))
+              ops.onRequest(() => void order.push('plugin'))
             }
           })(),
       )
       // A feature takes no slot: it leaves the order of the hooks around it as written.
       .install(slotless)
-      .hook('onRequest', () => void order.push('last'))
+      .onRequest(() => void order.push('last'))
       .mount(new Router('/x').get('/').handler(() => 'x'))
 
     try {
@@ -113,7 +113,7 @@ describe('ServerSet', () => {
       'its Node server failed to build',
       (closed, boom) =>
         createWebApplication({ adapter: node() })
-          .hook('onClose', () => void closed.push('closed'))
+          .onClose(() => void closed.push('closed'))
           .serverCallback(() => {
             throw boom
           }),
@@ -122,10 +122,10 @@ describe('ServerSet', () => {
       'its onReady failed',
       (closed, boom) =>
         createWebApplication()
-          .hook('onReady', () => {
+          .onReady(() => {
             throw boom
           })
-          .hook('onClose', () => void closed.push('closed')),
+          .onClose(() => void closed.push('closed')),
     ],
   ])('runs the onClose hooks of a server when %s, once close() is called', async (_what, build) => {
     const boom = new Error('boom')
@@ -160,7 +160,7 @@ describe('ServerSet teardown', () => {
         () =>
           new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
-              server.hook('onClose', () => void closed.push('server'))
+              server.onClose(() => void closed.push('server'))
             }
           })(),
       )
@@ -183,14 +183,14 @@ describe('ServerSet teardown', () => {
     const closed: string[] = []
     const parent: HTTPPlugin = {
       register({ server }) {
-        server.hook('onClose', () => void closed.push('A'))
+        server.onClose(() => void closed.push('A'))
         server.use({
           register({ server: inner }) {
-            inner.hook('onClose', () => void closed.push('B'))
+            inner.onClose(() => void closed.push('B'))
             throw new Error('boom')
           },
         })
-        server.hook('onClose', () => void closed.push('C'))
+        server.onClose(() => void closed.push('C'))
       },
     }
     const app = createWebApplication({ adapter: node() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
@@ -208,7 +208,7 @@ describe('ServerSet teardown', () => {
       () =>
         new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
-            server.hook('onClose', () => void closed.push('self'))
+            server.onClose(() => void closed.push('self'))
             throw new Error('register failed')
           }
         })(),
@@ -226,7 +226,7 @@ describe('ServerSet teardown', () => {
     const failing = (message: string) => () =>
       new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
-          server.hook('onClose', () => {
+          server.onClose(() => {
             throw new Error(message)
           })
         }

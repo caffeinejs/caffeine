@@ -99,9 +99,9 @@ Each is an RFC 9457 problem sent through the application's error handler.
 
 A failure is stored too: a handler that answered 500 after charging answers 500 again on retry, and does not charge
 again. `storeIf` answering `false` releases the key, so a retry runs the handler again: answer it only for a response
-given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request the handler timeout cut is never
-released, since its handler may still be running. `storeIf` is synchronous: do a lookup in the handler, where the handler
-timeout bounds it, and read its result in `storeIf`.
+given before any effect, such as `storeIf: ctx => ctx.statusCode !== 429`. A request its handler timeout, a forced
+close or a client that left cut off is never released, since its handler may still be running. `storeIf` is
+synchronous: do a lookup in the handler, where the handler timeout bounds it, and read its result in `storeIf`.
 
 - The response is captured before every other `onSend` hook and stored after all of them. A replay runs each
   transform once, and `compression()` codes the first response and each replay for its own request, wherever it is
@@ -109,12 +109,12 @@ timeout bounds it, and read its result in `storeIf`.
   a retry is answered 409 rather than run again.
 - A replay carries `content-type`, `content-language`, `content-location`, `location`, `etag` and `last-modified`,
   plus the names given to `.replayHeaders(...)`. Never `Set-Cookie`.
-- A request claims its key, or receives its replay, after every other `preHandler` hook of the route: authentication,
-  guards and the access checks plugins add run on every retry, and a request one refuses claims nothing. An access
-  check a later plugin adds at position `'last'` runs after it.
+- A request claims its key, or receives its replay, after every other `onBeforeHandler` hook of the route:
+  authentication, guards and the access checks plugins add run on every retry, and a request one refuses claims
+  nothing. An access check a later plugin adds at position `'last'` runs after it.
 - If an `onSend` hook throws, or `storeIf` throws, the response is not stored: the record completes without it, and a
   retry is answered 409 rather than run again. `storeIf` answering `false` there still releases the key, unless the
-  request timed out.
+  request was cut off.
 
 ## Service methods
 

@@ -64,7 +64,7 @@ export type MiddlewareFn<V = Record<never, never>, C = Record<never, never>> = (
  * ```ts
  * class Tagger implements Middleware {
  *   static get [kMiddlewareHook](): MiddlewareHook {
- *     return 'preHandler'
+ *     return 'onBeforeHandler'
  *   }
  *
  *   handle(ctx: IContext, next: Next) {

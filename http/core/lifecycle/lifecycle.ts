@@ -16,6 +16,9 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 /**
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
+ *
+ * A throw over the route's own answer is answered by the error handlers, and the hooks run once more over theirs. A
+ * throw over an error's answer, the first time or the second, is answered with a plain 500.
  */
 export type OnSendHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,
@@ -32,23 +35,29 @@ export type OnErrorHook<V = Record<never, never>, C = Record<never, never>> = (
 ) => void | Promise<void>
 
 /**
- * The request lifecycle, in the order a request meets it: `onRequest` once the route is matched, `preHandler` right
- * before the handler, `onSend` before the answer goes out, `onResponse` once it has left, and `onError` when the
- * request fails at any point before `onSend`.
+ * The request lifecycle, in the order a request meets it: `onRequest` once the request is routed, `onBeforeHandler`
+ * right before the handler, `onSend` before the answer goes out, and `onResponse` once it has left. `onError` runs
+ * when the request fails at any point up to `onSend`, or an `onSend` hook fails over an answer that is not an error's.
+ *
+ * Exactly one of `onResponse` and `onRequestAborted` runs, the second when the request ends before its answer has left
+ * whole. `onRequestEnd` runs last, after either.
  */
 export interface RequestHooks<V = Record<never, never>, C = Record<never, never>> {
   onRequest: RequestHook<V, C>
-  preHandler: RequestHook<V, C>
+  onBeforeHandler: RequestHook<V, C>
   onSend: OnSendHook<V, C>
   onResponse: RequestHook<V, C>
   onError: OnErrorHook<V, C>
+  onRequestAborted: RequestHook<V, C>
+  onRequestEnd: RequestHook<V, C>
 }
 
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
 export interface ServerHooks<C = unknown> {
   /**
    * Runs once for each route, after every plugin has registered and before the route serves. It reads the route and
-   * may add hooks to it with `route.hook(...)`. Synchronous: a returned promise is refused at start-up.
+   * may add hooks to it with its `on…` methods, such as `route.onRequest(...)`. Synchronous: a returned promise is
+   * refused at start-up.
    */
   onRoute: (route: RouteDefinition, kit: HTTPSetupContext<C>) => void
   /** Runs once the server is built, before it serves a request. */
@@ -64,17 +73,53 @@ export type HookName = RequestHookName | keyof ServerHooks
 /** The function a hook at `K` takes. */
 export type HookFn<K extends HookName, C = unknown> = (RequestHooks<Record<never, never>, C> & ServerHooks<C>)[K]
 
+/** One method per request hook point: each adds `fn` at the point it is named after, after the hooks already there. */
+export interface RequestHookMethods<V = Record<never, never>, C = Record<never, never>> {
+  /**
+   * Adds a hook that runs once the request is routed. A hook added to a server runs for a request no route matched too,
+   * with `ctx.route` undefined.
+   */
+  onRequest(fn: RequestHook<V, C>): this
+  /** Adds a hook that runs right before the handler, once the request is validated. */
+  onBeforeHandler(fn: RequestHook<V, C>): this
+  /** Adds a hook that runs before the answer goes out, and may replace its body: see {@link OnSendHook}. */
+  onSend(fn: OnSendHook<V, C>): this
+  /** Adds a hook that runs once the answer has left. It does not run for an aborted request. */
+  onResponse(fn: RequestHook<V, C>): this
+  /** Adds a hook that observes a failure, and cannot handle it: see {@link OnErrorHook}. */
+  onError(fn: OnErrorHook<V, C>): this
+  /**
+   * Adds a hook that runs when a request ends before its answer has left whole, in place of `onResponse`. It runs at
+   * once, while the handler or an `onRequest` hook may still run: release what a request holds in `onRequestEnd`.
+   */
+  onRequestAborted(fn: RequestHook<V, C>): this
+  /**
+   * Adds a hook that runs last for every request, after `onResponse` or `onRequestAborted`. A handler that timed out,
+   * answered early or was cut may still be running.
+   */
+  onRequestEnd(fn: RequestHook<V, C>): this
+}
+
+/** One method per server hook point. */
+export interface ServerHookMethods<C = unknown> {
+  /** Adds a hook that runs once for each route, before it serves. It is synchronous: see {@link ServerHooks}. */
+  onRoute(fn: ServerHooks<C>['onRoute']): this
+  /** Adds a hook that runs once the server is built, before it serves a request. */
+  onReady(fn: ServerHooks<C>['onReady']): this
+  /** Adds a hook that runs once the server has stopped serving and answered every request in flight. */
+  onClose(fn: ServerHooks<C>['onClose']): this
+}
+
 /** The request points, in the order a request meets them. */
 export const REQUEST_HOOK_NAMES: readonly RequestHookName[] = [
   'onRequest',
-  'preHandler',
+  'onBeforeHandler',
   'onSend',
   'onResponse',
   'onError',
+  'onRequestAborted',
+  'onRequestEnd',
 ]
-
-/** Every point a hook may be added at. */
-export const HOOK_NAMES: readonly HookName[] = [...REQUEST_HOOK_NAMES, 'onRoute', 'onReady', 'onClose']
 
 /**
  * Refuses a hook point not in `names`, for a caller the types did not stop.
@@ -103,15 +148,16 @@ export type SendEntry<X> = (ctx: X, payload: SendPayload) => SendPayload | void 
 /** One entry of `onError`. */
 export type ErrorEntry<X> = (ctx: X, err: Error) => void | PromiseLike<void>
 
-/** What a runner stops at: a request already answered, or expired by its timeout while its 503 is on its way. */
+/** What a runner stops at: a request already answered, or whose first pass is over. */
 export interface Answerable {
   readonly sent: boolean
+  /** Whether its first pass is over: its timeout fired, a forced close cut it, or its answer was taken back. */
   readonly expired?: boolean
 }
 
 /**
  * Runs `entries` in order, staying synchronous until an entry returns a thenable, and running none once the request
- * is answered or expired. A throw or a rejection is left to the caller.
+ * is answered, or its first pass is over. A throw or a rejection is left to the caller.
  */
 export function runHooks<X extends Answerable>(entries: readonly HookEntry<X>[], ctx: X): void | Promise<void> {
   return runFrom(entries, ctx, 0)

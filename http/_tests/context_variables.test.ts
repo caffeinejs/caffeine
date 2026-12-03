@@ -155,7 +155,7 @@ describe('request variables', () => {
     const application = newApp()
       .use({
         register({ server }) {
-          server.hook('onRequest', ctx => ctx.vars.set('testRequestTag', 'a1'))
+          server.onRequest(ctx => ctx.vars.set('testRequestTag', 'a1'))
         },
       })
       .mount(new Router('/tagged').get('/', ctx => ({ tag: ctx.vars.testRequestTag ?? null })))

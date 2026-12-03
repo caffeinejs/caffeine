@@ -44,7 +44,7 @@ function mw(name: string): MiddlewareFn {
 function hooking(name: string): HTTPPlugin {
   return {
     register({ server }) {
-      server.hook('onRequest', step(name))
+      server.onRequest(step(name))
     },
   }
 }
@@ -57,7 +57,7 @@ describe('composeRouteHooks', () => {
         trace.push('middleware')
         next()
       })
-      .useFn(plugin(({ server: ops }) => ops.hook('onRequest', step('plugin'))))
+      .useFn(plugin(({ server: ops }) => ops.onRequest(step('plugin'))))
       .mount(new Router('/x').get('/').handler(() => 'x'))
     app = a
     await a.bootstrap()
@@ -70,10 +70,10 @@ describe('composeRouteHooks', () => {
   // A miss has no route: only the server's own hooks run, ahead of the not-found answer.
   it('runs the root hooks alone on a miss', async () => {
     const a = createWebApplication()
-      .hook('onRequest', step('root'))
+      .onRequest(step('root'))
       .mount(
         new Router('/x')
-          .hook('onRequest', step('router'))
+          .onRequest(step('router'))
           .get('/')
           .handler(() => 'x'),
       )
@@ -142,7 +142,7 @@ describe('composeRouteHooks', () => {
       }
     }
     const a = createWebApplication()
-      .hook('onError', async () => {
+      .onError(async () => {
         erring()
         await errorHeld
       })
@@ -174,8 +174,8 @@ describe('composeRouteHooks with a hook position', () => {
   function adding(name: string, position?: 'first' | 'last'): HTTPPlugin {
     return {
       register({ server }) {
-        server.hook('onRoute', route => {
-          route.hook('onSend', step(name), position === undefined ? undefined : { position })
+        server.onRoute(route => {
+          route.onSend(step(name), position === undefined ? undefined : { position })
         })
       },
     }
@@ -185,7 +185,7 @@ describe('composeRouteHooks with a hook position', () => {
   // registered in: what onRoute adds otherwise runs after the server's own hooks.
   it("runs 'first' before the server's onSend hooks and 'last' after every default one", async () => {
     const a = createWebApplication()
-      .hook('onSend', step('root'))
+      .onSend(step('root'))
       .use(adding('last', 'last'))
       .use(adding('first', 'first'))
       .use(adding('default'))
@@ -233,9 +233,9 @@ describe('compileLevel', () => {
         .use(mw('before'))
         .use({
           register({ server }) {
-            server.hook('onRequest', step('a'))
+            server.onRequest(step('a'))
             server.use(mw('m'))
-            server.hook('onRequest', step('b'))
+            server.onRequest(step('b'))
           },
         })
         .use(mw('after')),
@@ -250,7 +250,7 @@ describe('compileLevel', () => {
         .use(mw('m1'))
         .use({
           register({ server }) {
-            server.hook('onSend', step('send'))
+            server.onSend(step('send'))
           },
         })
         .use(mw('m2')),
@@ -283,7 +283,7 @@ describe('compileLevel', () => {
     )
 
     expect(hooks.onRequest.length).toBe(2)
-    expect([hooks.preHandler.length, hooks.onSend.length, hooks.onResponse.length, hooks.onError.length]).toEqual([
+    expect([hooks.onBeforeHandler.length, hooks.onSend.length, hooks.onResponse.length, hooks.onError.length]).toEqual([
       0, 0, 0, 0,
     ])
   })

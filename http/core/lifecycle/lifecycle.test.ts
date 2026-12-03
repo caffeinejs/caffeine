@@ -285,7 +285,7 @@ describe('assertHookName', () => {
   it('refuses a point that is not a hook, naming the ones that exist', () => {
     expect(() => assertHookName('preValidation', REQUEST_HOOK_NAMES, 'on a route')).toThrow(ErrConfiguration)
     expect(() => assertHookName('preValidation', REQUEST_HOOK_NAMES, 'on a route')).toThrow(
-      'Use one of "onRequest", "preHandler", "onSend", "onResponse", "onError"',
+      'Use one of "onRequest", "onBeforeHandler", "onSend", "onResponse", "onError", "onRequestAborted", "onRequestEnd"',
     )
   })
 })

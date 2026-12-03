@@ -184,9 +184,9 @@ typed.useFn('/api', ({ config }) => {
   expectTypeOf(config).toEqualTypeOf<Cfg>()
   return rateLimit(1)
 })
-typed.useFn(({ config }) => rateLimit(config.app.x), { hook: 'preHandler' })
+typed.useFn(({ config }) => rateLimit(config.app.x), { hook: 'onBeforeHandler' })
 typed.useFn('/api', ({ server }) => {
-  server.hook('onRequest', () => undefined)
+  server.onRequest(() => undefined)
   return rateLimit(1)
 })
 typed.useFn(() => ({
@@ -265,11 +265,11 @@ typed.use('/a', kStamp)
 new Router().use('/a', probed)
 
 // @ts-expect-error A plugin takes no hook point
-typed.use(probed, { hook: 'preHandler' })
+typed.use(probed, { hook: 'onBeforeHandler' })
 // @ts-expect-error A plugin takes no hook point
-typed.use(Stamp, { hook: 'preHandler' })
+typed.use(Stamp, { hook: 'onBeforeHandler' })
 // @ts-expect-error A plugin takes no hook point
-typed.use(kStamp, { hook: 'preHandler' })
+typed.use(kStamp, { hook: 'onBeforeHandler' })
 
 // @ts-expect-error With a path or a hook point, a useFn factory returns a middleware
 typed.useFn('/a', () => new Stamp())
@@ -278,7 +278,7 @@ typed.useFn('/a', ({ server }) => {
   server.mount()
 })
 // @ts-expect-error With a path or a hook point, a useFn factory returns a middleware
-typed.useFn(() => probe(() => undefined), { hook: 'preHandler' })
+typed.useFn(() => probe(() => undefined), { hook: 'onBeforeHandler' })
 
 // An object with both members, written inline, is typed as both; a register typed for another configuration is refused
 // wherever a middleware object, class or key is taken.

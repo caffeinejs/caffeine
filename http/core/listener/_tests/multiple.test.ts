@@ -57,7 +57,7 @@ class Recording implements HTTPPlugin {
   constructor(private readonly seen: Array<string | undefined>) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRoute', route => {
+    server.onRoute(route => {
       if (route.group.boundTo !== undefined) {
         this.seen.push(route.group.boundTo)
       }

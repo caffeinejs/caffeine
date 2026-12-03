@@ -19,7 +19,7 @@ export interface ResolvedMiddleware {
   readonly handle: MiddlewareFn
 }
 
-/** One `use()`, `useFn()` or `hook()` of a place, as written. */
+/** One `use()`, `useFn()` or `on…` method call of a place, as written. */
 export interface UseEntry {
   readonly path: MiddlewarePath | undefined
   readonly hook: RequestHookName | undefined
@@ -73,7 +73,9 @@ export function useEntry(
   return { path: typeof path === 'object' ? [...path] : path, hook, target, factory }
 }
 
-/** A server's `use()`, `useFn()` and `hook()` entries in the order written, sealed once its server resolves them. */
+/**
+ * A server's `use()`, `useFn()` and `on…` method entries in the order written, sealed once its server resolves them.
+ */
 export class UseList {
   readonly #entries: UseEntry[] = []
   #sealed = false

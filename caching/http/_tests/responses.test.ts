@@ -61,6 +61,41 @@ describe('what the cache says about a response', () => {
     expect(conditional.status).toBe(404)
   })
 
+  // The store hook ran over the answer the failure took back, and runs again over the error's: the entry it stored stays.
+  it('keeps the stored entry when a later onSend hook fails', async () => {
+    @Controller('/resp-failed-send')
+    class FailedSendController {
+      @CacheControl({ ttl: 60 * Second })
+      @Get('/')
+      get() {
+        return { ok: true }
+      }
+    }
+    void [FailedSendController]
+
+    let failed = false
+    const app = createWebApplication({ adapter: node() })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .useFn(({ server }) => {
+        server.onRoute(route => {
+          route.onSend(() => {
+            if (!failed) {
+              failed = true
+              throw new Error('send')
+            }
+          })
+        })
+      })
+    close = () => app.close()
+    await app.bootstrap()
+
+    expect((await app.request('/resp-failed-send')).status).toBe(500)
+    const next = await app.request('/resp-failed-send')
+
+    expect(next.status).toBe(200)
+    expect(next.headers.get('x-cache')).toBe('HIT')
+  })
+
   // An error marked `public, max-age=60` is an error a CDN keeps serving after the fault is fixed.
   it('says nothing permissive about a response the route does not cache', async () => {
     @Controller('/resp-noncacheable')
@@ -332,7 +367,7 @@ describe('what the cache says about a response', () => {
     void [VaryController]
 
     const app = createWebApplication({ adapter: node() })
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         ctx.header('Vary', 'Origin')
         ctx.header('Access-Control-Allow-Origin', String(ctx.req.header('origin')))
       })
@@ -502,7 +537,7 @@ describe('a request authenticated without an Authorization header', () => {
 
   function signedIn(observer?: CacheObserver) {
     return createWebApplication({ adapter: node() })
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         if (ctx.req.header('cookie')?.includes('session=')) {
           ctx.user = new Principal(true, [])
         }

@@ -103,7 +103,7 @@ describe('staticFiles', () => {
   it('registers a route per file at the root, per directory under it, and per index URL', async () => {
     const urls: string[] = []
     const collecting = plugin(app => {
-      app.hook('onRoute', route => {
+      app.onRoute(route => {
         urls.push(route.url)
       })
     })
@@ -246,7 +246,7 @@ describe('staticFiles', () => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
     const holder = plugin(app => {
-      app.hook('onSend', async ctx => {
+      app.onSend(async ctx => {
         if (ctx.statusCode === 503) {
           holding()
           await held
@@ -437,7 +437,7 @@ describe('staticFiles', () => {
   // Access-Control-Allow-Origin to another.
   it('keeps a Vary written before it, adding Accept-Encoding', async () => {
     const varying = plugin(app => {
-      app.hook('onRequest', ctx => {
+      app.onRequest(ctx => {
         ctx.header('vary', 'Origin')
       })
     })
@@ -608,7 +608,7 @@ describe('staticFiles', () => {
     it('but lets another error from registering a route through as it was thrown', async () => {
       const refused = new Error('refused by policy')
       const earlier = plugin(app => {
-        app.hook('onRoute', () => {
+        app.onRoute(() => {
           throw refused
         })
       })

@@ -28,10 +28,10 @@ describe('a route that declares hooks of its own', () => {
     router
       .get('/data')
       .config({ cache: { ttl: 60 * Second } })
-      .hook('onRequest', async () => {})
-      .hook('onRequest', async () => {})
-      .hook('onSend', async () => {})
-      .hook('onSend', async () => {})
+      .onRequest(async () => {})
+      .onRequest(async () => {})
+      .onSend(async () => {})
+      .onSend(async () => {})
       .handler(() => ({ ok: true }))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })

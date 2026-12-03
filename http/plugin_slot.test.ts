@@ -19,7 +19,7 @@ const noop = (): void => undefined
 describe('PluginSlot', () => {
   // A hook added after the slot closed would never be installed: refused so the plugin finds out.
   it('refuses a hook outside the slot', () => {
-    expect(() => new PluginSlot().hook('onRequest', () => undefined)).toThrow(ErrConfiguration)
+    expect(() => new PluginSlot().onRequest(() => undefined)).toThrow(ErrConfiguration)
   })
 
   it('adds a hook to the batch of the entry that is running', async () => {
@@ -28,13 +28,79 @@ describe('PluginSlot', () => {
 
     const batches: HookBatch[] = []
     await slot.resolve(
-      [useEntry(undefined, new HookRegistration('preHandler', hook), undefined, false)],
+      [useEntry(undefined, new HookRegistration('onBeforeHandler', hook), undefined, false)],
       { ...kit, server: slot },
       'here',
       batch => batches.push(batch),
     )
 
-    expect(batches.map(batch => batch.request.preHandler)).toEqual([[hook]])
+    expect(batches.map(batch => batch.request.onBeforeHandler)).toEqual([[hook]])
+  })
+
+  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
+  // compile.
+  it('adds each hook at the point its method names', async () => {
+    const slot = new PluginSlot()
+    const hooks = {
+      onRequest: () => undefined,
+      onBeforeHandler: () => undefined,
+      onSend: () => undefined,
+      onResponse: () => undefined,
+      onError: () => undefined,
+      onRequestAborted: () => undefined,
+      onRequestEnd: () => undefined,
+      onRoute: () => undefined,
+      onReady: () => undefined,
+      onClose: () => undefined,
+    }
+
+    const batches: HookBatch[] = []
+    await slot.resolve(
+      [
+        useEntry(
+          undefined,
+          ({ server }: HTTPSetupContext) => {
+            server
+              .onRequest(hooks.onRequest)
+              .onBeforeHandler(hooks.onBeforeHandler)
+              .onSend(hooks.onSend)
+              .onResponse(hooks.onResponse)
+              .onError(hooks.onError)
+              .onRequestAborted(hooks.onRequestAborted)
+              .onRequestEnd(hooks.onRequestEnd)
+              .onRoute(hooks.onRoute)
+              .onReady(hooks.onReady)
+              .onClose(hooks.onClose)
+          },
+          undefined,
+          true,
+        ),
+      ],
+      { ...kit, server: slot },
+      'here',
+      batch => batches.push(batch),
+    )
+
+    expect(batches).toHaveLength(1)
+    expect({
+      request: batches[0]!.request,
+      onRoute: batches[0]!.onRoute,
+      onReady: batches[0]!.onReady,
+      onClose: batches[0]!.onClose,
+    }).toEqual({
+      request: {
+        onRequest: [hooks.onRequest],
+        onBeforeHandler: [hooks.onBeforeHandler],
+        onSend: [hooks.onSend],
+        onResponse: [hooks.onResponse],
+        onError: [hooks.onError],
+        onRequestAborted: [hooks.onRequestAborted],
+        onRequestEnd: [hooks.onRequestEnd],
+      },
+      onRoute: [hooks.onRoute],
+      onReady: [hooks.onReady],
+      onClose: [hooks.onClose],
+    })
   })
 
   // A useFn factory hands back a middleware, a plugin or nothing: anything else is refused at start-up, naming where.
@@ -48,20 +114,6 @@ describe('PluginSlot', () => {
     expect((outcome as Error).message.split('\n')[0]).toBe(
       'Cannot use what the useFn factory returned on listener "admin": it returned a number, not a middleware, a plugin or nothing',
     )
-  })
-
-  // A caller the types did not stop, plain JavaScript or a cast, finds out at start-up rather than never.
-  it('refuses a point that is not a hook', async () => {
-    const slot = new PluginSlot()
-
-    await expect(
-      slot.resolve(
-        [useEntry(undefined, () => void slot.hook('onTimeout' as 'onRequest', () => undefined), undefined, true)],
-        kit,
-        'here',
-        noop,
-      ),
-    ).rejects.toThrow(ErrConfiguration)
   })
 
   // Each entry's server is open for its own start-up alone: one kept by an earlier entry is refused during a later
@@ -141,17 +193,17 @@ describe('what use() resolves at start-up', () => {
       trace.push(name)
       next()
     }
-  const closing = (name: string): HTTPPlugin => ({ register: ({ server }) => void server.hook('onClose', step(name)) })
+  const closing = (name: string): HTTPPlugin => ({ register: ({ server }) => void server.onClose(step(name)) })
   const hooking = (name: string): HTTPPlugin => ({
     register({ server }) {
-      server.hook('onRequest', step(name))
+      server.onRequest(step(name))
     },
   })
   const pong = () => new Router('/m').get('/', () => 'm')
 
   class Stamp {
     register({ server }: HTTPSetupContext): void {
-      server.hook('onRequest', ctx => void ctx.header('x-stamp', 'class'))
+      server.onRequest(ctx => void ctx.header('x-stamp', 'class'))
     }
   }
 
@@ -181,7 +233,7 @@ describe('what use() resolves at start-up', () => {
 
   class Both {
     register({ server }: HTTPSetupContext): void {
-      server.hook('onRoute', route => void trace.push(route.url))
+      server.onRoute(route => void trace.push(route.url))
     }
 
     handle(ctx: IContext, next: () => void): void {
@@ -227,7 +279,7 @@ describe('what use() resolves at start-up', () => {
   it('resolves a plugin class whose register is a field', async () => {
     class FieldStamp {
       register = ({ server }: HTTPSetupContext): void => {
-        server.hook('onRequest', ctx => void ctx.header('x-stamp', 'field'))
+        server.onRequest(ctx => void ctx.header('x-stamp', 'field'))
       }
     }
     const a = newApp(container => container.bind(FieldStamp, t => t.toClass(FieldStamp))).use(FieldStamp)
@@ -403,7 +455,7 @@ describe('what use() resolves at start-up', () => {
 
   it('applies a path to the middleware a useFn factory returns, not to what it registered', async () => {
     const a = newApp().useFn('/a', ({ server }) => {
-      server.hook('onRequest', step('hook'))
+      server.onRequest(step('hook'))
       return mw('mw')
     })
     await a.bootstrap()
@@ -426,7 +478,7 @@ describe('what use() resolves at start-up', () => {
 
   it('refuses at start-up a hook point that reached a plugin past the compiler', async () => {
     const message = await newApp()
-      .use(hooking('h') as never, { hook: 'preHandler' })
+      .use(hooking('h') as never, { hook: 'onBeforeHandler' })
       .bootstrap()
       .then(
         () => '',
@@ -434,11 +486,11 @@ describe('what use() resolves at start-up', () => {
       )
 
     expect(message.split('\n')[0]).toBe(
-      'Cannot apply the hook point "preHandler" on the application\'s own server: a hook point applies to a middleware, and what was registered has none of its own',
+      'Cannot apply the hook point "onBeforeHandler" on the application\'s own server: a hook point applies to a middleware, and what was registered has none of its own',
     )
     expect([
       message.includes(
-        'Leave "{ hook }" out: a plugin adds its hooks at the points it names with "context.server.hook(...)"',
+        'Leave "{ hook }" out: a plugin adds its hooks with the methods named after their points, such as "context.server.onRequest(...)"',
       ),
       message.includes('router mounted at that path'),
     ]).toEqual([true, false])
@@ -505,9 +557,9 @@ describe('what use() resolves at start-up', () => {
   it('resolves a nested use(plugin) at its position', async () => {
     const a = newApp().use({
       register({ server }) {
-        server.hook('onRequest', step('a'))
+        server.onRequest(step('a'))
         server.use(hooking('inner'))
-        server.hook('onRequest', step('b'))
+        server.onRequest(step('b'))
       },
     })
     await a.bootstrap()
@@ -520,7 +572,7 @@ describe('what use() resolves at start-up', () => {
     let closed = 0
     const a = newApp().use({
       register({ server }) {
-        server.hook('onClose', () => {
+        server.onClose(() => {
           closed++
         })
         throw new Error('boom')
@@ -537,9 +589,9 @@ describe('what use() resolves at start-up', () => {
   it('runs onClose in the same order after a failed start-up as after a normal close', async () => {
     const parent: HTTPPlugin = {
       register({ server }) {
-        server.hook('onClose', step('A'))
+        server.onClose(step('A'))
         server.use(closing('B'))
-        server.hook('onClose', step('C'))
+        server.onClose(step('C'))
       },
     }
     const ok = newApp().use(parent)
@@ -564,14 +616,14 @@ describe('what use() resolves at start-up', () => {
   it("runs a parent's onClose around a nested plugin that fails", async () => {
     const a = newApp().use({
       register({ server }) {
-        server.hook('onClose', step('A'))
+        server.onClose(step('A'))
         server.use({
           register({ server: inner }) {
-            inner.hook('onClose', step('B'))
+            inner.onClose(step('B'))
             throw new Error('boom')
           },
         })
-        server.hook('onClose', step('C'))
+        server.onClose(step('C'))
       },
     })
 
@@ -584,7 +636,7 @@ describe('what use() resolves at start-up', () => {
   it('registers a plugin object that has no prototype', async () => {
     const plugin = Object.assign(Object.create(null) as object, {
       register({ server }: HTTPSetupContext) {
-        server.hook('onRequest', ctx => void ctx.header('x-stamp', 'bare'))
+        server.onRequest(ctx => void ctx.header('x-stamp', 'bare'))
       },
     })
     const a = newApp().use(plugin as HTTPPlugin)

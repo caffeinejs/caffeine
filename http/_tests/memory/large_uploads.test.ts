@@ -623,7 +623,7 @@ describe('a large upload', () => {
         new Router('/timed')
           .post('/')
           .bodyLimit(2 * GiB)
-          .hook('onRequest', () => started.resolve())
+          .onRequest(() => started.resolve())
           .handler(ctx => ctx.req.body()),
       )
     apps.push(app)
@@ -693,7 +693,7 @@ describe('a large upload', () => {
         new Router('/timed')
           .post('/')
           .bodyLimit(2 * GiB)
-          .hook('onRequest', () => started.resolve())
+          .onRequest(() => started.resolve())
           .handler(ctx => ctx.req.body()),
       )
     apps.push(app)

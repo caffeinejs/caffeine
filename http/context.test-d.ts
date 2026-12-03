@@ -48,4 +48,4 @@ ctx.vars.set('testDeclared', 'x')
 ctx.vars.testDeclared = 1
 
 // An application's hook, which names no variables, writes an augmented entry.
-createWebApplication().hook('onRequest', hooked => hooked.vars.set('testDeclared', 1))
+createWebApplication().onRequest(hooked => hooked.vars.set('testDeclared', 1))

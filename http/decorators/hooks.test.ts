@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../application.js'
 import type { IContext } from '../context.js'
+import { $p } from '../core/routing/picker.js'
 import { node, type NodeAdapter } from '../platform/node.testkit.js'
 import { Keys } from '../symbols.js'
+import { Args } from './args.js'
 import { Controller } from './controller.js'
-import { OnRequest, OnSend } from './hooks.js'
+import { OnBeforeHandler, OnRequest, OnRequestAborted, OnRequestEnd, OnResponse, OnSend } from './hooks.js'
 import { Get } from './verbs.js'
 
 type App = WebApplication<never, never, unknown, NodeAdapter>
@@ -93,7 +95,60 @@ describe('hook decorators', () => {
     expect((await a.request('/route/b')).headers.get('x-order')).toBe('class')
   })
 
+  // @OnBeforeHandler is written above @OnRequest here: the point decides the order, not the order of the decorators.
+  it('runs an @OnBeforeHandler hook after the onRequest hooks and before the handler', async () => {
+    @Controller('/points')
+    class Points {
+      @OnBeforeHandler(ctx => void ctx.header('x-order', 'before', { append: true }))
+      @OnRequest(ctx => void ctx.header('x-order', 'request', { append: true }))
+      @Get('/')
+      @Args([$p.context()])
+      get(ctx: IContext) {
+        ctx.header('x-order', 'handler', { append: true })
+        return 'ok'
+      }
+    }
+
+    const res = await (await serve(Points)).request('/points')
+
+    expect(res.headers.get('x-order')).toBe('request, before, handler')
+  })
+
   // `@OnRequest()` on a class names no hook to run: refused where it is written, for a caller the types did not stop.
+  it('runs an @OnRequestEnd hook after @OnResponse, and no @OnRequestAborted for an answered request', async () => {
+    const trace: string[] = []
+    const ended = Promise.withResolvers<void>()
+
+    @Controller('/end')
+    class EndHooks {
+      @Get('/')
+      get() {
+        return 'ok'
+      }
+
+      @OnRequestEnd()
+      end() {
+        trace.push('onRequestEnd')
+        ended.resolve()
+      }
+
+      @OnRequestAborted()
+      aborted() {
+        trace.push('onRequestAborted')
+      }
+
+      @OnResponse()
+      left() {
+        trace.push('onResponse')
+      }
+    }
+
+    await (await serve(EndHooks)).request('/end')
+    await ended.promise
+
+    expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+  })
+
   it('refuses the method form on a class', () => {
     expect(() => {
       // @ts-expect-error -- the method form takes a method

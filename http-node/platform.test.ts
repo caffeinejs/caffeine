@@ -23,7 +23,7 @@ import {
   type WebApplication,
 } from '@caffeinejs/http'
 import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
@@ -218,7 +218,7 @@ describe('the Node platform', () => {
     const routes = new Router('/a')
     routes
       .post('/headers-first')
-      .hook('onRequest', ctx => void ctx.req.raw.headers)
+      .onRequest(ctx => void ctx.req.raw.headers)
       .handler(ctx => ({ body: ctx.req.body() }))
     const { origin } = await serve(routes)
 
@@ -265,6 +265,32 @@ describe('the Node platform', () => {
     socket.destroy()
 
     expect(await seen.promise).toEqual({ aborted: true, reason: 'AbortError' })
+  })
+
+  it('aborts ctx.signal first read after the client left', async () => {
+    const started = Promise.withResolvers<IContext>()
+    const held = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes.get('/hold').handler(async ctx => {
+      started.resolve(ctx)
+      await held.promise
+      return 'late'
+    })
+    const { app, port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.write('GET /a/hold HTTP/1.1\r\nHost: x\r\n\r\n')
+    const ctx = await started.promise
+    const { platform } = ctx
+    assert(platform.name === 'node')
+    // Not events.once: it rejects on the error the cut request emits first.
+    const closed = new Promise(resolve => platform.incoming.once('close', resolve))
+    socket.destroy()
+    await closed
+    held.resolve()
+    await app.close()
+
+    expect(ctx.signal.aborted).toBe(true)
   })
 
   it('leaves ctx.signal unaborted for a request answered in full', async () => {
@@ -474,7 +500,7 @@ describe('the Node platform', () => {
   it('hands an onSend hook a Node stream answer as web bytes', async () => {
     const seen: boolean[] = []
     const routes = new Router('/a')
-    routes.hook('onSend', (_ctx, payload) => {
+    routes.onSend((_ctx, payload) => {
       seen.push(payload instanceof ReadableStream)
     })
     routes.get('/text').handler(() => Readable.from(['a', 'b']))
@@ -687,7 +713,7 @@ describe('the Node platform', () => {
     const app = createWebApplication({ adapter: node(), container })
       .logger(b => b.use(newNoopLogger()))
       .mount(routes)
-      .hook('onClose', () => void events.push('close'))
+      .onClose(() => void events.push('close'))
     const { address } = await app.run({ host: '127.0.0.1', port: 0 })
     const socket = netConnect(address.port, '127.0.0.1', () =>
       socket.write('GET /a/late HTTP/1.1\r\nHost: localhost\r\n\r\n'),
@@ -762,7 +788,7 @@ describe('hooks on Node', () => {
   it('keeps the headers an onRequest hook set on the Node response', async () => {
     const origin = await run(
       createWebApplication({ adapter: node() })
-        .hook('onRequest', ctx => {
+        .onRequest(ctx => {
           assert(ctx.platform.name === 'node')
           ctx.platform.outgoing.setHeader('x-frame-options', 'DENY')
         })
@@ -787,8 +813,8 @@ describe('hooks on Node', () => {
 
     const origin = await run(
       createWebApplication({ adapter: node(), container })
-        .hook('onRequest', () => void ids.push(container.get(Session).id))
-        .hook('onResponse', () => {
+        .onRequest(() => void ids.push(container.get(Session).id))
+        .onResponse(() => {
           ids.push(container.get(Session).id)
           ended.release()
         })
@@ -800,6 +826,183 @@ describe('hooks on Node', () => {
 
     expect(ids).toHaveLength(2)
     expect(ids[1]).toBe(ids[0])
+  })
+
+  /** An application recording how each request ends, and what settles once one has. */
+  function ending(trace: string[]) {
+    const ended = Promise.withResolvers<void>()
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .onResponse(() => void trace.push('onResponse'))
+      .onRequestEnd(() => {
+        trace.push('onRequestEnd')
+        ended.resolve()
+      })
+    return { app, ended: ended.promise }
+  }
+
+  const endless = (): ReadableStream<Uint8Array> =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(16 * 1024))
+      },
+    })
+
+  it('runs onRequestAborted at once when the client leaves while the handler runs', async () => {
+    const trace: string[] = []
+    const started = latch()
+    const aborted = latch()
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => {
+          trace.push('onRequestAborted')
+          aborted.release()
+        })
+        .mount(
+          new Router('/x').get('/', async () => {
+            started.release()
+            await aborted.promise
+            trace.push('handler')
+            return 'late'
+          }),
+        ),
+    )
+
+    const socket = await connected(Number(new URL(origin).port))
+    socket.write('GET /x HTTP/1.1\r\nHost: x\r\n\r\n')
+    await started.promise
+    socket.destroy()
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'handler', 'onRequestEnd'])
+  })
+
+  it('runs onRequestAborted when the client leaves a streamed answer', async () => {
+    const trace: string[] = []
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app.onRequestAborted(() => void trace.push('onRequestAborted')).mount(new Router('/x').get('/', endless)),
+    )
+
+    await raw(Number(new URL(origin).port), 'GET /x HTTP/1.1\r\nHost: x\r\n\r\n', /\r\n\r\n/)
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  it('runs onRequestAborted when an HTTP/2 client cancels a streamed answer', async () => {
+    const trace: string[] = []
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .server(() => ({ http2: true }) as never)
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .mount(new Router('/x').get('/', endless)),
+    )
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({ ':path': '/x' })
+      stream.on('error', () => undefined)
+      await once(stream, 'response')
+      stream.close(http2Constants.NGHTTP2_CANCEL)
+      await ended
+    } finally {
+      session.close()
+    }
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // With no onRequestAborted hook nothing watches the client: how the answer ended says it alone.
+  it('skips onResponse when the client leaves a streamed answer, with no onRequestAborted hook', async () => {
+    const trace: string[] = []
+    const { app, ended } = ending(trace)
+    const origin = await run(app.mount(new Router('/x').get('/', endless)))
+
+    await raw(Number(new URL(origin).port), 'GET /x HTTP/1.1\r\nHost: x\r\n\r\n', /\r\n\r\n/)
+    await ended
+
+    expect(trace).toEqual(['onRequestEnd'])
+  })
+
+  it('runs onResponse for a streamed answer sent whole', async () => {
+    const trace: string[] = []
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .mount(new Router('/x').get('/', () => Readable.toWeb(Readable.from(['a', 'b'])))),
+    )
+
+    expect(await (await fetch(`${origin}/x`)).text()).toBe('ab')
+    await ended
+
+    expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+  })
+
+  it('runs onRequestAborted for a request a forced close cuts', async () => {
+    const trace: string[] = []
+    const started = latch()
+    const held = latch()
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .mount(
+          new Router('/x').get('/', async () => {
+            started.release()
+            await held.promise
+            return 'late'
+          }),
+        ),
+    )
+
+    try {
+      const answer = fetch(`${origin}/x`).catch(() => undefined)
+      await started.promise
+      await app.close().catch(() => undefined)
+      await ended
+      await answer
+    } finally {
+      held.release()
+      // Closed above, and the close timed out on purpose.
+      apps.pop()
+    }
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // The client leaving and the answer failing to go out are one abort, not two.
+  it('runs onRequestAborted once when the answer cannot be sent either', async () => {
+    const trace: string[] = []
+    const started = latch()
+    const aborted = latch()
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => {
+          trace.push('onRequestAborted')
+          aborted.release()
+        })
+        .mount(
+          new Router('/x').get('/', async ctx => {
+            started.release()
+            await aborted.promise
+            return ctx.header('x-bad', 'a\u0000b').body('late')
+          }),
+        ),
+    )
+
+    const socket = await connected(Number(new URL(origin).port))
+    socket.write('GET /x HTTP/1.1\r\nHost: x\r\n\r\n')
+    await started.promise
+    socket.destroy()
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })
 })
 
@@ -914,7 +1117,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onRequest', ctx => void ctx.status(401).body('no'))
+      .onRequest(ctx => void ctx.status(401).body('no'))
       .handler(() => 'never')
     routes.get('/next').handler(() => 'next')
     const { port } = await serve(routes)
@@ -943,7 +1146,7 @@ describe('the request body on Node', () => {
       routes
         .post('/echo')
         .bodyLimit(6 * Byte)
-        .hook('onRequest', ctx => void ctx.status(status).body('no'))
+        .onRequest(ctx => void ctx.status(status).body('no'))
         .handler(() => 'never')
       const { port } = await serve(routes)
       const socket = await connected(port)
@@ -968,7 +1171,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/late')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         const request = ctx.req.raw
         late = answered.promise
           .then(() => request.arrayBuffer())
@@ -1018,7 +1221,7 @@ describe('the request body on Node', () => {
     routes
       .post('/echo')
       .bodyLimit(6 * Byte)
-      .hook('onRequest', ctx => void ctx.status(401).body('no'))
+      .onRequest(ctx => void ctx.status(401).body('no'))
       .handler(() => 'never')
     const { port } = await serve(routes)
     const socket = await connected(port)
@@ -1187,7 +1390,7 @@ describe('the request body on Node', () => {
     const port = await listen(
       createWebApplication({ adapter: node() })
         .logger(b => b.use(newNoopLogger()))
-        .hook('onRequest', readFirstChunk(new Error('stopped')))
+        .onRequest(readFirstChunk(new Error('stopped')))
         .mount(routes),
     )
     const socket = await connected(port)
@@ -1467,7 +1670,7 @@ describe('the request body on Node', () => {
     routes
       .post('/early')
       .body('stream')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         server = ctx.platform.incoming.socket as Socket
       })
@@ -1520,7 +1723,7 @@ describe('the request body on Node', () => {
     routes
       .post('/echo')
       .bodyLimit(1 * MiB)
-      .hook('onRequest', ctx => void ctx.status(401).body('no'))
+      .onRequest(ctx => void ctx.status(401).body('no'))
       .handler(() => 'never')
     const { port } = await serve(routes)
     const socket = netConnect({ port, host: '127.0.0.1', allowHalfOpen: true })
@@ -1564,7 +1767,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/slow')
-      .hook('onRequest', () => started.resolve())
+      .onRequest(() => started.resolve())
       .handler(ctx => ctx.req.body())
     const { port } = await serve(routes, { settings: { bodyLimit: 64 * MiB, handlerTimeout: 1 * Second } })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -1639,7 +1842,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/watched')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         server = ctx.platform.incoming.socket as Socket
       })
@@ -1676,7 +1879,7 @@ describe('the request body on Node', () => {
       .post('/late')
       .bodyLimit(6 * Byte)
       .body('stream')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming as IncomingMessage
         server = incoming.socket as Socket
@@ -1731,7 +1934,7 @@ describe('the request body on Node', () => {
       .post('/early')
       .body('stream')
       .bodyLimit(6 * Byte)
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming as IncomingMessage
         server = incoming.socket as Socket
@@ -1785,7 +1988,7 @@ describe('the request body on Node', () => {
     routes
       .post('/late')
       .bodyLimit(6 * Byte)
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         request = ctx.req.raw
         ctx.status(200).body(
           new ReadableStream<Uint8Array>({
@@ -1832,7 +2035,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/watched')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         server = ctx.platform.incoming.socket as Socket
       })
@@ -2019,7 +2222,7 @@ describe('the request body on Node', () => {
     routes
       .post('/early')
       .body('stream')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming
         serverClosed ??= once(ctx.platform.incoming, 'close')
@@ -2069,7 +2272,7 @@ describe('the request body on Node', () => {
       const routes = new Router('/b')
       const route = routes.post('/slow')
       ;(streamed ? route.body('stream') : route)
-        .hook('onRequest', ctx => {
+        .onRequest(ctx => {
           assert(ctx.platform.name === 'node')
           server = (ctx.platform.outgoing as Http2ServerResponse).stream
           started.resolve()
@@ -2127,7 +2330,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         incoming = ctx.platform.incoming
         serverClosed ??= once(ctx.platform.incoming, 'close')
@@ -2262,7 +2465,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         ctx.platform.incoming.setEncoding('utf8')
         ctx.status(401).body('no')
@@ -2313,7 +2516,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         ctx.platform.incoming.setEncoding('utf8')
         ctx.status(401).body('no')
@@ -2361,7 +2564,7 @@ describe('the request body on Node', () => {
     const error = vi.fn()
     let ran = false
     const routes = new Router('/b')
-    routes.hook('onRequest', ctx => {
+    routes.onRequest(ctx => {
       assert(ctx.platform.name === 'node')
       ctx.platform.incoming.setEncoding('utf8')
     })
@@ -2388,7 +2591,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/read')
-      .hook('onRequest', async ctx => {
+      .onRequest(async ctx => {
         assert(ctx.platform.name === 'node')
         ctx.platform.incoming.setEncoding('utf8')
         const outcome = await ctx.req.raw.arrayBuffer().then(
@@ -2467,7 +2670,7 @@ describe('the request body on Node', () => {
     routes
       .post('/refuse')
       .body('stream')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         incoming ??= ctx.platform.incoming
         serverClosed ??= once(ctx.platform.incoming, 'close')
@@ -2513,7 +2716,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         assert(ctx.platform.name === 'node')
         server = (ctx.platform.outgoing as Http2ServerResponse).stream
         ctx.status(401).body('no')
@@ -2551,7 +2754,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .hook('onRequest', async ctx => {
+      .onRequest(async ctx => {
         assert(ctx.platform.name === 'node')
         server = (ctx.platform.outgoing as Http2ServerResponse).stream
         const body = ctx.req.raw.body!
@@ -2612,7 +2815,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/refuse')
-      .hook('onRequest', async ctx => {
+      .onRequest(async ctx => {
         const body = ctx.req.raw.body!
         const reader = body.getReader()
         await reader.read()
@@ -2653,7 +2856,7 @@ describe('the request body on Node', () => {
       .post('/slow')
       .bodyLimit(1 * MiB)
       .body('stream')
-      .hook('onRequest', () => started.resolve())
+      .onRequest(() => started.resolve())
       .handler(async ctx => {
         await readAll(ctx.req.body() as ReadableStream<Uint8Array>)
         return 'read'
@@ -2754,11 +2957,11 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/slow')
-      .hook('onRequest', async ctx => {
+      .onRequest(async ctx => {
         entered.resolve()
         await once(ctx.signal, 'abort')
       })
-      .hook('onError', (_ctx, err) => failed.resolve(err))
+      .onError((_ctx, err) => failed.resolve(err))
       .handler(() => 'never')
     const { port } = await serve(routes)
 
@@ -2797,7 +3000,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onError', async ctx => {
+      .onError(async ctx => {
         try {
           outcome.resolve(`read "${await ctx.req.raw.text()}"`)
         } catch (err) {
@@ -2820,7 +3023,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onError', async ctx => {
+      .onError(async ctx => {
         try {
           outcome.resolve(`read "${await ctx.req.raw.text()}"`)
         } catch (err) {
@@ -2831,7 +3034,7 @@ describe('the request body on Node', () => {
     const port = await listen(
       createWebApplication({ adapter: node() })
         .logger(b => b.use(newNoopLogger()))
-        .hook('onRequest', readFirstChunk())
+        .onRequest(readFirstChunk())
         .mount(routes),
     )
 
@@ -2844,7 +3047,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onRequest', async ctx => void (await ctx.req.raw.text()))
+      .onRequest(async ctx => void (await ctx.req.raw.text()))
       .handler(() => 'never')
     const { port } = await serve(routes, { settings: { bodyLimit: 10 * Byte } })
 
@@ -2858,7 +3061,7 @@ describe('the request body on Node', () => {
     const routes = new Router('/b')
     routes
       .post('/echo')
-      .hook('onRequest', ctx => void (seen = ctx.req.raw))
+      .onRequest(ctx => void (seen = ctx.req.raw))
       .handler(async ctx => ({ same: ctx.req.raw === seen, text: await ctx.req.raw.text(), body: ctx.req.body() }))
     const { origin } = await serve(routes)
 
@@ -2884,7 +3087,7 @@ describe('the request body on Node', () => {
     const port = await listen(
       createWebApplication({ adapter: node() })
         .logger(b => b.use({ ...newNoopLogger(), error }))
-        .hook('onRequest', readFirstChunk())
+        .onRequest(readFirstChunk())
         .mount(routes),
     )
 

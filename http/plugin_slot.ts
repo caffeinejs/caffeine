@@ -4,7 +4,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
-import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import type { HookFn, HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import {
   isMiddlewareClass,
@@ -23,7 +23,7 @@ import type { LevelStep } from './core/server/hooks.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | 'useFn' | 'hook'
+type Operation = 'mount' | 'use' | 'useFn' | HookName
 
 /** How many `context.server.use(...)` or `context.server.useFn(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
@@ -201,7 +201,7 @@ export class PluginSlot implements ScopedServer<any> {
       } else if (entry.hook !== undefined) {
         throw configurationError(
           `Cannot apply the hook point "${entry.hook}" ${where}: a hook point applies to a middleware, and what was registered has none of its own`,
-          'Leave "{ hook }" out: a plugin adds its hooks at the points it names with "context.server.hook(...)"',
+          'Leave "{ hook }" out: a plugin adds its hooks with the methods named after their points, such as "context.server.onRequest(...)"',
         )
       }
     } catch (err) {
@@ -218,15 +218,44 @@ export class PluginSlot implements ScopedServer<any> {
     return steps
   }
 
-  hook<K extends HookName>(name: K, fn: HookFn<K, any>): this {
-    // Set only while an entry of an open slot runs.
-    if (this.#running === undefined) {
-      throw slotClosed('hook')
-    }
+  onRequest(fn: HookFn<'onRequest', any>): this {
+    return this.#hook('onRequest', fn)
+  }
 
-    assertHookName(name, HOOK_NAMES, 'with context.server.hook')
-    this.#running.hook(name, fn as HookFn<K>)
-    return this
+  onBeforeHandler(fn: HookFn<'onBeforeHandler', any>): this {
+    return this.#hook('onBeforeHandler', fn)
+  }
+
+  onSend(fn: HookFn<'onSend', any>): this {
+    return this.#hook('onSend', fn)
+  }
+
+  onResponse(fn: HookFn<'onResponse', any>): this {
+    return this.#hook('onResponse', fn)
+  }
+
+  onError(fn: HookFn<'onError', any>): this {
+    return this.#hook('onError', fn)
+  }
+
+  onRequestAborted(fn: HookFn<'onRequestAborted', any>): this {
+    return this.#hook('onRequestAborted', fn)
+  }
+
+  onRequestEnd(fn: HookFn<'onRequestEnd', any>): this {
+    return this.#hook('onRequestEnd', fn)
+  }
+
+  onRoute(fn: HookFn<'onRoute', any>): this {
+    return this.#hook('onRoute', fn)
+  }
+
+  onReady(fn: HookFn<'onReady', any>): this {
+    return this.#hook('onReady', fn)
+  }
+
+  onClose(fn: HookFn<'onClose', any>): this {
+    return this.#hook('onClose', fn)
   }
 
   mount(...routers: AnyRouter[]): this {
@@ -251,6 +280,16 @@ export class PluginSlot implements ScopedServer<any> {
 
     const parsed = parseUse(args[0], args[1], args[2] as MiddlewareOptions | undefined)
     this.#running.use(useEntry(parsed.path, parsed.target, parsed.hook, factory))
+    return this
+  }
+
+  #hook(name: HookName, fn: HookFn<HookName, any>): this {
+    // Set only while an entry of an open slot runs.
+    if (this.#running === undefined) {
+      throw slotClosed(name)
+    }
+
+    this.#running.hook(name, fn as HookFn<HookName>)
     return this
   }
 }
@@ -305,10 +344,44 @@ class EntryServer implements ScopedServer<any> {
     this.#open = false
   }
 
-  hook<K extends HookName>(name: K, fn: HookFn<K, any>): this {
-    assertOpen(this.#open, 'hook')
-    this.#slot.hook(name, fn)
-    return this
+  onRequest(fn: HookFn<'onRequest', any>): this {
+    return this.#hook('onRequest', fn)
+  }
+
+  onBeforeHandler(fn: HookFn<'onBeforeHandler', any>): this {
+    return this.#hook('onBeforeHandler', fn)
+  }
+
+  onSend(fn: HookFn<'onSend', any>): this {
+    return this.#hook('onSend', fn)
+  }
+
+  onResponse(fn: HookFn<'onResponse', any>): this {
+    return this.#hook('onResponse', fn)
+  }
+
+  onError(fn: HookFn<'onError', any>): this {
+    return this.#hook('onError', fn)
+  }
+
+  onRequestAborted(fn: HookFn<'onRequestAborted', any>): this {
+    return this.#hook('onRequestAborted', fn)
+  }
+
+  onRequestEnd(fn: HookFn<'onRequestEnd', any>): this {
+    return this.#hook('onRequestEnd', fn)
+  }
+
+  onRoute(fn: HookFn<'onRoute', any>): this {
+    return this.#hook('onRoute', fn)
+  }
+
+  onReady(fn: HookFn<'onReady', any>): this {
+    return this.#hook('onReady', fn)
+  }
+
+  onClose(fn: HookFn<'onClose', any>): this {
+    return this.#hook('onClose', fn)
   }
 
   mount(...routers: AnyRouter[]): this {
@@ -326,6 +399,12 @@ class EntryServer implements ScopedServer<any> {
   useFn(...args: unknown[]): this {
     assertOpen(this.#open, 'useFn')
     this.#slot.useFn(...args)
+    return this
+  }
+
+  #hook(name: HookName, fn: HookFn<HookName, any>): this {
+    assertOpen(this.#open, name)
+    this.#slot[name](fn as never)
     return this
   }
 }

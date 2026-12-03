@@ -14,7 +14,7 @@ class SlowSend implements HTTPPlugin {
   ) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onSend', async (_ctx, payload) => {
+    server.onSend(async (_ctx, payload) => {
       this.onRun()
       await sleep(this.ms)
       return payload

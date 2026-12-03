@@ -102,6 +102,8 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     remoteAddress: res => socketField(res, 'remoteAddress'),
     context: res => ({ name: 'node', incoming: res.req, outgoing: res }),
     respond: (res, head, payload, hooks) => {
+      // Read before the head is written: `end()` is taken from a response whose client has left, too.
+      const gone = destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
       keepWhileRead(res)
       writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
 
@@ -113,7 +115,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         end(res, payload ?? undefined)
         // A body already whole needs nothing of its request once Node holds it, as on the fetch platform: released at
         // once, so a slow reader keeps none of its request alive.
-        hooks.sent()
+        hooks.sent(!gone)
       }
     },
     respondStream: (res, head, stream, hooks) => {
@@ -139,10 +141,11 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
   })
 
   // A stream may still read from the scope until it ends. A response already closed will not close again.
+  const settle = (): void => hooks.sent(!cutShort(res))
   if (destroyed(res)) {
-    hooks.sent()
+    settle()
   } else {
-    onceClose(res, hooks.sent)
+    onceClose(res, settle)
   }
 }
 
@@ -854,6 +857,11 @@ function restoreKeepAlive(res: NodeResponse): void {
   }
 }
 
+// Closed before its end was written, or its connection failed.
+function cutShort(res: NodeResponse): boolean {
+  return !res.writableEnded || (socketField(res, 'errored') ?? null) !== null
+}
+
 /**
  * Aborts once the client has left: the response closed before its end was written, or its connection failed. Not
  * `writableFinished` nor the `finish` event: Node reports an HTTP/2 stream the client cancelled as finished, and an
@@ -862,7 +870,7 @@ function restoreKeepAlive(res: NodeResponse): void {
 function signalOf(res: NodeResponse): AbortSignal {
   const controller = new AbortController()
   const onClose = (): void => {
-    if (!res.writableEnded || (socketField(res, 'errored') ?? null) !== null) {
+    if (cutShort(res)) {
       controller.abort()
     }
   }

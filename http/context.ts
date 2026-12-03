@@ -29,7 +29,8 @@ export interface ServerContext {
    * from graceful shutdown while Caffeine continues to observe the task. If the binding's promise fulfills
    * first, graceful shutdown still waits for the task.
    *
-   * @throws ErrWaitUntilClosed when called after response handoff, request expiry or forced shutdown.
+   * @throws ErrWaitUntilClosed when called after response handoff, the request's timeout, an answer taken back because
+   * an `onSend` hook failed or its cookies could not be signed, or a forced shutdown.
    */
   readonly waitUntil?: (work: Promise<unknown>) => void
 }
@@ -145,14 +146,16 @@ export interface IContext<
   get statusCode(): number
 
   /**
-   * Aborts when the client leaves before the answer is out, and on a timed route when its handler timeout fires. An
-   * answer sent in full never aborts it, so work a handler started may outlive the answer under it.
+   * Aborts when the client leaves before the answer is out, or the answer could not leave whole, and on a timed route
+   * when its handler timeout fires. An answer sent in full never aborts it, so work a handler started may outlive the
+   * answer under it.
    */
   get signal(): AbortSignal
 
   /**
-   * Whether the route's handler timeout fired, or a forced close cut the request: the answer is on its way, and what
-   * the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set it.
+   * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or a
+   * failed `onSend` hook had its answer taken back. Another answer is on its way, and what the handler settles with
+   * later is not sent. Unlike {@link signal}, a client that left does not set it.
    */
   get expired(): boolean
 

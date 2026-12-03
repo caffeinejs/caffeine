@@ -10,7 +10,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
-import type { RequestHookName, RequestHooks } from '../../lifecycle/lifecycle.js'
+import type { OnErrorHook, OnSendHook, RequestHook, RequestHookMethods } from '../../lifecycle/lifecycle.js'
 import type { RouteExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
 import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
@@ -35,7 +35,7 @@ export class RouteChain<
   GP extends string,
   M extends string,
   R,
-> {
+> implements RequestHookMethods<V, C> {
   readonly #owner: Router<V, C, GD, GP, R>
   readonly #state: RouteState
 
@@ -177,12 +177,41 @@ export class RouteChain<
   }
 
   /**
-   * Adds a request hook for this route alone, after its routers' hooks.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
+   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers this route alone, after its
+   * routers' hooks.
    */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks<V, C>[K]): this {
-    this.#state.builder.hook(name, fn as RequestHooks[K])
+  onRequest(fn: RequestHook<V, C>): this {
+    this.#state.builder.onRequest(fn as RequestHook)
+    return this
+  }
+
+  onBeforeHandler(fn: RequestHook<V, C>): this {
+    this.#state.builder.onBeforeHandler(fn as RequestHook)
+    return this
+  }
+
+  onSend(fn: OnSendHook<V, C>): this {
+    this.#state.builder.onSend(fn as OnSendHook)
+    return this
+  }
+
+  onResponse(fn: RequestHook<V, C>): this {
+    this.#state.builder.onResponse(fn as RequestHook)
+    return this
+  }
+
+  onError(fn: OnErrorHook<V, C>): this {
+    this.#state.builder.onError(fn as OnErrorHook)
+    return this
+  }
+
+  onRequestAborted(fn: RequestHook<V, C>): this {
+    this.#state.builder.onRequestAborted(fn as RequestHook)
+    return this
+  }
+
+  onRequestEnd(fn: RequestHook<V, C>): this {
+    this.#state.builder.onRequestEnd(fn as RequestHook)
     return this
   }
 

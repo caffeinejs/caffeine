@@ -24,7 +24,7 @@ describe('openDefinition', () => {
     const open = openDefinition(route, group, ['GET'], '/pets')
     const hook = (): void => undefined
 
-    open.definition.hook('onSend', hook).hook('onSend', hook)
+    open.definition.onSend(hook).onSend(hook)
 
     expect(open.definition.options.testOpened).toBe(true)
     expect(open.added.onSend).toEqual([hook, hook])
@@ -36,21 +36,55 @@ describe('openDefinition', () => {
     const first = (): void => undefined
     const last = (): void => undefined
 
-    open.definition.hook('onSend', first, { position: 'first' }).hook('preHandler', last, { position: 'last' })
+    open.definition.onSend(first, { position: 'first' }).onBeforeHandler(last, { position: 'last' })
 
     expect(open.placed.first.onSend).toEqual([first])
-    expect(open.placed.last.preHandler).toEqual([last])
+    expect(open.placed.last.onBeforeHandler).toEqual([last])
     expect(open.added.onSend).toBe(undefined)
-    expect(open.added.preHandler).toBe(undefined)
+    expect(open.added.onBeforeHandler).toBe(undefined)
   })
 
   // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
   it("refuses position 'first' outside onSend", () => {
     const open = openDefinition(route, group, ['POST'], '/pets')
 
-    expect(() => open.definition.hook('preHandler', () => undefined, { position: 'first' })).toThrow(
-      `Cannot add a preHandler hook to "POST /pets" at position 'first': only onSend takes it`,
+    expect(() => open.definition.onBeforeHandler(() => undefined, { position: 'first' })).toThrow(
+      `Cannot add an onBeforeHandler hook to "POST /pets" at position 'first': only onSend takes it`,
     )
+  })
+
+  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
+  // compile.
+  it('adds each hook at the point its method names', () => {
+    const open = openDefinition(route, group, ['GET'], '/pets')
+    const hooks = {
+      onRequest: () => undefined,
+      onBeforeHandler: () => undefined,
+      onSend: () => undefined,
+      onResponse: () => undefined,
+      onError: () => undefined,
+      onRequestAborted: () => undefined,
+      onRequestEnd: () => undefined,
+    }
+
+    open.definition
+      .onRequest(hooks.onRequest)
+      .onBeforeHandler(hooks.onBeforeHandler)
+      .onSend(hooks.onSend)
+      .onResponse(hooks.onResponse)
+      .onError(hooks.onError)
+      .onRequestAborted(hooks.onRequestAborted)
+      .onRequestEnd(hooks.onRequestEnd)
+
+    expect(open.added).toEqual({
+      onRequest: [hooks.onRequest],
+      onBeforeHandler: [hooks.onBeforeHandler],
+      onSend: [hooks.onSend],
+      onResponse: [hooks.onResponse],
+      onError: [hooks.onError],
+      onRequestAborted: [hooks.onRequestAborted],
+      onRequestEnd: [hooks.onRequestEnd],
+    })
   })
 
   // A hook added after the route was installed would never run: refused so the plugin finds out.
@@ -58,9 +92,12 @@ describe('openDefinition', () => {
     const open = openDefinition(route, group, ['GET', 'POST'], '/pets')
     open.close()
 
-    expect(() => open.definition.hook('onRequest', () => undefined)).toThrow(ErrConfiguration)
-    expect(() => open.definition.hook('onRequest', () => undefined)).toThrow(
+    expect(() => open.definition.onRequest(() => undefined)).toThrow(ErrConfiguration)
+    expect(() => open.definition.onRequest(() => undefined)).toThrow(
       'Cannot add a hook to "GET|POST /pets": onRoute has returned',
+    )
+    expect(() => open.definition.onRequest(() => undefined)).toThrow(
+      'Call route.onRequest(...) inside the onRoute hook',
     )
   })
 
@@ -82,14 +119,6 @@ describe('openDefinition', () => {
     expect(() => {
       open.definition.options.testWritten = 'late'
     }).toThrow(TypeError)
-  })
-
-  it('refuses a point that is not a request hook', () => {
-    const open = openDefinition(route, group, ['GET'], '/pets')
-
-    expect(() => open.definition.hook('onRoute' as 'onRequest', () => undefined)).toThrow(
-      'Use one of "onRequest", "preHandler", "onSend", "onResponse", "onError"',
-    )
   })
 })
 
@@ -120,7 +149,7 @@ describe('callOnRoute', () => {
 describe('route options written in onRoute', () => {
   class Writing implements HTTPPlugin {
     register({ server }: HTTPSetupContext): void {
-      server.hook('onRoute', route => {
+      server.onRoute(route => {
         route.options.testWritten = 'written'
       })
     }
@@ -130,7 +159,7 @@ describe('route options written in onRoute', () => {
     constructor(readonly seen: unknown[]) {}
 
     register({ server }: HTTPSetupContext): void {
-      server.hook('onRoute', route => void this.seen.push(route.options.testWritten))
+      server.onRoute(route => void this.seen.push(route.options.testWritten))
     }
   }
 

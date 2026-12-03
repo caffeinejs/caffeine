@@ -92,8 +92,8 @@ describe('the Node application', () => {
     })
     const built = app()
       .mount(router)
-      .hook('onResponse', () => void events.push('response'))
-      .hook('onClose', () => void events.push('close'))
+      .onResponse(() => void events.push('response'))
+      .onClose(() => void events.push('close'))
     const { address } = await built.run({ host: '127.0.0.1', port: 0 })
 
     try {

@@ -42,7 +42,7 @@ class Marking implements HTTPPlugin {
   }
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', ctx => {
+    server.onRequest(ctx => {
       const previous = ctx.getHeader(this.#header)
       ctx.header(this.#header, previous === undefined ? this.#value : `${String(previous)},${this.#value}`)
     })

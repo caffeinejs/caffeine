@@ -741,7 +741,7 @@ describe('csrf()', () => {
       const afterwards = () =>
         new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
-            server.hook('onRequest', () => {
+            server.onRequest(() => {
               later++
             })
           }

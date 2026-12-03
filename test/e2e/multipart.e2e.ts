@@ -440,7 +440,7 @@ describe('multipart uploads over HTTP/2', () => {
           new Router('/slow')
             .post('/')
             .bodyLimit(1 * GiB)
-            .hook('onRequest', () => started.resolve())
+            .onRequest(() => started.resolve())
             .handler(async ctx => [...(await multipartBody(ctx).formData()).keys()]),
         ),
     )

@@ -178,7 +178,7 @@ describe('healthProbes', () => {
     let count = 0
     const app = track(
       createWebApplication()
-        .hook('onRequest', () => {
+        .onRequest(() => {
           count++
         })
         .use(healthProbes(h => h.enabled(true))),
@@ -235,7 +235,7 @@ describe('healthProbes', () => {
       let count = 0
       const app = track(
         createWebApplication({ adapter: node() })
-          .hook('onRequest', () => {
+          .onRequest(() => {
             count++
           })
           .use(healthProbes(h => h.enabled(true))),

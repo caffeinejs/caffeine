@@ -91,7 +91,7 @@ describe('the signal a store call carries', () => {
     }
     close = () => app.close()
     // Ahead of the cache's own store hook: what is counted is every send the server starts.
-    app.hook('onSend', () => {
+    app.onSend(() => {
       sends.n++
     })
     app

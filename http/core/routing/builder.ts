@@ -6,7 +6,16 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { HTTPPlugin } from '../../plugin.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
-import { assertHookName, REQUEST_HOOK_NAMES, type RequestHookName, type RequestHooks } from '../lifecycle/lifecycle.js'
+import {
+  assertHookName,
+  REQUEST_HOOK_NAMES,
+  type OnErrorHook,
+  type OnSendHook,
+  type RequestHook,
+  type RequestHookMethods,
+  type RequestHookName,
+  type RequestHooks,
+} from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../middleware/middleware.js'
 import { useEntry, type UseEntry } from '../middleware/use_list.js'
@@ -27,7 +36,7 @@ import type {
   RouteValidationSchema,
 } from './spec.js'
 
-export class RouteGroupBuilder {
+export class RouteGroupBuilder implements RequestHookMethods {
   #path?: string
   #prefix?: string
   #header?: Map<string, string | string[]>
@@ -135,12 +144,41 @@ export class RouteGroupBuilder {
   }
 
   /**
-   * Adds a hook covering every route of the group, after those already added.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
+   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers every route of the group,
+   * after the hooks already added.
    */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]): this {
-    this.#hooks = addHooks(this.#hooks, name, [fn], false)
+  onRequest(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequest', [fn], false)
+    return this
+  }
+
+  onBeforeHandler(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onBeforeHandler', [fn], false)
+    return this
+  }
+
+  onSend(fn: OnSendHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onSend', [fn], false)
+    return this
+  }
+
+  onResponse(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onResponse', [fn], false)
+    return this
+  }
+
+  onError(fn: OnErrorHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onError', [fn], false)
+    return this
+  }
+
+  onRequestAborted(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequestAborted', [fn], false)
+    return this
+  }
+
+  onRequestEnd(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequestEnd', [fn], false)
     return this
   }
 
@@ -209,7 +247,7 @@ export class RouteGroupBuilder {
   }
 }
 
-export class RouteBuilder {
+export class RouteBuilder implements RequestHookMethods {
   #header?: Map<string, string | string[]>
   #path?: string
   #method?: string[]
@@ -325,12 +363,41 @@ export class RouteBuilder {
   }
 
   /**
-   * Adds a hook for this route alone, after those already added.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
+   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers this route alone, after the
+   * hooks already added.
    */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]): this {
-    this.#hooks = addHooks(this.#hooks, name, [fn], false)
+  onRequest(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequest', [fn], false)
+    return this
+  }
+
+  onBeforeHandler(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onBeforeHandler', [fn], false)
+    return this
+  }
+
+  onSend(fn: OnSendHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onSend', [fn], false)
+    return this
+  }
+
+  onResponse(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onResponse', [fn], false)
+    return this
+  }
+
+  onError(fn: OnErrorHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onError', [fn], false)
+    return this
+  }
+
+  onRequestAborted(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequestAborted', [fn], false)
+    return this
+  }
+
+  onRequestEnd(fn: RequestHook): this {
+    this.#hooks = addHooks(this.#hooks, 'onRequestEnd', [fn], false)
     return this
   }
 

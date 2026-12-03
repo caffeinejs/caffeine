@@ -33,7 +33,7 @@ class Marking implements HTTPPlugin {
   ) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', ctx => void ctx.header(this.header, this.value))
+    server.onRequest(ctx => void ctx.header(this.header, this.value))
   }
 }
 
