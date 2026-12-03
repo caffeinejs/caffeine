@@ -32,7 +32,7 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
   [Devtools](#devtools).
 - **Graceful shutdown** via `.shutdown()`: a drain that refuses readiness before it stops listening.
 - **Dockerised**: `docker-compose` brings up Postgres + the app, runs migrations, seeds demo data, and starts an
-  OpenTelemetry Collector, Prometheus and Grafana with a provisioned Petstore dashboard.
+  OpenTelemetry Collector, Prometheus, Tempo and Grafana with a provisioned Petstore dashboard.
 
 ## Architecture
 
@@ -60,8 +60,9 @@ src/util/errors/                   the global @Catch handlers and the error page
 src/util/testing/                  the stubbed GitHub OAuth flow the specs sign in with
 prisma/schema.prisma               Pet / User / Order / Payment models + enums, and the idempotency table
 prisma/migrations/                 committed migration history (applied with `migrate deploy`)
-observability/otel-collector.yaml  the collector: OTLP in, metrics to Prometheus, traces to its log
-observability/grafana/             the Prometheus datasource and the Petstore dashboard, provisioned at start
+observability/otel-collector.yaml  the collector: OTLP in, metrics to Prometheus, traces to Tempo
+observability/tempo.yaml           Tempo, storing traces on local disk
+observability/grafana/             the Prometheus and Tempo datasources and the Petstore dashboard, provisioned at start
 ```
 
 The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and injected into every repository with
@@ -69,8 +70,22 @@ The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and inj
 
 Telemetry comes from `@caffeinejs/o11y`. The `O11y` feature starts the SDK built in `src/app.telemetry.ts`, and
 `o11y()`, the first plugin, records one span and one `http.server.request.duration` measurement per request.
-`@Traced()` on `PetsRepository.list` adds a child span for the query, and `@RouteTelemetry(false)` on the home page
-leaves it unrecorded. A traced answer carries a `traceresponse` header.
+A traced answer carries a `traceresponse` header.
+
+The decorators of `@caffeinejs/o11y` record the rest, on a few methods:
+
+| Decorator                | On                                                      | Records                                           | Reached by                                   |
+| ------------------------ | ------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------- |
+| `@Traced()`              | `PetsRepository.list`, `search`                         | a child span of the request's                     | `GET /pets`, `QUERY /pets`                   |
+| `@Traced({ … })`         | `OrdersRepository.create`                               | the span `orders.place`, with `petstore.pet.id`   | `POST /orders`, signed in                    |
+| `@Timed(...)`            | `PetsRepository.list`, `search`, `get`, `countByStatus` | the histogram `petstore.pet.query.duration`       | the pet reads; `GET /inventories`, signed in |
+| `@InFlightCounted(...)`  | `PetsRepository.list`, `search`                         | the up-down counter `petstore.pet.active_queries` | `GET /pets`, `QUERY /pets`                   |
+| `@Counted(...)`          | `UsersRepository.create`                                | the counter `petstore.user.registrations`         | `POST /users`                                |
+| `@Counted({ … })`        | `OrdersRepository.create`                               | the counter `petstore.orders`                     | `POST /orders`, signed in                    |
+| `@RouteTelemetry(false)` | `HomeController.home`                                   | nothing: the home page is left out                | `GET /`                                      |
+
+A call that fails is recorded too, with `error.type`: an order for a pet that does not exist counts under
+`ErrPetNotFound`. The pet's id is on the span only. On the counter, each pet would make a series of its own.
 
 ## Two ways to declare a route
 
@@ -131,8 +146,8 @@ Postgres comes up, `prisma migrate deploy` applies migrations, the seed adds two
 (`alice` / `wonderland`), and the API listens on **<http://localhost:3000>**. Data survives restarts (named volume
 `petstore-pgdata`).
 
-The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus.
-Every port below but the application's is published on `127.0.0.1` only:
+The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus, and its
+traces through the collector and Tempo. Every port below but the application's is published on `127.0.0.1` only:
 
 | Service        | Address                 | What                                                            |
 | -------------- | ----------------------- | --------------------------------------------------------------- |
@@ -141,9 +156,29 @@ Every port below but the application's is published on `127.0.0.1` only:
 | Prometheus     | <http://localhost:9092> | the metrics, queried with PromQL                                |
 | OTel Collector | `localhost:4318`        | OTLP over HTTP, for the app run outside Docker                  |
 
-The dashboard has four panels, from `http.server.request.duration`: requests per second by route, p95 latency by
-route, the share of 5xx responses, and responses by status code. Traces reach the collector too, but only appear in
-its log (`docker compose -f examples/03-petstore/docker-compose.yml logs otel-collector`): nothing here stores them.
+Tempo publishes no port: query it through Grafana. The dashboard has nine panels:
+
+- From `http.server.request.duration`: requests per second by route, p95 latency by route, the share of 5xx responses,
+  and responses by status code.
+- From the decorators: p95 duration of the pet queries by method, pet queries in flight, user registrations and orders
+  since the application started, and the latest traces that hold an `@Traced` span. Opening a trace needs
+  `admin`/`admin`: an anonymous viewer cannot use Grafana's Explore.
+
+To see the panels move, send some traffic (port `9999` outside Docker). Metrics are exported
+every 15 seconds, and a trace takes about half a minute to show:
+
+```sh
+# The pet query panels. In-flight queries are sampled every 15 seconds, so they need sustained load to show.
+npx autocannon -c 50 -d 60 http://localhost:3000/pets
+
+# One registration, then a failed one: run it twice, and the username is taken the second time.
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"username":"bob","email":"bob@example.com","password":"builder-123"}'
+```
+
+`POST /orders` is not public, so the orders panel needs a GitHub sign-in. Run the application with
+`make example:petstore`, with the credentials of a real OAuth app in `.env`, and sign in at <http://localhost:9999>: the
+callback URL names that port, and the container gets no GitHub credentials.
 
 Running it outside Docker (`npm start`) uses the base file's port instead — **<http://localhost:9999>** — because
 the port `3000` above comes from the `docker` profile, which `docker-compose.yml` activates. Substitute it in the
@@ -159,8 +194,8 @@ start. Nothing in the application reads `process.env`.
 Telemetry is off by default (`telemetry.enabled: false`). Set it to `true` to send traces and metrics to an OTLP/HTTP
 collector at `telemetry.endpoint` (`http://localhost:4318` unless changed), under the service name
 `telemetry.serviceName`. Metrics are exported every 15 seconds. The `docker` profile turns it on and points it at the
-compose file's collector. `make example:petstore` starts the collector, Prometheus and Grafana beside Postgres and
-runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
+compose file's collector. `make example:petstore` starts the collector, Prometheus, Tempo and Grafana beside Postgres
+and runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
 
 A profile file beside it, `application-<profile>.yaml`, is layered over the base when `CAFFEINE_PROFILES` names
 the profile: `docker` (port 3000) for `docker-compose.yml`, `telemetry` for `make example:petstore`, `test`

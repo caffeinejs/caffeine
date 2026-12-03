@@ -1,5 +1,6 @@
 import { Injectable } from '@caffeinejs/di'
 import { ErrHTTPConflict, ErrHTTPNotFound } from '@caffeinejs/http'
+import { Counted, Traced } from '@caffeinejs/o11y/aop'
 
 import { Prisma, type PrismaClient, type Order as OrderRow } from '../../generated/prisma/client.js'
 import { kPrisma } from '../util/db/prisma.js'
@@ -42,6 +43,8 @@ export class OrdersRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   /** Places an order for `owner`, the signed-in customer, who alone may pay it. */
+  @Traced({ name: 'orders.place', attributes: dto => ({ 'petstore.pet.id': dto.petId }) })
+  @Counted({ name: 'petstore.orders', description: 'Orders placed, refused ones included', unit: '{order}' })
   async create(dto: CreateOrderDTO, owner: string) {
     // Priced from the pet: the amount a payment charges is never one the caller chose.
     const pet = await this.prisma.pet.findUnique({ where: { id: dto.petId } })

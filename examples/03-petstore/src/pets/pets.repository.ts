@@ -1,5 +1,5 @@
 import { Injectable } from '@caffeinejs/di'
-import { Traced } from '@caffeinejs/o11y/aop'
+import { InFlightCounted, Timed, Traced } from '@caffeinejs/o11y/aop'
 
 import { Prisma, type PrismaClient, type Pet as PetRow } from '../../generated/prisma/client.js'
 import { kPrisma } from '../util/db/prisma.js'
@@ -43,6 +43,8 @@ export class PetsRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
   @Traced()
+  @Timed({ name: 'petstore.pet.query.duration' })
+  @InFlightCounted({ name: 'petstore.pet.active_queries', unit: '{query}' })
   async list(filters: PetFilters): Promise<PetCollection> {
     const where: Prisma.PetWhereInput = {}
     if (filters.species) {
@@ -88,6 +90,9 @@ export class PetsRepository {
     }
   }
 
+  @Traced()
+  @Timed({ name: 'petstore.pet.query.duration' })
+  @InFlightCounted({ name: 'petstore.pet.active_queries', unit: '{query}' })
   async search(body: PetSearchCriteria): Promise<PetCollection> {
     const c = body.criteria ?? {}
     const where: Prisma.PetWhereInput = {}
@@ -137,6 +142,7 @@ export class PetsRepository {
     }
   }
 
+  @Timed({ name: 'petstore.pet.query.duration' })
   async get(id: string) {
     const row = await this.prisma.pet.findUnique({ where: { id } })
     return row ? toPetDTO(row) : undefined
@@ -198,6 +204,7 @@ export class PetsRepository {
     return true
   }
 
+  @Timed({ name: 'petstore.pet.query.duration' })
   async countByStatus(): Promise<Record<string, number>> {
     const groups = await this.prisma.pet.groupBy({
       by: ['status'],

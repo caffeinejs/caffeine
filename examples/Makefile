@@ -19,11 +19,11 @@ example\:petstore: export DATABASE_URL ?= postgresql://petstore:petstore@localho
 example\:petstore: export CAFFEINE_PROFILES ?= telemetry
 # Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
 # that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
-example\:petstore: ## run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)
+example\:petstore: ## run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)
 	@$(MAKE) build:cli
 	@docker compose -f examples/03-petstore/docker-compose.yml up -d --wait --wait-timeout 60 \
-		postgres otel-collector prometheus grafana || { \
-		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres otel-collector prometheus grafana; \
+		postgres otel-collector prometheus tempo grafana || { \
+		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres otel-collector prometheus tempo grafana; \
 		exit 1; \
 	}
 	@npm run build
@@ -77,7 +77,7 @@ example\:ad-exchange-load: ## load test a running ad exchange example (fails whe
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/load.ts
 
 help::
-	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:spa-dashboard" "run the SPA dashboard example (app on host at http://127.0.0.1:9010)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:watt" "run the Watt example (entrypoint at http://127.0.0.1:3042/shop, probes at http://127.0.0.1:9090)"
