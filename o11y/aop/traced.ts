@@ -173,9 +173,9 @@ export class TracedAspect implements MethodAspect {
       if (call.stage === 'before') {
         try {
           call.result = jp.proceed()
-        } catch (thrown) {
-          fail(span, jp, thrown)
-          throw thrown
+        } catch (error_) {
+          fail(span, jp, error_)
+          throw error_
         }
       }
     }

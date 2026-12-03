@@ -102,7 +102,7 @@ export const Timed: TimedFactory & Annotation<TimedOptions<[never, ...never[]]>,
       throw refusal(
         'time',
         context.name,
-        `durationBuckets takes finite, non-negative boundaries in ascending order, got [${durationBuckets.map(formatDuration).join(', ')}]`,
+        `durationBuckets takes finite, non-negative boundaries in ascending order, got [${durationBuckets.map(boundary => formatDuration(boundary)).join(', ')}]`,
         'Pass finite, non-negative durations in ascending order, such as durationBuckets: [10 * Millisecond, 100 * Millisecond, 1 * Second]',
       )
     }

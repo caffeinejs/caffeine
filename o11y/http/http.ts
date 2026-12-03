@@ -135,7 +135,7 @@ export class O11yHTTPBuilder {
   durationBuckets(boundaries: readonly Duration[]): this {
     if (!ascendingBoundaries(boundaries)) {
       throw refusal(
-        `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries in ascending order, got [${boundaries.map(formatDuration).join(', ')}]`,
+        `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries in ascending order, got [${boundaries.map(boundary => formatDuration(boundary)).join(', ')}]`,
         'Pass finite, non-negative durations in ascending order, such as durationBuckets([10 * Millisecond, 100 * Millisecond, 1 * Second])',
       )
     }
