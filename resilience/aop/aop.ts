@@ -129,7 +129,8 @@ export class ResilienceAspect implements MethodAspect {
    *
    * @throws {@link ErrInvalidOption} when a method names a preset nothing defines or a policy its preset lacks, a
    * `@Fallback` names a method `cls` lacks, an annotation is on a static or a private method, or a bulkhead or rate
-   * limiter inside a method's time limiter may wait as long as its limit.
+   * limiter inside a method's time limiter may wait as long as its limit. The decorators refuse a static or a private
+   * method themselves; an annotation written past them, with `reflect.set`, is refused here.
    */
   prepare(cls: AnyClass, transport?: ResilienceTransport): void {
     const plans = this.#plansOf(cls)

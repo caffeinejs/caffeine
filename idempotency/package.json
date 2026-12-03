@@ -1,0 +1,91 @@
+{
+  "name": "@caffeinejs/idempotency",
+  "version": "0.0.0",
+  "description": "Idempotent operations for CaffeineJS: HTTP, service methods and a programmatic API",
+  "license": "MIT",
+  "author": "Vitor Hugo Salgado (https://github.com/vitorsalgado)",
+  "homepage": "https://github.com/caffeinejs/caffeine/tree/main/idempotency#readme",
+  "bugs": {
+    "url": "https://github.com/caffeinejs/caffeine/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/caffeinejs/caffeine.git",
+    "directory": "idempotency"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./aop": {
+      "types": "./dist/aop/index.d.ts",
+      "default": "./dist/aop/index.js"
+    },
+    "./http": {
+      "types": "./dist/http/index.d.ts",
+      "default": "./dist/http/index.js"
+    },
+    "./store/encrypted": {
+      "types": "./dist/store/encrypted/index.d.ts",
+      "default": "./dist/store/encrypted/index.js"
+    },
+    "./store/memory": {
+      "types": "./dist/store/memory/index.d.ts",
+      "default": "./dist/store/memory/index.js"
+    },
+    "./store/postgres": {
+      "types": "./dist/store/postgres/index.d.ts",
+      "default": "./dist/store/postgres/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.d.ts.map",
+    "!dist/**/_spectypes"
+  ],
+  "engines": {
+    "node": "^24.22.0 || >=26.10.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc --build tsconfig.build.json",
+    "clean:dist": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
+    "@caffeinejs/std": "0.0.0",
+    "pg": "^8.11"
+  },
+  "peerDependenciesMeta": {
+    "@caffeinejs/http": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
+    "@caffeinejs/http-node": "0.0.0",
+    "@caffeinejs/std": "0.0.0",
+    "@electric-sql/pglite": "^0.4.3",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.0"
+  }
+}

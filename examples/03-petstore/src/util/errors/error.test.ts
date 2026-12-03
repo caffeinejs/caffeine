@@ -5,6 +5,7 @@ import {
   CatchWith,
   type IContext,
   Controller,
+  ErrHTTPConflict,
   ErrHTTPNotFound,
   ErrHTTPUnauthorized,
   ErrorHandler,
@@ -42,6 +43,13 @@ class ThingsController {
   @Get('/denied')
   denied(): ActionResult {
     throw new ErrHTTPUnauthorized('Invalid credentials')
+  }
+
+  @Get('/busy')
+  busy(): ActionResult {
+    throw new ErrHTTPConflict('Cannot accept the request: it is still being processed', {
+      headers: { 'retry-after': '1' },
+    })
   }
 
   @Get('/:id', p => [p.param('id')])
@@ -97,6 +105,19 @@ describe('error handling', () => {
     expect(await res.json()).toEqual({
       code: 'NOT_FOUND',
       message: 'The requested thing with ID "abc" was not found',
+    })
+  })
+
+  it('keeps the headers a thrown ErrHTTP carries, such as Retry-After, so a client knows when to come back', async () => {
+    const app = await buildApp()
+
+    const res = await app.request('/things/busy')
+
+    expect(res.status).toBe(409)
+    expect(res.headers.get('retry-after')).toBe('1')
+    expect(await res.json()).toEqual({
+      code: 'CONFLICT',
+      message: 'Cannot accept the request: it is still being processed',
     })
   })
 

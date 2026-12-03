@@ -1,0 +1,15 @@
+# The container trusts every connection and is bound to the loopback interface only.
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+    environment:
+      POSTGRES_USER: caffeine
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: caffeine
+    ports:
+      - '127.0.0.1:5432:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U caffeine -d caffeine']
+      interval: 5s
+      timeout: 3s
+      retries: 5

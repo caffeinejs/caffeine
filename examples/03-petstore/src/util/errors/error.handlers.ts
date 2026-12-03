@@ -76,10 +76,15 @@ function fieldErrors(err: ErrRequestValidation): FieldError[] {
 }
 
 // Renders any thrown ErrHTTP (e.g. ErrHTTPNotFound → 404) as { code, message } — JSON, or an HTML error
-// page for browser requests.
+// page for browser requests. The headers the error carries go out with it: a 409 for an idempotency key still in
+// flight names, in Retry-After, when the client may try again.
 @Catch(ErrHTTP)
 export class HTTPErrorHandler implements ErrorHandler<ErrHTTP> {
   async handle(ctx: IContext, err: ErrHTTP): Promise<ActionResult> {
+    if (err.headers) {
+      ctx.headers(err.headers)
+    }
+
     return respond(ctx, err.statusCode, {
       code: codeFor(err.statusCode),
       message: err.message,

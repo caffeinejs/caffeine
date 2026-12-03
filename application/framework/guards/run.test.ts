@@ -139,6 +139,35 @@ describe('run_guards', () => {
     expect(order).toEqual(['first', 'deny'])
   })
 
+  // A transport whose request ended while a guard was out, such as an HTTP route past its timeout, stops the chain.
+  it('runs no guard once proceed answers false after an async guard, and calls done with no error', async () => {
+    const order: string[] = []
+    let going = true
+
+    const err = await new Promise<Error | undefined>(resolve => {
+      runGuards(
+        [
+          instance(() => {
+            order.push('first')
+            going = false
+            return Promise.resolve(true)
+          }),
+          instance(() => {
+            order.push('second')
+            return true
+          }),
+        ],
+        input,
+        deny,
+        resolve,
+        () => going,
+      )
+    })
+
+    expect(err).toBe(undefined)
+    expect(order).toEqual(['first'])
+  })
+
   it('calls done once when every guard allows', async () => {
     let calls = 0
 

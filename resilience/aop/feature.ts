@@ -240,10 +240,10 @@ export class PresetBuilder {
  * `undefined` keeps the configured one; configuration may add a policy code left out, and the defaults fill what both
  * leave open. `bootstrap()` fails when code defines a preset, the defaults or one of their policies twice, a preset
  * defines no policy, a method names a preset nothing defines or a policy its preset lacks, a `@Fallback` names a
- * method its class lacks, an annotation is on a static or a private method, a request entrypoint carries a retry, a
- * circuit breaker or a fallback with no transport integration installed, such as `ResilienceHTTP()` for a controller,
- * `r.health(...)` is called twice or its `critical` names a breaker it cannot watch, the order does not list each kind
- * once, or a bulkhead or rate limiter inside a method's time limiter may wait as long as its limit.
+ * method its class lacks, a request entrypoint carries a retry, a circuit breaker or a fallback with no transport
+ * integration installed, such as `ResilienceHTTP()` for a controller, `r.health(...)` is called twice or its
+ * `critical` names a breaker it cannot watch, the order does not list each kind once, or a bulkhead or rate limiter
+ * inside a method's time limiter may wait as long as its limit.
  *
  * ```ts
  * .install(Resilience((r, { config }) => r.config(config.resilience).preset('inventory', p => p.retry().circuitBreaker())))

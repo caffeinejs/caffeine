@@ -32,6 +32,7 @@ export default defineConfig({
       './kafka/vitest.config.ts',
       './distlock/vitest.config.ts',
       './resilience/vitest.config.ts',
+      './idempotency/vitest.config.ts',
       './o11y/vitest.config.ts',
       './integrations/typeorm/vitest.config.ts',
       './fetchy/fetchy/vitest.config.ts',

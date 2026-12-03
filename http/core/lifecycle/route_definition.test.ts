@@ -30,6 +30,29 @@ describe('openDefinition', () => {
     expect(open.added.onSend).toEqual([hook, hook])
   })
 
+  // A placed hook is kept apart from the default ones, so the server can run it at its place among the others.
+  it('records a hook given a position apart from the default ones', () => {
+    const open = openDefinition(route, group, ['GET'], '/pets')
+    const first = (): void => undefined
+    const last = (): void => undefined
+
+    open.definition.hook('onSend', first, { position: 'first' }).hook('preHandler', last, { position: 'last' })
+
+    expect(open.placed.first.onSend).toEqual([first])
+    expect(open.placed.last.preHandler).toEqual([last])
+    expect(open.added.onSend).toBe(undefined)
+    expect(open.added.preHandler).toBe(undefined)
+  })
+
+  // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
+  it("refuses position 'first' outside onSend", () => {
+    const open = openDefinition(route, group, ['POST'], '/pets')
+
+    expect(() => open.definition.hook('preHandler', () => undefined, { position: 'first' })).toThrow(
+      `Cannot add a preHandler hook to "POST /pets" at position 'first': only onSend takes it`,
+    )
+  })
+
   // A hook added after the route was installed would never run: refused so the plugin finds out.
   it('refuses a hook once onRoute has returned', () => {
     const open = openDefinition(route, group, ['GET', 'POST'], '/pets')

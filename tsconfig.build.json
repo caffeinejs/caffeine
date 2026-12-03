@@ -38,6 +38,9 @@
       "path": "./resilience/tsconfig.build.json"
     },
     {
+      "path": "./idempotency/tsconfig.build.json"
+    },
+    {
       "path": "./o11y/tsconfig.build.json"
     },
     {

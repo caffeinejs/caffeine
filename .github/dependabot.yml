@@ -42,6 +42,7 @@ updates:
       - '/test/package'
       - '/test/services/configserver'
       - '/test/services/oauthserver'
+      - '/test/services/postgres'
       - '/test/services/redis'
       - '/tools/sonar'
     schedule:

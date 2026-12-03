@@ -15,6 +15,10 @@ export type GuardDenial = (outcome: 'forbidden' | 'unauthenticated', reason: str
  * with `deny`'s error for the first denial, or with what a guard threw or rejected with. Nothing after a denial
  * runs.
  *
+ * `proceed`, when given, is asked before each guard: once it answers `false`, no further guard runs and `done` is
+ * called with no error. A transport passes it when a request can end while a guard is out, such as an HTTP route
+ * past its timeout, and does not read that `done()` as an allow.
+ *
  * Not `async`: a chain of synchronous guards reaches `done()` without a microtask.
  */
 export function runGuards<I>(
@@ -22,8 +26,9 @@ export function runGuards<I>(
   input: I,
   deny: GuardDenial,
   done: (err?: Error) => void,
+  proceed?: () => boolean,
 ): void {
-  step(chain, input, deny, 0, done)
+  step(chain, input, deny, 0, done, proceed)
 }
 
 function step<I>(
@@ -32,8 +37,14 @@ function step<I>(
   deny: GuardDenial,
   start: number,
   done: (err?: Error) => void,
+  proceed: (() => boolean) | undefined,
 ): void {
   for (let i = start; i < chain.length; i++) {
+    if (proceed !== undefined && !proceed()) {
+      done()
+      return
+    }
+
     let result: ReturnType<BaseGuard<I>['guard']>
     try {
       // Resolving is inside the `try`: a request-scoped guard can fail to construct, and after an async
@@ -52,7 +63,7 @@ function step<I>(
             done(denied)
             return
           }
-          step(chain, input, deny, i + 1, done)
+          step(chain, input, deny, i + 1, done, proceed)
         },
         err => done(failure(err)),
       )

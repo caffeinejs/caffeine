@@ -46,7 +46,11 @@ function href(input: RequestInfo | URL): string {
   return input.url
 }
 
-export function stubGithub(): void {
+/**
+ * Stubs GitHub's OAuth endpoints with one user: octocat, id 4242, unless `identity` names another, so a test can sign
+ * in two different customers.
+ */
+export function stubGithub(identity: { id: number; login: string } = { id: 4242, login: 'octocat' }): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -59,8 +63,8 @@ export function stubGithub(): void {
       }
       if (url === GITHUB_USER_URL) {
         return Response.json({
-          login: 'octocat',
-          id: 4242,
+          login: identity.login,
+          id: identity.id,
           node_id: 'MDQ6VXNlcjQyNDI=',
           avatar_url: 'https://avatars.githubusercontent.com/u/4242?v=4',
           gravatar_id: '',

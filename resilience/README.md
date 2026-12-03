@@ -637,11 +637,12 @@ r.defaults(p =>
   registered in decides which runs outside: give such an aspect a non-zero order rather than rely on it.
 - **Start-up checks.** `bootstrap()` fails with `ErrInvalidOption` when code defines a preset, the defaults or one of
   their policies twice, a preset defines no policy, a method names a preset nothing defines or a policy its preset
-  lacks, a `@Fallback` names a method its class lacks, an annotation is on a static or a private method, a policy's
-  options are out of range, a request entrypoint such as a controller carries a retry, a circuit breaker or a
-  fallback with no transport integration installed, `r.health(...)` is called twice or its `critical` names a breaker
-  it cannot watch, the order does not list each kind once, or a bulkhead or rate limiter inside a method's time
-  limiter may wait as long as its limit.
+  lacks, a `@Fallback` names a method its class lacks, a policy's options are out of range, a request entrypoint
+  such as a controller carries a retry, a circuit breaker or a fallback with no transport integration installed,
+  `r.health(...)` is called twice or its `critical` names a breaker it cannot watch, the order does not list each
+  kind once, or a bulkhead or rate limiter inside a method's time limiter may wait as long as its limit. An
+  annotation on a static or a `#`-private method fails earlier, with `ErrInvalidDecorator` when the class is
+  defined; one written past the decorator, with `reflect.set`, fails here.
 
 ```text
 ErrInvalidOption: Cannot weave "LedgerClient.post": preset "ledger" defines no time limiter

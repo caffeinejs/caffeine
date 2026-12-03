@@ -1,3 +1,4 @@
+export { withCharset } from '../core/error/encode.js'
 export { connectionFields } from '../core/server/answer.js'
 export { contentTooLarge, declaredOver } from '../core/server/body.js'
 export { configurationError, kindOf, USE_NODE } from '../core/server/error.js'

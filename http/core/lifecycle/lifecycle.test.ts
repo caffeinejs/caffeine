@@ -18,6 +18,7 @@ import {
 
 interface Ctx {
   sent: boolean
+  expired?: boolean
   log: number[]
 }
 
@@ -64,6 +65,15 @@ describe('runHooks', () => {
     const async = newCtx()
     await runHooks([step(1), c => Promise.resolve().then(() => void (c.sent = true)), step(3)], async)
     expect(async.log).toEqual([1])
+  })
+
+  // The timeout expires a request before its 503 is sent: an entry after the one it overtook must not act meanwhile.
+  it('stops after an entry during which the request expired', async () => {
+    const ctx = newCtx()
+
+    await runHooks([step(1), c => Promise.resolve().then(() => void (c.expired = true)), step(3)], ctx)
+
+    expect(ctx.log).toEqual([1])
   })
 
   // A request a timeout or a forced close already answered must not reach a hook that would act on it.

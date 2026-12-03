@@ -7,6 +7,7 @@ import type { ResolvedMiddleware } from './use_list.js'
 
 class Target implements ChainTarget {
   sent = false
+  expired = false
   readonly failures: unknown[] = []
   readonly logger = { error: (fields: { err?: unknown }) => void this.failures.push(fields.err) }
   readonly log: string[] = []
@@ -127,6 +128,20 @@ describe('compileChain', () => {
     })
 
     chain([answer, logging('b')])(ctx)
+
+    expect(ctx.log).toEqual([])
+  })
+
+  // The timeout expires a request before its 503 is sent: the middleware after the one it overtook must not run.
+  it('ends at onRequest once the request expired while a middleware waited', async () => {
+    const ctx = new Target('/x')
+    const slow = caffeine(async (c, next) => {
+      await Promise.resolve()
+      ;(c as unknown as Target).expired = true
+      next()
+    })
+
+    await chain([slow, logging('b')])(ctx)
 
     expect(ctx.log).toEqual([])
   })

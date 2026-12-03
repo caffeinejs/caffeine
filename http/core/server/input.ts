@@ -167,11 +167,16 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
   }
 }
 
-// Each slot in turn; a validator that answers with a promise holds the rest until it settles.
+// Each slot in turn; a validator that answers with a promise holds the rest until it settles, and none starts once
+// the route timeout expired the request.
 function validate(ctx: Context, input: RouteInput, from: number): void | PromiseLike<void> {
   const validators = input.validators
 
   for (let i = from; i < validators.length; i++) {
+    if (ctx.expired) {
+      return
+    }
+
     const [slot, schema] = validators[i]
     const result = schema['~standard'].validate(slotValue(ctx, slot))
 

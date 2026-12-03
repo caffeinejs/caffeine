@@ -375,6 +375,132 @@ describe('HTTPServer', () => {
     expect(await res.json()).toEqual({ caught: true })
   })
 
+  // The timeout expires the request at once, but a catch handler may still be writing its 503: a stage that was
+  // waiting meanwhile must not start the handler, nor let a synchronous answer replace the 503.
+  for (const kind of ['async', 'sync'] as const) {
+    it(`starts no ${kind} handler after the timeout while a catch handler still answers it`, async () => {
+      const preHandlerHeld = latch()
+      const catching = latch()
+      const catchHeld = latch()
+      const handler = vi.fn((): string | Promise<string> => (kind === 'async' ? Promise.resolve('late') : 'late'))
+      @Catch(ErrHTTPServiceUnavailable)
+      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<unknown> {
+          catching.release()
+          await catchHeld.promise
+          return ctx.status(503).body({ caught: true })
+        }
+      }
+      const served = await serve(
+        new Router('/s')
+          .get('/slow')
+          .timeout(50 * Millisecond)
+          .hook('preHandler', () => preHandlerHeld.promise)
+          .handler(handler),
+        a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      await catching.promise
+      preHandlerHeld.release()
+      await vi.advanceTimersByTimeAsync(0)
+      catchHeld.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual({ caught: true })
+      expect(handler).toHaveBeenCalledTimes(0)
+    })
+  }
+
+  it('runs no preHandler after the timeout while a catch handler still answers it', async () => {
+    const onRequestHeld = latch()
+    const catching = latch()
+    const catchHeld = latch()
+    const preHandler = vi.fn()
+    @Catch(ErrHTTPServiceUnavailable)
+    class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle(ctx: IContext): Promise<unknown> {
+        catching.release()
+        await catchHeld.promise
+        return ctx.status(503).body({ caught: true })
+      }
+    }
+    const served = await serve(
+      new Router('/s')
+        .get('/slow')
+        .timeout(50 * Millisecond)
+        .hook('onRequest', () => onRequestHeld.promise)
+        .hook('preHandler', preHandler)
+        .handler(() => 'late'),
+      a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s/slow')
+    await vi.advanceTimersByTimeAsync(50)
+    await catching.promise
+    onRequestHeld.release()
+    await vi.advanceTimersByTimeAsync(0)
+    catchHeld.release()
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(preHandler).toHaveBeenCalledTimes(0)
+  })
+
+  // Within one hook point too: an entry still waiting when the timeout fired must not hand on to the next one.
+  for (const kind of ['hook', 'middleware'] as const) {
+    it(`runs no later onRequest ${kind} after the timeout while a catch handler still answers it`, async () => {
+      const firstHeld = latch()
+      const catching = latch()
+      const catchHeld = latch()
+      const later = vi.fn()
+      @Catch(ErrHTTPServiceUnavailable)
+      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<unknown> {
+          catching.release()
+          await catchHeld.promise
+          return ctx.status(503).body({ caught: true })
+        }
+      }
+      const router = new Router('/s').get('/slow').timeout(50 * Millisecond)
+      const route =
+        kind === 'hook' ? router.hook('onRequest', () => firstHeld.promise).hook('onRequest', later) : router
+      const served = await serve(
+        route.handler(() => 'late'),
+        a => {
+          const handled = a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler))
+          return kind === 'hook'
+            ? handled
+            : handled
+                .use(async (_ctx, next) => {
+                  await firstHeld.promise
+                  next()
+                })
+                .use((_ctx, next) => {
+                  later()
+                  next()
+                })
+        },
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s/slow')
+      await vi.advanceTimersByTimeAsync(50)
+      await catching.promise
+      firstHeld.release()
+      await vi.advanceTimersByTimeAsync(0)
+      catchHeld.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(later).toHaveBeenCalledTimes(0)
+    })
+  }
+
   it("answers 503 under the server's handlerTimeout", async () => {
     const held = latch()
     const served = await serve(

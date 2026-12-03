@@ -217,14 +217,23 @@ jobs:
           oauth_pid=$!
           docker compose -f test/services/redis/docker-compose.yml up --wait --wait-timeout 120 &
           redis_pid=$!
+          docker compose -f test/services/postgres/docker-compose.yml up --wait --wait-timeout 120 &
+          postgres_pid=$!
           status=0
           wait "$config_pid" || status=$?
           wait "$oauth_pid" || status=$?
           wait "$redis_pid" || status=$?
+          wait "$postgres_pid" || status=$?
           exit "$status"
 
       - name: E2E
         run: npm run test:e2e
+
+      # The suite creates a database of its own there, and drops it.
+      - name: E2E Petstore
+        env:
+          POSTGRES_URL: postgres://caffeine@127.0.0.1:5432/caffeine
+        run: npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false
 
       - name: Service Logs
         if: ${{ failure() }}
@@ -232,6 +241,7 @@ jobs:
           docker compose -f test/services/configserver/docker-compose.yml logs
           docker compose -f test/services/oauthserver/docker-compose.yml logs
           docker compose -f test/services/redis/docker-compose.yml logs
+          docker compose -f test/services/postgres/docker-compose.yml logs
 
   package:
     name: Package
