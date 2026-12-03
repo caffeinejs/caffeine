@@ -15,6 +15,8 @@ import {
   type HTTPPlugin,
   Router,
   type HTTPPluginFactory,
+  type RouteMatcher,
+  type RouteMatcherFactory,
   type Guard,
   type HTTPSetupContext,
   createWebApplication,
@@ -116,8 +118,7 @@ describe('staticFiles', () => {
     const bare = await app!.request('/app')
     expect(slashed.status).toBe(200)
     expect(await slashed.text()).toBe(index)
-    expect(bare.status).toBe(200)
-    expect(await bare.text()).toBe(index)
+    expect([bare.status, bare.headers.get('location')]).toEqual([301, '/app/'])
   })
 
   it('keeps off the router what unrouted names, index URLs included', async () => {
@@ -632,7 +633,7 @@ describe('staticFiles', () => {
     const index = await readFile(join(spa, 'index.html'), 'utf8')
 
     const hello = await app.request('/hello.txt')
-    const spaIndex = await app.request('/app')
+    const spaIndex = await app.request('/app/')
     expect([hello.status, (await hello.text()).trim(), spaIndex.status, await spaIndex.text()]).toEqual([
       200,
       'hello static world',
@@ -641,14 +642,12 @@ describe('staticFiles', () => {
     ])
   })
 
-  // A top-level directory's index answers the directory's URL, either spelling, as a route of its own.
+  // A top-level directory's index answers the directory's URL as a route of its own.
   it("answers a directory's URL with its index", async () => {
     const root = await tree('docs', ['docs/index.html', 'docs/guide.html'])
     await start(s => s.serve(root)).bootstrap()
 
-    for (const url of ['/docs', '/docs/']) {
-      expect(await (await app!.request(url)).text(), url).toBe('docs/index.html')
-    }
+    expect(await (await app!.request('/docs/')).text()).toBe('docs/index.html')
   })
 
   // A directory's index answers the directory's own URL as a route of its own: an application route there is a
@@ -663,6 +662,176 @@ describe('staticFiles', () => {
     >
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_ROUTE_CONFLICT' })
+  })
+
+  // An index's relative URLs resolve against its directory only when the URL ends in "/": the bare spelling is sent
+  // there, to the URL the index is registered at, never to one taken from the request's path.
+  describe('an index requested without its trailing slash', () => {
+    const manual = { redirect: 'manual' } as const
+
+    async function redirected(url: string, init: RequestInit = {}): Promise<[number, string | null, string]> {
+      const res = await app!.request(url, { ...manual, ...init })
+      return [res.status, res.headers.get('location'), await res.text()]
+    }
+
+    it.each([
+      ['/docs', '/docs/'],
+      ['/docs?x=1&y=%2F', '/docs/?x=1&y=%2F'],
+      ['/docs/a', '/docs/a/'],
+      ['/docs/a?x', '/docs/a/?x'],
+    ])('redirects %s to %s with a 301', async (url, location) => {
+      const root = await tree('docs', ['docs/index.html', 'docs/guide.html', 'docs/a/index.html'])
+      await start(s => s.serve(root)).bootstrap()
+
+      expect(await redirected(url)).toEqual([301, location, ''])
+    })
+
+    // The redirect is cached as the index it leads to: a guarded mount's never by a shared cache.
+    it.each([
+      ['/docs', {}, 'private, no-cache'],
+      ['/docs/a', {}, 'private, no-cache'],
+      ['/docs', { anonymous: true }, 'public, no-cache'],
+      ['/docs', { cacheControl: 'max-age=60' }, 'private, max-age=60'],
+      ['/docs/a', { anonymous: true, immutable: ['docs/a/index.html'] }, 'public, max-age=31536000, immutable'],
+    ] as Array<[string, MountOptions, string]>)(
+      'sends %s %o with the Cache-Control of its index',
+      async (url, options, cacheControl) => {
+        const root = await tree('docs', ['docs/index.html', 'docs/a/index.html'])
+        await start(s => s.serve(root, options)).bootstrap()
+
+        const res = await app!.request(url, manual)
+        expect([res.status, res.headers.get('cache-control')]).toEqual([301, cacheControl])
+      },
+    )
+
+    it('answers a HEAD the same way', async () => {
+      const root = await tree('docs', ['docs/index.html'])
+      await start(s => s.serve(root)).bootstrap()
+
+      const res = await app!.request('/docs', { ...manual, method: 'HEAD' })
+      expect([res.status, res.headers.get('location')]).toEqual([301, '/docs/'])
+    })
+
+    it.each([
+      ['/docs/', 'docs/index.html'],
+      ['/docs/a/', 'docs/a/index.html'],
+      ['/', 'index.html'],
+    ])('serves %s, which ends in "/"', async (url, body) => {
+      const root = await tree('docs', ['index.html', 'docs/index.html', 'docs/a/index.html'])
+      await start(s => s.serve(root)).bootstrap()
+
+      expect(await redirected(url)).toEqual([200, null, body])
+    })
+
+    it("redirects a mount's prefix to the mount's index", async () => {
+      await start(s => s.serve(spa, { prefix: '/app' })).bootstrap()
+
+      expect((await redirected('/app')).slice(0, 2)).toEqual([301, '/app/'])
+    })
+
+    // The base is the request's: kept when the client sent it, left out when it did not.
+    it.each([
+      ['/api/r/m/docs?x=1', '/api/r/m/docs/?x=1'],
+      ['/r/m/docs', '/r/m/docs/'],
+      ['/api/r/m', '/api/r/m/'],
+    ])('redirects %s under a base path and a router to %s', async (url, location) => {
+      const root = await tree('docs', ['index.html', 'docs/index.html'])
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .basePath('/api')
+        .mount(new Router('/r').use(staticFiles(s => s.serve(root, { prefix: '/m' })))) as WebApplication<
+        never,
+        never,
+        unknown,
+        NodeAdapter
+      >
+      await app.bootstrap()
+
+      expect((await redirected(url)).slice(0, 2)).toEqual([301, location])
+    })
+
+    // The server reads the base alone as "/", with or without the slash: the index at the server's root still answers
+    // only the slashed spelling.
+    it.each([
+      ['/api?x=1', 301, '/api/?x=1'],
+      ['/api', 301, '/api/'],
+      ['/api/', 200, null],
+      ['/api/?x=1', 200, null],
+      ['/', 200, null],
+    ])('answers %s with %i under a base path, for an index at the root', async (url, status, location) => {
+      const root = await tree('docs', ['index.html'])
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .basePath('/api')
+        .use(staticFiles(s => s.serve(root))) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+
+      expect((await redirected(url)).slice(0, 2)).toEqual([status, location])
+    })
+
+    // "::" in a router's path is a literal ":": the Location spells the URL the route answers.
+    it("spells a router path's escaped colon as the colon it matches", async () => {
+      const root = await tree('docs', ['docs/index.html'])
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) }).mount(
+        new Router('/service::name').use(staticFiles(s => s.serve(root))),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+
+      const [status, location] = await redirected('/service:name/docs')
+      expect([status, location]).toEqual([301, '/service:name/docs/'])
+      expect(await (await app.request(location!)).text()).toBe('docs/index.html')
+    })
+
+    // An absolute-form target names a host of the client's choosing, and still matches the route: the Location takes
+    // nothing from it but the query.
+    it('redirects an absolute-form request to the registered URL, not to the host it names', async () => {
+      const root = await tree('docs', ['docs/index.html'])
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+        .use(staticFiles(s => s.serve(root))) as WebApplication<never, never, unknown, NodeAdapter>
+      const { address } = await app.run()
+
+      const res = await absoluteFormGet(address.origin, '/docs?x=1', 'http://evil.example')
+
+      expect([res.status, res.location]).toEqual([301, '/docs/?x=1'])
+    })
+
+    // A matcher may take a path the route does not spell: the Location is still the URL the index is registered at.
+    it('redirects a spelling the matcher accepts to the registered URL', async () => {
+      const root = await tree('docs', ['docs/index.html'])
+      const caseless: RouteMatcherFactory = <S>(strategies: Parameters<RouteMatcherFactory>[0]): RouteMatcher<S> => {
+        const matcher = findMyWayMatcher<S>(strategies)
+        return {
+          add: (method, path, constraints, store) => matcher.add(method, path, constraints, store),
+          match: (method, path, constraints) => matcher.match(method, path.toLowerCase(), constraints),
+        }
+      }
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+        .server(() => ({ matcher: caseless }))
+        .use(staticFiles(s => s.serve(root))) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+
+      expect((await redirected('/DOCS?x=1')).slice(0, 2)).toEqual([301, '/docs/?x=1'])
+    })
+
+    // A name is sent percent-encoded: the Location spells it as a request for it would.
+    it('percent-encodes the directory in the Location', async () => {
+      const root = await tree('names', ['café menu/index.html', '100%/index.html'])
+      await start(s => s.serve(root)).bootstrap()
+
+      expect((await redirected('/caf%C3%A9%20menu')).slice(0, 2)).toEqual([301, '/caf%C3%A9%20menu/'])
+      expect((await redirected('/100%25')).slice(0, 2)).toEqual([301, '/100%25/'])
+    })
+
+    // A Location starting with "//" names another host: no path of the request may become one.
+    it.each(['//evil.example', '//docs', '//evil.example/docs', '/docs//', '/\\evil.example'])(
+      'sends %s to no other host',
+      async url => {
+        const root = await tree('docs', ['index.html', 'docs/index.html'])
+        await start(s => s.serve(root)).bootstrap()
+
+        const location = (await redirected(url))[1]
+        expect(location === null || /^\/[^/\\]/.test(location), String(location)).toBe(true)
+      },
+    )
   })
 
   describe('on a router', () => {
@@ -682,19 +851,27 @@ describe('staticFiles', () => {
       expect((await app!.request('/hello.txt')).status).toBe(404)
     })
 
-    // An index answers at its directory's path, with and without the slash, so the page's relative links resolve. A
-    // mount with no prefix of its own starts at the router's path, which answers the same way.
+    // An index answers at its directory's path, and the path without the slash is sent there, so the page's relative
+    // links resolve. A mount with no prefix of its own starts at the router's path, which answers the same way.
     it.each([
       ['/app', '/r/app'],
       [undefined, '/r'],
-    ])("answers a mount's index at its prefix %j under the router, with and without the slash", async (prefix, at) => {
-      await routed(new Router('/r').use(staticFiles(s => s.serve(spa, { prefix })))).bootstrap()
-      const index = await readFile(join(spa, 'index.html'), 'utf8')
+    ])(
+      "answers a mount's index at its prefix %j under the router, and redirects there without the slash",
+      async (prefix, at) => {
+        await routed(new Router('/r').use(staticFiles(s => s.serve(spa, { prefix })))).bootstrap()
+        const index = await readFile(join(spa, 'index.html'), 'utf8')
 
-      const bare = await app!.request(at)
-      const slashed = await app!.request(`${at}/`)
-      expect([bare.status, await bare.text(), slashed.status, await slashed.text()]).toEqual([200, index, 200, index])
-    })
+        const bare = await app!.request(at)
+        const slashed = await app!.request(`${at}/`)
+        expect([bare.status, bare.headers.get('location'), slashed.status, await slashed.text()]).toEqual([
+          301,
+          `${at}/`,
+          200,
+          index,
+        ])
+      },
+    )
 
     // What the router's path holds is the router's: a "/" inside its parentheses is no segment of the file's URL.
     it('finds a file under a directory under a router path holding a "/" in parentheses', async () => {
@@ -729,16 +906,20 @@ async function descriptorsOn(path: string): Promise<number> {
   return targets.filter(target => target === path).length
 }
 
-// Node's client writes `path` as the request target verbatim, so a full URL goes out in absolute form.
-function absoluteFormGet(origin: string, path: string): Promise<{ status: number; body: string }> {
+// Node's client writes `path` as the request target verbatim, so a full URL goes out in absolute form, naming `named`.
+function absoluteFormGet(
+  origin: string,
+  path: string,
+  named = origin,
+): Promise<{ status: number; body: string; location?: string }> {
   const { hostname, port } = new URL(origin)
 
   return new Promise((resolve, reject) => {
-    httpRequest({ host: hostname, port, path: `${origin}${path}` }, res => {
+    httpRequest({ host: hostname, port, path: `${named}${path}` }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', chunk => (body += chunk))
-      res.on('end', () => resolve({ status: res.statusCode!, body }))
+      res.on('end', () => resolve({ status: res.statusCode!, body, location: res.headers.location }))
     })
       .on('error', reject)
       .end()

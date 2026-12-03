@@ -26,7 +26,8 @@ export interface MountOptions {
   mode?: 'manifest' | 'scan'
   /**
    * The file name that also answers at its directory's path: `docs/index.html` at `docs/`, and a root one at the
-   * prefix. `false` for none. Default `'index.html'`.
+   * prefix. That path without its trailing slash gets a `301` to it, so the page's relative URLs resolve. `false` for
+   * none. Default `'index.html'`.
    */
   index?: string | false
   /**

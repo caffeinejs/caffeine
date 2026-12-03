@@ -8,6 +8,7 @@ import {
   ErrRouteConflict,
   literalPrefix,
   normalizeRoutePath,
+  parseRoutePattern,
   Router,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
@@ -311,12 +312,20 @@ function isProduction(): boolean {
 
 /** A URL the plugin registers, and what answers it. */
 type RouteTarget =
-  | { readonly kind: 'file'; readonly file: PreparedFile; readonly mount: PreparedMount }
+  | {
+      readonly kind: 'file'
+      readonly file: PreparedFile
+      readonly mount: PreparedMount
+      /** The URL of the directory the file is the index of, ending in `/`: the route answers that directory. */
+      readonly directory?: string
+    }
   | {
       readonly kind: 'directory'
       readonly files: Map<string, PreparedFile>
       readonly mount: PreparedMount
       readonly first: PreparedFile
+      /** The URL of each index's directory, ending in `/`, by the key its index has in `files`. */
+      readonly indexes: Map<string, string>
     }
 
 /** A URL the plugin claims, and the file that answers it. */
@@ -403,13 +412,27 @@ class StaticFiles implements HTTPPlugin {
     const mounted = new Set<Router>()
     let n = 0
 
+    // Where the browser is sent for an index's directory, as a request for it spells it: the server's path read as
+    // the route syntax reads it, so "::" is the ":" it matches.
+    const literal = parseRoutePattern(prefix)
+      .map(part => (part.kind === 'text' ? part.text : ''))
+      .join('')
+    const location = (directory: string): string => encodeURI(`${literal}${directory}`)
+
     for (const [url, target] of routes) {
       const into = target.mount.anonymous ? open : guarded
       mounted.add(into)
       into
         .get(url)
         .name(`static_${n++}`)
-        .handler(target.kind === 'file' ? fileHandler(target.file) : directoryHandler(target.files))
+        .handler(
+          target.kind === 'file'
+            ? fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
+            : directoryHandler(
+                target.files,
+                new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
+              ),
+        )
     }
 
     context.server.mount(...mounted)
@@ -513,11 +536,11 @@ function routesOf(mounts: readonly PreparedMount[]): Map<string, RouteTarget> {
       const slash = file.path.indexOf('/')
       const index = mount.index !== false && posix.basename(file.path) === mount.index
 
-      let files: Map<string, PreparedFile> | undefined
+      let route: (RouteTarget & { kind: 'directory' }) | undefined
       if (slash === -1) {
         routes.set(mount.prefix + file.path, { kind: 'file', file, mount })
       } else {
-        files = directoryRoute(routes, mount, file, slash)
+        route = directoryRoute(routes, mount, file, slash)
       }
 
       if (index) {
@@ -528,10 +551,12 @@ function routesOf(mounts: readonly PreparedMount[]): Map<string, RouteTarget> {
         // directly in a top-level directory, whose URL is then a route of its own.
         const capture = directory.slice(mount.prefix.length + slash + 1)
         if (capture === '') {
-          routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount })
+          routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount, directory })
         } else {
           // Without its trailing slash, as the wildcard reaches it.
-          files!.set(capture.slice(0, -1), file)
+          const lookup = capture.slice(0, -1)
+          route!.files.set(lookup, file)
+          route!.indexes.set(lookup, directory)
         }
       }
     }
@@ -540,30 +565,36 @@ function routesOf(mounts: readonly PreparedMount[]): Map<string, RouteTarget> {
   return routes
 }
 
-/** Files `file` under its top-level directory's route, creating it: the map that route answers from. */
+/** Files `file` under its top-level directory's route, creating it: the route, which answers from its files. */
 function directoryRoute(
   routes: Map<string, RouteTarget>,
   mount: PreparedMount,
   file: PreparedFile,
   slash: number,
-): Map<string, PreparedFile> {
+): RouteTarget & { kind: 'directory' } {
   const url = `${mount.prefix}${file.path.slice(0, slash)}/*`
   const lookup = file.path.slice(slash + 1)
   const route = routes.get(url)
-  let files: Map<string, PreparedFile>
 
   if (route === undefined) {
-    files = new Map([[lookup, file]])
-    routes.set(url, { kind: 'directory', files, mount, first: file })
-  } else if (route.kind === 'directory' && route.mount.anonymous === mount.anonymous) {
-    files = route.files
-    files.set(lookup, file)
-  } else {
-    // One route has one config: mounts that disagree on `anonymous` cannot share a directory.
-    throw new ErrStaticRouteConflict(url, describe(route.mount, firstOf(route)), describe(mount, file))
+    const created = {
+      kind: 'directory',
+      files: new Map([[lookup, file]]),
+      mount,
+      first: file,
+      indexes: new Map(),
+    } as const
+    routes.set(url, created)
+    return created
   }
 
-  return files
+  if (route.kind === 'directory' && route.mount.anonymous === mount.anonymous) {
+    route.files.set(lookup, file)
+    return route
+  }
+
+  // One route has one config: mounts that disagree on `anonymous` cannot share a directory.
+  throw new ErrStaticRouteConflict(url, describe(route.mount, firstOf(route)), describe(mount, file))
 }
 
 /** The directory URL an index file answers at. */
@@ -580,10 +611,44 @@ function describe(mount: PreparedMount, file: PreparedFile): string {
   return relative(process.cwd(), join(mount.root, file.path)).replaceAll('\\', '/')
 }
 
-function fileHandler(file: PreparedFile): () => FileResponder {
+/**
+ * The handler of a file's route. An index given its directory's `location` sends a request without the trailing slash
+ * there, so the page's relative URLs resolve against the directory.
+ */
+function fileHandler(file: PreparedFile, location: string | undefined): (ctx: IContext) => FileResponder | IContext {
   // A responder holds nothing of a request: one serves every request for the file.
   const responder = new FileResponder(file, 'route')
-  return () => responder
+
+  return location === undefined
+    ? () => responder
+    : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file) : responder)
+}
+
+/** Whether the request's path, as the client sent it, does not end in `/`. */
+function unslashed(ctx: IContext): boolean {
+  const path = ctx.req.path
+
+  if (path !== '/' || ctx.req.basePath === '') {
+    return !path.endsWith('/')
+  }
+
+  // The server reads the base path alone as "/", with or without its slash: only the URL as sent tells them apart.
+  return !new URL(ctx.req.raw.url).pathname.endsWith('/')
+}
+
+/**
+ * Sends the request to `location`, an index's directory URL as the server registers it, under the base the request
+ * came with and with its query: no part of the request's path goes into the `Location`, so it never names another host.
+ * The redirect is cached as `index`, the file it leads to, is.
+ */
+function toDirectory(ctx: IContext, location: string, index: PreparedFile): IContext {
+  // The query as the server reads it: from a "?" that ends the path, up to a "#".
+  const url = ctx.req.url
+  const end = url.search(/[?#]/)
+  const hash = url.indexOf('#', end)
+  const search = end === -1 || url[end] !== '?' ? '' : url.slice(end, hash === -1 ? undefined : hash)
+
+  return ctx.header('cache-control', index.cacheControl.route).redirect(ctx.req.basePath + location + search, 301)
 }
 
 /** A file's URL as `ctx.req.path` reads a request for it: a `%` stays `%25`. */
@@ -591,7 +656,10 @@ function asRequested(url: string): string {
   return url.replaceAll('%', '%25')
 }
 
-function directoryHandler(files: ReadonlyMap<string, PreparedFile>): (ctx: IContext) => FileResponder {
+function directoryHandler(
+  files: ReadonlyMap<string, PreparedFile>,
+  indexes: ReadonlyMap<string, string>,
+): (ctx: IContext) => FileResponder | IContext {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
 
@@ -604,6 +672,11 @@ function directoryHandler(files: ReadonlyMap<string, PreparedFile>): (ctx: ICont
 
     if (file === undefined || !normalizeRoutePath(ctx.req.path).endsWith(`/${asRequested(lookup!)}`)) {
       throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
+    }
+
+    const location = indexes.get(lookup!)
+    if (location !== undefined && unslashed(ctx)) {
+      return toDirectory(ctx, location, file)
     }
 
     let responder = responders.get(file)
