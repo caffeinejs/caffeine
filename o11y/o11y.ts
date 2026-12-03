@@ -22,6 +22,7 @@ import {
 } from '@opentelemetry/api'
 
 import { Counted, CountedAspect } from './aop/counted.js'
+import { InFlightCounted, InFlightCountedAspect } from './aop/in_flight_counted.js'
 import { Timed, TimedAspect } from './aop/timed.js'
 import { Traced, TracedAspect } from './aop/traced.js'
 import { FrameContextManager, kAttachStorage, probeManager } from './context_manager.js'
@@ -200,6 +201,9 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
     kit.container.aspect(TracedAspect, s => s.toClass(TracedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Traced)))
     kit.container.aspect(CountedAspect, s =>
       s.toClass(CountedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Counted)),
+    )
+    kit.container.aspect(InFlightCountedAspect, s =>
+      s.toClass(InFlightCountedAspect, [Telemetry]).pointcuts($aop.annotatedWith(InFlightCounted)),
     )
     kit.container.aspect(TimedAspect, s => s.toClass(TimedAspect, [Telemetry]).pointcuts($aop.annotatedWith(Timed)))
   }

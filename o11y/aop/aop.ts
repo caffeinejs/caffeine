@@ -20,8 +20,8 @@ type StartingWith<A extends unknown[], All = A> = number extends A['length']
 type Same<X, Y> = (<Z>() => Z extends X ? 1 : 2) extends <Z>() => Z extends Y ? 1 : 2 ? true : false
 
 /**
- * What `Traced(...)`, `Counted(...)` or `Timed(...)` kept in a constant is: it goes on any method whose arguments
- * callbacks taking `A` and `V` can both be called with.
+ * What `Traced(...)`, `Counted(...)`, `InFlightCounted(...)` or `Timed(...)` kept in a constant is: it goes on any method
+ * whose arguments callbacks taking `A` and `V` can both be called with.
  */
 export type ReusableTelemetryDecorator<A extends unknown[], V extends unknown[] = A> = {
   <This, P extends unknown[], R>(
@@ -40,8 +40,8 @@ export type ReusableTelemetryDecorator<A extends unknown[], V extends unknown[] 
 }
 
 /**
- * What `Traced(...)`, `Counted(...)` or `Timed(...)` written on a method is: its callbacks take the method's
- * parameters, `A`.
+ * What `Traced(...)`, `Counted(...)`, `InFlightCounted(...)` or `Timed(...)` written on a method is: its callbacks take the
+ * method's parameters, `A`.
  *
  * To type a constant by hand, use {@link ReusableTelemetryDecorator}: this type does not check that the callbacks can take
  * the arguments of another method.

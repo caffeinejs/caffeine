@@ -3,17 +3,18 @@
 OpenTelemetry for CaffeineJS applications, built on the official `@opentelemetry/api`. The `O11y` feature starts the
 OpenTelemetry SDK the application builds, and with `o.manage()` shuts it down; the HTTP plugin records one span and one measurement per
 request; `@Traced()` puts a method in a span of its own, `@Counted(...)` adds to a counter each time a method
-completes, and `@Timed(...)` records how long each call takes. Nothing is instrumented unless you ask for it.
+completes, `@InFlightCounted(...)` counts the calls in flight, and `@Timed(...)` records how long each call takes.
+Nothing is instrumented unless you ask for it.
 
 ```sh
 npm install -E @caffeinejs/o11y @opentelemetry/api
 ```
 
-| Import from             | What                                                                                                                                                            |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered`                                                                         |
-| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed                                                                             |
-| `@caffeinejs/o11y/aop`  | `@Traced()`, `@Counted(...)`, `@Timed(...)`, the `TracedOptions`, `CountedOptions`, `TimedOptions`, `TelemetryDecorator` and `ReusableTelemetryDecorator` types |
+| Import from             | What                                                                                                                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@caffeinejs/o11y`      | The `O11y()` feature, `Telemetry`, the `TelemetrySDK` type, `ErrTelemetrySDKRegistered`                                                                                                                            |
+| `@caffeinejs/o11y/http` | `o11y()`, `telemetry(...)`, `traceCorrelationID`, with `@caffeinejs/http` installed                                                                                                                                |
+| `@caffeinejs/o11y/aop`  | `@Traced()`, `@Counted(...)`, `@InFlightCounted(...)`, `@Timed(...)`, the `TracedOptions`, `CountedOptions`, `InFlightCountedOptions`, `TimedOptions`, `TelemetryDecorator` and `ReusableTelemetryDecorator` types |
 
 ## The `O11y` feature
 
@@ -319,6 +320,67 @@ Each measurement carries these attributes. An attribute of either name in the op
 - With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted: a retried call adds once per
   attempt, a call a circuit breaker refuses adds nothing, and one a fallback recovers counts as a failure.
 
+### `@InFlightCounted(options)`
+
+`@InFlightCounted(...)` counts the calls of the method in flight, in an OpenTelemetry up-down counter: it adds 1 when the
+method is called, and takes it away when the call returns or throws, or, for a promise, when it settles. The call's error
+reaches the caller unchanged.
+
+```ts
+import { InFlightCounted } from '@caffeinejs/o11y/aop'
+
+class Shop {
+  @InFlightCounted({
+    name: 'shop.active_orders',
+    unit: '{order}',
+    attributes: order => ({ 'shop.order.channel': order.channel }),
+  })
+  async place(order: Order): Promise<void> {
+    // ...
+  }
+}
+```
+
+| Option        | Default  | What it sets                                                                                            |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| `name`        | Required | The counter's name                                                                                      |
+| `description` | None     | The counter's description                                                                               |
+| `unit`        | None     | What is counted, such as `{order}`                                                                      |
+| `attributes`  | None     | Attributes added to each measurement: an object, or a function of the call's arguments that returns one |
+
+Each measurement carries this attribute. An attribute of that name, or of `error.type`, in the options is dropped:
+
+| Attribute            | Value                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------- |
+| `code.function.name` | `ClassName.methodName`, or the method's name alone when the class has none that can be read |
+
+- `attributes` is called before the method runs, with the arguments of the call. The call ends under the attributes it
+  started with, whatever the method changes in them.
+- When `attributes` throws, or holds a value `structuredClone` cannot copy, such as a function, the call is counted
+  without them. This failure, and any other failure to record, goes to the OpenTelemetry diagnostics logger, in a line
+  that names the class and the method, such as `of "Orders.place"`, and never reaches the caller.
+- Methods that share a `name` add to one counter. Give them the same `unit` and `description`: with another unit the SDK
+  exports two metrics of one name.
+- Give `@InFlightCounted` a `name` other than that of `@Counted` or `@Timed`: with one name the SDK exports two metrics of
+  one name.
+- A promise that never settles stays counted.
+- A generator or a stream is in flight until the method returns it, and is not counted while it produces.
+- Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id. Past the
+  SDK's cardinality limit, a call may be added to one series and taken away from another, which leaves both wrong.
+- An override without `@InFlightCounted` is counted with the options of the method it overrides. It needs an
+  `@InFlightCounted` of its own when it accepts arguments the inherited `attributes` callback cannot take.
+- To reuse one, keep it in a constant: `const inFlight = InFlightCounted({ name: 'shop.active_orders' })`, then
+  `@inFlight` on each method. A callback kept this way names its parameters, such as
+  `(order: Order) => ({ 'shop.order.channel': order.channel })`, and the decorator goes on methods whose arguments it can
+  take.
+- A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
+  `Promise` is in flight until the method returns it.
+- With `@Traced()` on the same method, `attributes` is called inside the span. With `@Timed(...)`, it is called outside the
+  time `@Timed(...)` measures.
+- With a decorator of `@caffeinejs/resilience` on the same method, each attempt is counted, not each call: a call is not in
+  flight while it waits for a retry or in the queue of a bulkhead. An attempt a time limiter gave up on is in flight until
+  the method settles.
+
 ### `@Timed(options)`
 
 `@Timed(...)` records how long each call of the method takes, in seconds, in an OpenTelemetry histogram: until it returns
@@ -363,7 +425,8 @@ Each measurement carries these attributes. An attribute of either name in the op
 - Methods that share a `name` record in one histogram. Give them the same `description` and `durationBuckets`: only one
   set of boundaries is used.
 - A View that sets an aggregation, or a metric reader's own when no View matches, wins over `durationBuckets`.
-- Give `@Timed` and `@Counted` different names: with one name the SDK exports two metrics of one name.
+- Give `@Timed`, `@Counted` and `@InFlightCounted` different names: with one name the SDK exports a metric of that name for
+  each of them.
 - An override without `@Timed` is measured with the options of the method it overrides. It needs a `@Timed` of its own
   when it accepts arguments the inherited `attributes` callback cannot take.
 - To reuse one, keep it in a constant: `const timed = Timed({ name: 'shop.order.duration' })`, then `@timed` on each
@@ -372,8 +435,9 @@ Each measurement carries these attributes. An attribute of either name in the op
 - Each distinct set of attribute values is a series of its own. Leave out values with no bound, such as a user id.
 - A returned `Promise` subclass or other thenable is handled as in the table of `@Traced()`. A thenable that is not a
   `Promise` is measured when the method returns it, so the measurement covers the call alone.
-- With `@Traced()` and `@Counted(...)` on the same method, the call is measured inside the span, and the measurement
-  leaves out the time the callbacks of `@Counted(...)` take.
+- With `@Traced()`, `@Counted(...)` and `@InFlightCounted(...)` on the same method, the call is measured inside the span,
+  and the measurement leaves out the time the callbacks of `@Counted(...)` and the `attributes` callback of
+  `@InFlightCounted(...)` take.
 - With a decorator of `@caffeinejs/resilience` on the same method, each attempt is measured: a retried call records once
   per attempt, without the waits between them, and a call a circuit breaker refuses records nothing.
 
@@ -394,6 +458,9 @@ Each measurement carries these attributes. An attribute of either name in the op
 | `ErrInvalidDecorator`: `Cannot count "m": @Counted is on a static method, which is never woven`                                                       | Move `@Counted(...)` to a public instance method                                                                                                                                                                 |
 | `ErrInvalidDecorator`: `Cannot count "m": "1st" is not a counter name`                                                                                | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
 | `ErrInvalidDecorator`: `Cannot count "m": it already carries @Counted`                                                                                | Keep one `@Counted(...)` on the method                                                                                                                                                                           |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": @InFlightCounted is on a static method, which is never woven`                        | Move `@InFlightCounted(...)` to a public instance method                                                                                                                                                         |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": "1st" is not a counter name`                                                         | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": it already carries @InFlightCounted`                                                 | Keep one `@InFlightCounted(...)` on the method                                                                                                                                                                   |
 | `ErrInvalidDecorator`: `Cannot time "m": @Timed is on a static method, which is never woven`                                                          | Move `@Timed(...)` to a public instance method                                                                                                                                                                   |
 | `ErrInvalidDecorator`: `Cannot time "m": "1st" is not a histogram name`                                                                               | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                   |
 | `ErrInvalidDecorator`: `Cannot time "m": durationBuckets takes finite, non-negative boundaries ...`                                                   | Pass finite, non-negative durations in ascending order                                                                                                                                                           |

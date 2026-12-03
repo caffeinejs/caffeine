@@ -60,9 +60,11 @@ describe('a package that emits declarations', { timeout: 60_000 }, () => {
   it('can export a decorator kept in a constant', async () => {
     await writeFile(
       join(dir, 'shared.ts'),
-      `import { Counted, Timed, Traced } from '@caffeinejs/o11y/aop'
+      `import { Counted, InFlightCounted, Timed, Traced } from '@caffeinejs/o11y/aop'
 export const counted = Counted({ name: 'shop.orders' })
 export const countedItems = Counted({ name: 'shop.items', value: (items: string[]) => items.length })
+export const inFlight = InFlightCounted({ name: 'shop.active_orders' })
+export const inFlightItems = InFlightCounted({ name: 'shop.active_orders', attributes: (items: string[]) => ({ 'shop.items': items.length }) })
 export const timed = Timed({ name: 'shop.order.duration' })
 export const timedItems = Timed({ name: 'shop.order.duration', attributes: (items: string[]) => ({ 'shop.items': items.length }) })
 export const traced = Traced()
