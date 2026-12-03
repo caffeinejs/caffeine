@@ -22,13 +22,13 @@ afterEach(async () => {
 })
 
 const appConfigSchema = $t.Object(
-  { app: $t.Object({ idempotency: $t.Object(IdempotencyConfigSchema.properties, { default: {} }) }, { default: {} }) },
+  { app: $t.Object({ idempotency: IdempotencyConfigSchema }, { default: {} }) },
   { default: {} },
 )
 
 type AppConfig = InferSchema<typeof appConfigSchema>
 
-/** Boots an application whose configuration tree carries the given idempotency block, and answers the service. */
+// Boots an application whose configuration tree carries the given idempotency block, and answers the service.
 async function newService(tree: Record<string, unknown>): Promise<IdempotencyService> {
   const conf = newConfiguration(appConfigSchema)
     .source(new InlineConfigSource({ app: { idempotency: tree } }))

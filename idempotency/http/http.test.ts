@@ -927,6 +927,27 @@ describe('idempotency()', () => {
     expect(await second.text()).toBe('{"id":1}')
   })
 
+  // A route package may resolve its own copy of the plugin: without the execution, its handler could not complete the key.
+  it('finds the execution of a request through another loaded copy of the package', async () => {
+    vi.resetModules()
+    const copy = await import('./http.js')
+    const router = new Router('')
+    let key: string | undefined
+    router
+      .post('/copies')
+      .config({ idempotency: {} })
+      .handler(ctx => {
+        key = copy.executionOf(ctx)?.key
+        return { id: 1 }
+      })
+    const { app } = await start([router])
+
+    await post(app, '/copies', {}, { 'idempotency-key': 'k1' })
+
+    expect(copy.executionOf).not.toBe(executionOf)
+    expect(key).toBe('k1')
+  })
+
   // The first response sent the stored body but not the stored headers: a retry carried a Location the first lacked.
   it('sends the headers executionOf(ctx).complete stored on the first response too', async () => {
     const router = new Router('')

@@ -48,11 +48,12 @@ export interface RequestState {
   settling: boolean
 }
 
-const kRequestState: unique symbol = Symbol('@caffeinejs/idempotency:request-state')
+// Registered, so `executionOf` finds the state another loaded copy of the package wrote.
+const kRequestState: unique symbol = Symbol.for('@caffeinejs/idempotency:request-state')
 
 declare module '@caffeinejs/http' {
   interface ContextVariableMap {
-    /** Written by the idempotency plugin for each request that claims or replays a key. */
+    // Written by the idempotency plugin for each request that claims or replays a key.
     [kRequestState]?: RequestState
   }
 }

@@ -1281,10 +1281,16 @@ describe('IdempotencyService.run with a transactional completion', () => {
     const { execution } = attempt
 
     const transactional = execution.complete('v', { transaction: gated.begin() })
-    const failing = caught(execution.fail(new Error('after')))
+    let answered = false
+    const failing = caught(execution.fail(new Error('after'))).finally(() => {
+      answered = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const answeredEarly = answered
     gate.open()
     await transactional
 
+    expect(answeredEarly).toBe(false)
     expect((await failing).code).toBe('ERR_IDEMPOTENCY_CONFIGURATION')
     expect(execution.state).toBe('provisional')
   })
