@@ -1,8 +1,12 @@
-import { CaffeineIoC, ContextStorage, ExecutionContext } from '@caffeinejs/di'
+import { CaffeineIoC, ContextStorage, ExecutionContext, type Ctor } from '@caffeinejs/di'
 import {
+  Controller,
   createWebApplication,
   ErrConfiguration,
   ErrHTTPNotFound,
+  Get,
+  Keys,
+  OnResponse,
   Router,
   type AnyRouter,
   type HTTPPluginConfigurer,
@@ -31,7 +35,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { O11y, type O11yConfigurer } from '../o11y.js'
 import { telemetryHarness, type TelemetryHarness } from '../otel.testkit.js'
 import { Telemetry } from '../telemetry.js'
-import { o11y, telemetry, traceCorrelationID, type O11yHTTPBuilder } from './http.js'
+import { o11y, RouteTelemetry, traceCorrelationID, type O11yHTTPBuilder } from './http.js'
 
 type TestApp = WebApplication<never, never, unknown, NodeAdapter>
 
@@ -44,6 +48,7 @@ interface BuildOptions {
   feature?: O11yConfigurer | false
   /** Applied to the application before the plugin is used: `.basePath(...)`, `.errorHandling(...)`, `.server(...)`. */
   customize?: (app: TestApp) => TestApp
+  container?: CaffeineIoC
 }
 
 const TRACEPARENT = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
@@ -55,7 +60,7 @@ describe('o11y()', () => {
   function build(options: BuildOptions): TestApp {
     let built = createWebApplication({
       adapter: node(),
-      container: new CaffeineIoC({ decorators: false }),
+      container: options.container ?? new CaffeineIoC({ decorators: false }),
       logger: false,
     }) as TestApp
     if (options.feature !== false) {
@@ -243,7 +248,7 @@ describe('o11y()', () => {
 
   it('refuses a telemetry member that is not a boolean, naming the route', async () => {
     const booted = build({
-      routers: [new Router('/x').config(telemetry({ tracing: 'yes' } as never)).get('/', () => 'ok')],
+      routers: [new Router('/x').config({ telemetry: { tracing: 'yes' } as never }).get('/', () => 'ok')],
     })
 
     const failure = booted.bootstrap()
@@ -457,7 +462,7 @@ describe('o11y()', () => {
       },
       routers: [
         new Router('/on')
-          .config(telemetry({ metrics: true }))
+          .config({ telemetry: { metrics: true } })
           .get('/')
           .hook('onResponse', on.resolve)
           .handler(() => 'on'),
@@ -493,7 +498,7 @@ describe('o11y()', () => {
         },
         routers: [
           new Router('/on')
-            .config(telemetry({ metrics: true }))
+            .config({ telemetry: { metrics: true } })
             .get('/')
             .hook('onResponse', resolve)
             .handler(() => 'on'),
@@ -689,7 +694,7 @@ describe('o11y()', () => {
     const booted = build({
       routers: [
         new Router('/x')
-          .config(telemetry(false))
+          .config({ telemetry: false })
           .get('/')
           .hook('onResponse', resolve)
           .handler(() => String(trace.getActiveSpan() === undefined)),
@@ -711,7 +716,7 @@ describe('o11y()', () => {
     const booted = build({
       routers: [
         new Router('/x')
-          .config(telemetry({ tracing: false }))
+          .config({ telemetry: { tracing: false } })
           .get('/')
           .hook('onResponse', resolve)
           .handler(() => 'ok'),
@@ -730,7 +735,7 @@ describe('o11y()', () => {
     const booted = build({
       routers: [
         new Router('/x')
-          .config(telemetry({ metrics: false }))
+          .config({ telemetry: { metrics: false } })
           .get('/')
           .handler(() => 'ok'),
       ],
@@ -755,7 +760,7 @@ describe('o11y()', () => {
           .hook('onResponse', resolve)
           .handler(() => 'a'),
         new Router('/b')
-          .config(telemetry({ tracing: true }))
+          .config({ telemetry: { tracing: true } })
           .get('/')
           .handler(() => 'b'),
       ],
@@ -768,6 +773,77 @@ describe('o11y()', () => {
     await h.spans(1)
 
     expect(h.ended.map(span => span.name)).toEqual(['GET /b'])
+  })
+
+  describe('@RouteTelemetry', () => {
+    // Binds `controller` alone, whatever else this file decorated.
+    function serving(controller: Ctor): CaffeineIoC {
+      const container = new CaffeineIoC({ decorators: false })
+      container.bind(controller, t => t.toSelf().labels(Keys.CONTROLLER))
+      return container
+    }
+
+    it("covers every method of a controller, a method's own settings replacing the controller's", async () => {
+      const { left, resolve } = leaving()
+
+      @RouteTelemetry({ tracing: false })
+      @Controller('/rt-class')
+      class Covered {
+        @OnResponse(resolve)
+        @Get('/inherited')
+        inherited(): string {
+          return 'inherited'
+        }
+
+        @RouteTelemetry({ metrics: false })
+        @Get('/own')
+        own(): string {
+          return 'own'
+        }
+      }
+      const booted = build({ container: serving(Covered), routers: [] })
+      await booted.bootstrap()
+
+      await booted.request('/rt-class/inherited')
+      await left.promise
+      await booted.request('/rt-class/own')
+      await h.spans(1)
+
+      const points = await h.points('http.server.request.duration')
+      expect(h.ended.map(span => span.name)).toEqual(['GET /rt-class/own'])
+      expect(points.map(point => point.attributes['http.route'])).toEqual(['/rt-class/inherited'])
+    })
+
+    it('records nothing for a method it turned off, and its sibling as the plugin does', async () => {
+      const { left, resolve } = leaving()
+
+      @Controller('/rt-method')
+      class Mixed {
+        @RouteTelemetry(false)
+        @OnResponse(resolve)
+        @Get('/off')
+        off(): string {
+          return 'off'
+        }
+
+        @Get('/on')
+        on(): string {
+          return 'on'
+        }
+      }
+      const booted = build({ container: serving(Mixed), routers: [] })
+      await booted.bootstrap()
+
+      const off = await booted.request('/rt-method/off')
+      await left.promise
+      await booted.request('/rt-method/on')
+      await h.spans(1)
+
+      const points = await h.points('http.server.request.duration')
+      expect(off.headers.has('traceresponse')).toBe(false)
+      expect(h.ended.map(span => span.name)).toEqual(['GET /rt-method/on'])
+      expect(points.map(point => point.attributes['http.route'])).toEqual(['/rt-method/on'])
+    })
   })
 
   it('sends the trace id back in traceresponse', async () => {
@@ -855,7 +931,7 @@ describe('o11y()', () => {
         new Router('/x').get('/', () => {
           throw new Error('boom')
         }),
-        new Router('/off').config(telemetry(false)).get('/', () => {
+        new Router('/off').config({ telemetry: false }).get('/', () => {
           throw new Error('boom')
         }),
       ],
@@ -902,7 +978,7 @@ describe('o11y()', () => {
         plugin: o => {
           o.tracing(false)
         },
-        routers: [new Router('/x').config(telemetry({ tracing: true })).get('/', () => 'ok')],
+        routers: [new Router('/x').config({ telemetry: { tracing: true } }).get('/', () => 'ok')],
       })
 
       await expect(booted.bootstrap()).rejects.toThrow(/^Cannot trace HTTP requests: the OpenTelemetry context manager/)

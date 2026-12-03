@@ -104,7 +104,7 @@ describe('O11y', () => {
   it('shuts the SDK down once when the application closes', async () => {
     const sdk = fakeSDK()
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk(sdk)
     })
 
@@ -119,7 +119,7 @@ describe('O11y', () => {
     const sdk = fakeSDK()
     const booted = build(
       o => {
-        o.manage()
+        o.manageLifecycle()
         o.sdk(sdk)
       },
       { container: new CaffeineIoC({ lazy: true, decorators: false }) },
@@ -139,7 +139,7 @@ describe('O11y', () => {
     const sdk: TelemetrySDK = { start: () => undefined, shutdown: vi.fn(async () => Promise.reject(err)) }
     const booted = build(
       o => {
-        o.manage()
+        o.manageLifecycle()
         o.sdk(sdk)
       },
       { logger },
@@ -155,7 +155,7 @@ describe('O11y', () => {
   // A test run, or a process that restarts its application, boots a second one after the first has closed.
   it("exports through the second application's own providers once the first has closed", async () => {
     await build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk(registeringSDK(h, o.contextManager))
     }).bootstrap()
     await app?.close()
@@ -163,7 +163,7 @@ describe('O11y', () => {
 
     try {
       await build(o => {
-        o.manage()
+        o.manageLifecycle()
         o.sdk(registeringSDK(h2, o.contextManager))
       }).bootstrap()
       const telemetry = app!.container.get(Telemetry)
@@ -210,7 +210,7 @@ describe('O11y', () => {
     const held = Promise.withResolvers<void>()
     let released = false
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk({
         start: () => {
           throw startErr
@@ -242,7 +242,7 @@ describe('O11y', () => {
     let tracedDuringShutdown = false
     const booted = build(o => {
       const sdk = registeringSDK(h, o.contextManager)
-      o.manage()
+      o.manageLifecycle()
       o.sdk({
         start: sdk.start,
         shutdown: async () => {
@@ -265,7 +265,7 @@ describe('O11y', () => {
       throw startErr
     })
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk(sdk)
     })
 
@@ -292,7 +292,7 @@ describe('O11y', () => {
       }),
     }
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk(sdk)
     })
     let settled = false
@@ -314,7 +314,7 @@ describe('O11y', () => {
 
   it("exports through a second application's providers after the first one's start failed", async () => {
     const failed = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk({
         start: () => {
           register(h, o.contextManager)
@@ -329,7 +329,7 @@ describe('O11y', () => {
 
     try {
       await build(o => {
-        o.manage()
+        o.manageLifecycle()
         o.sdk(registeringSDK(h2, o.contextManager))
       }).bootstrap()
       app!.container.get(Telemetry).tracer('t').startSpan('s').end()
@@ -360,7 +360,7 @@ describe('O11y', () => {
   // An SDK built without the feature's manager registers its own; the next application must still be able to start.
   it('clears the context manager its SDK registered, whichever it is', async () => {
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk({
         start: () => {
           trace.setGlobalTracerProvider(h.tracerProvider)
@@ -411,7 +411,7 @@ describe('O11y', () => {
   })
 
   it('boots and closes with no SDK, managed or not', async () => {
-    for (const configure of [(): void => undefined, (o: O11yBuilder): void => void o.manage()]) {
+    for (const configure of [(): void => undefined, (o: O11yBuilder): void => void o.manageLifecycle()]) {
       const booted = build(configure)
 
       await expect(booted.bootstrap()).resolves.toBe(undefined)
@@ -458,7 +458,7 @@ describe('O11y', () => {
     const start = vi.fn(() => undefined)
     const shutdown = vi.fn(async () => undefined)
     const booted = build(o => {
-      o.manage()
+      o.manageLifecycle()
       o.sdk({
         start: () => {
           start()

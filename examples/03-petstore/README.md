@@ -64,8 +64,8 @@ The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and inj
 
 Telemetry comes from `@caffeinejs/o11y`. The `O11y` feature starts the SDK built in `src/app.telemetry.ts`, and
 `o11y()`, the first plugin, records one span and one `http.server.request.duration` measurement per request.
-`@Traced()` on `PetsRepository.list` adds a child span for the query, and `telemetry(false)` on the home page leaves
-it unrecorded. A traced answer carries a `traceresponse` header.
+`@Traced()` on `PetsRepository.list` adds a child span for the query, and `@RouteTelemetry(false)` on the home page
+leaves it unrecorded. A traced answer carries a `traceresponse` header.
 
 ## Two ways to declare a route
 

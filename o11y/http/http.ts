@@ -1,13 +1,13 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import {
   ErrConfiguration,
+  RouteOptions,
   type CorrelationIDProvider,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
   type IContext,
   type IRequest,
-  type RouteOptions,
 } from '@caffeinejs/http'
 import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -48,7 +48,7 @@ declare module '@caffeinejs/http' {
   }
 }
 
-/** What `o11y()` records, and what a route's `telemetry(...)` overrides, member by member. */
+/** What `o11y()` records, and what a route's `telemetry` option overrides, member by member. */
 export interface TelemetryRouteConfig {
   /** One server span per request. */
   tracing?: boolean
@@ -199,7 +199,8 @@ function resolveSetting(where: string, value: unknown, own: OwnSettings): OwnSet
 
   throw refusal(
     `Cannot serve "${where}": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans`,
-    'Write "telemetry({ tracing: false })" or "telemetry(false)"',
+    'Write .config({ telemetry: false }) or .config({ telemetry: { tracing: false } }) on a route or a router',
+    'Write @RouteTelemetry(false) or @RouteTelemetry({ tracing: false }) on a controller or a method',
   )
 }
 
@@ -460,11 +461,14 @@ export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuild
 }
 
 /**
- * Sets what `o11y()` records for a route, or for every route of a group, over the plugin's settings, member by member;
- * `false` records nothing, `true` everything.
+ * Sets what `o11y()` records for a route, or for every route of a controller, over the plugin's settings, member by
+ * member; `false` records nothing, `true` everything.
+ *
+ * On a controller it sets every method; a method's own replaces the controller's whole. Outside every `o11y()` it does
+ * nothing. It is the decorator form of `.config({ telemetry: ... })`.
  */
-export function telemetry(options: TelemetryRouteConfig | boolean): Partial<RouteOptions> {
-  return { telemetry: options }
+export function RouteTelemetry(options: TelemetryRouteConfig | boolean) {
+  return RouteOptions({ telemetry: options })
 }
 
 /**

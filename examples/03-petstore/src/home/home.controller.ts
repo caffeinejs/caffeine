@@ -1,6 +1,6 @@
 import { HTML } from '@caffeinejs/html'
-import { AllowAnonymous, Controller, Get, RouteOptions } from '@caffeinejs/http'
-import { telemetry } from '@caffeinejs/o11y/http'
+import { AllowAnonymous, Controller, Get } from '@caffeinejs/http'
+import { RouteTelemetry } from '@caffeinejs/o11y/http'
 import { APIGroup } from '@caffeinejs/openapi'
 
 import { type Config, githubConfigured, kConfig } from '../app.config.js'
@@ -18,7 +18,7 @@ export class HomeController {
 
   @Get('/')
   @AllowAnonymous()
-  @RouteOptions(telemetry(false))
+  @RouteTelemetry(false)
   home() {
     return HTML(Home({ githubConfigured: githubConfigured(this.config) }))
   }
