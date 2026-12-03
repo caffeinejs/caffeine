@@ -313,6 +313,54 @@ describe('bulkhead', () => {
     expect(await reentrant).toEqual({ value: 'b' })
   })
 
+  it('reports finished only for calls admitted after a finished listener was added', async () => {
+    const pool = bulkheadOf()
+    const g = gate()
+    const a = run(pool.wrap(g.operation('a')))
+    const seen = listen(pool, 'finished')
+    const b = run(pool.wrap(g.operation('b')))
+
+    await vi.advanceTimersByTimeAsync(300)
+    g.resolve('a')
+    await a
+    expect(seen).toEqual([])
+
+    g.resolve('b')
+    await b
+    expect(seen).toEqual([['finished', { name: 'payments', duration: 300 }]])
+  })
+
+  it('reports finished for a call that waited only when a finished listener was there as it got its slot', async () => {
+    const pool = bulkheadOf({ maxConcurrentCalls: 1, maxWaitDuration: 100 * Millisecond })
+    const g = gate()
+    const a = run(pool.wrap(g.operation('a')))
+    const b = run(pool.wrap(g.operation('b')))
+    g.resolve('a')
+    await a
+
+    const seen = listen(pool, 'finished')
+    g.resolve('b')
+    await b
+
+    expect(g.started).toEqual(['a', 'b'])
+    expect(seen).toEqual([])
+  })
+
+  it('counts a finished listener a permitted listener adds only from the next call', async () => {
+    const pool = bulkheadOf()
+    const g = gate()
+    let seen: Array<['finished', BulkheadEvents['finished']]> | undefined
+    pool.on('permitted', () => {
+      seen ??= listen(pool, 'finished')
+    })
+
+    const a = run(pool.wrap(g.operation('a')))
+    g.resolve('a')
+    await a
+
+    expect(seen).toEqual([])
+  })
+
   it('captures a stack trace for a call refused after waiting when told to', async () => {
     const pool = bulkheadOf({ maxConcurrentCalls: 1, maxWaitDuration: 100 * Millisecond, captureStackTrace: true })
     const g = gate()
@@ -448,6 +496,27 @@ describe('bulkhead, a waiting call past its wait', () => {
 
     expect(await c).toEqual({ value: 'c' })
     expect(await b).toEqual({ error: expect.any(ErrBulkheadFull) })
+  })
+
+  it('reports finished for the call a freed slot passes to only when a finished listener was there as it got it', async () => {
+    const { time, bh, g } = pool()
+    const a = run(bh.wrap(g.operation('a')))
+    const b = outcome(run(bh.wrap(g.operation('b'))))
+    time.late = 150
+    const c = outcome(run(bh.wrap(g.operation('c'))))
+    let seen: Array<['finished', BulkheadEvents['finished']]> | undefined
+    bh.on('rejected', () => {
+      seen ??= listen(bh, 'finished')
+    })
+
+    time.late = 200
+    g.resolve('a')
+    await a
+    g.resolve('c')
+
+    expect(await c).toEqual({ value: 'c' })
+    expect(await b).toEqual({ error: expect.any(ErrBulkheadFull) })
+    expect(seen).toEqual([])
   })
 
   it('puts the slot back in the pool when every waiting call is past its wait', async () => {

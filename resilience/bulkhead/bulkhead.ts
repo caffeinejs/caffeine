@@ -79,7 +79,10 @@ export interface BulkheadEvents {
   /** A call got a slot. `waited` is how long it queued for it, `0` when one was free. */
   permitted: { readonly name: string; readonly waited: Duration }
   rejected: { readonly name: string }
-  /** A call that held a slot settled and gave the slot back. */
+  /**
+   * A call that held a slot settled and gave the slot back. A call that got its slot before the first `finished`
+   * listener was added emits none, even when a `permitted` listener added it.
+   */
   finished: { readonly name: string; readonly duration: Duration }
 }
 
@@ -181,11 +184,13 @@ export class Bulkhead implements Wrapper {
     return mark((ctx, input) => {
       if (this.#available > 0) {
         this.#available--
+        // Settled as the call gets its slot, before a `permitted` listener can add a `finished` one.
+        const reported = this.#emitter.has('finished')
         if (this.#emitter.has('permitted')) {
           this.#emitter.emit('permitted', { name: this.#name, waited: 0 })
         }
 
-        const start = this.#clock.now()
+        const start = reported ? this.#clock.now() : undefined
         return inner(ctx, input).then(
           value => {
             this.#release(start)
@@ -275,27 +280,34 @@ export class Bulkhead implements Wrapper {
   // A call that held a slot settled: the slot goes to the first in line still within its wait, or back to the pool.
   // One past its wait, whose timer has not fired yet, leaves the line refused, as that timer would have refused it.
   // The slot changes hands before `finished` is emitted, so a listener that starts another call finds it where it is.
-  #release(start: number): void {
-    const now = this.#clock.now()
+  #release(start: number | undefined): void {
     let call = this.#queue.first
+    let now: number | undefined
     let expired: Array<QueuedCall<unknown, unknown>> | undefined
-    while (call !== undefined && now - call.since > this.#maxWaitMs) {
-      this.#leave(call)
-      expired ??= []
-      expired.push(call)
-      call = this.#queue.first
+    if (call !== undefined) {
+      now = this.#clock.now()
+      while (call !== undefined && now - call.since > this.#maxWaitMs) {
+        this.#leave(call)
+        expired ??= []
+        expired.push(call)
+        call = this.#queue.first
+      }
     }
+    // Whether the call the slot passes to reports `finished`, settled as it gets the slot, before a listener this
+    // release calls can add a `finished` one.
+    let reported = false
     if (call === undefined) {
       this.#available++
     } else {
       this.#leave(call)
+      reported = this.#emitter.has('finished')
     }
     if (expired !== undefined) {
       this.#rejected += expired.length
     }
 
-    if (this.#emitter.has('finished')) {
-      this.#emitter.emit('finished', { name: this.#name, duration: now - start })
+    if (start !== undefined && this.#emitter.has('finished')) {
+      this.#emitter.emit('finished', { name: this.#name, duration: (now ?? this.#clock.now()) - start })
     }
 
     if (expired !== undefined) {
@@ -308,13 +320,14 @@ export class Bulkhead implements Wrapper {
     }
 
     if (call !== undefined) {
-      this.#admit(call)
+      this.#admit(call, reported)
     }
   }
 
-  // Runs a call that waited for its slot.
-  #admit<T, I>(call: QueuedCall<T, I>): void {
+  // Runs a call that waited for its slot; `reported` says whether it reports `finished`.
+  #admit<T, I>(call: QueuedCall<T, I>, reported: boolean): void {
     const start = this.#clock.now()
+    const tracked = reported ? start : undefined
     if (this.#emitter.has('permitted')) {
       this.#emitter.emit('permitted', { name: this.#name, waited: start - call.since })
     }
@@ -322,11 +335,11 @@ export class Bulkhead implements Wrapper {
     // Both handlers settle the caller's promise themselves and never throw.
     void call.inner(call.ctx, call.input).then(
       value => {
-        this.#release(start)
+        this.#release(tracked)
         call.resolve(value)
       },
       error => {
-        this.#release(start)
+        this.#release(tracked)
         call.reject(error)
       },
     )

@@ -66,6 +66,24 @@ class InventoryClient {
   }
 }
 
+class Batch {
+  context!: ResilienceContext
+  attempts = new Map<string, Array<number | undefined>>()
+
+  // Fails twice per call, after an await, so the retries of two calls interleave.
+  @Resilient('inventory')
+  async run(id: string): Promise<string> {
+    const seen = this.attempts.get(id) ?? []
+    seen.push(this.context.attempt)
+    this.attempts.set(id, seen)
+    await Promise.resolve()
+    if (seen.length < 3) {
+      throw new Error('blip')
+    }
+    return id
+  }
+}
+
 const presets = (r: ResilienceBuilder) =>
   r
     .preset('inventory', p => p.retry({ maxAttempts: 3, backoff: 0 }).timeLimiter({ timeoutDuration: 5 * Second }))
@@ -138,6 +156,20 @@ describe('ResilienceContext', () => {
     await settled
 
     expect(below?.aborted).toBe(true)
+  })
+
+  it('numbers the attempts of overlapping calls of one method apart', async () => {
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(Resilience(presets))
+    app.container.bind(Batch, t => t.toSelf())
+    opened.push(() => app.close())
+    await app.bootstrap()
+    const batch = app.container.get(Batch)
+    Object.assign(batch, { context: app.container.get(ResilienceContext) })
+
+    await expect(Promise.all([batch.run('a'), batch.run('b')])).resolves.toEqual(['a', 'b'])
+
+    // A counter shared between the calls would number them interleaved, above 3.
+    expect(Object.fromEntries(batch.attempts)).toEqual({ a: [1, 2, 3], b: [1, 2, 3] })
   })
 
   it('reads undefined outside every attempt', async () => {

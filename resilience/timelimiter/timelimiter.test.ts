@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { getEventListeners } from 'node:events'
 
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -9,6 +10,7 @@ import { compose, decorate, run } from '../compose.js'
 import { ErrInvalidOption } from '../errors.js'
 import type { CallContext } from '../policy.js'
 import { retry } from '../retry/retry.js'
+import type { Clock } from '../timers.js'
 import { unhandledRejections } from '../unhandled.testkit.js'
 import { ErrTimeLimitExceeded, timeLimiter, type TimeLimiterEvents, type TimeLimiterOptions } from './timelimiter.js'
 
@@ -430,6 +432,160 @@ describe('time limiter', () => {
     await vi.advanceTimersByTimeAsync(1)
 
     expect(await call).toBeInstanceOf(ErrTimeLimitExceeded)
+  })
+
+  it('keeps one timer for every call in flight', async () => {
+    const limiter = limiterOf()
+    const hung = limiter.wrap(() => new Promise(() => undefined))
+    const calls = [1, 2, 3].map(() => run(hung).catch((error: unknown) => error))
+
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(100)
+
+    for (const outcome of await Promise.all(calls)) {
+      expect(outcome).toBeInstanceOf(ErrTimeLimitExceeded)
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('times out each call at its own deadline when calls start apart', async () => {
+    const limiter = limiterOf()
+    const hung = limiter.wrap(() => new Promise(() => undefined))
+    const first = track(run(hung))
+    await vi.advanceTimersByTimeAsync(40)
+    const second = track(run(hung))
+
+    await vi.advanceTimersByTimeAsync(60)
+    expect(first.outcome).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(second.outcome).toBe('pending')
+
+    await vi.advanceTimersByTimeAsync(39)
+    expect(second.outcome).toBe('pending')
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(second.outcome).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('clears its timer only when the last call in flight settles', async () => {
+    const limiter = limiterOf()
+    const first = controllable()
+    const second = controllable()
+    const firstCall = run(limiter.wrap(first.operation))
+    const secondCall = run(limiter.wrap(second.operation))
+
+    first.resolve('a')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(1)
+
+    second.resolve('b')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(0)
+    await expect(firstCall).resolves.toBe('a')
+    await expect(secondCall).resolves.toBe('b')
+  })
+
+  // What a time-out sets off, such as the operation's abort handlers, must see its own call's request.
+  it('times each call out in its own async context, whichever call armed the timer', async () => {
+    const storage = new AsyncLocalStorage<string>()
+    const limiter = limiterOf()
+    const seen: Array<string | undefined> = []
+    const hung = limiter.wrap(
+      ctx =>
+        new Promise(() => {
+          ctx.signal!.addEventListener('abort', () => seen.push(storage.getStore()))
+        }),
+    )
+    const calls = ['a', 'b'].map(id => storage.run(id, () => run(hung).catch(() => undefined)))
+
+    await vi.advanceTimersByTimeAsync(100)
+    await Promise.all(calls)
+
+    expect(seen).toEqual(['a', 'b'])
+  })
+
+  // A time-out the timer has set off is the call's outcome, whatever reaches the call before it runs.
+  it('keeps a time-out the timer set off over a caller abort that comes before it runs', async () => {
+    const limiter = limiterOf()
+    const caller = new AbortController()
+    const call = run(
+      limiter.wrap(() => new Promise(() => undefined)),
+      caller.signal,
+    ).catch((error: unknown) => error)
+    setTimeout(() => caller.abort(new Error('left')), 100)
+
+    vi.advanceTimersByTime(100)
+
+    expect(await call).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(limiter.metrics().timedOutCalls).toBe(1)
+  })
+
+  // Time a time-out listener takes must not push back the deadline of the next call.
+  it('arms the next deadline from when the timer fired, however long the time-out listeners take', async () => {
+    let time = 0
+    const due: Array<{ readonly at: number; readonly callback: () => void }> = []
+    const clock: Clock = {
+      now: () => time,
+      setTimeout: (callback, delay) => {
+        const timer = { at: time + delay, callback }
+        due.push(timer)
+        return timer
+      },
+      clearTimeout: handle => {
+        const i = due.indexOf(handle as (typeof due)[number])
+        if (i !== -1) {
+          due.splice(i, 1)
+        }
+      },
+    }
+    const limiter = limiterOf({ clock })
+    limiter.on('timeout', () => {
+      time = 180
+    })
+    const hung = limiter.wrap(() => new Promise(() => undefined))
+    const first = run(hung).catch((error: unknown) => error)
+    time = 40
+    void run(hung).catch(() => undefined)
+
+    time = 100
+    due.shift()!.callback()
+
+    expect(await first).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(time).toBe(180)
+    expect(due.map(timer => timer.at)).toEqual([140])
+  })
+
+  it('clears the timer of a clock that hands back undefined as a handle', async () => {
+    const handles: unknown[] = []
+    const clock: Clock = {
+      now: fakeTimersClock.now,
+      setTimeout: (callback, delay) => {
+        handles.push(fakeTimersClock.setTimeout(callback, delay))
+        return handles.length === 1 ? undefined : handles.at(-1)
+      },
+      clearTimeout: handle => fakeTimersClock.clearTimeout(handle === undefined ? handles[0] : handle),
+    }
+    const limiter = limiterOf({ clock })
+
+    await expect(run(limiter.wrap(async () => 'ok'))).resolves.toBe('ok')
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  // A test clock driven from inside an operation fires the timer while that call is still starting.
+  it('times out every call whose deadline passes while a later call is still starting', async () => {
+    const limiter = limiterOf()
+    const first = run(limiter.wrap(() => new Promise(() => undefined))).catch((error: unknown) => error)
+    const second = run(
+      limiter.wrap(() => {
+        vi.advanceTimersByTime(200)
+        return new Promise(() => undefined)
+      }),
+    ).catch((error: unknown) => error)
+
+    expect(await first).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(await second).toBeInstanceOf(ErrTimeLimitExceeded)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

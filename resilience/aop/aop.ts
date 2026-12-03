@@ -14,7 +14,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { compose, lift, signalIndex, withSignal } from '../compose.js'
 import { described, ErrInvalidOption } from '../errors.js'
 import { fallback } from '../fallback/fallback.js'
-import type { Operation, PolicyLike } from '../policy.js'
+import type { CallContext, Operation, PolicyLike } from '../policy.js'
 import { ANNOTATIONS, Fallback } from './annotations.js'
 import { Attempt, kResilienceAttempt } from './context.js'
 import { kAddFallback, labelOf, type ResilienceKind, type ResilienceRegistry } from './registry.js'
@@ -23,9 +23,12 @@ import type { ResilienceTransport } from './transport.js'
 
 type Member = string | symbol
 
-// One call of an annotated method: the frame it was made in, and how many attempts it has started.
+// One call of an annotated method: its join point, the frame it was made in, where the caller's signal sits in its
+// arguments (-1 for none), and how many attempts it has started. It is the input every policy hands through.
 interface Call {
+  readonly jp: JoinPoint
   readonly frame: ExecutionContext | undefined
+  readonly signalAt: number
   attempt: number
 }
 
@@ -85,8 +88,8 @@ export const resiliencePointcut: Pointcut = $aop.pointcut(
   (member, _descriptor, cls) => woven(cls, member),
 )
 
-// What one method runs through, built once, the first time it is needed. The join point is the input.
-type Plan = Operation<unknown, JoinPoint>
+// What one method runs through, built once, the first time it is needed. The call is the input.
+type Plan = Operation<unknown, Call>
 
 // The plans of one class's methods and, for an entrypoint, how the transport that claims it tells client errors apart.
 interface Plans {
@@ -106,8 +109,6 @@ export class ResilienceAspect implements MethodAspect {
   readonly #registry: ResilienceRegistry
   readonly #order: readonly ResilienceKind[]
   readonly #storage: ContextStorage | undefined
-  // Each call's frame, read when it is made, and how many attempts it has started: kept only with a storage.
-  readonly #calls = new WeakMap<JoinPoint, Call>()
   readonly #plans = new WeakMap<AnyClass, Plans>()
 
   /**
@@ -188,18 +189,16 @@ export class ResilienceAspect implements MethodAspect {
     // The caller's frame, read now: a bulkhead or a rate limiter may run the attempt later, from another call's
     // continuation, and the attempt must still see its own caller's request.
     const frame = this.#storage?.getStore()
-    if (this.#storage !== undefined) {
-      this.#calls.set(jp, { frame, attempt: 0 })
-    }
-
-    const i = signalIndex(jp.args)
+    const signalAt = signalIndex(jp.args)
     // Never `args[-1]`: reading a negative index leaves the fast element path and slows every call. A method given no
     // signal runs under the attempt it is called from, so a deadline set above still reaches the code below it.
-    const signal = (i === -1 ? frame?.get(kResilienceAttempt)?.signal : jp.args[i]) as AbortSignal | undefined
+    const signal = (signalAt === -1 ? frame?.get(kResilienceAttempt)?.signal : jp.args[signalAt]) as
+      | AbortSignal
+      | undefined
     if (signal !== undefined && signal.aborted) {
       return Promise.reject(signal.reason)
     }
-    return plan({ signal, isClientError: plans.isClientError }, jp)
+    return plan({ signal, isClientError: plans.isClientError }, { jp, frame, signalAt, attempt: 0 })
   }
 
   #plansOf(cls: AnyClass): Plans {
@@ -241,17 +240,19 @@ export class ResilienceAspect implements MethodAspect {
       .filter((policy): policy is PolicyLike => policy !== undefined)
 
     const storage = this.#storage
+    // Calls the method with the attempt's signal in the caller's place. Each attempt gets a copy of the arguments: an
+    // aspect inside may rewrite its own, and the next attempt must start from the caller's.
+    const proceed = (ctx: CallContext, call: Call): Promise<unknown> =>
+      call.jp.proceed(...withSignal(call.jp.args, ctx.signal, call.signalAt)) as Promise<unknown>
+
     const method =
       storage === undefined
-        ? lift<unknown, JoinPoint>(
-            (ctx, jp) => jp.proceed(...withSignal(jp.args as unknown[], ctx.signal, undefined)) as Promise<unknown>,
-          )
-        : lift<unknown, JoinPoint>((ctx, jp) => {
-            const call = this.#calls.get(jp)!
+        ? lift<unknown, Call>(proceed)
+        : lift<unknown, Call>((ctx, call) => {
             call.attempt++
             return storage.run(
               (call.frame ?? ExecutionContext.ROOT).with(kResilienceAttempt, new Attempt(ctx.signal, call.attempt)),
-              () => jp.proceed(...withSignal(jp.args as unknown[], ctx.signal, undefined)) as Promise<unknown>,
+              () => proceed(ctx, call),
             )
           })
     const recovery = reflect.effective(cls, Fallback, member)
@@ -271,8 +272,8 @@ export class ResilienceAspect implements MethodAspect {
     }
 
     const answer = fallback(
-      (error, jp) => {
-        const { target, args } = jp as JoinPoint
+      (error, call) => {
+        const { target, args } = (call as Call).jp
         return (target as Record<Member, (...args: unknown[]) => unknown>)[recovery.method]!(error, ...args)
       },
       { name: where, on: recovery.on },

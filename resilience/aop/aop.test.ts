@@ -972,6 +972,39 @@ describe('other aspects', () => {
     }
   }
 
+  class Quote {
+    received: number[] = []
+
+    @Retry('inventory')
+    async price(units: number): Promise<number> {
+      this.received.push(units)
+      if (this.received.length < 2) {
+        throw new Error('stale')
+      }
+      return units
+    }
+  }
+
+  // Rewrites the argument on the way in, as an aspect that normalizes its input may.
+  class RoundUp implements MethodAspect<Quote> {
+    before(jp: JoinPoint<Quote>): void {
+      jp.args[0] = (jp.args[0] as number) + 1
+    }
+  }
+
+  // An aspect inside the retry that rewrites its arguments must start every attempt from the caller's.
+  it('hands every attempt the caller’s arguments, whatever an aspect inside the retry did to its own', async () => {
+    const { di } = await containerWith(di => {
+      di.bind(Quote, t => t.toSelf())
+      di.aspect(RoundUp, s => s.toSelf().pointcuts($aop.forClass(Quote, 'price')))
+    })
+    const quote = di.get(Quote)
+
+    await expect(quote.price(10)).resolves.toBe(11)
+
+    expect(quote.received).toEqual([11, 11])
+  })
+
   // A retry outside a transaction aspect must give each attempt a transaction of its own.
   it('runs an aspect with no order once per attempt, inside the retry', async () => {
     log.length = 0
