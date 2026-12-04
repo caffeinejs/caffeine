@@ -29,7 +29,6 @@
     "html",
     "templating",
     "static",
-    "view",
     "openapi",
     "messaging",
     "kafka",

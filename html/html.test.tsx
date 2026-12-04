@@ -196,7 +196,7 @@ describe('HTML', () => {
   })
 
   // The plugin's autoDoctype setting only matters if it survives onto the route and back out
-  // in respond() — the only route a Responder has to application state. Content-Type has no app-level
+  // in respond(), through the route's options. Content-Type has no app-level
   // default, so it stays the hardcoded one here.
   it('applies the application defaults', async () => {
     const app = htmlApp({ autoDoctype: false })

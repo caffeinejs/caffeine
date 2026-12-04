@@ -28,7 +28,6 @@ export default defineConfig({
       './html/vitest.config.ts',
       './templating/vitest.config.ts',
       './static/vitest.config.ts',
-      './view/vitest.config.ts',
       './openapi/vitest.config.ts',
       './messaging/vitest.config.ts',
       './kafka/vitest.config.ts',

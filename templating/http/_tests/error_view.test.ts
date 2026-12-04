@@ -11,15 +11,17 @@ import {
   type IContext,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import { Templating, handlebarsEngine, type TemplatingBuilder } from '@caffeinejs/templating'
-import { fileLoader } from '@caffeinejs/templating/fs'
 import handlebars from 'handlebars'
 import { afterEach, describe, it, expect } from 'vitest'
 
-import { View, view } from '../index.js'
+import type { TemplatingBuilder } from '../../builder.js'
+import { handlebarsEngine } from '../../engines/handlebars.js'
+import { Templating } from '../../feature.js'
+import { fileLoader } from '../../fs/fs.js'
+import { View } from '../http.js'
 
 // An error handler, like a controller handler, may RETURN a View() which the framework renders as HTML.
-// This exercises the view plugin on the error-handling path.
+// This exercises View() on the error-handling path.
 
 const templatesRoot = fileURLToPath(new URL('./_testdata/templates', import.meta.url))
 
@@ -31,13 +33,11 @@ afterEach(async () => {
 })
 
 function viewApp() {
-  const app = createWebApplication({ adapter: node() })
-    .install(
-      Templating((t: TemplatingBuilder) =>
-        t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader(templatesRoot))),
-      ),
-    )
-    .use(view())
+  const app = createWebApplication({ adapter: node() }).install(
+    Templating((t: TemplatingBuilder) =>
+      t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader(templatesRoot))),
+    ),
+  )
   opened.push(app)
 
   return app

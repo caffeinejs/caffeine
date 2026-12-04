@@ -24,6 +24,10 @@
       "types": "./dist/fs/index.d.ts",
       "default": "./dist/fs/index.js"
     },
+    "./http": {
+      "types": "./dist/http/index.d.ts",
+      "default": "./dist/http/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -48,10 +52,17 @@
   },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
     "@caffeinejs/std": "0.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@caffeinejs/http": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/http-node": "0.0.0",
     "@types/ejs": "^3.1.5",
     "ejs": "^6.0.1",
     "handlebars": "^4.7.10"

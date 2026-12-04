@@ -3,7 +3,7 @@ const { join } = require('node:path')
 const ejs = require('ejs')
 const { precompile } = require('handlebars')
 
-const fixtureRoot = 'view/_tests/_testdata'
+const fixtureRoot = 'templating/http/_tests/_testdata'
 const programs = ['import runtime from "handlebars/runtime.js"', 'export const templates = Object.create(null)']
 for (const name of ['hello', 'layout-alt', 'message', 'nested/deep', 'plain', 'site']) {
   const source = readFileSync(join(fixtureRoot, 'templates', `${name}.hbs`), 'utf8')

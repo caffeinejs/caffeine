@@ -1,14 +1,12 @@
-import { ErrConfiguration, Responder, type IContext } from '@caffeinejs/http'
+import { ErrConfiguration, Responder, type IContext, type ResponderKit } from '@caffeinejs/http'
 import { errMessage } from '@caffeinejs/std/err'
-import type { RenderOptions, Templates } from '@caffeinejs/templating'
 
-/** Where `view()` leaves the application's `Templates` for each request it covers. */
-export const kViewTemplates: unique symbol = Symbol.for('@caffeinejs/view:templates')
-const kViewLocals: unique symbol = Symbol.for('@caffeinejs/view:locals')
+import { Templates, type RenderOptions } from '../templates.js'
+
+const kViewLocals: unique symbol = Symbol.for('@caffeinejs/templating:view-locals')
 
 declare module '@caffeinejs/http' {
   interface ContextVariableMap {
-    [kViewTemplates]?: Templates
     [kViewLocals]?: Record<string, unknown>
   }
   interface RouteOptions {
@@ -23,9 +21,9 @@ export interface ViewRouteOptions {
 }
 
 /**
- * Answers with a rendered template. `name` is a template name, never request input. The content type is
- * `text/html; charset=utf-8` unless the response already has one. Data is the engine's default context, then
- * {@link viewLocals}, then `model`.
+ * Answers with a rendered template. It needs `Templating()` installed on the application. `name` is a template name,
+ * never request input. The content type is `text/html; charset=utf-8` unless the response already has one. Data is the
+ * engine's default context, then {@link viewLocals}, then `model`.
  */
 export function View(name: string, model?: object, options?: Pick<RenderOptions, 'engine' | 'layout'>): ViewResult {
   return new ViewResult(name, model, options)
@@ -55,13 +53,15 @@ class ViewResult extends Responder {
     super()
   }
 
-  respond(ctx: IContext): Promise<string> {
-    const templates = ctx.vars[kViewTemplates]
+  respond(ctx: IContext, kit: ResponderKit): Promise<string> {
+    const templates = kit.container.getOptional(Templates)
 
     if (templates === undefined) {
       throw new ErrConfiguration(
-        errMessage(`Cannot render view "${this.name}": no view() plugin covers this request`)
-          .solutions('Register it on the application: .use(view())')
+        errMessage(`Cannot render view "${this.name}": no Templates is bound`)
+          .solutions(
+            'Install the templating feature: .install(Templating(t => t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader("views")))))',
+          )
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )

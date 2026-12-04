@@ -2,19 +2,16 @@ import { fileURLToPath } from 'node:url'
 
 import { Controller, Get, createWebApplication as newWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import {
-  Templating,
-  ejsEngine,
-  handlebarsEngine,
-  type TemplateEngineBuilder,
-  type TemplatingBuilder,
-} from '@caffeinejs/templating'
-import { fileLoader } from '@caffeinejs/templating/fs'
 import ejs from 'ejs'
 import handlebars from 'handlebars'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { View, view } from '../index.js'
+import type { TemplateEngineBuilder, TemplatingBuilder } from '../../builder.js'
+import { ejsEngine } from '../../engines/ejs.js'
+import { handlebarsEngine } from '../../engines/handlebars.js'
+import { Templating } from '../../feature.js'
+import { fileLoader } from '../../fs/fs.js'
+import { View } from '../http.js'
 
 const templatesRoot = fileURLToPath(new URL('./_testdata/templates', import.meta.url))
 const ejsRoot = fileURLToPath(new URL('./_testdata/templates-ejs', import.meta.url))
@@ -29,7 +26,7 @@ afterEach(async () => {
 const hbs = (e: TemplateEngineBuilder) => e.engine(handlebarsEngine(handlebars)).loader(fileLoader(templatesRoot))
 
 function viewApp(configure = (t: TemplatingBuilder) => t.add(hbs)) {
-  const app = newWebApplication({ adapter: node() }).install(Templating(configure)).use(view())
+  const app = newWebApplication({ adapter: node() }).install(Templating(configure))
   opened.push(app)
 
   return app
@@ -156,7 +153,7 @@ describe('view feature', () => {
     expect(await res.text()).toBe('[ALT]<p>Static page, no model</p>\n[/ALT]\n')
   })
 
-  it('leaves non-view handlers untouched (still JSON) when the view plugin is enabled', async () => {
+  it('leaves non-view handlers untouched (still JSON) when Templating() is installed', async () => {
     @Controller('/view-json')
     class JsonController {
       @Get('/show')
@@ -176,7 +173,7 @@ describe('view feature', () => {
     expect(await res.json()).toEqual({ ok: true })
   })
 
-  it('errors when a handler returns View() but no view() plugin covers it', async () => {
+  it('errors when a handler returns View() and Templating() is not installed', async () => {
     @Controller('/view-unconfigured')
     class UnconfiguredController {
       @Get('/show')
@@ -196,7 +193,7 @@ describe('view feature', () => {
     expect(res.status).toBe(500)
   })
 
-  it('errors when an async handler returns View() but no view() plugin covers it', async () => {
+  it('errors when an async handler returns View() and Templating() is not installed', async () => {
     @Controller('/view-unconfigured-async')
     class UnconfiguredAsyncController {
       @Get('/show')

@@ -1,20 +1,25 @@
 import { fileURLToPath } from 'node:url'
 
-import { Router, createWebApplication as newWebApplication } from '@caffeinejs/http'
-import { node } from '@caffeinejs/http-node'
 import {
-  Templating,
-  handlebarsEngine,
-  type TemplateEngineBuilder,
-  type TemplatingBuilder,
-} from '@caffeinejs/templating'
-import { fileLoader } from '@caffeinejs/templating/fs'
+  Catch,
+  ErrConfiguration,
+  ErrHTTPBadRequest,
+  Router,
+  createWebApplication as newWebApplication,
+  type ActionResult,
+  type IContext,
+} from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
 import handlebars from 'handlebars'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { View, view, viewLocals } from './index.js'
+import type { TemplateEngineBuilder, TemplatingBuilder } from '../../builder.js'
+import { handlebarsEngine } from '../../engines/handlebars.js'
+import { Templating } from '../../feature.js'
+import { fileLoader } from '../../fs/fs.js'
+import { View, viewLocals } from '../http.js'
 
-const templatesRoot = fileURLToPath(new URL('./_tests/_testdata/templates', import.meta.url))
+const templatesRoot = fileURLToPath(new URL('./_testdata/templates', import.meta.url))
 
 // Every application a case builds is closed after it, whether or not it got as far as `bootstrap()`.
 const opened: { close(): Promise<unknown> }[] = []
@@ -26,10 +31,26 @@ afterEach(async () => {
 const hbs = (e: TemplateEngineBuilder) => e.engine(handlebarsEngine(handlebars)).loader(fileLoader(templatesRoot))
 
 function viewApp(configure = (t: TemplatingBuilder) => t.add(hbs)) {
-  const app = newWebApplication({ adapter: node() }).install(Templating(configure)).use(view())
+  const app = newWebApplication({ adapter: node() }).install(Templating(configure))
   opened.push(app)
 
   return app
+}
+
+@Catch(ErrHTTPBadRequest)
+class BadRequestView {
+  handle(ctx: IContext): ActionResult {
+    ctx.status(400)
+    return View('message', { message: 'bad' })
+  }
+}
+
+@Catch(ErrConfiguration)
+class ConfigurationProbe {
+  handle(ctx: IContext, error: ErrConfiguration): ActionResult {
+    ctx.status(500)
+    return { code: error.code, first: error.message.split('\n')[0] }
+  }
 }
 
 describe('View()', () => {
@@ -113,5 +134,33 @@ describe('View()', () => {
 
     expect(res.status).toBe(500)
     expect(res.headers.get('content-type')).not.toMatch(/^text\/html/)
+  })
+
+  it('renders a View() an error handler returns for a request refused before routing', async () => {
+    const app = viewApp().errorHandling(e => e.globalHandlers(BadRequestView))
+    await app.bootstrap()
+
+    const res = await app.request('/%')
+
+    expect(res.status).toBe(400)
+    expect(res.headers.get('content-type')).toMatch(/^text\/html/)
+    expect(await res.text()).toBe('<p class="err">bad</p>\n')
+  })
+
+  it('answers a configuration error naming the view when Templating() is not installed', async () => {
+    const app = newWebApplication({ adapter: node() })
+    opened.push(app)
+    app
+      .errorHandling(e => e.globalHandlers(ConfigurationProbe))
+      .mount(new Router('/v').get('/plain').handler(() => View('plain')))
+    await app.bootstrap()
+
+    const res = await app.request('/v/plain')
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({
+      code: 'ERR_CONFIGURATION',
+      first: 'Cannot render view "plain": no Templates is bound',
+    })
   })
 })
