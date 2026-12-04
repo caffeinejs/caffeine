@@ -1519,6 +1519,31 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  // The answer never left: a hook that reports a delivered response must not run for it.
+  for (const kind of ['sync', 'async'] as const) {
+    it(`runs onRequestAborted, not onResponse, when a ${kind} answer cannot be sent`, async () => {
+      const trace: string[] = []
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => {
+          ctx.header('x-a', 'a\r\nb')
+          return kind === 'async' ? Promise.resolve('x') : 'x'
+        }),
+        a =>
+          a
+            .onResponse(() => void trace.push('onResponse'))
+            .onRequestAborted(() => void trace.push('onRequestAborted'))
+            .onRequestEnd(() => void trace.push('onRequestEnd')),
+      )
+
+      // A synchronous answer throws from the call itself.
+      await expect((async () => fetchOn(served, '/s'))()).rejects.toBeInstanceOf(TypeError)
+      await served.close()
+      app = undefined
+
+      expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+    })
+  }
+
   it('throws from app.fetch called inside a request of the same application, logs it, and close() still resolves', async () => {
     const error = vi.fn()
     let inner: unknown

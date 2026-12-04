@@ -330,7 +330,8 @@ export class HTTPServer {
     if (ctx?.responded !== true) {
       this.#shared.logger.error({ reqId: ctx?.req.id, err }, 'Cannot serve the request')
     }
-    flight.sent(true)
+    // No answer left: `onRequestAborted` runs, not `onResponse`.
+    flight.sent(false)
   }
 
   /** Runs every `onReady`, the root's plugins' first, then each scope's, in the order they registered. */
@@ -1245,7 +1246,8 @@ class Pipeline<N, R> {
           : this.#platform.respond(this.#native, { status, headers }, payload, hooks)
     } catch (err) {
       this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Cannot send the answer')
-      hooks.sent(true)
+      // Nothing left: `onRequestAborted` runs, not `onResponse`.
+      hooks.sent(false)
       throw err
     }
 

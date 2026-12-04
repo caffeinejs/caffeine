@@ -446,6 +446,71 @@ describe('idempotency()', () => {
     expect(counter.runs).toBe(1)
   })
 
+  // The failed answer is taken back and the error answer gets an onSend pass of its own: what it captures there is not
+  // what the handler answered, and must not be replayed in its place.
+  it('refuses the retry of a request whose onSend failed once, though the error answer then passed', async () => {
+    const counter = { runs: 0 }
+    const broken = { on: true }
+    const store = new SettlingStore()
+    const failsOnce: HTTPPlugin = {
+      register({ server }) {
+        server.onSend(async (_ctx, payload) => {
+          if (broken.on) {
+            broken.on = false
+            throw new Error('cannot sign the response')
+          }
+
+          return payload
+        })
+      },
+    }
+    const { app } = await start([payments(counter)], { store, before: a => a.use(failsOnce) })
+
+    const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    await store.settled.promise
+    const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+    expect(first.status).toBe(500)
+    expect(retry.status).toBe(409)
+    expect(await codeOf(retry)).toBe('ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE')
+    expect(counter.runs).toBe(1)
+  })
+
+  // Placed first by a plugin registered earlier, the failing hook runs ahead of this plugin's capture: the error answer's
+  // pass is the first the capture sees.
+  it('refuses the retry of a request whose onSend placed first failed once, though the error answer then passed', async () => {
+    const counter = { runs: 0 }
+    const broken = { on: true }
+    const store = new SettlingStore()
+    const failsOnceFirst: HTTPPlugin = {
+      register({ server }) {
+        server.onRoute(route => {
+          route.onSend(
+            async (_ctx, payload) => {
+              if (broken.on) {
+                broken.on = false
+                throw new Error('cannot sign the response')
+              }
+
+              return payload
+            },
+            { position: 'first' },
+          )
+        })
+      },
+    }
+    const { app } = await start([payments(counter)], { store, before: a => a.use(failsOnceFirst) })
+
+    const first = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+    await store.settled.promise
+    const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
+
+    expect(first.status).toBe(500)
+    expect(retry.status).toBe(409)
+    expect(await codeOf(retry)).toBe('ERR_HTTP_IDEMPOTENCY_RESPONSE_UNAVAILABLE')
+    expect(counter.runs).toBe(1)
+  })
+
   it('runs the retry of a request whose response an earlier onSend hook kept, when storeIf answers false', async () => {
     const counter = { runs: 0 }
     const broken = { on: true }

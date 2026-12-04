@@ -857,16 +857,16 @@ function restoreKeepAlive(res: NodeResponse): void {
   }
 }
 
-// Closed before its end was written, or its connection failed.
+// Closed before it was sent whole, or its connection failed. On its own socket, an HTTP/1 response is sent once it has
+// finished: its end may be written while the bytes before it still wait in Node's buffer. Elsewhere, once its end is
+// written: Node reports an HTTP/2 stream the client cancelled as finished, and an in-process response closes before it
+// reports itself finished.
 function cutShort(res: NodeResponse): boolean {
-  return !res.writableEnded || (socketField(res, 'errored') ?? null) !== null
+  const sent = lingers(res) ? res.writableFinished : res.writableEnded
+  return !sent || (socketField(res, 'errored') ?? null) !== null
 }
 
-/**
- * Aborts once the client has left: the response closed before its end was written, or its connection failed. Not
- * `writableFinished` nor the `finish` event: Node reports an HTTP/2 stream the client cancelled as finished, and an
- * in-process response closes before it reports itself finished.
- */
+/** Aborts once the client has left: the response closed before it was sent whole, or its connection failed. */
 function signalOf(res: NodeResponse): AbortSignal {
   const controller = new AbortController()
   const onClose = (): void => {

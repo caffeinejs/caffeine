@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { once } from 'node:events'
-import { request as httpRequest, type IncomingMessage } from 'node:http'
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
@@ -887,6 +887,55 @@ describe('hooks on Node', () => {
 
     await raw(Number(new URL(origin).port), 'GET /x HTTP/1.1\r\nHost: x\r\n\r\n', /\r\n\r\n/)
     await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // Ended is not sent: the end is written while the bytes before it still wait to be flushed, and the connection is
+  // destroyed, as a socket timeout destroys one whose client has stopped reading. The socket's writes are held, as a
+  // full socket buffer holds them.
+  it('runs onRequestAborted when the connection of a streamed answer whose end is written but not sent is destroyed', async () => {
+    const trace: string[] = []
+    const endWritten = latch()
+    let connection: Socket | undefined
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .mount(
+          new Router('/x').get('/', ctx => {
+            assert(ctx.platform.name === 'node')
+            const res = ctx.platform.outgoing as ServerResponse
+            connection = res.socket as Socket
+            const held = connection as unknown as { _write: () => void; _writev: () => void }
+            held._write = () => undefined
+            held._writev = () => undefined
+            const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse
+            res.end = ((...args: unknown[]) => {
+              const result = end(...args)
+              endWritten.release()
+              return result
+            }) as typeof res.end
+            return new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array(KiB))
+                controller.close()
+              },
+            })
+          }),
+        ),
+    )
+
+    const client = await connected(Number(new URL(origin).port))
+    client.on('error', () => undefined)
+    try {
+      client.write('GET /x HTTP/1.1\r\nHost: x\r\n\r\n')
+      await endWritten.promise
+      connection?.destroy()
+      await ended
+    } finally {
+      client.destroy()
+    }
 
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })

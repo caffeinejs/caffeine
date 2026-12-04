@@ -153,9 +153,10 @@ export interface IContext<
   get signal(): AbortSignal
 
   /**
-   * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or a
-   * failed `onSend` hook had its answer taken back. Another answer is on its way, and what the handler settles with
-   * later is not sent. Unlike {@link signal}, a client that left does not set it.
+   * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
+   * answer was taken back because an `onSend` hook failed or its cookies could not be signed. Another answer is on its
+   * way, and what the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set
+   * it.
    */
   get expired(): boolean
 

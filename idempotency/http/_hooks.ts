@@ -268,6 +268,13 @@ export function attachIdempotencyHooks(
         return undefined
       }
 
+      // Expired with nothing aborted: a failed `onSend` took the handler's answer back, and this is the error answer that
+      // replaces it. The response stays unavailable. A timeout or a forced close aborts as it expires.
+      if (ctx.expired && !ctx.signal.aborted) {
+        state.captured = 'unavailable'
+        return undefined
+      }
+
       const encoding = ctx.getHeader('content-encoding')
       if (payload instanceof ReadableStream || (encoding !== undefined && encoding.toLowerCase() !== 'identity')) {
         if (!warned) {
