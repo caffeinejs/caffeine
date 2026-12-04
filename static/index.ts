@@ -1,6 +1,6 @@
 export * from './asset.js'
 export { StaticBuilder } from './builder.js'
-export type { MountOptions, StaticMountConfig, StaticOptions, StaticRoot } from './config.js'
+export type { MountOptions, StaticMountConfig, StaticOptions, StaticRoot, TrailingSlash } from './config.js'
 export * from './errors.js'
 export type { DirectoryListing, ListedFile, ListingRenderer } from './listing.js'
 export * from './manifest/index.js'

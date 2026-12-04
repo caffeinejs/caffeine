@@ -150,6 +150,15 @@ describe('content negotiation', () => {
     expect(res.body).toBe('docs/guide.md')
   })
 
+  it("answers a stem with a trailing slash 404 when trailingSlash.file is 'not-found'", async () => {
+    await serve(await tree(), { trailingSlash: { file: 'not-found' } })
+
+    expect((await get('/docs/guide/', MARKDOWN)).status).toBe(404)
+
+    const bare = await get('/docs/guide', MARKDOWN)
+    expect([bare.status, bare.body]).toEqual([200, 'docs/guide.md'])
+  })
+
   it("answers HEAD with the chosen representation's headers", async () => {
     await serve(await tree())
 
@@ -261,6 +270,14 @@ describe('content negotiation', () => {
     const redirect = await get('/docs/sub', MARKDOWN)
     expect(redirect.status).toBe(301)
     expect(redirect.headers.location).toBe('/docs/sub/')
+  })
+
+  it("negotiates a directory in place without its slash when trailingSlash.directory is 'serve'", async () => {
+    await serve(await tree(['docs/sub/index.html', 'docs/sub/index.md']), { trailingSlash: { directory: 'serve' } })
+
+    const res = await get('/docs/sub', MARKDOWN)
+
+    expect([res.status, res.body, res.headers.vary]).toEqual([200, 'docs/sub/index.md', 'Accept, Accept-Encoding'])
   })
 
   it('gives a lone representation no extensionless URL', async () => {

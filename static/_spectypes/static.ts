@@ -16,6 +16,12 @@ const mountSchema = $t.Object({
       unmatched: $t.Optional($t.UnionEnum(['preferred', 'not-acceptable'])),
     }),
   ),
+  trailingSlash: $t.Optional(
+    $t.Object({
+      file: $t.Optional($t.UnionEnum(['serve', 'not-found'])),
+      directory: $t.Optional($t.UnionEnum(['redirect', 'serve'])),
+    }),
+  ),
   dotfiles: $t.Optional($t.UnionEnum(['well-known', 'ignore', 'deny', 'allow'])),
   exclude: $t.Optional($t.Array($t.String())),
   openapi: $t.Optional($t.Boolean()),

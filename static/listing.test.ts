@@ -167,6 +167,22 @@ describe('a directory listing', () => {
       expect([deep.status, deep.headers.location]).toEqual([301, '/docs/sub/'])
     })
 
+    it("serves a listing in place without its slash when trailingSlash.directory is 'serve'", async () => {
+      const root = await tree('site', ['docs/a.txt', 'docs/sub/b.txt'])
+      await serve(root, { prefix: '/files', listing: true, trailingSlash: { directory: 'serve' } })
+
+      for (const [url, path] of [
+        ['/files', ''],
+        ['/files/docs', 'docs/'],
+        ['/files/docs/sub', 'docs/sub/'],
+      ]) {
+        const res = await get(url!)
+
+        expect([url, res.status, res.headers.location]).toEqual([url, 200, undefined])
+        expect([url, (JSON.parse(res.body) as DirectoryListing).path]).toEqual([url, path])
+      }
+    })
+
     it('serves the index of a directory that has one, not a listing', async () => {
       const root = await tree('site', ['docs/index.html', 'docs/a.txt'])
       await serve(root, { listing: true })
@@ -278,6 +294,19 @@ describe('a directory listing', () => {
 
       expect([res.status, res.headers.location]).toEqual([301, '/docs/'])
       expect(res.headers['cache-control']).toBe('private, no-cache')
+    })
+
+    it("serves a listing in place without its slash when trailingSlash.directory is 'serve'", async () => {
+      const root = join(dir, 'root')
+      await write(['docs/a.txt'], root)
+      await serve(root, { mode: 'live', listing: true, trailingSlash: { directory: 'serve' } })
+
+      const res = await get('/docs')
+      const listing = JSON.parse(res.body) as DirectoryListing
+
+      expect([res.status, res.headers.location]).toEqual([200, undefined])
+      expect(listing.path).toBe('docs/')
+      expect(listing.files.map(file => file.name)).toEqual(['a.txt'])
     })
 
     it('shows a file written after start-up', async () => {

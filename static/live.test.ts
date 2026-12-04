@@ -115,6 +115,15 @@ describe('a live mount', () => {
       expect(res.headers['last-modified']).toBe(new Date(isoSecond(mtimeMs)).toUTCString())
     })
 
+    it('serves a file asked for with a trailing slash as without', async () => {
+      await write(['new.txt'])
+      await live()
+
+      const res = await get('/new.txt/')
+
+      expect([res.status, res.body]).toEqual([200, 'new.txt'])
+    })
+
     it('serves a file without a known type as application/octet-stream, with nosniff', async () => {
       await write(['data.unknownext'])
       await live()
@@ -257,11 +266,14 @@ describe('a live mount', () => {
       expect((await get('/%E0%A4%A.txt')).status).toBe(400)
     })
 
-    it('answers 404 for a file asked for with a trailing slash', async () => {
+    it("answers 404 for a file asked for with a trailing slash when trailingSlash.file is 'not-found'", async () => {
       await write(['new.txt'])
-      await live()
+      await live({ trailingSlash: { file: 'not-found' } })
 
       expect((await get('/new.txt/')).status).toBe(404)
+
+      const bare = await get('/new.txt')
+      expect([bare.status, bare.body]).toEqual([200, 'new.txt'])
     })
 
     it('answers 404 for a directory holding an index when index is false', async () => {
@@ -367,6 +379,15 @@ describe('a live mount', () => {
 
       expect([bare.status, bare.headers.location]).toEqual([301, '/docs/'])
       expect([slashed.status, slashed.body]).toEqual([200, 'docs/index.html'])
+    })
+
+    it("serves an index in place without its slash when trailingSlash.directory is 'serve'", async () => {
+      await write(['docs/index.html'])
+      await live({ trailingSlash: { directory: 'serve' } })
+
+      const res = await get('/docs')
+
+      expect([res.status, res.headers.location, res.body]).toEqual([200, undefined, 'docs/index.html'])
     })
 
     it('redirects the prefix without its slash to it', async () => {

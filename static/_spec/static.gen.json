@@ -73,6 +73,35 @@
               }
             }
           },
+          "trailingSlash": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "anyOf": [
+                  {
+                    "const": "serve",
+                    "type": "string"
+                  },
+                  {
+                    "const": "not-found",
+                    "type": "string"
+                  }
+                ]
+              },
+              "directory": {
+                "anyOf": [
+                  {
+                    "const": "redirect",
+                    "type": "string"
+                  },
+                  {
+                    "const": "serve",
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
           "dotfiles": {
             "anyOf": [
               {

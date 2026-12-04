@@ -74,8 +74,8 @@ export function liveHandler(
     }
 
     if (found.stats.isFile()) {
-      // A file asked for as a directory names nothing.
-      if (path === '' || !unslashed(ctx)) {
+      // A file asked for as a directory is a 404 when `trailingSlash.file` says so; the root names no file.
+      if (path === '' || (!unslashed(ctx) && mount.trailingSlash.file === 'not-found')) {
         throw notFound(ctx)
       }
 
@@ -88,7 +88,7 @@ export function liveHandler(
 
 /**
  * The answer to a request for the directory at `path`, real path `real`: its index, or else its listing, and without
- * the trailing slash a redirect to `location`.
+ * the trailing slash a redirect to `location` unless `trailingSlash.directory` is `'serve'`.
  */
 async function directoryAnswer(
   ctx: IContext,
@@ -100,7 +100,7 @@ async function directoryAnswer(
   const index = await indexOf(mount, path)
 
   if (index !== undefined) {
-    return unslashed(ctx)
+    return unslashed(ctx) && mount.trailingSlash.directory !== 'serve'
       ? toDirectory(ctx, location, mount.policy.routeCacheControl(index.path))
       : fileResponder(mount, index.path, index.real, index.stats)
   }
@@ -109,7 +109,7 @@ async function directoryAnswer(
     throw notFound(ctx)
   }
 
-  if (unslashed(ctx)) {
+  if (unslashed(ctx) && mount.trailingSlash.directory !== 'serve') {
     return toDirectory(ctx, location, mount.listingCacheControl)
   }
 

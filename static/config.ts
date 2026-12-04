@@ -7,6 +7,23 @@ import type { Negotiation } from './negotiate.js'
 /** What `.serve(...)` accepts as a mount root: a directory, named or as a `file:` URL. */
 export type StaticRoot = string | URL
 
+/** How a mount answers a URL whose trailing slash does not match what it names. Every member is optional. */
+export interface TrailingSlash {
+  /**
+   * A file's URL with a trailing slash, such as `docs/guide.html/`, a negotiated `docs/guide/` or a fingerprinted
+   * URL's. `'serve'` answers as without the slash, so the file's relative URLs resolve one level deeper; `'not-found'`
+   * answers `404`. Default `'serve'`.
+   */
+  readonly file?: 'serve' | 'not-found'
+  /**
+   * A directory's URL without its trailing slash, such as `docs` or the mount's prefix, where an index or a listing
+   * answers. `'redirect'` answers `301` to the URL with the slash, so the page's relative URLs resolve against the
+   * directory; `'serve'` answers the index or the listing in place, so they resolve against its parent. Default
+   * `'redirect'`.
+   */
+  readonly directory?: 'redirect' | 'serve'
+}
+
 /** How a mount serves its root. Every member is optional. */
 export interface MountOptions {
   /** URL prefix the files register under, without the application's base path. Default `'/'`. */
@@ -39,8 +56,8 @@ export interface MountOptions {
   mode?: 'manifest' | 'scan' | 'live'
   /**
    * The file name that also answers at its directory's path: `docs/index.html` at `docs/`, and a root one at the
-   * prefix. That path without its trailing slash gets a `301` to it, so the page's relative URLs resolve. `false` for
-   * none. Default `'index.html'`.
+   * prefix. That path without its trailing slash gets a `301` to it, so the page's relative URLs resolve, unless
+   * `trailingSlash.directory` is `'serve'`. `false` for none. Default `'index.html'`.
    */
   index?: string | false
   /**
@@ -51,6 +68,12 @@ export interface MountOptions {
    * negotiated answer names `Accept` in `Vary`. Refused on a live mount. Default: none.
    */
   negotiate?: Negotiation
+  /**
+   * How a URL whose trailing slash does not match what it names is answered: a file's served as without the slash,
+   * and a directory's redirected to it, unless this says otherwise. Two mounts whose files share a top-level directory
+   * under one prefix must agree on it.
+   */
+  trailingSlash?: TrailingSlash
   /**
    * Which paths with a segment starting with `.` the mount serves, in every mode, listings and the index a directory
    * resolves to included. `'deny'` answers `403` and needs `mode: 'live'`. A manifest's dotfile is served only when

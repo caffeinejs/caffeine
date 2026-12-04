@@ -22,7 +22,7 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { asRequested, escaped, notFound, toDirectory, unslashed } from './_directory.js'
 import { StaticBuilder, kBuild } from './builder.js'
-import type { MountOptions, ResolvedMount } from './config.js'
+import type { MountOptions, ResolvedMount, TrailingSlash } from './config.js'
 import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { JSON_LISTING, manifestListings, sendListing, type DirectoryListing, type ListingRenderer } from './listing.js'
 import { liveHandler } from './live.js'
@@ -92,6 +92,8 @@ export interface PreparedMount extends Omit<ServedMount, 'path' | 'urls'> {
   readonly aliases: ReadonlyMap<string, PreparedFile>
   readonly dotfiles: DotfilePolicy
   readonly exclude: readonly string[]
+  /** How a URL whose trailing slash does not match what it names is answered, normalized. */
+  readonly trailingSlash: Required<TrailingSlash>
   /** Headers and `Cache-Control` of every file, a live one's included. */
   readonly policy: FilePolicy
   /** The root's real path, native on a live mount: a live request's path must resolve to exactly this joined with it. */
@@ -199,6 +201,10 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
   const index = options.index ?? 'index.html'
   const listing = listingOf(root, options)
   const negotiation = negotiationOf(root, options.negotiate)
+  const trailingSlash: Required<TrailingSlash> = {
+    file: options.trailingSlash?.file === 'not-found' ? 'not-found' : 'serve',
+    directory: options.trailingSlash?.directory === 'serve' ? 'serve' : 'redirect',
+  }
   const listingCacheControl = `${anonymous ? 'public' : 'private'}, no-cache`
 
   if (mode === 'live') {
@@ -215,6 +221,7 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
       aliases: new Map(),
       dotfiles,
       exclude,
+      trailingSlash,
       policy,
       real: liveRoot(root, options),
       live: true,
@@ -262,6 +269,7 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
     routed,
     dotfiles,
     exclude,
+    trailingSlash,
     policy,
     real: disk.real,
     live: false,
@@ -771,6 +779,7 @@ function handlerOf(target: RouteTarget, location: (directory: string) => string)
         target.file,
         target.directory === undefined ? undefined : location(target.directory),
         target.group,
+        target.mount.trailingSlash,
       )
     case 'directory':
       return directoryHandler(
@@ -780,6 +789,7 @@ function handlerOf(target: RouteTarget, location: (directory: string) => string)
           [...target.listings].map(([lookup, entry]) => [lookup, { ...entry, location: location(entry.location) }]),
         ),
         target.groups,
+        target.mount.trailingSlash,
       )
     case 'listing':
       return listingHandler(target, location(target.directory))
@@ -1152,14 +1162,16 @@ function directoryRoute(
   if (
     route.kind === 'directory' &&
     route.mount.anonymous === mount.anonymous &&
-    route.mount.openapi === mount.openapi
+    route.mount.openapi === mount.openapi &&
+    route.mount.trailingSlash.file === mount.trailingSlash.file &&
+    route.mount.trailingSlash.directory === mount.trailingSlash.directory
   ) {
     route.files.set(lookup, file)
     return route
   }
 
-  // One route has one config: mounts that disagree on `anonymous` or `openapi` cannot share a directory, and a fallback at the
-  // directory's URL is another route.
+  // One route has one config: mounts that disagree on `anonymous`, `openapi` or `trailingSlash` cannot share a
+  // directory, and a fallback at the directory's URL is another route.
   throw new ErrStaticRouteConflict(
     url,
     describe(route.mount, pathOf(route)),
@@ -1193,19 +1205,33 @@ function describe(mount: PreparedMount, path: string): string {
 }
 
 /**
- * The handler of a file's route, or of a group's, which answers by `Accept`. An index given its directory's `location`
- * sends a request without the trailing slash there, so the page's relative URLs resolve against the directory.
+ * The handler of a file's route, or of a group's, which answers by `Accept`. A file asked for with a trailing slash
+ * is a `404` when `trailingSlash.file` is `'not-found'`. An index given its directory's `location` sends a request
+ * without the trailing slash there, so the page's relative URLs resolve against the directory, unless
+ * `trailingSlash.directory` is `'serve'`.
  */
 function fileHandler(
   file: PreparedFile,
   location: string | undefined,
   group: NegotiatedGroup | undefined,
+  trailingSlash: Required<TrailingSlash>,
 ): (ctx: IContext) => FileResponder | IContext {
   // A responder holds nothing of a request: one serves every request for the file.
   const responder = new FileResponder(file, 'route')
   const answer = (ctx: IContext): FileResponder => (group === undefined ? responder : negotiated(ctx, group))
 
-  return location === undefined
+  if (location === undefined) {
+    return trailingSlash.file === 'not-found'
+      ? ctx => {
+          if (!unslashed(ctx)) {
+            throw notFound(ctx)
+          }
+          return answer(ctx)
+        }
+      : answer
+  }
+
+  return trailingSlash.directory === 'serve'
     ? answer
     : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file.cacheControl.route) : answer(ctx))
 }
@@ -1222,6 +1248,7 @@ function directoryHandler(
   indexes: ReadonlyMap<string, string>,
   listings: ReadonlyMap<string, DirectoryEntry>,
   groups: ReadonlyMap<string, NegotiatedGroup>,
+  trailingSlash: Required<TrailingSlash>,
 ): (ctx: IContext) => FileResponder | IContext {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
@@ -1232,7 +1259,7 @@ function directoryHandler(
     const entry = lookup === undefined ? undefined : listings.get(lookup)
 
     if (entry !== undefined && !escaped(ctx, lookup!)) {
-      return unslashed(ctx)
+      return unslashed(ctx) && trailingSlash.directory !== 'serve'
         ? toDirectory(ctx, entry.location, entry.cacheControl)
         : sendListing(ctx, entry.listing, entry.renderer, entry.cacheControl)
     }
@@ -1244,8 +1271,12 @@ function directoryHandler(
     }
 
     const location = indexes.get(lookup!)
-    if (location !== undefined && unslashed(ctx)) {
+    if (location !== undefined && unslashed(ctx) && trailingSlash.directory !== 'serve') {
       return toDirectory(ctx, location, file.cacheControl.route)
+    }
+
+    if (location === undefined && !unslashed(ctx) && trailingSlash.file === 'not-found') {
+      throw notFound(ctx)
     }
 
     const group = groups.get(lookup!)
@@ -1263,12 +1294,15 @@ function directoryHandler(
   }
 }
 
-/** The handler of a listing's own route: the listing, or without the trailing slash a redirect to it. */
+/**
+ * The handler of a listing's own route: the listing, or without the trailing slash a redirect to it unless
+ * `trailingSlash.directory` is `'serve'`.
+ */
 function listingHandler(target: RouteTarget & { kind: 'listing' }, location: string): (ctx: IContext) => IContext {
   const { listing, mount } = target
 
   return ctx =>
-    unslashed(ctx)
+    unslashed(ctx) && mount.trailingSlash.directory !== 'serve'
       ? toDirectory(ctx, location, mount.listingCacheControl)
       : sendListing(ctx, listing, mount.listing!, mount.listingCacheControl)
 }

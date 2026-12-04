@@ -5,6 +5,10 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 
+import { newConfiguration } from '@caffeinejs/application'
+import { ErrConfigValidation } from '@caffeinejs/application/config'
+import { InlineConfigSource } from '@caffeinejs/application/config/inline'
+import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC } from '@caffeinejs/di'
 import {
   Authentication,
@@ -27,6 +31,7 @@ import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from 'vitest'
 
+import { StaticConfigSchema } from './_spectypes/index.js'
 import { assetURL } from './asset.js'
 import { buildStatic } from './build/build.js'
 import { verifyStatic } from './build/verify.js'
@@ -340,6 +345,65 @@ describe('staticFiles', () => {
 
     expect(await (await app!.request('/assets/app.js')).text()).toBe('assets/app.js')
     expect(await (await app!.request('/assets/img/logo/a.png')).text()).toBe('logo/a.png')
+  })
+
+  describe('a file URL with a trailing slash', () => {
+    const manual = { redirect: 'manual' } as const
+
+    async function answer(url: string): Promise<[number, string]> {
+      const res = await app!.request(url, manual)
+      return [res.status, await res.text()]
+    }
+
+    it('serves the file as without the slash by default', async () => {
+      const root = await tree('slash', ['top.html', 'docs/guide.html', 'docs/index.html', 'docs/a/index.html'])
+      await start(s => s.serve(root)).bootstrap()
+
+      expect(await answer('/top.html/')).toEqual([200, 'top.html'])
+      expect(await answer('/docs/guide.html/')).toEqual([200, 'docs/guide.html'])
+    })
+
+    it("answers 404 when trailingSlash.file is 'not-found'", async () => {
+      const root = await tree('slash', ['top.html', 'docs/guide.html', 'docs/index.html', 'docs/a/index.html'])
+      await start(s => s.serve(root, { trailingSlash: { file: 'not-found' } })).bootstrap()
+
+      expect((await answer('/top.html/'))[0]).toBe(404)
+      expect((await answer('/docs/guide.html/'))[0]).toBe(404)
+      expect(await answer('/top.html')).toEqual([200, 'top.html'])
+      expect(await answer('/docs/guide.html')).toEqual([200, 'docs/guide.html'])
+      expect(await answer('/docs/')).toEqual([200, 'docs/index.html'])
+      expect(await answer('/docs/a/')).toEqual([200, 'docs/a/index.html'])
+    })
+
+    it('answers 404 in scan mode the same way', async () => {
+      const root = await tree('slash-scan', ['docs/guide.html'], false)
+      await start(s => s.serve(root, { mode: 'scan', trailingSlash: { file: 'not-found' } })).bootstrap()
+
+      expect((await answer('/docs/guide.html/'))[0]).toBe(404)
+      expect(await answer('/docs/guide.html')).toEqual([200, 'docs/guide.html'])
+    })
+
+    // Untyped code can pass any string: one the option does not know answers as the default, here and when two mounts
+    // that share a directory are compared.
+    it('answers a value it does not know as the default', async () => {
+      const root = await tree('slash', ['top.html', 'docs/guide.html', 'docs/index.html', 'docs/a/index.html'])
+      const other = await tree('other', ['docs/other.html'])
+      const unknown = { file: 'nope', directory: 'nope' } as unknown as MountOptions['trailingSlash']
+      await start(s => s.serve(root, { trailingSlash: unknown }).serve(other)).bootstrap()
+
+      expect(await answer('/docs/guide.html/')).toEqual([200, 'docs/guide.html'])
+      expect(await answer('/docs/other.html/')).toEqual([200, 'docs/other.html'])
+
+      const res = await app!.request('/docs/a', manual)
+      expect([res.status, res.headers.get('location')]).toEqual([301, '/docs/a/'])
+    })
+
+    it("keeps a file URL with a slash served when only directory is 'serve'", async () => {
+      const root = await tree('slash', ['top.html', 'docs/guide.html', 'docs/index.html', 'docs/a/index.html'])
+      await start(s => s.serve(root, { trailingSlash: { directory: 'serve' } })).bootstrap()
+
+      expect(await answer('/docs/guide.html/')).toEqual([200, 'docs/guide.html'])
+    })
   })
 
   describe('under requireAuthenticatedByDefault()', () => {
@@ -748,6 +812,17 @@ describe('staticFiles', () => {
       expect(res.status).toBe(404)
     })
 
+    it("answers 404 with a trailing slash when trailingSlash.file is 'not-found'", async () => {
+      await start(s => s.serve(root, { trailingSlash: { file: 'not-found' } })).bootstrap()
+      const alias = `/assets/app.${fp(files['assets/app.js']!.hash)}.js`
+
+      const slashed = await app!.request(`${alias}/`)
+      const bare = await app!.request(alias)
+
+      expect(slashed.status).toBe(404)
+      expect([bare.status, await bare.text()]).toEqual([200, 'x'.repeat(2048)])
+    })
+
     it('is not registered for a file unrouted names', async () => {
       await start(s => s.serve(root, { unrouted: ['index.html'] })).bootstrap()
 
@@ -845,6 +920,22 @@ describe('staticFiles', () => {
       expect(err).toBeInstanceOf(ErrStaticRouteConflict)
       expect(firstLine(err)).toBe(
         `Cannot register "/assets/*": "${name(open, 'assets/a.js')}" and "${name(closed, 'assets/b.js')}" both answer it`,
+      )
+    })
+
+    // One route carries one rule for a trailing slash: merging the two would apply one mount's to the other's files.
+    it.each<[string, MountOptions['trailingSlash']]>([
+      ['file', { file: 'not-found' }],
+      ['directory', { directory: 'serve' }],
+    ])('from two mounts sharing a directory that disagree on trailingSlash.%s', async (_member, trailingSlash) => {
+      const plain = await tree('plain', ['assets/a.js'])
+      const strict = await tree('strict', ['assets/b.js'])
+
+      const err = await refusal(s => s.serve(plain).serve(strict, { trailingSlash }))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/assets/*": "${name(plain, 'assets/a.js')}" and "${name(strict, 'assets/b.js')}" both answer it`,
       )
     })
 
@@ -1049,6 +1140,26 @@ describe('staticFiles', () => {
       expect(await redirected(url)).toEqual([200, null, body])
     })
 
+    it.each([
+      ['/docs', 'docs/index.html'],
+      ['/docs/a', 'docs/a/index.html'],
+      ['/docs/', 'docs/index.html'],
+    ])("serves %s in place when trailingSlash.directory is 'serve'", async (url, body) => {
+      const root = await tree('docs', ['docs/index.html', 'docs/a/index.html'])
+      await start(s => s.serve(root, { trailingSlash: { directory: 'serve' } })).bootstrap()
+
+      expect(await redirected(url)).toEqual([200, null, body])
+    })
+
+    it("serves a mount's prefix in place when trailingSlash.directory is 'serve'", async () => {
+      await start(s => s.serve(spa, { prefix: '/app', trailingSlash: { directory: 'serve' } })).bootstrap()
+
+      const [status, location, body] = await redirected('/app')
+
+      expect([status, location]).toEqual([200, null])
+      expect(body).toContain('<div id="root">')
+    })
+
     it("redirects a mount's prefix to the mount's index", async () => {
       await start(s => s.serve(spa, { prefix: '/app' })).bootstrap()
 
@@ -1156,6 +1267,49 @@ describe('staticFiles', () => {
 
         const location = (await redirected(url))[1]
         expect(location === null || /^\/[^/\\]/.test(location), String(location)).toBe(true)
+      },
+    )
+  })
+
+  describe('trailingSlash through the configuration schema', () => {
+    async function configured(mount: object): Promise<void> {
+      const appConfigSchema = $t.Object(
+        { app: $t.Object({ static: $t.Object(StaticConfigSchema.properties, { default: {} }) }, { default: {} }) },
+        { default: {} },
+      )
+      const config = newConfiguration(appConfigSchema)
+        .source(new InlineConfigSource({ app: { static: { mounts: [mount] } } }))
+        .build().config
+
+      app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }), config }).use(
+        staticFiles((s, { config }) => s.config(config.app.static)),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+      await app.bootstrap()
+    }
+
+    it('reads trailingSlash from a mount', async () => {
+      const root = await tree('cfg', ['docs/guide.html', 'docs/index.html'])
+      await configured({ root, trailingSlash: { file: 'not-found', directory: 'serve' } })
+
+      const slashed = await app!.request('/docs/guide.html/')
+      const bare = await app!.request('/docs/guide.html')
+      const directory = await app!.request('/docs', { redirect: 'manual' })
+
+      expect(slashed.status).toBe(404)
+      expect([bare.status, await bare.text()]).toEqual([200, 'docs/guide.html'])
+      expect([directory.status, directory.headers.get('location'), await directory.text()]).toEqual([
+        200,
+        null,
+        'docs/index.html',
+      ])
+    })
+
+    it.each([[{ file: 'redirect' }], [{ directory: 'not-found' }]])(
+      'refuses the value it does not know in %j',
+      async trailingSlash => {
+        const root = await tree('cfg', ['docs/guide.html'])
+
+        await expect(configured({ root, trailingSlash })).rejects.toThrow(ErrConfigValidation)
       },
     )
   })

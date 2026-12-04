@@ -103,25 +103,26 @@ Run the build tool, then the CLI, with `@caffeinejs/cli` as a development depend
 `.serve(root, options)` adds one mount. `root` is a directory, relative to the working directory, or a `file:` URL. Every
 option is optional.
 
-| Option            | Default        | What it does                                                                                                          |
-| ----------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `prefix`          | `'/'`          | The URL prefix the files register under, without the application's base path.                                         |
-| `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                                |
-| `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up; `'live'` reads it per request. |
-| `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                            |
-| `negotiate`       | none           | Serves files differing only in extension at their path without it, chosen by `Accept`.                                |
-| `dotfiles`        | `'well-known'` | Which paths with a segment starting with `.` the mount serves: `'well-known'`, `'ignore'`, `'deny'`, `'allow'`.       |
-| `exclude`         | `[]`           | Globs of files the mount never serves: no route, no `sendFile`, no listing entry.                                     |
-| `openapi`         | `false`        | Lists the mount's routes in a generated OpenAPI document.                                                             |
-| `listing`         | `false`        | Answers a directory URL without an index with a listing: `true` for JSON, or a renderer.                              |
-| `unrouted`        | `[]`           | Globs of files registered as no route, still sent by `sendFile`. `['**']` leaves every file off the router.           |
-| `fallback`        | none           | The manifest key of a document that answers a browser navigation no route claims.                                     |
-| `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                          |
-| `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                              |
-| `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                          |
-| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.             |
+| Option            | Default        | What it does                                                                                                                                                                                                              |
+| ----------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prefix`          | `'/'`          | The URL prefix the files register under, without the application's base path.                                                                                                                                             |
+| `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                                                                                                                                    |
+| `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up; `'live'` reads it per request.                                                                                                     |
+| `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                                                                                                                                |
+| `negotiate`       | none           | Serves files differing only in extension at their path without it, chosen by `Accept`.                                                                                                                                    |
+| `dotfiles`        | `'well-known'` | Which paths with a segment starting with `.` the mount serves: `'well-known'`, `'ignore'`, `'deny'`, `'allow'`.                                                                                                           |
+| `exclude`         | `[]`           | Globs of files the mount never serves: no route, no `sendFile`, no listing entry.                                                                                                                                         |
+| `openapi`         | `false`        | Lists the mount's routes in a generated OpenAPI document.                                                                                                                                                                 |
+| `listing`         | `false`        | Answers a directory URL without an index with a listing: `true` for JSON, or a renderer.                                                                                                                                  |
+| `trailingSlash`   | see below      | `{ file, directory }`: a file URL with a trailing slash is served as without (`'serve'`) or a `404` (`'not-found'`); a directory URL without its slash is redirected to it (`'redirect'`) or served in place (`'serve'`). |
+| `unrouted`        | `[]`           | Globs of files registered as no route, still sent by `sendFile`. `['**']` leaves every file off the router.                                                                                                               |
+| `fallback`        | none           | The manifest key of a document that answers a browser navigation no route claims.                                                                                                                                         |
+| `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                                                                                                                              |
+| `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                                                                                                                                  |
+| `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                                                                                                                              |
+| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.                                                                                                                 |
 
-A directory index requested without its trailing slash gets a `301` to the URL with the slash.
+A directory index or listing requested without its trailing slash gets a `301` to the URL with the slash, and a file requested with one is served as without; `trailingSlash` changes either. Two mounts whose files share a top-level directory under one prefix must agree on it.
 
 One `staticFiles(...)` takes several `.serve(...)` calls, one mount each. Two mounts that answer one URL fail start-up
 with `ErrStaticRouteConflict`. When no `.serve(...)` was called, `.config(config.app.static)` reads the mounts from a
