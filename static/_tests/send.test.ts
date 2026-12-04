@@ -1,5 +1,4 @@
-import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, open, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -32,6 +31,7 @@ import {
   staticFiles,
   type StaticConfigurer,
 } from '../index.js'
+import { descriptorsOn, holdThreadpool, within } from './threadpool.js'
 
 const { fixtures, fixtures2: other, spa } = inject('fixtures')
 
@@ -318,7 +318,7 @@ describe('sendFile', () => {
   })
 
   // The 503 goes out while the open still waits, so nothing reads the descriptor it then gets: left open, every timed
-  // out request would hold one until the process exits. A FIFO keeps the open waiting until a writer comes.
+  // out request would hold one until the process exits. The held threadpool keeps the open waiting.
   it.skipIf(process.platform !== 'linux')('closes a file it opened after the handler timed out', async () => {
     const root = await mkdtemp(join(tmpdir(), 'caffeine-send-'))
 
@@ -335,19 +335,20 @@ describe('sendFile', () => {
       >
       app.mount(new Router().get('/pick', ctx => sendFile(ctx, 'slow.txt')))
       await app.bootstrap()
-      const fifo = join(await realpath(root), 'slow.txt')
-      await rm(fifo)
-      execFileSync('mkfifo', [fifo])
+      const file = join(await realpath(root), 'slow.txt')
+      const hold = await holdThreadpool()
 
-      expect((await app.request('/pick')).status).toBe(503)
-
-      // The writer's open completes the server's, and is then the only descriptor left on the FIFO.
-      const writer = await open(fifo, 'w')
       try {
-        await vi.waitFor(async () => expect(await descriptorsOn(fifo)).toBe(1))
+        expect((await within(app.request('/pick'), 'the 503')).status).toBe(503)
+
+        // The server's open runs, and what it does next waits: the file stays open until the threadpool is let go.
+        hold.passOne()
+        await vi.waitFor(() => expect(descriptorsOn(file)).toBe(1))
       } finally {
-        await writer.close()
+        await hold.release()
       }
+
+      await vi.waitFor(() => expect(descriptorsOn(file)).toBe(0))
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -536,11 +537,3 @@ describe('sendFile', () => {
     }
   })
 })
-
-/** How many of this process's descriptors are open on `path`. */
-async function descriptorsOn(path: string): Promise<number> {
-  const fds = await readdir('/proc/self/fd')
-  const targets = await Promise.all(fds.map(fd => readlink(`/proc/self/fd/${fd}`).catch(() => '')))
-
-  return targets.filter(target => target === path).length
-}

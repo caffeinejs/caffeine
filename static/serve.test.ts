@@ -17,6 +17,7 @@ import {
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest'
 
+import { descriptorsOn } from './_tests/threadpool.js'
 import { buildStatic } from './build/build.js'
 import { ErrStaticManifest, type StaticManifest } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
@@ -251,6 +252,26 @@ describe('serveFile', () => {
       await rm(dir, { recursive: true, force: true })
     }
   }, 5_000)
+
+  // A FIFO opens at once without a writer and reads as empty: streamed, it would end short of the length the headers
+  // state.
+  it('refuses a built file replaced by a FIFO and closes it', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-fifo-')))
+
+    try {
+      const path = join(dir, 'a.txt')
+      execFileSync('mkfifo', [path])
+
+      const file = { ...page, live: undefined, identity: { ...page.identity, path, size: 5 } }
+
+      await expect(serveFile(file, request({}), ROUTE)).rejects.toBeInstanceOf(ErrStaticManifest)
+      if (process.platform === 'linux') {
+        expect(descriptorsOn(path)).toBe(0)
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 
   // A file renamed into place between the live check and the open: its bytes must not go out under the old headers.
   it('answers a live file replaced since it was checked with a 404 error', async () => {

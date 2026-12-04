@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -32,6 +31,7 @@ import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from 'vitest'
 
 import { StaticConfigSchema } from './_spectypes/index.js'
+import { descriptorsOn, holdThreadpool, within } from './_tests/threadpool.js'
 import { assetURL } from './asset.js'
 import { buildStatic } from './build/build.js'
 import { verifyStatic } from './build/verify.js'
@@ -240,26 +240,27 @@ describe('staticFiles', () => {
   )
 
   // The 503 goes out while the open still waits, so nothing reads the descriptor it then gets: left open, every timed
-  // out request would hold one until the process exits. A FIFO keeps the open waiting until a writer comes.
+  // out request would hold one until the process exits. The held threadpool keeps the open waiting.
   it.skipIf(process.platform !== 'linux')('closes a file it opened after the handler timed out', async () => {
     const root = await tree('slow', ['slow.txt'])
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 30 * Millisecond }))
       .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
-    const fifo = join(await realpath(root), 'slow.txt')
-    await rm(fifo)
-    execFileSync('mkfifo', [fifo])
+    const file = join(await realpath(root), 'slow.txt')
+    const hold = await holdThreadpool()
 
-    expect((await app.request('/slow.txt')).status).toBe(503)
-
-    // The writer's open completes the server's, and is then the only descriptor left on the FIFO.
-    const writer = await open(fifo, 'w')
     try {
-      await vi.waitFor(async () => expect(await descriptorsOn(fifo)).toBe(1))
+      expect((await within(app.request('/slow.txt'), 'the 503')).status).toBe(503)
+
+      // The server's open runs, and what it does next waits: the file stays open until the threadpool is let go.
+      hold.passOne()
+      await vi.waitFor(() => expect(descriptorsOn(file)).toBe(1))
     } finally {
-      await writer.close()
+      await hold.release()
     }
+
+    await vi.waitFor(() => expect(descriptorsOn(file)).toBe(0))
   })
 
   // The engine aborts the timeout signal before it answers 503, and a hook may hold the answer: a file opened then
@@ -283,19 +284,28 @@ describe('staticFiles', () => {
       .useFn(holder)
       .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
-    const fifo = join(await realpath(root), 'slow.txt')
-    await rm(fifo)
-    execFileSync('mkfifo', [fifo])
+    const file = join(await realpath(root), 'slow.txt')
+    const hold = await holdThreadpool()
 
     const response = app.request('/slow.txt')
-    await started
-    // The writer's open completes the server's, and is then the only descriptor left on the FIFO.
-    const writer = await open(fifo, 'w')
+    // An answer that is not the held 503 settles the response instead, and the threadpool is let go below. Once the hook
+    // holds, the 503 settles it later: caught here, that rejection is no longer the race's.
+    const answeredFirst = response.then(res => Promise.reject(new Error(`Answered ${res.status} before the hook held`)))
+    answeredFirst.catch(() => undefined)
     try {
-      await vi.waitFor(async () => expect(await descriptorsOn(fifo)).toBe(1))
+      await within(Promise.race([started, answeredFirst]), 'the hook to hold the 503')
+      // The server's open runs while the hook holds the 503, and the file stays open until the threadpool is let go.
+      hold.passOne()
+      await vi.waitFor(() => expect(descriptorsOn(file)).toBe(1))
+      // Closed while the hook still holds the 503: the open file has been dealt with before the answer goes out.
+      await hold.release()
+      await vi.waitFor(() => expect(descriptorsOn(file)).toBe(0))
     } finally {
-      release()
-      await writer.close()
+      try {
+        await hold.release()
+      } finally {
+        release()
+      }
     }
 
     const res = await response
@@ -1486,14 +1496,6 @@ describe('staticFiles', () => {
     )
   })
 })
-
-/** How many of this process's descriptors are open on `path`. */
-async function descriptorsOn(path: string): Promise<number> {
-  const fds = await readdir('/proc/self/fd')
-  const targets = await Promise.all(fds.map(fd => readlink(`/proc/self/fd/${fd}`).catch(() => '')))
-
-  return targets.filter(target => target === path).length
-}
 
 // Node's client writes `path` as the request target verbatim, so a full URL goes out in absolute form, naming `named`.
 function absoluteFormGet(

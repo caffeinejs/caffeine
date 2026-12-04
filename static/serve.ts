@@ -1,4 +1,13 @@
-import { close, constants, createReadStream, fstat, lstatSync, open as openCallback, realpathSync } from 'node:fs'
+import {
+  close,
+  constants,
+  createReadStream,
+  fstat,
+  lstatSync,
+  open as openCallback,
+  realpathSync,
+  type Stats,
+} from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -325,9 +334,36 @@ async function openFile(
     throw failure
   }
 
-  if (live !== undefined && !(await stillChecked(fd, representation.path, live))) {
-    await new Promise<void>(resolve => close(fd, () => resolve()))
-    throw new ErrHTTPNotFound()
+  if (live !== undefined) {
+    if (!(await stillChecked(fd, representation.path, live))) {
+      await closeDescriptor(fd)
+      throw new ErrHTTPNotFound()
+    }
+  } else {
+    let stats: Stats
+
+    try {
+      stats = await statDescriptor(fd)
+    } catch (err) {
+      await closeDescriptor(fd)
+      const failure = new ErrStaticManifest(
+        representation.path,
+        'it opened but cannot be inspected',
+        'Restart the server after replacing the files it serves',
+      )
+      failure.cause = err
+      throw failure
+    }
+
+    // A FIFO swapped in opens at once and reads as empty: streamed, it would end short of the length the headers state.
+    if (!stats.isFile()) {
+      await closeDescriptor(fd)
+      throw new ErrStaticManifest(
+        representation.path,
+        'it is no longer a regular file, though it was one at start-up',
+        'Restart the server after replacing the files it serves',
+      )
+    }
   }
 
   // A descriptor rather than a `FileHandle`: its stream reads with callbacks, not a promise per chunk. It closes the
@@ -342,9 +378,7 @@ async function openFile(
  */
 async function stillChecked(fd: number, path: string, live: LiveCheck): Promise<boolean> {
   try {
-    const opened = await new Promise<{ dev: number; ino: number; size: number; mtimeMs: number }>((resolve, reject) =>
-      fstat(fd, (err, stats) => (err === null ? resolve(stats) : reject(err))),
-    )
+    const opened = await statDescriptor(fd)
 
     if (
       opened.dev !== live.dev ||
@@ -363,6 +397,14 @@ async function stillChecked(fd: number, path: string, live: LiveCheck): Promise<
   } catch {
     return false
   }
+}
+
+function statDescriptor(fd: number): Promise<Stats> {
+  return new Promise((resolve, reject) => fstat(fd, (err, stats) => (err === null ? resolve(stats) : reject(err))))
+}
+
+function closeDescriptor(fd: number): Promise<void> {
+  return new Promise(resolve => close(fd, () => resolve()))
 }
 
 function openDescriptor(path: string): Promise<number> {
