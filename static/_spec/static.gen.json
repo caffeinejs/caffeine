@@ -47,6 +47,32 @@
               }
             ]
           },
+          "negotiate": {
+            "type": "object",
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unmatched": {
+                "anyOf": [
+                  {
+                    "const": "preferred",
+                    "type": "string"
+                  },
+                  {
+                    "const": "not-acceptable",
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
           "dotfiles": {
             "anyOf": [
               {

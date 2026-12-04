@@ -4,6 +4,7 @@ import { createWebApplication } from '../../application.js'
 import { Router } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { ErrHTTPConflict } from './http.js'
+import { selectMediaType } from './serializer.js'
 
 function orders() {
   return new Router('/orders').post('/:id/pay', () => {
@@ -75,5 +76,26 @@ describe('problem negotiation', () => {
     expect(problem).toMatchObject({ ...stable, detail: 'Order 42 is already paid' })
     expect(markdown).toContain('status: 409\ncode: "ERR_HTTP_CONFLICT"\n')
     expect(markdown).toContain('## What happened\n\nOrder 42 is already paid\n')
+  })
+})
+
+describe('selectMediaType', () => {
+  const offered = ['text/html', 'text/markdown']
+
+  it.each([
+    ['text/html;q=0.5, text/markdown', 'text/markdown'],
+    ['text/markdown, text/html', 'text/markdown'],
+    ['text/markdown, text/html, text/markdown', 'text/html'],
+    ['text/html, text/markdown', 'text/html'],
+    ['*/*', 'text/html'],
+    ['text/*, text/markdown', 'text/markdown'],
+    ['text/markdown; charset=utf-8', 'text/markdown'],
+    ['Text/Markdown', 'text/markdown'],
+    [undefined, 'text/html'],
+    ['  ', 'text/html'],
+    ['image/png', undefined],
+    ['text/markdown;q=0', undefined],
+  ])('answers Accept %s with %s', (accept, expected) => {
+    expect(selectMediaType(accept, offered)).toBe(expected)
   })
 })

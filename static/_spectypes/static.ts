@@ -10,6 +10,12 @@ const mountSchema = $t.Object({
   anonymous: $t.Optional($t.Boolean()),
   mode: $t.Optional($t.UnionEnum(['manifest', 'scan', 'live'])),
   index: $t.Optional($t.Union([$t.String(), $t.Literal(false)])),
+  negotiate: $t.Optional(
+    $t.Object({
+      extensions: $t.Array($t.String()),
+      unmatched: $t.Optional($t.UnionEnum(['preferred', 'not-acceptable'])),
+    }),
+  ),
   dotfiles: $t.Optional($t.UnionEnum(['well-known', 'ignore', 'deny', 'allow'])),
   exclude: $t.Optional($t.Array($t.String())),
   openapi: $t.Optional($t.Boolean()),

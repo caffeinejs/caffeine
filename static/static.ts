@@ -37,6 +37,7 @@ import {
   validContentTypeHeader,
 } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
+import { groupOf, negotiated, negotiatedGroups, negotiationOf, type NegotiatedGroup } from './negotiate.js'
 import { readFileEntry, scan, type ScanOptions } from './scan/scan.js'
 import { FileResponder, prepareFile, rootOnDisk, type FilePolicy, type PreparedFile } from './serve.js'
 import { isDocumentRequest } from './spa.js'
@@ -101,6 +102,8 @@ export interface PreparedMount extends Omit<ServedMount, 'path' | 'urls'> {
   readonly listings: ReadonlyMap<string, DirectoryListing>
   /** `Cache-Control` of a listing, which has no validator to revalidate against. */
   readonly listingCacheControl: string
+  /** Each group of representations by its path without the extension: none on a live mount. */
+  readonly negotiated: ReadonlyMap<string, NegotiatedGroup>
 }
 
 // What the server computes for every file; `headers(file)` may not set them.
@@ -195,6 +198,7 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
   const openapi = options.openapi === true
   const index = options.index ?? 'index.html'
   const listing = listingOf(root, options)
+  const negotiation = negotiationOf(root, options.negotiate)
   const listingCacheControl = `${anonymous ? 'public' : 'private'}, no-cache`
 
   if (mode === 'live') {
@@ -217,6 +221,7 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
       listing,
       listings: new Map(),
       listingCacheControl,
+      negotiated: new Map(),
     }
   }
 
@@ -269,6 +274,8 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
             index,
           ),
     listingCacheControl,
+    negotiated:
+      negotiation === undefined ? new Map() : negotiatedGroups(root, routed, negotiation, { dotfiles, exclude }),
     aliases: new Map(
       routed.map(file => [
         fingerprinted(file.path, file.hash),
@@ -308,8 +315,8 @@ function listingOf(root: string, options: MountOptions): ListingRenderer | undef
 }
 
 /**
- * The native real path of a live mount's root, refusing what a live mount cannot serve: `fallback`, `unrouted`, and a
- * root that is not a directory.
+ * The native real path of a live mount's root, refusing what a live mount cannot serve: `fallback`, `unrouted`,
+ * `negotiate`, and a root that is not a directory.
  */
 function liveRoot(root: string, options: MountOptions): string {
   const refuse = (problem: string, ...solutions: string[]) =>
@@ -332,6 +339,14 @@ function liveRoot(root: string, options: MountOptions): string {
     throw refuse(
       'unrouted is not supported in live mode',
       'Add the files to exclude instead',
+      "Serve the directory with mode 'manifest' or 'scan'",
+    )
+  }
+
+  if (options.negotiate !== undefined) {
+    throw refuse(
+      'negotiate is not supported in live mode',
+      'Remove negotiate from the mount',
       "Serve the directory with mode 'manifest' or 'scan'",
     )
   }
@@ -524,6 +539,11 @@ type RouteTarget =
       readonly directory?: string
       /** Whether the file is a fingerprinted URL at the mount's root, not a file of the mount. */
       readonly alias?: true
+      /**
+       * Answers by `Accept` among these instead of `file`, which stays the stem's preferred file or the directory's
+       * configured index.
+       */
+      readonly group?: NegotiatedGroup
     }
   | {
       readonly kind: 'directory'
@@ -534,6 +554,8 @@ type RouteTarget =
       readonly indexes: Map<string, string>
       /** The listing of each directory without an index, by its key as the wildcard captures it, without a slash. */
       readonly listings: Map<string, DirectoryEntry>
+      /** Each group the route answers, by its key as the wildcard captures it. */
+      readonly groups: Map<string, NegotiatedGroup>
     }
   | {
       /** A directory's listing, at the directory's own URL: the mount's root, or a top-level directory. */
@@ -691,6 +713,20 @@ function checkRoutes(
             nested.kind === 'fallback',
           )
     }
+
+    for (const group of mount.negotiated.values()) {
+      const url = mount.prefix + group.path
+
+      if (
+        !group.routed ||
+        routes.has(url) ||
+        answeredByMount(matcher, url, group.path.slice(group.path.indexOf('/') + 1))
+      ) {
+        continue
+      }
+
+      throw new ErrStaticRouteConflict(atServer(url), describe(mount, group.representations[0]!.responder.file.path))
+    }
   }
 }
 
@@ -731,7 +767,11 @@ function routerFor(routers: Map<string, Router>, mine: symbol, anonymous: boolea
 function handlerOf(target: RouteTarget, location: (directory: string) => string): StaticHandler {
   switch (target.kind) {
     case 'file':
-      return fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
+      return fileHandler(
+        target.file,
+        target.directory === undefined ? undefined : location(target.directory),
+        target.group,
+      )
     case 'directory':
       return directoryHandler(
         target.files,
@@ -739,6 +779,7 @@ function handlerOf(target: RouteTarget, location: (directory: string) => string)
         new Map(
           [...target.listings].map(([lookup, entry]) => [lookup, { ...entry, location: location(entry.location) }]),
         ),
+        target.groups,
       )
     case 'listing':
       return listingHandler(target, location(target.directory))
@@ -829,6 +870,7 @@ function routesOf(mounts: readonly PreparedMount[], nested: boolean): Map<string
     }
 
     fileRoutes(plan, mount)
+    negotiatedRoutes(plan, mount)
     aliasRoutes(plan, mount)
     listingRoutes(plan, mount)
     fallbackRoutes(plan, mount)
@@ -910,6 +952,26 @@ function fileRoutes(plan: RoutePlan, mount: PreparedMount): void {
   }
 }
 
+/** Each group's URL: its path without the extension, routed as a file at the same place would be. */
+function negotiatedRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  for (const group of mount.negotiated.values()) {
+    if (!group.routed) {
+      continue
+    }
+
+    const url = mount.prefix + group.path
+    const preferred = group.representations[0]!.responder.file
+    claim(plan, url, mount, preferred.path)
+
+    const slash = group.path.indexOf('/')
+    if (slash === -1) {
+      plan.routes.set(url, { kind: 'file', file: preferred, mount, group })
+    } else {
+      directoryRoute(plan.routes, mount, group.path, preferred, slash).groups.set(group.path.slice(slash + 1), group)
+    }
+  }
+}
+
 /** The route of an index's directory, or its entry in the directory route `route` that captures it. */
 function indexRoute(
   plan: RoutePlan,
@@ -919,13 +981,14 @@ function indexRoute(
   route: (RouteTarget & { kind: 'directory' }) | undefined,
 ): void {
   const directory = indexURL(mount, file)
+  const group = groupOf(mount.negotiated, file)
   claim(plan, directory, mount, file.path)
 
   // The index's directory as its top-level directory's wildcard captures it: `''` at the mount's root and directly in
   // a top-level directory, whose URL is then a route of its own.
   const capture = directory.slice(mount.prefix.length + slash + 1)
   if (capture === '') {
-    plan.routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount, directory })
+    plan.routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount, directory, group })
     return
   }
 
@@ -933,6 +996,10 @@ function indexRoute(
   const lookup = capture.slice(0, -1)
   route!.files.set(lookup, file)
   route!.indexes.set(lookup, directory)
+
+  if (group !== undefined) {
+    route!.groups.set(lookup, group)
+  }
 }
 
 /** Each routed file's fingerprinted URL, routed as a file at the same place would be. */
@@ -1072,6 +1139,7 @@ function directoryRoute(
       first: file,
       indexes: new Map(),
       listings: new Map(),
+      groups: new Map(),
     } as const
     routes.set(url, created)
     return created
@@ -1125,16 +1193,21 @@ function describe(mount: PreparedMount, path: string): string {
 }
 
 /**
- * The handler of a file's route. An index given its directory's `location` sends a request without the trailing slash
- * there, so the page's relative URLs resolve against the directory.
+ * The handler of a file's route, or of a group's, which answers by `Accept`. An index given its directory's `location`
+ * sends a request without the trailing slash there, so the page's relative URLs resolve against the directory.
  */
-function fileHandler(file: PreparedFile, location: string | undefined): (ctx: IContext) => FileResponder | IContext {
+function fileHandler(
+  file: PreparedFile,
+  location: string | undefined,
+  group: NegotiatedGroup | undefined,
+): (ctx: IContext) => FileResponder | IContext {
   // A responder holds nothing of a request: one serves every request for the file.
   const responder = new FileResponder(file, 'route')
+  const answer = (ctx: IContext): FileResponder => (group === undefined ? responder : negotiated(ctx, group))
 
   return location === undefined
-    ? () => responder
-    : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file.cacheControl.route) : responder)
+    ? answer
+    : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file.cacheControl.route) : answer(ctx))
 }
 
 /** Whether `name` is one of `files` with a fingerprint before its extension, as `fingerprinted` writes it. */
@@ -1148,6 +1221,7 @@ function directoryHandler(
   files: ReadonlyMap<string, PreparedFile>,
   indexes: ReadonlyMap<string, string>,
   listings: ReadonlyMap<string, DirectoryEntry>,
+  groups: ReadonlyMap<string, NegotiatedGroup>,
 ): (ctx: IContext) => FileResponder | IContext {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
@@ -1172,6 +1246,11 @@ function directoryHandler(
     const location = indexes.get(lookup!)
     if (location !== undefined && unslashed(ctx)) {
       return toDirectory(ctx, location, file.cacheControl.route)
+    }
+
+    const group = groups.get(lookup!)
+    if (group !== undefined) {
+      return negotiated(ctx, group)
     }
 
     let responder = responders.get(file)

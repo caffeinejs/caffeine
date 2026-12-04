@@ -109,6 +109,7 @@ option is optional.
 | `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                                |
 | `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up; `'live'` reads it per request. |
 | `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                            |
+| `negotiate`       | none           | Serves files differing only in extension at their path without it, chosen by `Accept`.                                |
 | `dotfiles`        | `'well-known'` | Which paths with a segment starting with `.` the mount serves: `'well-known'`, `'ignore'`, `'deny'`, `'allow'`.       |
 | `exclude`         | `[]`           | Globs of files the mount never serves: no route, no `sendFile`, no listing entry.                                     |
 | `openapi`         | `false`        | Lists the mount's routes in a generated OpenAPI document.                                                             |
@@ -166,6 +167,48 @@ staticFiles(s => s.serve('web/dist', { listing: plain }))
 `render` receives a `DirectoryListing`: `path`, `directories`, `files` (each with `name`, `size`, `type` and
 `lastModified`) and `truncated`. A file name can hold markup, so a renderer for HTML or Markdown must escape the names it
 writes. A listing is `Cache-Control: private, no-cache`, or `public, no-cache` on an `anonymous` mount.
+
+### Content negotiation
+
+`negotiate` serves several representations of one resource at one URL and picks one by the request's `Accept`. List the
+extensions in preference order:
+
+```ts
+staticFiles(s => s.serve('web/dist', { negotiate: { extensions: ['.html', '.md'] } }))
+```
+
+With `docs/guide.html` and `docs/guide.md` in the directory, `/docs/guide` answers the representation `Accept` prefers:
+`text/markdown` gets `docs/guide.md`, and `text/html` gets `docs/guide.html`. Each file keeps its own URL, which never
+negotiates: `/docs/guide.html` answers exactly that file whatever `Accept` says.
+
+- A directory whose index has a sibling representation negotiates at its own URL: with `docs/index.html` and
+  `docs/index.md`, `/docs/` answers by `Accept`, and so does `/docs/index`. The extension order, not `index`, picks the
+  preferred representation there.
+- A resource needs at least two of the listed extensions present: a lone `about.html` gets no `/about`.
+- Only files the mount routes take part: `unrouted`, `exclude` and `dotfiles` leave a file out of its group. A stem the
+  mount would not serve gets no URL, such as `/static.manifest.json` for `static.manifest.json.html` and
+  `static.manifest.json.md`.
+- `/docs/guide/` answers as `/docs/guide`, as `/hello.txt/` answers as `/hello.txt`.
+- Preconditions, ranges, `HEAD` and `Accept-Encoding` work per chosen file, each with its own `ETag`. The stem URL has no
+  fingerprinted alias, and `sendFile`, `assetURL` and `assetIntegrity` are unchanged.
+
+`unmatched` decides what a request whose `Accept` names none of the extensions gets. `'preferred'`, the default, sends
+the first extension's file with `200`. `'not-acceptable'` throws `ErrHTTPNotAcceptable`, which the application's error
+handler answers with `406`. An absent or blank `Accept`, and a lone `*/*`, get the first extension's file in both cases.
+
+```ts
+staticFiles(s => s.serve('web/dist', { negotiate: { extensions: ['.html', '.md'], unmatched: 'not-acceptable' } }))
+```
+
+Every negotiated answer, `200`, `304`, `HEAD` and `406` alike, names `Accept` in `Vary`; a file's answer also names
+`Accept-Encoding`, and a `Vary: *` from `headers` covers both. A CDN or proxy in front of the server must honor `Vary`,
+or not cache any negotiated URL, a directory's such as `/docs/` included: one that keys on the URL alone hands the first
+representation it stored to every client.
+
+Start-up fails with `ErrConfiguration` for fewer than two extensions, an entry that is not a leading dot and a name, a
+repeated extension ignoring case, two files for one extension of one resource (`guide.html` and `guide.HTML`), and two
+representations of one resource served as the same media type (`.yml` and `.yaml`), which `Accept` could not tell apart.
+Negotiation works in `manifest` and `scan` modes: a `live` mount with `negotiate` fails start-up.
 
 ## Single-page applications
 
@@ -285,7 +328,7 @@ staticFiles(s =>
 ```
 
 - `sendFile`, `assetURL` and `assetIntegrity` do not read a live mount.
-- `fallback` and `unrouted` are refused on it.
+- `fallback`, `unrouted` and `negotiate` are refused on it.
 - Start-up fails when another mount of the same `staticFiles(...)` has a file under its prefix, or when its prefix lies
   under another mount's directory or fallback.
 - A symlink under the root, and a path that differs from a file's name only in case, answer `404`. On a case-folding

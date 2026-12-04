@@ -4,6 +4,7 @@ export type { MountOptions, StaticMountConfig, StaticOptions, StaticRoot } from 
 export * from './errors.js'
 export type { DirectoryListing, ListedFile, ListingRenderer } from './listing.js'
 export * from './manifest/index.js'
+export type { Negotiation } from './negotiate.js'
 export { sendFile, type StaticContext } from './send.js'
 export * from './spa.js'
 export { staticFiles, type StaticConfigurer } from './static.js'

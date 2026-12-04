@@ -2,6 +2,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ListingRenderer } from './listing.js'
 import type { DotfilePolicy, ManifestFile } from './manifest/manifest.js'
+import type { Negotiation } from './negotiate.js'
 
 /** What `.serve(...)` accepts as a mount root: a directory, named or as a `file:` URL. */
 export type StaticRoot = string | URL
@@ -31,9 +32,9 @@ export interface MountOptions {
    * Linux directory a case alias is not detected. Write a file to a temporary name and rename it into place: a file
    * still being written is served cut short. It serves uploaded HTML and SVG as such from the application's origin:
    * set `headers: () => ({ 'content-security-policy': 'sandbox' })` on one that holds uploads. `sendFile`,
-   * `assetURL` and `assetIntegrity` do not read it; `fallback` and `unrouted` are refused on it, and so is a prefix
-   * under which another mount of the same `staticFiles(...)` has a file, or which lies under another mount's
-   * directory or fallback.
+   * `assetURL` and `assetIntegrity` do not read it; `fallback`, `unrouted` and `negotiate` are refused on it, and so
+   * is a prefix under which another mount of the same `staticFiles(...)` has a file, or which lies under another
+   * mount's directory or fallback.
    */
   mode?: 'manifest' | 'scan' | 'live'
   /**
@@ -42,6 +43,14 @@ export interface MountOptions {
    * none. Default `'index.html'`.
    */
   index?: string | false
+  /**
+   * Serves files that differ only in one of `extensions`, such as `docs/guide.html` and `docs/guide.md`, at their
+   * path without the extension, `docs/guide`, choosing by `Accept`; a directory whose index has such a sibling
+   * negotiates at its own URL too, preferring by `extensions` whatever `index` names. Each file keeps its own URL,
+   * which never negotiates. Only files the mount routes take part, and only where two or more exist. Every
+   * negotiated answer names `Accept` in `Vary`. Refused on a live mount. Default: none.
+   */
+  negotiate?: Negotiation
   /**
    * Which paths with a segment starting with `.` the mount serves, in every mode, listings and the index a directory
    * resolves to included. `'deny'` answers `403` and needs `mode: 'live'`. A manifest's dotfile is served only when
