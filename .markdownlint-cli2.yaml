@@ -26,5 +26,6 @@ ignores:
   - 'docs/.ai/**'
   - 'graphify-out/**'
   - 'test/**/*.md'
+  - '**/_testdata/**'
 
 noProgress: true
