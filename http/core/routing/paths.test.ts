@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { createWebApplication } from '../../application.js'
 import { ErrConfiguration } from '../error/common.js'
 import {
   literalPrefix,
@@ -11,6 +12,7 @@ import {
   routeURL,
   underPrefix,
 } from './paths.js'
+import { Router } from './programmatic/programmatic.js'
 
 const text = (text: string) => ({ kind: 'text', text })
 const param = (name: string, regex?: string) => ({ kind: 'param', name, regex })
@@ -63,17 +65,42 @@ describe('normalizeGroupPath', () => {
     ['/', ''],
     ['', ''],
     ['//catalog', '/catalog'],
-    ['/t/:id(\\d+)', '/t/:id(\\d+)'],
+    ['/a::b', '/a::b'],
   ])('reads %j as %j', (path, expected) => {
     expect(normalizeGroupPath(path)).toBe(expected)
   })
 
-  // A router, group, controller or mount path is simple: what a wildcard or an optional segment would leave below it
-  // is not a path a route or a middleware can start from.
-  it.each(['/files/*', '/pets/:id?'])('refuses %j, which holds a wildcard or an optional segment', path => {
-    expect(firstLine(() => normalizeGroupPath(path))).toBe(
-      `Cannot use "${path}" as a router path: it holds a wildcard or an optional segment`,
+  // A router, group, controller or mount path is simple: it holds literal segments only, and the routes under it hold
+  // the parameters.
+  it.each(['/user/:id', '/t/:id(\\d+)', '/geo/:lat-:lng', '/files/*', '/pets/:id?'])(
+    'refuses %j, which holds a parameter, a wildcard or an optional segment',
+    path => {
+      expect(firstLine(() => normalizeGroupPath(path))).toBe(
+        `Cannot use "${path}" as a router path: it holds a parameter, a wildcard or an optional segment`,
+      )
+    },
+  )
+
+  // Read rooted, as the router reads it: `::summary?` becomes `/::summary?`, an optional segment.
+  it('refuses a path that holds an optional segment only once rooted', () => {
+    expect(firstLine(() => normalizeGroupPath('::summary?'))).toBe(
+      'Cannot use "::summary?" as a router path: it holds a parameter, a wildcard or an optional segment',
     )
+  })
+
+  // A middleware under a router compares its path with the request's as text: a router path the matcher reads as a
+  // pattern would let a request reach a route that middleware never sees.
+  it('refuses at start-up a router whose path holds a pattern only once rooted', async () => {
+    const path: string = '::summary?'
+    const app = createWebApplication().mount(new Router(path).use('/', (_ctx, next) => next()).get('/', () => 'ok'))
+
+    try {
+      await expect(app.bootstrap()).rejects.toThrow(
+        'Cannot use "::summary?" as a router path: it holds a parameter, a wildcard or an optional segment',
+      )
+    } finally {
+      await app.close().catch(() => undefined)
+    }
   })
 })
 

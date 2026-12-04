@@ -58,16 +58,12 @@ describe('openapi', () => {
   // A browser follows the page's links from where it opened the page: they resolve on the page's own origin, under the
   // path it was opened at, whatever the request path spelled, and both answer.
   it.each([
-    ['a parameter', '/tenants/:id', '/tenants/42/docs', '/tenants/42'],
-    ['an encoded "/" in a value', '/tenants/:id', '/tenants/a%2Fb/docs', '/tenants/a%2Fb'],
-    ['a value holding a quote and "<"', '/api/v:version', '/api/v1%22%3E%3Cx/docs', '/api/v1%22%3E%3Cx'],
     ['an escaped ":"', '/service::name', '/service:name/docs', '/service:name'],
-    ['a parameter named wildcard', '/w/:wildcard', '/w/x/docs', '/w/x'],
-    ['a parameter name with "$"', '/teams/:$team', '/teams/red/docs', '/teams/red'],
+    ['an escaped ":" beside a quote and "<"', '/v::"><x', '/v:%22%3E%3Cx/docs', '/v:%22%3E%3Cx'],
     // A trailing slash never makes another route, so the page answers there too and its links climb out of it.
-    ['a trailing "/" after the page', '/tenants/:id', '/tenants/42/docs/', '/tenants/42'],
+    ['a trailing "/" after the page', '/service::name', '/service:name/docs/', '/service:name'],
     // The query is not part of the path the links are relative to, though it holds a "/".
-    ['a query after the page', '/tenants/:id', '/tenants/42/docs?next=/a/', '/tenants/42'],
+    ['a query after the page', '/service::name', '/service:name/docs?next=/a/', '/service:name'],
   ])('links the docs page under %s to where it was opened', async (_, path, url, root) => {
     await expectLinks(path, url, root, o => o.public())
   })
@@ -103,20 +99,18 @@ describe('openapi', () => {
     await expectLinks('/api', '/api/v1/docs', '/api/v1', o => o.public().base('/v1/'))
   })
 
-  // The plugin's own base is a path pattern too: the links keep the values it matched.
-  it('links a docs page under a base with a parameter to where it was opened', async () => {
-    await expectLinks('/tenants/:tenant', '/tenants/acme/versions/2/docs', '/tenants/acme/versions/2', o =>
-      o.public().base('/versions/:version([0-9]+)'),
-    )
+  // A page served at the scope's own path is opened with the scope's last segment as its last; a trailing slash never
+  // makes another route, so it lies past the page.
+  it.each([
+    ['/service:name', '/service:name'],
+    ['/service:name/', '/service:name'],
+  ])('links a docs page served at the scope path to the scope, at %s', async (url, root) => {
+    await expectLinks('/service::name', url, root, o => o.public().docs('/'), '')
   })
 
-  // A page served at the scope's own path is opened with the scope's last value as its last segment; a trailing slash
-  // never makes another route, so it lies past the page.
-  it.each([
-    ['/tenants/42', '/tenants/42'],
-    ['/tenants/42/', '/tenants/42'],
-  ])('links a docs page served at the scope path to the scope, at %s', async (url, root) => {
-    await expectLinks('/tenants/:id', url, root, o => o.public().docs('/'), '')
+  // The plugin's own base may hold an escaped ":" too: the links follow the request's spelling under it.
+  it('links a docs page under a base with an escaped ":" to where it was opened', async () => {
+    await expectLinks('/api', '/api/v:1/docs', '/api/v:1', o => o.public().base('/v::1'))
   })
 
   // A browser reads a link starting with "//" as naming another host: a base spelled that way is read as "/catalog".

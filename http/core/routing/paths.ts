@@ -11,7 +11,7 @@ export function joinRoutePath(base: string, routePath: string): string {
  * The URL a route answers at, its prefix, group path and route path joined as the server joins them. Each part is
  * normalized here, so a raw path from configuration may be passed.
  *
- * @throws ErrConfiguration when the prefix or the group path holds a wildcard or an optional segment.
+ * @throws ErrConfiguration when the prefix or the group path holds a parameter, a wildcard or an optional segment.
  */
 export function routeURL(prefix: string | undefined, groupPath: string, routePath: string): string {
   const base = (prefix === undefined ? '' : normalizeGroupPath(prefix)) + normalizeGroupPath(groupPath)
@@ -107,23 +107,24 @@ function scan(pattern: string): RoutePatternPart[] {
 
 /**
  * A router, group, controller, prefix or mount path, or a plugin path that becomes one: rooted, without a trailing
- * `/`. The root is `''`. Such a path holds literal segments and parameters only.
+ * `/`. The root is `''`. Such a path holds literal segments only.
  *
- * @throws ErrConfiguration when the path holds a wildcard or an optional segment.
+ * @throws ErrConfiguration when the path holds a parameter, a wildcard or an optional segment.
  */
 export function normalizeGroupPath(path: string): string {
-  if (parseRoutePattern(path).some(part => part.kind === 'wildcard' || part.kind === 'optional')) {
+  const normalized = normalizeLiteralPath(path)
+  if (parseRoutePattern(normalized).some(part => part.kind !== 'text')) {
     throw new ErrConfiguration(
-      errMessage(`Cannot use "${path}" as a router path: it holds a wildcard or an optional segment`)
+      errMessage(`Cannot use "${path}" as a router path: it holds a parameter, a wildcard or an optional segment`)
         .solutions(
-          'Put the wildcard or the optional segment on a route: a router, group, controller or mount path holds literal segments and parameters only',
+          'Put the parameter, the wildcard or the optional segment on a route: a router, group, controller or mount path holds literal segments only',
         )
         .reference('@caffeinejs/http', ErrConfiguration)
         .build(),
     )
   }
 
-  return normalizeLiteralPath(path)
+  return normalized
 }
 
 /** A route path: rooted, without a trailing `/`. The root is `/`. */
