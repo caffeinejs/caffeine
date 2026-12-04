@@ -98,6 +98,7 @@ async function scan(token) {
   try {
     status = await new Promise((resolve, reject) => {
       // No blame: the report scopes issues with git diff, and blame stalls the emulated scanner on an arm64 host.
+      // The JS/TS analyzer runs out of its default Node heap (about 2 GB) on the whole working tree.
       const args = [
         ...compose,
         'run',
@@ -105,6 +106,7 @@ async function scan(token) {
         'scanner',
         `-Dsonar.projectKey=${projectKey}`,
         '-Dsonar.scm.disabled=true',
+        '-Dsonar.javascript.node.maxspace=4096',
       ]
       const child = spawn('docker', args, {
         cwd: root,

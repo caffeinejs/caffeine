@@ -14,6 +14,7 @@ import { mergeValue } from './_merge.js'
 import { foldAuthz } from './inherit.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
 import { normalizeGroupPath, normalizeRoutePath } from './paths.js'
+import type { LiteralGroupPath } from './programmatic/types.js'
 import type {
   BodyMode,
   RouteAuthz,
@@ -49,7 +50,7 @@ export class RouteGroupBuilder {
   #hooks?: Hooks
   #methodHooks?: Array<[RequestHookName, string | symbol]>
 
-  path(path: string) {
+  path<P extends string>(path: LiteralGroupPath<P>) {
     this.#path = path
     return this
   }
@@ -88,7 +89,7 @@ export class RouteGroupBuilder {
     return this
   }
 
-  prefix(prefix: string) {
+  prefix<P extends string>(prefix: LiteralGroupPath<P>) {
     this.#prefix = prefix
     return this
   }

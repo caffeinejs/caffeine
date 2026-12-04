@@ -32,6 +32,7 @@ import type {
   DeclaredRoute,
   JoinGroupPath,
   JoinPath,
+  LiteralGroupPath,
   MergeDeps,
   PrefixRoutePaths,
   RouteHandler,
@@ -86,7 +87,7 @@ export class Router<
 
   readonly #state: RouterState
 
-  constructor(path: GP = '' as GP) {
+  constructor(path: LiteralGroupPath<GP> = '' as LiteralGroupPath<GP>) {
     this.#state = {
       builder: new RouteGroupBuilder(),
       path,
@@ -111,7 +112,7 @@ export class Router<
    * Declares what `ctx.vars` carries for every route of the group and of the groups nested under it.
    *
    * ```ts
-   * const pets = new Router('/pets/:petID').vars<{ tenant: Tenant }>()
+   * const pets = new Router('/pets').vars<{ tenant: Tenant }>()
    *
    * pets.get('/:id').handler(ctx => ctx.vars.tenant)
    * ```
@@ -120,7 +121,7 @@ export class Router<
    * `tenant?: Tenant` when the middleware that sets it does not cover every route.
    *
    * Written as a call rather than `new Router<Vars>(path)` because naming one type argument stops the compiler
-   * inferring the rest, which would drop the group's path and with it the handler's parameter types.
+   * inferring the rest, which would drop the group's path from the routes the router declares.
    */
   vars<V2>(): Router<V2, C, GD, GP, R> {
     return this as unknown as Router<V2, C, GD, GP, R>
@@ -194,18 +195,18 @@ export class Router<
    * override its own.
    */
   group<CP extends string, CR>(
-    path: CP,
+    path: LiteralGroupPath<CP>,
     configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => Router<any, any, any, any, CR>,
   ): Router<V, C, GD, GP, R | CR>
   group<CP extends string>(
-    path: CP,
+    path: LiteralGroupPath<CP>,
     configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => unknown,
   ): this
   group<CP extends string>(
-    path: CP,
+    path: LiteralGroupPath<CP>,
     configure: (router: Router<V, C, GD, JoinGroupPath<GP, CP>, never>) => unknown,
   ): this {
-    const child = new Router<V, C, GD, JoinGroupPath<GP, CP>, never>(path as unknown as JoinGroupPath<GP, CP>)
+    const child = new Router<V, C, GD, JoinGroupPath<GP, CP>, never>(path as never)
     configure(child)
     this.#state.children.push(stateOf(child)!)
     return this
@@ -222,7 +223,7 @@ export class Router<
    * itself, directly or through the routers under it, is refused at start-up.
    */
   mount<MP extends string, const RS extends ReadonlyArray<Router<any, any, any, any, any>>>(
-    path: MP,
+    path: LiteralGroupPath<MP>,
     ...routers: RS
   ): Router<V, C, GD, GP, R | PrefixRoutePaths<RoutesOf<RS[number]>, JoinGroupPath<GP, MP>>>
   mount<const RS extends ReadonlyArray<Router<any, any, any, any, any>>>(

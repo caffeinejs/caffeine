@@ -298,7 +298,7 @@ export function DevTools<C = unknown>(configure?: FeatureConfigurer<DevToolsBuil
  * Serves the devtools on a server that already exists: the application's own with `.use(devTools())`, a listener's
  * with `l.use(devTools())`. The server's own gate and fallback policy apply to them as to every route there, and
  * `authorize(...)` adds what they require. On a router they serve under its path, and the index links each tool's
- * routes as patterns: a parameter in the router's path stays a parameter there.
+ * routes as patterns.
  *
  * Prefer `.install(DevTools())`, which keeps them off the port the application serves its users on.
  *

@@ -152,12 +152,12 @@ describe('staticFiles', () => {
   })
 
   // A request may name its target in absolute form, authority included: the router matches its path, so the lookup
-  // must take the scope's segments off that path, or an escape in a parameter's value would read as part of the file's.
+  // must take the scope's segments off that path, not off the whole target.
   it('finds a file under a directory under a router from an absolute-form request target', async () => {
     const root = await tree('absolute', ['assets/App.js'])
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .mount(new Router('/tenants/:id').use(staticFiles(s => s.serve(root)))) as WebApplication<
+      .mount(new Router('/tenants').use(staticFiles(s => s.serve(root)))) as WebApplication<
       never,
       never,
       unknown,
@@ -165,7 +165,7 @@ describe('staticFiles', () => {
     >
     const { address } = await app.run()
 
-    const res = await absoluteFormGet(address.origin, '/tenants/a%2Bb/assets/App.js?v=1')
+    const res = await absoluteFormGet(address.origin, '/tenants/assets/App.js?v=1')
 
     expect(res).toEqual({ status: 200, body: 'assets/App.js' })
   })
@@ -693,20 +693,15 @@ describe('staticFiles', () => {
       expect([bare.status, await bare.text(), slashed.status, await slashed.text()]).toEqual([200, index, 200, index])
     })
 
-    // What the router's path matched is the router's: an escape in a parameter's value is no part of the file's URL,
-    // and a "/" inside a parameter's pattern is no segment of it.
-    it.each([
-      ['/tenants/:id', 'escaped', '/tenants/a%2Bb/assets/App.js'],
-      ['/tenants/:id([^/]+)', 'regex', '/tenants/42/assets/App.js'],
-      ['/release(v1/files)', 'parenthesis', '/release(v1/files)/assets/App.js'],
-    ])('finds a file under a directory under %s', async (path, name, url) => {
-      const root = await tree(`scoped-${name}`, ['assets/App.js'])
+    // What the router's path holds is the router's: a "/" inside its parentheses is no segment of the file's URL.
+    it('finds a file under a directory under a router path holding a "/" in parentheses', async () => {
+      const root = await tree('scoped-parenthesis', ['assets/App.js'])
       app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) }).mount(
-        new Router(path).use(staticFiles(s => s.serve(root))),
+        new Router('/release(v1/files)').use(staticFiles(s => s.serve(root))),
       ) as WebApplication<never, never, unknown, NodeAdapter>
       await app.bootstrap()
 
-      const res = await app.request(url)
+      const res = await app.request('/release(v1/files)/assets/App.js')
       expect([res.status, await res.text()]).toEqual([200, 'assets/App.js'])
     })
   })

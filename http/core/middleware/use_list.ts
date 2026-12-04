@@ -113,7 +113,7 @@ function assertLiteralPrefixes(path: MiddlewarePath): void {
         errMessage(`Cannot add middleware at "${entry}": a middleware path is a literal prefix`)
           .solutions(
             'Use the literal prefix before the parameter, such as "/tenants", and read the value in the middleware',
-            "Or add it from a plugin on a Router at that path: it then covers that router's routes only",
+            'Or add it from a plugin on a Router at the literal prefix, such as "/tenants", whose routes hold the parameter: it then covers that router\'s routes only',
             'Leave the query and fragment out of the path',
           )
           .reference('@caffeinejs/http', ErrConfiguration)

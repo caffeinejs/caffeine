@@ -20,6 +20,41 @@ export type Simplify<T> = { [K in keyof T]: T[K] } & {}
  */
 export type PathParams<P extends string> = string extends P ? Record<string, string> : ParamsOfPath<P>
 
+/**
+ * A router, group, mount, controller or prefix path as the compiler checks it: `P` when it holds literal segments only,
+ * and otherwise a message the call fails to compile on. A path that is not a literal type passes, and start-up checks
+ * it.
+ */
+export type LiteralGroupPath<P extends string> = string extends P
+  ? P
+  : [PatternPaths<P>] extends [never]
+    ? P
+    : `Cannot use "${PatternPaths<P>}" as a router path: it holds a parameter, a wildcard or an optional segment`
+
+// The members of `P` that hold a parameter, a wildcard or an optional segment, each read on its own.
+type PatternPaths<P extends string> = P extends unknown ? (HoldsPattern<P> extends true ? P : never) : never
+
+// A `:` or a `*` outside each `::`, or a last segment the router reads as optional.
+type HoldsPattern<P extends string> = HoldsMarker<P> extends true ? true : IsOptionalSegment<LastSegment<Trimmed<P>>>
+
+// Tail-recursive, chunk by chunk between each `::`, so a long path stays within the compiler's depth.
+type HoldsMarker<P extends string> = P extends `${infer Head}::${infer Tail}`
+  ? Head extends `${string}${':' | '*'}${string}`
+    ? true
+    : HoldsMarker<Tail>
+  : P extends `${string}${':' | '*'}${string}`
+    ? true
+    : false
+
+type LastSegment<P extends string> = P extends `${string}/${infer Rest}` ? LastSegment<Rest> : P
+
+// A segment starting with `:`, holding no constraint and ending in `?`: `::summary?` is optional.
+type IsOptionalSegment<S extends string> = S extends `:${string}?`
+  ? S extends `${string}${'(' | ')'}${string}`
+    ? false
+    : true
+  : false
+
 type ParamsOfPath<P extends string> = P extends `${infer Lead}:${infer Tail}`
   ? Tail extends `:${infer After}`
     ? ParamsOfPath<After>
