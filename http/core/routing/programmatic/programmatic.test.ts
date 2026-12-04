@@ -88,6 +88,24 @@ describe('Router.use', () => {
 })
 
 describe('Router on… methods', () => {
+  // A subclass names its own methods freely: one called `addHook` that adds through `onRequest` must not loop.
+  it('adds the hooks of a subclass that has a method named addHook of its own', async () => {
+    class TracedRouter extends Router {
+      readonly trace: string[] = []
+
+      addHook(): this {
+        return this.onRequest(() => void this.trace.push('onRequest'))
+      }
+    }
+    const router = new TracedRouter()
+    router.addHook().get('/', () => 'ok')
+    app = createWebApplication().mount(router) as WebApplication
+    await app.bootstrap()
+
+    expect((await app.request('/')).status).toBe(200)
+    expect(router.trace).toEqual(['onRequest'])
+  })
+
   // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
   // compile. Each hook pushes its method's name, and they are added in reverse, so a wrong point changes the trace. The
   // second request ends aborted: its caller cancels the body.

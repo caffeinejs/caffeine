@@ -10,7 +10,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
-import type { OnErrorHook, OnSendHook, RequestHook, RequestHookMethods } from '../../lifecycle/lifecycle.js'
+import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import type { RouteExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
 import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
@@ -24,6 +24,8 @@ import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.j
  * Opened by a verb method on a {@link Router} and closed by {@link handler}, which returns the group so the next
  * route can be chained off it. Every call re-types the chain: a `schema` narrows the context, an `inject` widens
  * the dependencies, and the handler is checked against both.
+ *
+ * Its `on…` methods cover this route alone, after its routers' hooks.
  */
 export class RouteChain<
   S extends RouteValidationSchema,
@@ -35,11 +37,12 @@ export class RouteChain<
   GP extends string,
   M extends string,
   R,
-> implements RequestHookMethods<V, C> {
+> extends RequestHookAdder<V, C> {
   readonly #owner: Router<V, C, GD, GP, R>
   readonly #state: RouteState
 
   constructor(owner: Router<V, C, GD, GP, R>, state: RouteState) {
+    super()
     this.#owner = owner
     this.#state = state
   }
@@ -176,43 +179,8 @@ export class RouteChain<
     return this
   }
 
-  /**
-   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers this route alone, after its
-   * routers' hooks.
-   */
-  onRequest(fn: RequestHook<V, C>): this {
-    this.#state.builder.onRequest(fn as RequestHook)
-    return this
-  }
-
-  onBeforeHandler(fn: RequestHook<V, C>): this {
-    this.#state.builder.onBeforeHandler(fn as RequestHook)
-    return this
-  }
-
-  onSend(fn: OnSendHook<V, C>): this {
-    this.#state.builder.onSend(fn as OnSendHook)
-    return this
-  }
-
-  onResponse(fn: RequestHook<V, C>): this {
-    this.#state.builder.onResponse(fn as RequestHook)
-    return this
-  }
-
-  onError(fn: OnErrorHook<V, C>): this {
-    this.#state.builder.onError(fn as OnErrorHook)
-    return this
-  }
-
-  onRequestAborted(fn: RequestHook<V, C>): this {
-    this.#state.builder.onRequestAborted(fn as RequestHook)
-    return this
-  }
-
-  onRequestEnd(fn: RequestHook<V, C>): this {
-    this.#state.builder.onRequestEnd(fn as RequestHook)
-    return this
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void {
+    this.#state.builder[name](fn as never)
   }
 
   /**

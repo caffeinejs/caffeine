@@ -110,6 +110,73 @@ export interface ServerHookMethods<C = unknown> {
   onClose(fn: ServerHooks<C>['onClose']): this
 }
 
+export const kAddHook = Symbol('@caffeinejs/http:addHook')
+
+export abstract class RequestHookAdder<
+  V = Record<never, never>,
+  C = Record<never, never>,
+> implements RequestHookMethods<V, C> {
+  onRequest(fn: RequestHook<V, C>): this {
+    this[kAddHook]('onRequest', fn)
+    return this
+  }
+
+  onBeforeHandler(fn: RequestHook<V, C>): this {
+    this[kAddHook]('onBeforeHandler', fn)
+    return this
+  }
+
+  onSend(fn: OnSendHook<V, C>): this {
+    this[kAddHook]('onSend', fn)
+    return this
+  }
+
+  onResponse(fn: RequestHook<V, C>): this {
+    this[kAddHook]('onResponse', fn)
+    return this
+  }
+
+  onError(fn: OnErrorHook<V, C>): this {
+    this[kAddHook]('onError', fn)
+    return this
+  }
+
+  onRequestAborted(fn: RequestHook<V, C>): this {
+    this[kAddHook]('onRequestAborted', fn)
+    return this
+  }
+
+  onRequestEnd(fn: RequestHook<V, C>): this {
+    this[kAddHook]('onRequestEnd', fn)
+    return this
+  }
+
+  /** Adds `fn` at `name`. */
+  protected abstract [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void
+}
+
+export abstract class HookAdder<C = unknown>
+  extends RequestHookAdder<Record<never, never>, C>
+  implements ServerHookMethods<C>
+{
+  onRoute(fn: ServerHooks<C>['onRoute']): this {
+    this[kAddHook]('onRoute', fn)
+    return this
+  }
+
+  onReady(fn: ServerHooks<C>['onReady']): this {
+    this[kAddHook]('onReady', fn)
+    return this
+  }
+
+  onClose(fn: ServerHooks<C>['onClose']): this {
+    this[kAddHook]('onClose', fn)
+    return this
+  }
+
+  protected abstract override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void
+}
+
 /** The request points, in the order a request meets them. */
 export const REQUEST_HOOK_NAMES: readonly RequestHookName[] = [
   'onRequest',

@@ -4,7 +4,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
-import type { HookFn, HookName } from './core/lifecycle/lifecycle.js'
+import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import {
   isMiddlewareClass,
@@ -44,7 +44,7 @@ export interface SlotIdentity {
  * order written. Every operation is refused unless {@link resolve} is running, so a context kept past its slot is
  * refused whether the slot finished or failed; the identity stays readable.
  */
-export class PluginSlot implements ScopedServer<any> {
+export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   /** What was mounted while the slot was open, in call order. */
   readonly mounted: AnyRouter[] = []
 
@@ -60,6 +60,7 @@ export class PluginSlot implements ScopedServer<any> {
    * @param parent - The slot this one is nested in.
    */
   constructor(prefix = '', parent?: PluginSlot) {
+    super()
     this.#prefix = prefix
     this.#nested = parent !== undefined
   }
@@ -218,46 +219,6 @@ export class PluginSlot implements ScopedServer<any> {
     return steps
   }
 
-  onRequest(fn: HookFn<'onRequest', any>): this {
-    return this.#hook('onRequest', fn)
-  }
-
-  onBeforeHandler(fn: HookFn<'onBeforeHandler', any>): this {
-    return this.#hook('onBeforeHandler', fn)
-  }
-
-  onSend(fn: HookFn<'onSend', any>): this {
-    return this.#hook('onSend', fn)
-  }
-
-  onResponse(fn: HookFn<'onResponse', any>): this {
-    return this.#hook('onResponse', fn)
-  }
-
-  onError(fn: HookFn<'onError', any>): this {
-    return this.#hook('onError', fn)
-  }
-
-  onRequestAborted(fn: HookFn<'onRequestAborted', any>): this {
-    return this.#hook('onRequestAborted', fn)
-  }
-
-  onRequestEnd(fn: HookFn<'onRequestEnd', any>): this {
-    return this.#hook('onRequestEnd', fn)
-  }
-
-  onRoute(fn: HookFn<'onRoute', any>): this {
-    return this.#hook('onRoute', fn)
-  }
-
-  onReady(fn: HookFn<'onReady', any>): this {
-    return this.#hook('onReady', fn)
-  }
-
-  onClose(fn: HookFn<'onClose', any>): this {
-    return this.#hook('onClose', fn)
-  }
-
   mount(...routers: AnyRouter[]): this {
     assertOpen(this.#open, 'mount')
     this.mounted.push(...routers)
@@ -283,14 +244,13 @@ export class PluginSlot implements ScopedServer<any> {
     return this
   }
 
-  #hook(name: HookName, fn: HookFn<HookName, any>): this {
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     // Set only while an entry of an open slot runs.
     if (this.#running === undefined) {
       throw slotClosed(name)
     }
 
     this.#running.hook(name, fn as HookFn<HookName>)
-    return this
   }
 }
 
@@ -304,11 +264,12 @@ export function isServerScope(server: ScopedServer<any>): boolean {
 }
 
 /** One entry's `context.server`: its slot's, open only while that entry's start-up part runs. */
-class EntryServer implements ScopedServer<any> {
+class EntryServer extends HookAdder<any> implements ScopedServer<any> {
   readonly #slot: PluginSlot
   #open = true
 
   constructor(slot: PluginSlot) {
+    super()
     this.#slot = slot
   }
 
@@ -344,46 +305,6 @@ class EntryServer implements ScopedServer<any> {
     this.#open = false
   }
 
-  onRequest(fn: HookFn<'onRequest', any>): this {
-    return this.#hook('onRequest', fn)
-  }
-
-  onBeforeHandler(fn: HookFn<'onBeforeHandler', any>): this {
-    return this.#hook('onBeforeHandler', fn)
-  }
-
-  onSend(fn: HookFn<'onSend', any>): this {
-    return this.#hook('onSend', fn)
-  }
-
-  onResponse(fn: HookFn<'onResponse', any>): this {
-    return this.#hook('onResponse', fn)
-  }
-
-  onError(fn: HookFn<'onError', any>): this {
-    return this.#hook('onError', fn)
-  }
-
-  onRequestAborted(fn: HookFn<'onRequestAborted', any>): this {
-    return this.#hook('onRequestAborted', fn)
-  }
-
-  onRequestEnd(fn: HookFn<'onRequestEnd', any>): this {
-    return this.#hook('onRequestEnd', fn)
-  }
-
-  onRoute(fn: HookFn<'onRoute', any>): this {
-    return this.#hook('onRoute', fn)
-  }
-
-  onReady(fn: HookFn<'onReady', any>): this {
-    return this.#hook('onReady', fn)
-  }
-
-  onClose(fn: HookFn<'onClose', any>): this {
-    return this.#hook('onClose', fn)
-  }
-
   mount(...routers: AnyRouter[]): this {
     assertOpen(this.#open, 'mount')
     this.#slot.mount(...routers)
@@ -402,10 +323,9 @@ class EntryServer implements ScopedServer<any> {
     return this
   }
 
-  #hook(name: HookName, fn: HookFn<HookName, any>): this {
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     assertOpen(this.#open, name)
     this.#slot[name](fn as never)
-    return this
   }
 }
 

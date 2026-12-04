@@ -385,6 +385,55 @@ describe('the Node platform', () => {
     }
   })
 
+  it('cancels the streamed answer of a response destroyed before it is sent, and logs nothing', async () => {
+    const error = vi.fn()
+    const cancelled = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes.get('/gone').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.outgoing.destroy()
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(KiB))
+        },
+        cancel() {
+          cancelled.resolve()
+        },
+      })
+    })
+    const { port } = await serve(routes, { logger: { error } })
+
+    await raw(port, 'GET /a/gone HTTP/1.1\r\nHost: x\r\n\r\n').catch(() => undefined)
+    await cancelled.promise
+
+    expect(error).toHaveBeenCalledTimes(0)
+  })
+
+  it('logs a Node stream answer that fails as it is dropped for a destroyed response', async () => {
+    const error = vi.fn()
+    const dropped = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes.get('/gone').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.outgoing.destroy()
+      return new Readable({
+        read() {},
+        destroy(_err, callback) {
+          dropped.resolve()
+          callback(new Error('the source failed to close'))
+        },
+      })
+    })
+    const { port } = await serve(routes, { logger: { error } })
+
+    await raw(port, 'GET /a/gone HTTP/1.1\r\nHost: x\r\n\r\n').catch(() => undefined)
+    await dropped.promise
+    await new Promise(resolve => setImmediate(resolve))
+
+    const sending = error.mock.calls.filter(call => call[1] === 'Cannot send the streamed answer')
+    expect(sending.length).toBe(1)
+  })
+
   it('cuts the response when the source of a streamed answer fails part-way, and logs it', async () => {
     const error = vi.fn()
     const routes = new Router('/a')
@@ -989,6 +1038,32 @@ describe('hooks on Node', () => {
     await ended
 
     expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+  })
+
+  it('runs onRequestAborted for a streamed answer whose response was destroyed before it was sent', async () => {
+    const trace: string[] = []
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .mount(
+          new Router('/x').get('/', ctx => {
+            assert(ctx.platform.name === 'node')
+            ctx.platform.outgoing.destroy()
+            return new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new Uint8Array(KiB))
+                controller.close()
+              },
+            })
+          }),
+        ),
+    )
+
+    await raw(Number(new URL(origin).port), 'GET /x HTTP/1.1\r\nHost: x\r\n\r\n').catch(() => undefined)
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })
 
   it('runs onRequestAborted for a request a forced close cuts', async () => {

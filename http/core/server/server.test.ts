@@ -1427,6 +1427,48 @@ describe('HTTPServer', () => {
     }
   })
 
+  // As with onError above: the container may be disposed by then.
+  it('never answers again a request a forced close cut while its failing onSend hook ran', async () => {
+    const sending = latch()
+    const held = latch()
+    const failed = latch()
+    const onError = vi.fn()
+    const logger = capturing()
+
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+          .onError(onError)
+          .onSend(async () => {
+            sending.release()
+            await held.promise
+            failed.release()
+            throw new Error('send')
+          }),
+    )
+
+    try {
+      const pending = served.request('/s').catch((err: unknown) => err)
+      await sending.promise
+      await served.close().catch(() => undefined)
+      held.release()
+      await failed.promise
+      await tick()
+
+      expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error) }),
+        'onSend hook failed',
+      )
+      expect(onError).toHaveBeenCalledTimes(0)
+    } finally {
+      held.release()
+    }
+  })
+
   it('answers a plain 503 after close, without the container', async () => {
     const served = await serve(new Router('/s').get('/').handler(() => 'ok'))
     await served.close()
@@ -1543,6 +1585,30 @@ describe('HTTPServer', () => {
       expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
     })
   }
+
+  it('runs onRequestAborted at once, not onResponse, for a request whose signal aborted before it was served', async () => {
+    const trace: string[] = []
+    const ended = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        trace.push('handler')
+        return 'ok'
+      }),
+      a =>
+        a
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .onResponse(() => void trace.push('onResponse'))
+          .onRequestEnd(() => {
+            trace.push('onRequestEnd')
+            ended.release()
+          }),
+    )
+
+    await Promise.resolve(fetchOn(served, '/s', { signal: AbortSignal.abort() })).catch(() => undefined)
+    await ended.promise
+
+    expect(trace).toEqual(['onRequestAborted', 'handler', 'onRequestEnd'])
+  })
 
   it('throws from app.fetch called inside a request of the same application, logs it, and close() still resolves', async () => {
     const error = vi.fn()

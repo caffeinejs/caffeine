@@ -130,23 +130,28 @@ export function createNodePlatform(logger: Logger): NodePlatform {
 
 /** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
 function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
-  hooks.cancelWith(() => destroy(res))
-
-  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, err => {
+  const failed = (err: Error | null | undefined): void => {
     // A response closed early is the client leaving, a reset HTTP/2 stream included: nothing failed here.
     if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       // The platform never sees the request ID, so the method and URL stand in for it.
       logger.error({ err, method: res.req.method, url: res.req.url }, 'Cannot send the streamed answer')
     }
-  })
-
-  // A stream may still read from the scope until it ends. A response already closed will not close again.
-  const settle = (): void => hooks.sent(!cutShort(res))
-  if (destroyed(res)) {
-    settle()
-  } else {
-    onceClose(res, settle)
   }
+
+  // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
+  if (destroyed(res)) {
+    source.once('error', failed)
+    ;(source as { destroy?: () => void }).destroy?.()
+    hooks.sent(false)
+    return
+  }
+
+  hooks.cancelWith(() => destroy(res))
+
+  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, failed)
+
+  // A stream may still read from the scope until it ends.
+  onceClose(res, () => hooks.sent(!cutShort(res)))
 }
 
 /**

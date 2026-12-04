@@ -7,7 +7,7 @@ import type { ServerConfigurer } from '../../server.js'
 import { ServerDefinition } from '../../server_definition.js'
 import { ErrConfiguration } from '../error/common.js'
 import { HookRegistration } from '../lifecycle/batch.js'
-import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from '../lifecycle/lifecycle.js'
+import { HookAdder, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
 import {
   parseUse,
   type MiddlewareFactory,
@@ -36,13 +36,16 @@ import type { ServerSettings } from '../server/settings.js'
  * What a route on it requires is what its router or controller declares, `router.authorize(...)` or
  * `@Authorize(...)`, exactly as on the application's own server. Authenticating takes a gate registered here,
  * `use(authentication())`.
+ *
+ * Its `on…` methods add to this listener's server, at their place among the `.use(...)` calls, as the application's
+ * `on…` methods add to its own: nothing the application adds there reaches this server. They throw `ErrPipelineSealed`
+ * once this server is built.
  */
-export class ListenerBuilder<C = unknown, S extends object = ServerSettings>
-  implements RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C>
-{
+export class ListenerBuilder<C = unknown, S extends object = ServerSettings> extends HookAdder<C> {
   readonly #definition: ServerDefinition<C>
 
   constructor(definition: ServerDefinition<C>) {
+    super()
     this.#definition = definition
   }
 
@@ -74,102 +77,6 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings>
   mount(...routers: AnyRouter[]): this {
     this.#definition.routers.push(...routers)
     return this
-  }
-
-  /**
-   * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
-   * Like every `on…` method, it adds to this listener's server, at its place among the `.use(...)` calls, as the
-   * application's `on…` methods add to its own: nothing the application adds there reaches this server.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onRequest(fn: HookFn<'onRequest', C>): this {
-    return this.#hook('onRequest', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs right before the handler, once the request is validated.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onBeforeHandler(fn: HookFn<'onBeforeHandler', C>): this {
-    return this.#hook('onBeforeHandler', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs before the answer goes out, and may replace its body.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onSend(fn: HookFn<'onSend', C>): this {
-    return this.#hook('onSend', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs once the answer has left. It does not run for an aborted
-   * request.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onResponse(fn: HookFn<'onResponse', C>): this {
-    return this.#hook('onResponse', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that observes a failure, and cannot handle it.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onError(fn: HookFn<'onError', C>): this {
-    return this.#hook('onError', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs when a request ends before its answer has left whole, in place of
-   * `onResponse`. It runs at once, while the handler or an `onRequest` hook may still run: release what a request holds
-   * in `onRequestEnd`.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onRequestAborted(fn: HookFn<'onRequestAborted', C>): this {
-    return this.#hook('onRequestAborted', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs last for every request, after `onResponse` or `onRequestAborted`. A
-   * handler that timed out, answered early or was cut may still be running.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onRequestEnd(fn: HookFn<'onRequestEnd', C>): this {
-    return this.#hook('onRequestEnd', fn)
-  }
-
-  /**
-   * Adds a synchronous hook to this listener's server that runs once for each route, before it serves.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onRoute(fn: HookFn<'onRoute', C>): this {
-    return this.#hook('onRoute', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs once it is built, before it serves a request.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onReady(fn: HookFn<'onReady', C>): this {
-    return this.#hook('onReady', fn)
-  }
-
-  /**
-   * Adds a hook to this listener's server that runs once it has stopped serving and answered every request in flight.
-   *
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  onClose(fn: HookFn<'onClose', C>): this {
-    return this.#hook('onClose', fn)
   }
 
   /**
@@ -237,9 +144,8 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings>
     return this
   }
 
-  #hook(name: HookName, fn: HookFn<HookName, C>): this {
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void {
     this.#definition.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
-    return this
   }
 }
 

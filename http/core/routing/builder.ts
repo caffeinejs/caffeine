@@ -9,10 +9,8 @@ import type { Guard } from '../guards/guard.js'
 import {
   assertHookName,
   REQUEST_HOOK_NAMES,
-  type OnErrorHook,
-  type OnSendHook,
-  type RequestHook,
-  type RequestHookMethods,
+  kAddHook,
+  RequestHookAdder,
   type RequestHookName,
   type RequestHooks,
 } from '../lifecycle/lifecycle.js'
@@ -36,7 +34,8 @@ import type {
   RouteValidationSchema,
 } from './spec.js'
 
-export class RouteGroupBuilder implements RequestHookMethods {
+/** Its `on…` methods cover every route of the group, after the hooks already added. */
+export class RouteGroupBuilder extends RequestHookAdder {
   #path?: string
   #prefix?: string
   #header?: Map<string, string | string[]>
@@ -143,43 +142,8 @@ export class RouteGroupBuilder implements RequestHookMethods {
     return this
   }
 
-  /**
-   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers every route of the group,
-   * after the hooks already added.
-   */
-  onRequest(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequest', [fn], false)
-    return this
-  }
-
-  onBeforeHandler(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onBeforeHandler', [fn], false)
-    return this
-  }
-
-  onSend(fn: OnSendHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onSend', [fn], false)
-    return this
-  }
-
-  onResponse(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onResponse', [fn], false)
-    return this
-  }
-
-  onError(fn: OnErrorHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onError', [fn], false)
-    return this
-  }
-
-  onRequestAborted(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequestAborted', [fn], false)
-    return this
-  }
-
-  onRequestEnd(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequestEnd', [fn], false)
-    return this
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks[RequestHookName]): void {
+    this.#hooks = addHooks(this.#hooks, name, [fn], false)
   }
 
   /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */
@@ -247,7 +211,8 @@ export class RouteGroupBuilder implements RequestHookMethods {
   }
 }
 
-export class RouteBuilder implements RequestHookMethods {
+/** Its `on…` methods cover this route alone, after the hooks already added. */
+export class RouteBuilder extends RequestHookAdder {
   #header?: Map<string, string | string[]>
   #path?: string
   #method?: string[]
@@ -362,43 +327,8 @@ export class RouteBuilder implements RequestHookMethods {
     return this
   }
 
-  /**
-   * Adds a hook that runs once the route is matched. Like every `on…` method, it covers this route alone, after the
-   * hooks already added.
-   */
-  onRequest(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequest', [fn], false)
-    return this
-  }
-
-  onBeforeHandler(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onBeforeHandler', [fn], false)
-    return this
-  }
-
-  onSend(fn: OnSendHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onSend', [fn], false)
-    return this
-  }
-
-  onResponse(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onResponse', [fn], false)
-    return this
-  }
-
-  onError(fn: OnErrorHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onError', [fn], false)
-    return this
-  }
-
-  onRequestAborted(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequestAborted', [fn], false)
-    return this
-  }
-
-  onRequestEnd(fn: RequestHook): this {
-    this.#hooks = addHooks(this.#hooks, 'onRequestEnd', [fn], false)
-    return this
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks[RequestHookName]): void {
+    this.#hooks = addHooks(this.#hooks, name, [fn], false)
   }
 
   /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */
