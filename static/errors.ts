@@ -1,5 +1,5 @@
 import { ErrCaffeineWebApplication } from '@caffeinejs/http'
-import { errMessage } from '@caffeinejs/std/err'
+import { errMessage, type ErrMessageBuilder } from '@caffeinejs/std/err'
 
 /**
  * ErrStaticScanInProduction is thrown at start-up by a `mode: 'scan'` mount where `NODE_ENV` is `production` and
@@ -23,9 +23,10 @@ export class ErrStaticScanInProduction extends ErrCaffeineWebApplication {
 
 /**
  * ErrStaticRouteConflict is thrown at start-up when two files of one `staticFiles(...)` registration answer one URL:
- * two mounts listing one path, an index directory equal to another file's URL, or a nested mount whose directory
- * route takes in another's files, or a mount's fallback at another's directory route or taking in its files. Without
- * `second`, another route of the registration answers the file's URL, as the router matches it.
+ * two mounts listing one path, an index directory equal to another file's URL, a file at another file's fingerprinted
+ * URL, or a nested mount whose directory route takes in another's files, or a mount's fallback at another's directory
+ * route or taking in its files. Without `second`, another route of the registration answers the file's URL, as the
+ * router matches it.
  */
 export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
   /**
@@ -50,34 +51,71 @@ export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
 }
 
 /**
- * ErrSendFileUnavailable is thrown when `sendFile` is called on a server with no `staticFiles(...)` installed, on
- * one whose `staticFiles(...)` serves no root, with a root no mount serves, or on a request no route matched.
+ * Why a static helper could not answer: the request matched no route (`'unmatched'`), no `staticFiles(...)` is
+ * installed (`'uninstalled'`) or it serves no root (`'empty'`), no mount serves the root given (`'root'`), the mount
+ * lists no such file (`'unlisted'`), or `unrouted` keeps the file off the router (`'unrouted'`).
  */
-export class ErrSendFileUnavailable extends ErrCaffeineWebApplication {
-  /**
-   * @param installed - Whether `staticFiles(...)` is installed; read only without a `root`
-   * @param matched - Whether the request matched a route; read only without a `root`
-   */
-  constructor(root?: string, installed = false, matched = true) {
-    const message =
-      root !== undefined
-        ? errMessage(`Cannot send a file from "${root}": no mount serves it`).solutions(
-            'Pass a root a .serve(...) call serves',
-            `Add .serve("${root}") to staticFiles(...)`,
-          )
-        : !matched
-          ? errMessage('Cannot send a file: the request matched no route, so no mount can be found').solutions(
-              'Answer the request from a route, such as a "/*" route that calls sendFile',
-            )
-          : installed
-            ? errMessage('Cannot send a file: staticFiles(...) serves no root').solutions(
-                'Add .serve(root) to staticFiles(...)',
-              )
-            : errMessage('Cannot send a file: staticFiles(...) is not installed').solutions(
-                'Install staticFiles(s => s.serve(root)) on the server that serves this route',
-              )
+export type StaticFileMiss = 'unmatched' | 'uninstalled' | 'empty' | 'root' | 'unlisted' | 'unrouted'
 
-    super(message.reference('@caffeinejs/static', ErrSendFileUnavailable).build(), 'ERR_SEND_FILE_UNAVAILABLE')
-    this.name = 'ErrSendFileUnavailable'
+/**
+ * ErrStaticFileUnavailable is thrown by `sendFile`, `assetURL` and `assetIntegrity` when no mount can answer the call:
+ * see {@link StaticFileMiss}.
+ */
+export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
+  /**
+   * @param path - The path the helper was given, named by `assetURL` and `assetIntegrity`
+   * @param root - The mount's root, read by `'root'`, `'unlisted'` and `'unrouted'`
+   */
+  constructor(
+    helper: 'sendFile' | 'assetURL' | 'assetIntegrity',
+    reason: StaticFileMiss,
+    path?: string,
+    root?: string,
+  ) {
+    const call =
+      helper === 'sendFile'
+        ? 'send a file'
+        : helper === 'assetURL'
+          ? `build the URL of "${path}"`
+          : `read the integrity of "${path}"`
+    let message: ErrMessageBuilder
+
+    switch (reason) {
+      case 'unmatched':
+        message = errMessage(`Cannot ${call}: the request matched no route, so no mount can be found`).solutions(
+          `Answer the request from a route, such as a "/*" route that calls ${helper}`,
+        )
+        break
+      case 'uninstalled':
+        message = errMessage(`Cannot ${call}: staticFiles(...) is not installed`).solutions(
+          'Install staticFiles(s => s.serve(root)) on the server that serves this route',
+        )
+        break
+      case 'empty':
+        message = errMessage(`Cannot ${call}: staticFiles(...) serves no root`).solutions(
+          'Add .serve(root) to staticFiles(...)',
+        )
+        break
+      case 'root':
+        message = errMessage(`Cannot ${call} from "${root}": no mount serves it`).solutions(
+          'Pass a root a .serve(...) call serves',
+          `Add .serve("${root}") to staticFiles(...)`,
+        )
+        break
+      case 'unlisted':
+        message = errMessage(`Cannot ${call}: the mount of "${root}" lists no such file`).solutions(
+          'Pass the manifest key of a file the mount lists, such as "assets/app.js"',
+          'Run buildStatic({ root }) from @caffeinejs/static/build after the front-end build',
+        )
+        break
+      case 'unrouted':
+        message = errMessage(
+          `Cannot ${call}: unrouted keeps the file off the router of "${root}", so no URL answers it`,
+        ).solutions('Remove the file from unrouted on its mount', 'Send it with sendFile from a route of your own')
+        break
+    }
+
+    super(message.reference('@caffeinejs/static', ErrStaticFileUnavailable).build(), 'ERR_STATIC_FILE_UNAVAILABLE')
+    this.name = 'ErrStaticFileUnavailable'
   }
 }

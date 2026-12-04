@@ -32,7 +32,8 @@ export interface MountOptions {
   index?: string | false
   /**
    * Globs of files registered as no route, still sent by `sendFile`, such as a single-page application's shell
-   * `['index.html']`, or `['**']` for a bundle served only through `sendFile`. Default `[]`.
+   * `['index.html']`, or `['**']` for a bundle served only through `sendFile`. Such a file has no fingerprinted URL.
+   * Default `[]`.
    */
   unrouted?: readonly string[]
   /**
@@ -50,8 +51,8 @@ export interface MountOptions {
    */
   cacheControl?: string
   /**
-   * How long a file `immutable` matches is cached, written as `max-age` in whole seconds with `immutable`. At least
-   * one second. Default `365 * Day`.
+   * How long a file `immutable` matches, and every fingerprinted URL, is cached, written as `max-age` in whole seconds
+   * with `immutable`. At least one second. Default `365 * Day`.
    */
   immutableMaxAge?: Duration
   /**

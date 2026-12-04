@@ -24,7 +24,7 @@ import { Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, inject, it, vi } from 'vitest'
 
 import { buildStatic } from '../build/index.js'
-import { ErrSendFileUnavailable, sendFile, staticFiles, type StaticConfigurer } from '../index.js'
+import { ErrStaticFileUnavailable, sendFile, staticFiles, type StaticConfigurer } from '../index.js'
 
 const { fixtures, fixtures2: other, spa } = inject('fixtures')
 
@@ -371,7 +371,7 @@ describe('sendFile', () => {
     await app.bootstrap()
 
     expect((await app.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe('Cannot send a file: staticFiles(...) is not installed')
   })
 
@@ -397,7 +397,7 @@ describe('sendFile', () => {
 
     const res = await app.request('/nothing')
 
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe(
       'Cannot send a file: the request matched no route, so no mount can be found',
     )
@@ -421,7 +421,7 @@ describe('sendFile', () => {
     )
 
     expect((await app!.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe('Cannot send a file: staticFiles(...) serves no root')
   })
 
@@ -440,8 +440,8 @@ describe('sendFile', () => {
     )
 
     expect((await started.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
-    expect((thrown as ErrSendFileUnavailable).code).toBe('ERR_SEND_FILE_UNAVAILABLE')
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
+    expect((thrown as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
     expect((thrown as Error).message.split('\n')[0]).toBe(`Cannot send a file from "${other}": no mount serves it`)
   })
 })

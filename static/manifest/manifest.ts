@@ -22,17 +22,18 @@ export const VARIANT_DIRECTORY = '.static-variants'
  * over with other bytes; named by its file's, it is listed for no other file.
  */
 export function variantPath(file: string, variant: string, encoding: Encoding): string {
-  const name = (hash: string) => {
-    let end = hash.length
+  return `${VARIANT_DIRECTORY}/${base64URL(file)}.${base64URL(variant)}.${EXTENSION[encoding]}`
+}
 
-    while (end > 0 && hash[end - 1] === '=') {
-      end--
-    }
+/** A base64 hash as a URL or a file name can carry it: base64url, without padding. */
+export function base64URL(hash: string): string {
+  let end = hash.length
 
-    return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
+  while (end > 0 && hash[end - 1] === '=') {
+    end--
   }
 
-  return `${VARIANT_DIRECTORY}/${name(file)}.${name(variant)}.${EXTENSION[encoding]}`
+  return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
 }
 
 /** A compressed copy of a file, which the build keeps under {@link VARIANT_DIRECTORY}. */

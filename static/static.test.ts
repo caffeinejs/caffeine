@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -35,6 +36,9 @@ import { readManifest } from './manifest/read.js'
 import { staticFiles, type StaticConfigurer } from './static.js'
 
 const { spa, fixtures } = inject('fixtures')
+
+/** A fingerprint: the first 10 characters of a manifest hash, as base64url. */
+const fp = (hash: string) => hash.slice(0, 10).replaceAll('+', '-').replaceAll('/', '_')
 
 describe('staticFiles', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
@@ -103,7 +107,8 @@ describe('staticFiles', () => {
   const firstLine = (err: Error) => err.message.split('\n')[0]
   const NAVIGATE = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
 
-  // Thousands of files must not mean thousands of routes: start-up and router memory grow with directories instead.
+  // Thousands of files must not mean thousands of routes: start-up and router memory grow with directories instead. A
+  // fingerprinted URL adds a route only at the root, nested ones sharing their directory's.
   it('registers a route per file at the root, per directory under it, and per index URL', async () => {
     const urls: string[] = []
     const collecting = plugin(app => {
@@ -113,8 +118,18 @@ describe('staticFiles', () => {
     })
     await start(s => s.serve(spa, { prefix: '/app' }), [collecting]).bootstrap()
     const index = await readFile(join(spa, 'index.html'), 'utf8')
+    const { files } = await readManifest(spa)
 
-    expect(urls.toSorted()).toEqual(['/app', '/app/assets/*', '/app/favicon.svg', '/app/index.html'])
+    expect(urls.toSorted()).toEqual(
+      [
+        '/app',
+        '/app/assets/*',
+        '/app/favicon.svg',
+        `/app/favicon.${fp(files['favicon.svg']!.hash)}.svg`,
+        '/app/index.html',
+        `/app/index.${fp(files['index.html']!.hash)}.html`,
+      ].toSorted(),
+    )
     const slashed = await app!.request('/app/')
     const bare = await app!.request('/app')
     expect(slashed.status).toBe(200)
@@ -568,8 +583,135 @@ describe('staticFiles', () => {
     })
   })
 
+  describe('a fingerprinted URL', () => {
+    const IMMUTABLE = 'private, max-age=31536000, immutable'
+    let root: string
+    let files: StaticManifest['files']
+
+    beforeEach(async () => {
+      root = await tree('fp', ['logo.png', 'assets/app.js', 'index.html'], false)
+      await writeFile(join(root, 'assets/app.js'), 'x'.repeat(2048))
+      await buildStatic({ root })
+      files = (await readManifest(root)).files
+    })
+
+    it("answers with the file's bytes and ETag, cached as immutable", async () => {
+      await start(s => s.serve(root)).bootstrap()
+
+      const alias = await app!.request(`/assets/app.${fp(files['assets/app.js']!.hash)}.js`)
+      const plain = await app!.request('/assets/app.js')
+
+      expect(alias.status).toBe(200)
+      expect(await alias.text()).toBe('x'.repeat(2048))
+      expect(alias.headers.get('cache-control')).toBe(IMMUTABLE)
+      expect(alias.headers.get('etag')).toBe(plain.headers.get('etag'))
+    })
+
+    it('is public for an anonymous mount and lasts immutableMaxAge', async () => {
+      await start(s => s.serve(root, { anonymous: true, immutableMaxAge: 60 * Second })).bootstrap()
+
+      const res = await app!.request(`/logo.${fp(files['logo.png']!.hash)}.png`)
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('logo.png')
+      expect(res.headers.get('cache-control')).toBe('public, max-age=60, immutable')
+    })
+
+    it("answers 304 to the file's ETag", async () => {
+      await start(s => s.serve(root)).bootstrap()
+
+      const res = await app!.request(`/assets/app.${fp(files['assets/app.js']!.hash)}.js`, {
+        headers: { 'if-none-match': `"${files['assets/app.js']!.hash}"` },
+      })
+
+      expect(res.status).toBe(304)
+    })
+
+    it("negotiates the file's variants", async () => {
+      await start(s => s.serve(root)).bootstrap()
+
+      const res = await app!.request(`/assets/app.${fp(files['assets/app.js']!.hash)}.js`, {
+        headers: { 'accept-encoding': 'br' },
+      })
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('content-encoding')).toBe('br')
+      expect(res.headers.get('etag')).toBe(`"${files['assets/app.js']!.variants.br!.hash}"`)
+    })
+
+    // A cache that holds the alias as immutable must never be given other bytes under it.
+    it.each(['logo.png', 'assets/app.js'])('answers 404 to a stale fingerprint of %s', async name => {
+      await start(s => s.serve(root)).bootstrap()
+      const right = fp(files[name]!.hash)
+      const bad = `${right[0] === 'A' ? 'B' : 'A'}${right.slice(1)}`
+      const ext = name.slice(name.lastIndexOf('.'))
+
+      const res = await app!.request(`/${name.slice(0, -ext.length)}.${bad}${ext}`)
+
+      expect(res.status).toBe(404)
+    })
+
+    it('is not registered for a file unrouted names', async () => {
+      await start(s => s.serve(root, { unrouted: ['index.html'] })).bootstrap()
+
+      const res = await app!.request(`/index.${fp(files['index.html']!.hash)}.html`)
+
+      expect(res.status).toBe(404)
+    })
+
+    // A navigation the fallback would answer is still no file's stale fingerprint: the newer bytes never answer it.
+    it('answers 404 to a navigation to a stale fingerprint of a root file, on a mount with a fallback', async () => {
+      await start(s => s.serve(root, { fallback: 'index.html' })).bootstrap()
+      const right = fp(files['index.html']!.hash)
+      const bad = `${right[0] === 'A' ? 'B' : 'A'}${right.slice(1)}`
+
+      const stale = await app!.request(`/index.${bad}.html`, { headers: NAVIGATE })
+      const deep = await app!.request('/deep/link', { headers: NAVIGATE })
+
+      expect([stale.status, deep.status, await deep.text()]).toEqual([404, 200, 'index.html'])
+    })
+
+    // A name may hold a line separator, which a regular expression's "." does not match by default.
+    it('answers 404 to a stale fingerprint of a root file whose name holds a line separator', async () => {
+      const named = await tree('separator', ['index.html', 'releasenotes.html'])
+      await start(s => s.serve(named, { fallback: 'index.html' })).bootstrap()
+
+      const res = await app!.request(`/${encodeURIComponent('releasenotes')}.AAAAAAAAAA.html`, {
+        headers: NAVIGATE,
+      })
+
+      expect(res.status).toBe(404)
+    })
+  })
+
   describe('refuses two answers for one URL', () => {
     const name = (root: string, path: string) => relative(process.cwd(), join(root, path))
+
+    // A real file at another file's fingerprinted URL would answer one URL with two files.
+    it.each([['logo.png'], ['assets/logo.png']])('from a file at the fingerprinted URL of %s', async p => {
+      const alias = p.replace(/\.png$/, `.${fp(createHash('sha256').update(p).digest('base64'))}.png`)
+      const root = await tree('alias', [p, alias])
+
+      const err = await refusal(s => s.serve(root))
+
+      expect(err).toBeInstanceOf(ErrStaticRouteConflict)
+      expect(firstLine(err)).toBe(
+        `Cannot register "/${alias}": "${name(root, alias)}" and "${name(root, p)}" both answer it`,
+      )
+    })
+
+    it("from an application route at a file's fingerprinted URL", async () => {
+      const root = await tree('logo', ['logo.png'])
+      const url = `/logo.${fp((await readManifest(root)).files['logo.png']!.hash)}.png`
+      app = start(s => s.serve(root)).mount(new Router().get(url, () => 'app')) as WebApplication<
+        never,
+        never,
+        unknown,
+        NodeAdapter
+      >
+
+      await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_ROUTE_CONFLICT' })
+    })
 
     it('from two mounts', async () => {
       const one = await tree('one', ['a.txt'])

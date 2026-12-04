@@ -63,6 +63,8 @@ export interface Representation {
 export interface PreparedFile {
   /** The manifest key. */
   readonly path: string
+  /** The manifest's base64 SHA-256 of the file's bytes. */
+  readonly hash: string
   readonly identity: Representation
   readonly variants: readonly Representation[]
   /** The variants' codings, smallest first, as negotiation takes them. */
@@ -174,6 +176,7 @@ export function prepareFile(disk: RootOnDisk, path: string, entry: ManifestFile,
 
   return {
     path,
+    hash: entry.hash,
     identity,
     variants: prepared,
     encodings: variants.map(([encoding]) => encoding),
