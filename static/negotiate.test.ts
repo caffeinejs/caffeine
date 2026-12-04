@@ -212,6 +212,41 @@ describe('content negotiation', () => {
     expect(res.headers.vary).toBe('Accept, Accept-Encoding')
   })
 
+  describe('by the weight Accept gives each type', () => {
+    it.each([
+      ['an agent that prefers Markdown', 'text/markdown, text/html;q=0.9', 'docs/guide.md'],
+      ['a browser', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'docs/guide.html'],
+      ['the higher of two weights', 'text/html;q=0.5, text/markdown;q=0.8', 'docs/guide.md'],
+      ['a type rated zero beside a wildcard', 'text/html;q=0, */*', 'docs/guide.md'],
+      ['the most specific range over a broader one', 'text/*;q=0.2, text/markdown;q=0.1', 'docs/guide.html'],
+      ['a weight above 1, read as written', 'text/html, text/markdown;q=2', 'docs/guide.md'],
+      ['a weight after a tab', 'text/html;\tq=0, text/markdown;q=0.5', 'docs/guide.md'],
+    ])('serves %s what it rates highest', async (_client, accept, body) => {
+      await serve(await tree())
+
+      const res = await get('/docs/guide', { accept })
+      expect(res.status).toBe(200)
+      expect(res.body).toBe(body)
+      expect(res.headers.vary).toBe('Accept, Accept-Encoding')
+    })
+
+    it('sends the preferred representation when every type is rated zero', async () => {
+      await serve(await tree())
+
+      const res = await get('/docs/guide', { accept: 'text/html;q=0, text/markdown;q=0' })
+      expect(res.status).toBe(200)
+      expect(res.body).toBe('docs/guide.html')
+    })
+
+    it("answers 406 when every type is rated zero and unmatched is 'not-acceptable'", async () => {
+      await serve(await tree(), { negotiate: { extensions: ['.html', '.md'], unmatched: 'not-acceptable' } })
+
+      const res = await get('/docs/guide', { accept: 'text/html;q=0, text/markdown;q=0' })
+      expect(res.status).toBe(406)
+      expect(res.headers.vary).toBe('Accept')
+    })
+  })
+
   it('keeps a Vary: * that headers(file) sets', async () => {
     await serve(await tree(), { headers: () => ({ vary: '*' }) })
 

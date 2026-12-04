@@ -95,6 +95,28 @@ describe('selectMediaType', () => {
     ['  ', 'text/html'],
     ['image/png', undefined],
     ['text/markdown;q=0', undefined],
+    // A q=0 range excludes its type, even where a wildcard accepts everything else.
+    ['text/html;q=0, */*', 'text/markdown'],
+    ['text/html;q=0, text/markdown;q=0', undefined],
+    ['*/*;q=0', undefined],
+    // The most specific range rates a type, whatever a broader one says.
+    ['text/*;q=0.2, text/markdown;q=0.1', 'text/html'],
+    ['text/markdown;q=0.1, text/*;q=0.2', 'text/html'],
+    ['*/*;q=0.9, text/html;q=0.1', 'text/markdown'],
+    // What an agent and a browser send.
+    ['text/markdown, text/html;q=0.9', 'text/markdown'],
+    ['text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'text/html'],
+    ['text/html;q=0.5, text/markdown;q=0.8', 'text/markdown'],
+    ['text/html;q=0.001, text/markdown;q=0', 'text/html'],
+    // The weight's name and the space around it are read as RFC 9110 allows.
+    ['text/html;Q=0.1, text/markdown;q=0.5', 'text/markdown'],
+    ['text/html ; q=0.1 , text/markdown ; q=0.5', 'text/markdown'],
+    ['text/html;level=1;q=0.1, text/markdown;q=0.5', 'text/markdown'],
+    // A weight above 1 lies outside RFC 9110's grammar, which says nothing of how to read one: it is read as written,
+    // so it outranks a weight of 1 listed before it.
+    ['text/html, text/markdown;q=2', 'text/markdown'],
+    // A tab is whitespace around a parameter, as a space is.
+    ['text/html;\tq=0, text/markdown;q=0.5', 'text/markdown'],
   ])('answers Accept %s with %s', (accept, expected) => {
     expect(selectMediaType(accept, offered)).toBe(expected)
   })
