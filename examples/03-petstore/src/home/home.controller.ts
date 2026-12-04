@@ -1,7 +1,8 @@
 import { HTML } from '@caffeinejs/html'
-import { AllowAnonymous, Controller, Get } from '@caffeinejs/http'
+import { AllowAnonymous, Controller, Get, type IContext } from '@caffeinejs/http'
 import { RouteTelemetry } from '@caffeinejs/o11y/http'
 import { APIGroup } from '@caffeinejs/openapi'
+import { assetURL } from '@caffeinejs/static'
 
 import { type Config, githubConfigured, kConfig } from '../app.config.js'
 import { Home } from './html/Home.js'
@@ -16,10 +17,10 @@ import { Home } from './html/Home.js'
 export class HomeController {
   constructor(private readonly config: Config) {}
 
-  @Get('/')
+  @Get('/', p => [p.context()])
   @AllowAnonymous()
   @RouteTelemetry(false)
-  home() {
-    return HTML(Home({ githubConfigured: githubConfigured(this.config) }))
+  home(ctx: IContext) {
+    return HTML(Home({ githubConfigured: githubConfigured(this.config), stylesheet: assetURL(ctx, 'site.css') }))
   }
 }

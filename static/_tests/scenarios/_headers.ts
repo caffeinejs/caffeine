@@ -25,6 +25,8 @@ export const admin = built.admin
 export const fixtures = built.fixtures
 /** A directory holding no `index.html`. */
 export const noShell = built.fixtures2
+/** The built blog: posts as HTML and Markdown, an HTML-only and a Markdown-only page, drafts, a hashed stylesheet. */
+export const blog = built.blog
 
 // The header sets a browser sends, mirroring test/e2e/internal/browser/index.ts so the two layers agree on what
 // a navigation, a fetch and a script request look like.

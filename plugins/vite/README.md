@@ -1,10 +1,17 @@
 # @caffeinejs/vite-plugin
 
-A Vite plugin that runs `caffeine generate modules` when a build starts, and again when the dev server sees a file
-added or removed.
+Two Vite plugins:
+
+- `caffeineVite()` runs `caffeine generate modules` when a build starts, and again when the dev server sees a file added
+  or removed.
+- `caffeineStatic()` runs `buildStatic` from `@caffeinejs/static` on the client build's output directory once Vite has
+  written it, so the server answers from the manifest it leaves. It takes `buildStatic`'s options but `root`.
+
+Under `vite build --watch` it rewrites the manifest after each rebuild without compressed variants, which keeps
+rebuilds fast; `compress: true` turns them back on.
 
 ```sh
-npm install -E -D @caffeinejs/vite-plugin @caffeinejs/cli
+npm install -E -D @caffeinejs/vite-plugin @caffeinejs/cli @caffeinejs/static
 ```
 
 ```ts
@@ -13,6 +20,15 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [caffeineVite()],
+})
+```
+
+```ts
+import { caffeineStatic } from '@caffeinejs/vite-plugin'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [caffeineStatic({ exclude: ['assets/*.map'] })],
 })
 ```
 

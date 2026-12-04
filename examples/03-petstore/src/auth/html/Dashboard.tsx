@@ -12,9 +12,14 @@ export interface DashboardRow {
  * all of them whatever the account's owner typed into their profile. `@kitajs/html` escapes nothing by default,
  * which is the one thing to remember when reading JSX rather than a template language that escapes for you.
  */
-export function Dashboard(props: { name: string; avatar?: string; rows: DashboardRow[] }): JSX.Element {
+export function Dashboard(props: {
+  name: string
+  avatar?: string
+  rows: DashboardRow[]
+  stylesheet: string
+}): JSX.Element {
   return (
-    <Layout title="Petstore — Signed in">
+    <Layout title="Petstore — Signed in" stylesheet={props.stylesheet}>
       {props.avatar !== undefined && <img class="avatar" src={props.avatar} alt="" width="64" height="64" />}
       <h1>
         Welcome, <span safe>{props.name}</span> 👋

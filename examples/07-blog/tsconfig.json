@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "types": ["node"],
+    "composite": false
+  },
+  "include": ["."],
+  "exclude": ["site/.vitepress/dist", "site/.vitepress/cache", "vitest.config.ts"]
+}

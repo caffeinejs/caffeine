@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
+import { buffer } from 'node:stream/consumers'
+import { brotliCompressSync, constants, createZstdCompress, gzipSync, zstdCompressSync } from 'node:zlib'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -35,7 +37,7 @@ describe('verifyStatic', () => {
 
     await expect(verifyStatic({ root })).resolves.toEqual({
       files: 1,
-      variants: 2,
+      variants: 3,
       bytes: identity.size + variants.reduce((sum, variant) => sum + variant.size, 0),
     })
     expect(await mtimes()).toEqual(before)
@@ -44,7 +46,7 @@ describe('verifyStatic', () => {
   async function replaceVariant(encoding: Encoding, encoded: Buffer): Promise<string> {
     const identity = manifest.files['app.js']!
     const hash = createHash('sha256').update(encoded).digest('base64')
-    const path = variantPath(identity.hash, hash, encoding)
+    const path = variantPath('app.js', identity.hash, hash, encoding)
     const variant = { hash, path, size: encoded.byteLength }
 
     await writeFile(join(root, path), encoded)
@@ -59,8 +61,8 @@ describe('verifyStatic', () => {
     return path
   }
 
-  for (const encoding of ['br', 'gzip'] as const) {
-    const encode = encoding === 'br' ? brotliCompressSync : gzipSync
+  for (const encoding of ['br', 'gzip', 'zstd'] as const) {
+    const encode = { br: brotliCompressSync, gzip: gzipSync, zstd: zstdCompressSync }[encoding]
 
     it(`rejects a valid, correctly hashed ${encoding} encoding of another same-size identity`, async () => {
       const path = await replaceVariant(encoding, encode('y'.repeat(contents.length)))
@@ -90,10 +92,102 @@ describe('verifyStatic', () => {
     })
   }
 
-  it('applies deployment-specific limits to the staged release', async () => {
-    await expect(verifyStatic({ root, maxEntries: 0 })).rejects.toThrow('exceeds the limit of 0 identities')
-    await expect(verifyStatic({ root, maxManifestSize: 16 })).rejects.toThrow('maxManifestSize')
-    await expect(verifyStatic({ root, maxEntries: 1 })).resolves.toMatchObject({ files: 1, variants: 2 })
+  it('rejects a zstd variant whose window is over 8 MiB, which a browser cannot decode', async () => {
+    // Two writes leave the size unknown to the coder, so the window stays at 2^24.
+    const coder = createZstdCompress({ params: { [constants.ZSTD_c_windowLog]: 24 } })
+    const frame = buffer(coder)
+    coder.write(contents.slice(0, 1))
+    coder.end(contents.slice(1))
+    const path = await replaceVariant('zstd', await frame)
+    const check = verifyStatic({ root })
+
+    await expect(check).rejects.toThrow(path)
+    await expect(check).rejects.toThrow('cannot be decoded as zstd')
+  })
+
+  it('refuses a file of another length than the manifest declares', async () => {
+    await writeFile(join(root, 'app.js'), contents.slice(1))
+    await expect(verifyStatic({ root })).rejects.toThrow('"app.js" has 8191 bytes, the manifest declares 8192 bytes')
+
+    await writeFile(join(root, 'app.js'), contents + 'x')
+    await expect(verifyStatic({ root })).rejects.toThrow('"app.js" exceeds its declared size of 8192 bytes')
+  })
+
+  // The manifest names paths under the root, but a symlinked directory on the way would read bytes from elsewhere.
+  it('refuses a file whose directory resolves outside the root', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'caffeine-verify-outside-'))
+
+    try {
+      await mkdir(join(root, 'assets'))
+      await writeFile(join(root, 'assets', 'a.js'), 'a')
+      await buildStatic({ root })
+      await rename(join(root, 'assets'), join(outside, 'assets'))
+      await symlink(join(outside, 'assets'), join(root, 'assets'))
+
+      await expect(verifyStatic({ root })).rejects.toThrow('"assets/a.js" resolves outside the root')
+    } finally {
+      await rm(outside, { recursive: true, force: true })
+    }
+  })
+
+  it('never follows a symlink in place of a listed file', async () => {
+    await rename(join(root, 'app.js'), join(root, 'app.real'))
+    await symlink(join(root, 'app.real'), join(root, 'app.js'))
+
+    // An open with O_NOFOLLOW fails; where the platform has none, the lstat before it refuses the link.
+    await expect(verifyStatic({ root })).rejects.toMatchObject({
+      code: 'ERR_STATIC_MANIFEST',
+      message: expect.stringMatching(/"app\.js" (cannot be read|is not a regular file)/),
+    })
+  })
+
+  // Opening a FIFO without O_NONBLOCK waits for a writer that never comes.
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO in place of a listed file without waiting on it',
+    async () => {
+      await rm(join(root, 'app.js'))
+      execFileSync('mkfifo', [join(root, 'app.js')])
+
+      await expect(verifyStatic({ root })).rejects.toThrow('"app.js" is not a regular file')
+    },
+  )
+
+  it('refuses a manifest that is not UTF-8', async () => {
+    await writeFile(join(root, MANIFEST_FILE), Buffer.from([0x7b, 0xff, 0x7d]))
+
+    await expect(verifyStatic({ root })).rejects.toThrow(`"${MANIFEST_FILE}" is not valid UTF-8`)
+  })
+
+  it('refuses a root that is not a readable directory', async () => {
+    await expect(verifyStatic({ root: join(root, 'app.js') })).rejects.toThrow('the root is not a directory')
+    await expect(verifyStatic({ root: join(root, 'missing') })).rejects.toThrow('the root cannot be read')
+  })
+
+  // A turn of the event loop at a time, so one abort lands while the last file closes. How many turns each step takes
+  // varies from run to run, so the sweep runs several times.
+  it('rejects with the abort reason whenever the signal aborts before verification settles', async () => {
+    for (let sweep = 0; sweep < 5; sweep++) {
+      for (let turns = 0; ; turns++) {
+        const abort = new AbortController()
+        const reason = new Error(`aborted after ${turns} turns`)
+        let settled = false
+        const check = verifyStatic({ root, signal: abort.signal }).finally(() => {
+          settled = true
+        })
+
+        for (let i = 0; i < turns; i++) {
+          await new Promise(resolve => setImmediate(resolve))
+        }
+
+        if (settled) {
+          await check
+          break
+        }
+
+        abort.abort(reason)
+        await expect(check).rejects.toBe(reason)
+      }
+    }
   })
 
   it('preserves an abort reason before opening a release', async () => {

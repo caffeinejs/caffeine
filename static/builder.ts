@@ -34,7 +34,8 @@ export class StaticBuilder {
 
   /**
    * Serves the files `root` lists in its `static.manifest.json`, which `buildStatic()` from
-   * `@caffeinejs/static/build` writes, or, with `mode: 'scan'`, the files it holds at start-up.
+   * `@caffeinejs/static/build` writes, or, with `mode: 'scan'`, the files it holds at start-up, or, with
+   * `mode: 'live'`, the files it holds when each request arrives.
    *
    * A relative `root` is resolved against the working directory, and a `file:` URL is converted to a path. Call
    * again to serve another directory, under its own prefix or with no path in common: two mounts answering one URL

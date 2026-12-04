@@ -1,0 +1,6 @@
+# The Caffeine Blog
+
+> Every page is served as HTML or Markdown, chosen by the Accept header.
+
+- /posts/hello-world
+- /posts/negotiation-basics
