@@ -42,6 +42,12 @@ describe('ejsEngine', () => {
     expect(await templates.render('page', { name: 'Ada' })).toBe('<main><p>Ada</p>\n</main>\n')
   })
 
+  it('renders a template source, which has no file name', async () => {
+    const templates = await boot(memoryLoader({}))
+
+    expect(await templates.renderSource('<p><%= name %></p>', { name: 'Ada' })).toBe('<p>Ada</p>')
+  })
+
   it('renders an async template when EJS is told to compile one', async () => {
     const templates = await boot(memoryLoader({ 'wait.ejs': '<%= await Promise.resolve(name) %>' }), {
       async: true,

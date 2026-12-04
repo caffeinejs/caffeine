@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { Templating } from '../feature.js'
 import { memoryLoader } from '../memory.js'
-import { Templates } from '../templates.js'
+import { Templates, type TemplateFunction } from '../templates.js'
 import { handlebarsEngine, type HandlebarsEngineOptions, type HandlebarsInstance } from './handlebars.js'
 
 const opened: Application[] = []
@@ -17,7 +17,7 @@ afterEach(async () => {
 })
 
 async function boot(
-  files: Record<string, string>,
+  files: Record<string, string | TemplateFunction>,
   options?: HandlebarsEngineOptions,
   instance: HandlebarsInstance = handlebars,
 ): Promise<Templates> {
@@ -44,6 +44,15 @@ describe('handlebarsEngine', () => {
     )
 
     expect(await templates.render('page', { name: 'Ada' })).toBe('[H:Ada]')
+  })
+
+  it('uses a partial the loader serves precompiled', async () => {
+    const templates = await boot(
+      { 'page.hbs': '[{{> header}}]', 'partials/header.hbs': handlebars.compile('P:{{name}}') },
+      { partials: { header: 'partials/header' } },
+    )
+
+    expect(await templates.render('page', { name: 'Ada' })).toBe('[P:Ada]')
   })
 
   it('rejects a page whose partial the loader lacks', async () => {

@@ -251,6 +251,38 @@ describe('Templates', () => {
       expect(await templates.render('hello')).toBe('Hello  at ')
     })
 
+    it('keeps the compile that replaced a failing one cleared from the cache while it was pending', async () => {
+      let release!: () => void
+      const held = new Promise<void>(resolve => {
+        release = resolve
+      })
+      let loads = 0
+      const engine: TemplateEngine = {
+        extension: 'txt',
+        compile: async (source, ctx) => {
+          if (source === 'fail') {
+            await held
+            throw new Error('boom')
+          }
+
+          return textEngine().compile(source, ctx)
+        },
+      }
+      const templates = await boot(t =>
+        t.add(e => e.engine(engine).loader({ load: () => ({ source: loads++ === 0 ? 'fail' : 'ok', filename: 'x' }) })),
+      )
+
+      const failing = templates.render('hello')
+      templates.clearCache()
+      expect(await templates.render('hello')).toBe('ok')
+
+      release()
+      await expect(failing).rejects.toThrow('boom')
+
+      expect(await templates.render('hello')).toBe('ok')
+      expect(loads).toBe(2)
+    })
+
     it('evicts the least recently used template once the cache is full', async () => {
       const counter = { compiles: 0 }
       const templates = await boot(t =>
