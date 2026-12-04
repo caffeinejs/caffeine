@@ -46,7 +46,7 @@ describe('verifyStatic', () => {
   async function replaceVariant(encoding: Encoding, encoded: Buffer): Promise<string> {
     const identity = manifest.files['app.js']!
     const hash = createHash('sha256').update(encoded).digest('base64')
-    const path = variantPath(identity.hash, hash, encoding)
+    const path = variantPath('app.js', identity.hash, hash, encoding)
     const variant = { hash, path, size: encoded.byteLength }
 
     await writeFile(join(root, path), encoded)

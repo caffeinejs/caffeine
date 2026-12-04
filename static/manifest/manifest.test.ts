@@ -51,7 +51,7 @@ describe('readManifest', () => {
     expect(Object.keys(manifest.files)).toEqual(['assets/app.js', 'favicon.svg'])
     expect(manifest.files['assets/app.js']!.variants.br).toEqual({
       hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
-      path: '.static-variants/oXLO3K5HR0thXFTVEKXYSo3qMDLpWFh0MLQTU4vj8zM.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br',
+      path: '.static-variants/app.js.a172cedcae47474b.dc068c8ef3993bc2.br',
       size: 512,
     })
     expect(manifest.files['favicon.svg']!.variants).toEqual({})
@@ -137,24 +137,24 @@ describe('readManifest', () => {
     [
       'a variant out of the root',
       { 'a.svg': { ...file, variants: { br: { hash: file.hash, path: '/etc/passwd', size: 1 } } } },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.br", the path the build writes it at',
     ],
     // A variant's bytes are sent as the file's: a hand-written manifest must not publish `.env` through one.
     [
       'a variant that points at a dotfile',
       { 'a.svg': { ...file, variants: { gzip: { hash: file.hash, path: '.env', size: 1 } } } },
-      '"files.a.svg.variants.gzip.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.gz", the path the build writes it at',
+      '"files.a.svg.variants.gzip.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.gz", the path the build writes it at',
     ],
     // Named by its file's hash and its own, a variant at another path is a file of the site, or another file's.
     [
       'a variant at a file of the site',
       { 'a.svg': { ...file, variants: { br: { hash: file.hash, path: 'a.svg.br', size: 1 } } } },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.br", the path the build writes it at',
     ],
     [
       'a zstd variant at a file of the site',
       { 'a.svg': { ...file, variants: { zstd: { hash: file.hash, path: 'a.svg.zst', size: 1 } } } },
-      '"files.a.svg.variants.zstd.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.zst", the path the build writes it at',
+      '"files.a.svg.variants.zstd.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.zst", the path the build writes it at',
     ],
     // Bytes that do hash as listed, built for another file: sent as this one's, they would answer with that file.
     [
@@ -165,13 +165,30 @@ describe('readManifest', () => {
           variants: {
             br: {
               hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
-              path: '.static-variants/oXLO3K5HR0thXFTVEKXYSo3qMDLpWFh0MLQTU4vj8zM.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br',
+              path: '.static-variants/app.js.a172cedcae47474b.dc068c8ef3993bc2.br',
               size: 1,
             },
           },
         },
       },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.dc068c8ef3993bc2.br", the path the build writes it at',
+    ],
+    // Named like this file, but by another file's bytes: an index.html of another directory.
+    [
+      'a variant of another file of the same name',
+      {
+        'a.svg': {
+          ...file,
+          variants: {
+            br: {
+              hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
+              path: '.static-variants/a.svg.e3b0c44298fc1c14.dc068c8ef3993bc2.br',
+              size: 1,
+            },
+          },
+        },
+      },
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.dc068c8ef3993bc2.br", the path the build writes it at',
     ],
   ])('refuses %s, naming the field', async (_case, files, detail) => {
     expect(firstLine(await refusal(JSON.stringify({ version: 1, files })))).toBe(`Cannot serve "${root}": ${detail}`)

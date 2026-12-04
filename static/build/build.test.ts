@@ -1,6 +1,19 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  symlink,
+  truncate,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,9 +22,13 @@ import { brotliDecompressSync, constants, gunzipSync, zstdDecompressSync } from 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  base64URL,
+  ErrStaticManifest,
   MANIFEST_FILE,
   VARIANT_DIRECTORY,
+  type Encoding,
   type ManifestFile,
+  type ManifestVariant,
   type StaticManifest,
   variantPath,
 } from '../manifest/manifest.js'
@@ -72,10 +89,17 @@ describe('buildStatic', () => {
       'favicon.svg',
       'index.html',
     ])
-    expect(script.variants.br!.path).toBe(variantPath(script.hash, script.variants.br!.hash, 'br'))
-    expect(script.variants.gzip!.path).toBe(variantPath(script.hash, script.variants.gzip!.hash, 'gzip'))
-    expect(script.variants.zstd!.path).toBe(variantPath(script.hash, script.variants.zstd!.hash, 'zstd'))
+    expect(script.variants.br!.path).toBe(
+      variantPath('assets/app-eZr2sdaR.js', script.hash, script.variants.br!.hash, 'br'),
+    )
+    expect(script.variants.gzip!.path).toBe(
+      variantPath('assets/app-eZr2sdaR.js', script.hash, script.variants.gzip!.hash, 'gzip'),
+    )
+    expect(script.variants.zstd!.path).toBe(
+      variantPath('assets/app-eZr2sdaR.js', script.hash, script.variants.zstd!.hash, 'zstd'),
+    )
     expect(script.variants.zstd!.path.endsWith('.zst')).toBe(true)
+    expect(script.variants.br!.path).toMatch(/^\.static-variants\/app-ezr2sdar\.js\.[0-9a-f]{16}\.[0-9a-f]{16}\.br$/)
 
     const original = await readFile(join(root, 'assets/app-eZr2sdaR.js'))
     expect(brotliDecompressSync(await readFile(join(root, script.variants.br!.path)))).toEqual(original)
@@ -133,6 +157,83 @@ describe('buildStatic', () => {
     expect(await snapshot(root)).toEqual(first)
     expect(report.skipped.filter(({ reason }) => reason === 'variant')).toHaveLength(9)
     expect(report.skipped.filter(({ reason }) => reason === 'manifest')).toHaveLength(1)
+  })
+
+  it('names a variant after its file in lowercase ASCII, so a file system that ignores case or normalizes Unicode reads no two as one', async () => {
+    const names = ['Ünïcode Name.TXT', `${'l'.repeat(100)}.txt`, '.notes.txt', 'a😀b.txt']
+
+    for (const name of names) {
+      await writeFile(join(root, name), 'a'.repeat(1024))
+    }
+
+    await buildStatic({ root, dotfiles: 'allow' })
+    const { files } = await readManifest(root)
+    const stem = (name: string) => files[name]!.variants.br!.path.split('.').slice(0, -3).join('.')
+
+    expect(stem(names[0]!)).toBe(`${VARIANT_DIRECTORY}/_n_code_name.txt`)
+    expect(stem(names[1]!)).toBe(`${VARIANT_DIRECTORY}/${'l'.repeat(64)}`)
+    expect(stem(names[2]!)).toBe(`${VARIANT_DIRECTORY}/_notes.txt`)
+    expect(stem(names[3]!)).toBe(`${VARIANT_DIRECTORY}/a_b.txt`)
+
+    await buildStatic({ root, compress: false, dotfiles: 'allow' })
+    expect(await readdir(join(root, VARIANT_DIRECTORY))).toEqual([])
+  })
+
+  it('keeps the variants of a file renamed only in case', async () => {
+    await writeFile(join(root, 'Notes.txt'), 'a'.repeat(1024))
+    await buildStatic({ root })
+    await rename(join(root, 'Notes.txt'), join(root, 'notes.txt'))
+
+    const report = await buildStatic({ root })
+    const { files } = await readManifest(root)
+
+    // The 9 variants of the site's own files, and the 3 of notes.txt under its new name.
+    expect(report.reused).toBe(12)
+    expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
+  })
+
+  // A variant's name starts with its file's: kept under the old one, it would be listed at a path the manifest refuses.
+  it('compresses again a file renamed with the same bytes, under its new name', async () => {
+    await writeFile(join(root, 'notes.txt'), 'a'.repeat(1024))
+    await buildStatic({ root })
+    await rename(join(root, 'notes.txt'), join(root, 'guide.txt'))
+
+    const report = await buildStatic({ root })
+    const { files } = await readManifest(root)
+
+    expect(files['guide.txt']!.variants.gzip!.path.startsWith(`${VARIANT_DIRECTORY}/guide.txt.`)).toBe(true)
+    expect(report.reused).toBe(9)
+  })
+
+  // A name holds only the start of a hash: the variants of other bytes may sit under the name this file's would take.
+  it('compresses again a file whose hash starts like the one the previous manifest lists, and differs after', async () => {
+    await writeFile(join(root, 'notes.txt'), 'before '.repeat(400))
+    await buildStatic({ root })
+    const now = 'after '.repeat(400)
+    await writeFile(join(root, 'notes.txt'), now)
+
+    // The previous manifest lists the old bytes' variants under a hash whose first 8 bytes are the new file's.
+    const digest = createHash('sha256').update(now).digest()
+    digest[31]! ^= 1
+    const lookalike = digest.toString('base64')
+    const manifest = JSON.parse(await readFile(join(root, MANIFEST_FILE), 'utf8')) as StaticManifest
+    const old = manifest.files['notes.txt']!
+    const variants: Partial<Record<Encoding, ManifestVariant>> = {}
+
+    for (const [encoding, variant] of Object.entries(old.variants) as [Encoding, ManifestVariant][]) {
+      const path = variantPath('notes.txt', lookalike, variant.hash, encoding)
+      await rename(join(root, variant.path), join(root, path))
+      variants[encoding] = { ...variant, path }
+    }
+
+    const files = { ...manifest.files, 'notes.txt': { ...old, hash: lookalike, variants } }
+    await writeFile(join(root, MANIFEST_FILE), JSON.stringify({ ...manifest, files }))
+
+    const report = await buildStatic({ root })
+    const rebuilt = (await readManifest(root)).files['notes.txt']!
+
+    expect(gunzipSync(await readFile(join(root, rebuilt.variants.gzip!.path))).toString()).toBe(now)
+    expect(report.reused).toBe(9)
   })
 
   // A rebuild in place keeps what it finds: only a build from scratch shows that every coder writes the same bytes.
@@ -301,13 +402,17 @@ describe('buildStatic', () => {
 
   // Two files of the same bytes share their variants: deleting one must not take the other's away.
   it('keeps the variants a deleted file shared with a file still there', async () => {
-    await writeFile(join(root, 'manual.txt'), 'manual '.repeat(400))
-    await writeFile(join(root, 'copy.txt'), 'manual '.repeat(400))
+    await mkdir(join(root, 'a'))
+    await mkdir(join(root, 'b'))
+    await writeFile(join(root, 'a/manual.txt'), 'manual '.repeat(400))
+    await writeFile(join(root, 'b/manual.txt'), 'manual '.repeat(400))
     await buildStatic({ root })
-    await rm(join(root, 'manual.txt'))
+    const built = (await readManifest(root)).files
+    expect(built['a/manual.txt']!.variants.gzip!.path).toBe(built['b/manual.txt']!.variants.gzip!.path)
+    await rm(join(root, 'a/manual.txt'))
 
     await buildStatic({ root })
-    const copy = (await readManifest(root)).files['copy.txt']!
+    const copy = (await readManifest(root)).files['b/manual.txt']!
 
     expect(gunzipSync(await readFile(join(root, copy.variants.gzip!.path))).toString()).toBe('manual '.repeat(400))
   })
@@ -379,7 +484,7 @@ describe('buildStatic', () => {
     await mkdir(join(root, VARIANT_DIRECTORY))
     await writeFile(join(root, VARIANT_DIRECTORY, '.0123456789ab.tmp'), 'cut short')
     const gone = createHash('sha256').update('gone').digest('base64')
-    const unlisted = variantPath(gone, gone, 'br')
+    const unlisted = variantPath('gone.txt', gone, gone, 'br')
     await writeFile(join(root, unlisted), 'gone')
     await writeFile(join(root, VARIANT_DIRECTORY, 'notes.txt'), 'notes of its own')
 
@@ -389,6 +494,35 @@ describe('buildStatic', () => {
     expect((await stored(root)).toSorted()).toEqual(listed(files).toSorted())
     expect(await readFile(join(root, VARIANT_DIRECTORY, 'notes.txt'), 'utf8')).toBe('notes of its own')
     expect(report.skipped).toContainEqual({ path: `${VARIANT_DIRECTORY}/notes.txt`, reason: 'variant' })
+  })
+
+  // A manifest from before variants were named after their file: its variants are left, and the rebuild succeeds.
+  it('rebuilds over a manifest that lists a variant under its old name, and leaves that file', async () => {
+    await buildStatic({ root })
+    const manifest = JSON.parse(await readFile(join(root, MANIFEST_FILE), 'utf8')) as StaticManifest
+    const script = manifest.files['assets/app-eZr2sdaR.js']!
+    const br = script.variants.br!
+    const old = `${VARIANT_DIRECTORY}/${base64URL(script.hash)}.${base64URL(br.hash)}.br`
+    const bytes = await readFile(join(root, br.path))
+    await rename(join(root, br.path), join(root, old))
+    await writeFile(
+      join(root, MANIFEST_FILE),
+      JSON.stringify({
+        ...manifest,
+        files: {
+          ...manifest.files,
+          'assets/app-eZr2sdaR.js': { ...script, variants: { ...script.variants, br: { ...br, path: old } } },
+        },
+      }),
+    )
+    await expect(readManifest(root)).rejects.toThrow(ErrStaticManifest)
+
+    const report = await buildStatic({ root })
+    const rebuilt = (await readManifest(root)).files['assets/app-eZr2sdaR.js']!
+
+    expect(report.reused).toBe(0)
+    expect(rebuilt.variants.br!.path).toBe(variantPath('assets/app-eZr2sdaR.js', script.hash, br.hash, 'br'))
+    expect(await readFile(join(root, old))).toEqual(bytes)
   })
 
   // A link would have the build write, and remove, wherever it points.
@@ -482,7 +616,7 @@ async function stored(root: string): Promise<string[]> {
   const names = await readdir(join(root, VARIANT_DIRECTORY))
 
   return names
-    .filter(name => /^[\w-]{43}\.[\w-]{43}\.(?:br|gz|zst)$/.test(name))
+    .filter(name => /^[a-z0-9_-][a-z0-9._-]{0,63}\.[0-9a-f]{16}\.[0-9a-f]{16}\.(?:br|gz|zst)$/.test(name))
     .map(name => `${VARIANT_DIRECTORY}/${name}`)
 }
 

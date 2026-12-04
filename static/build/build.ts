@@ -17,6 +17,7 @@ import {
   parseManifest,
   VARIANT_DIRECTORY,
   variantPath,
+  variantStem,
 } from '../manifest/manifest.js'
 import { ErrStaticBuild } from '../scan/errors.js'
 import { hashFile, readFileEntry, scan, type SkippedFile } from '../scan/scan.js'
@@ -65,8 +66,8 @@ export interface BuildReport {
 
 const ENCODINGS: readonly Encoding[] = ['br', 'gzip', 'zstd']
 
-/** A variant the build keeps: named by its file's URL-safe base64 SHA-256, its own, and the coding's extension. */
-const STORED = /^[\w-]{43}\.[\w-]{43}\.(?:br|gz|zst)$/
+/** A variant the build keeps: named by its file's name, the hashes of its file and its own, and its coding. */
+const STORED = /^[a-z0-9_-][a-z0-9._-]{0,63}\.[0-9a-f]{16}\.[0-9a-f]{16}\.(?:br|gz|zst)$/
 
 /** A temporary a build writes before renaming it into place, or leaves behind when it is stopped. */
 const TEMPORARY = /^\.[0-9a-f]{12}\.tmp$/
@@ -76,20 +77,20 @@ const TEMPORARY = /^\.[0-9a-f]{12}\.tmp$/
  * root, which a `staticFiles(...)` mount serves from. With `compress: false` it writes none and lists every file
  * without variants.
  *
- * Run it at the end of the front-end build. A file is compressed when its type is compressible and it holds at
- * least 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles `dotfiles` refuses, and
- * symlinks, are left out. Two builds of one tree write the same bytes. A rebuild keeps a variant the previous
- * manifest lists for the same bytes while its file is still there with the listed size and SHA-256, and compresses
- * the rest again, a coding that saved too little the last time included. Files are read and compressed as streams,
- * several at once up to the machine's available parallelism, so a file's size is not bounded by memory.
+ * Run it at the end of the front-end build. A file is compressed when its type is compressible and it holds at least
+ * 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles `dotfiles` refuses, and symlinks,
+ * are left out. Two builds of one tree write the same bytes. A rebuild keeps a variant the previous manifest lists for the
+ * same bytes under a name its variants share while its file is still there with the listed size and SHA-256, and
+ * compresses the rest again, a coding that saved too little the last time included. Files are read and compressed as
+ * streams, several at once up to the machine's available parallelism, so a file's size is not bounded by memory.
  *
- * The variants live in `.static-variants/` under the root, which is the build's own: each is named by the hashes of
- * its file and of its own bytes, so no variant is ever written over with other bytes, and a site's own `x.gz` is a
- * file like any other. Every
- * variant and the manifest are written under a hidden temporary name and renamed into place, the manifest last. A
- * build stopped at any point leaves the previous manifest and every variant it lists as they were: the next build, of
- * any input, succeeds. Once the new manifest is in place, the build removes the variants it no longer lists, and the
- * temporaries a stopped build left. Run one build of a root at a time: each removes what the other is writing.
+ * The variants live in `.static-variants/` under the root, which is the build's own: each is named by its file's name
+ * and the first 8 bytes of the SHA-256 of its file and of its own bytes, and a site's own `x.gz` is a file like any
+ * other. Every variant and the manifest are written under a hidden temporary name and renamed into place, the manifest
+ * last. A build stopped at any point leaves the previous manifest and every variant it lists as they were: the next
+ * build, of any input, succeeds. Once the new manifest is in place, the build removes the variants named as it names
+ * them that it no longer lists, and the temporaries a stopped build left. Run one build of a root at a time: each
+ * removes what the other is writing.
  *
  * @throws {@link ErrStaticBuild} for a file nothing types, a name the router would read as syntax, a
  * `.static-variants` that is not a directory, or a root that cannot be read
@@ -117,7 +118,7 @@ export async function buildStatic(options: BuildOptions): Promise<BuildReport> {
     const written: Partial<Record<Encoding, ManifestVariant>> = {}
 
     if (options.compress !== false && file.compressible && entry.size >= SMALLEST_COMPRESSED) {
-      const before = previous.get(entry.hash)
+      const before = previous.get(reuseKey(file.path, entry.hash))
 
       for (const encoding of ENCODINGS) {
         const kept = await onDisk(root, before?.[encoding])
@@ -134,7 +135,9 @@ export async function buildStatic(options: BuildOptions): Promise<BuildReport> {
           store,
           temporary => compressFile(join(root, file.path), temporary, encoding, entry.size),
           compressed =>
-            compressed.size > entry.size * KEPT_RATIO ? undefined : variantPath(entry.hash, compressed.hash, encoding),
+            compressed.size > entry.size * KEPT_RATIO
+              ? undefined
+              : variantPath(file.path, entry.hash, compressed.hash, encoding),
         )
 
         if (variant !== undefined) {
@@ -233,8 +236,16 @@ function sorted(value: unknown): unknown {
 }
 
 /**
- * The variants the manifest at `root` lists, by the SHA-256 of the file they stand for, merged across the files that
- * share those bytes. None when the manifest is not a regular file or cannot be read: the build then compresses every
+ * The key a file's variants are kept by from one build to the next: their names' start, and the file's whole hash,
+ * since a name holds only the start of it.
+ */
+function reuseKey(path: string, hash: string): string {
+  return `${variantStem(path, hash)} ${hash}`
+}
+
+/**
+ * The variants the manifest at `root` lists, by {@link reuseKey} of the file they stand for, merged across the files
+ * that share that key. None when the manifest is not a regular file or cannot be read: the build then compresses every
  * file.
  */
 async function previousVariants(root: string): Promise<Map<string, ManifestFile['variants']>> {
@@ -260,8 +271,10 @@ async function previousVariants(root: string): Promise<Map<string, ManifestFile[
   const variants = new Map<string, ManifestFile['variants']>()
 
   // A file of the same bytes the build does not compress, such as an archive, lists none.
-  for (const file of Object.values(manifest.files)) {
-    variants.set(file.hash, { ...file.variants, ...variants.get(file.hash) })
+  for (const [path, file] of Object.entries(manifest.files)) {
+    const key = reuseKey(path, file.hash)
+
+    variants.set(key, { ...file.variants, ...variants.get(key) })
   }
 
   return variants

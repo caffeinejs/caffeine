@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { posix } from 'node:path'
 
 import { errMessage } from '@caffeinejs/std/err'
@@ -21,16 +22,44 @@ const EXTENSION: Readonly<Record<Encoding, string>> = { br: 'br', gzip: 'gz', zs
  */
 export type DotfilePolicy = 'well-known' | 'ignore' | 'deny' | 'allow'
 
-/** The directory under a root where the build keeps every variant, named by the hashes of its file and its own. */
+/**
+ * The directory under a root where the build keeps every variant, named by its file's name and the hashes of its file
+ * and its own.
+ */
 export const VARIANT_DIRECTORY = '.static-variants'
 
+/** At most this many characters of a file's name start the names of its variants. */
+const VARIANT_NAME_LENGTH = 64
+
 /**
- * Where the build keeps the variant in `encoding` of a file whose bytes hash to `file`, the variant's own hashing to
- * `variant` (both base64), and the one path a manifest may list it at. Named by its own hash, it is never written
- * over with other bytes; named by its file's, it is listed for no other file.
+ * The start of the name of every variant of the file at root-relative `path` whose bytes hash to `file` (base64):
+ * its name, lowercased, with each character outside `[a-z0-9._-]` and a leading `.` replaced by `_`, cut to 64
+ * characters, then the start of its hash. The same on any file system: one that ignores case or normalizes Unicode
+ * reads no two names of the build as one.
  */
-export function variantPath(file: string, variant: string, encoding: Encoding): string {
-  return `${VARIANT_DIRECTORY}/${base64URL(file)}.${base64URL(variant)}.${EXTENSION[encoding]}`
+export function variantStem(path: string, file: string): string {
+  const name = posix
+    .basename(path)
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9._-]/gu, '_')
+    .replace(/^\./, '_')
+    .slice(0, VARIANT_NAME_LENGTH)
+
+  return `${VARIANT_DIRECTORY}/${name}.${shortHash(file)}`
+}
+
+/**
+ * Where the build keeps the variant in `encoding` of the file at root-relative `path` whose bytes hash to `file`,
+ * the variant's own hashing to `variant` (both base64), and the one path a manifest may list it at: its file's name
+ * and the start of both hashes.
+ */
+export function variantPath(path: string, file: string, variant: string, encoding: Encoding): string {
+  return `${variantStem(path, file)}.${shortHash(variant)}.${EXTENSION[encoding]}`
+}
+
+/** The first 8 bytes of a base64 SHA-256, in lowercase hex, which a file system that ignores case reads as written. */
+function shortHash(hash: string): string {
+  return Buffer.from(hash, 'base64').toString('hex', 0, 8)
 }
 
 /** The rule that keeps root-relative `path` out by its name: the build's variant directory, a dotfile, or the manifest. */
@@ -398,7 +427,7 @@ function checkFile(path: string, file: unknown, shape: (detail: string) => ErrSt
     checkFields(vat, variant, shape)
 
     // Any other path would send bytes the file's rules never checked, or another file's variant as this one's.
-    const expected = variantPath(file.hash as string, variant.hash as string, encoding as Encoding)
+    const expected = variantPath(path, file.hash as string, variant.hash as string, encoding as Encoding)
 
     if (variant.path !== expected) {
       throw shape(`"${vat}.path" is not "${expected}", the path the build writes it at`)
