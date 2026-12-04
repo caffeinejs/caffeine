@@ -1,7 +1,19 @@
+import { token } from '@caffeinejs/di'
 import { afterAll, beforeAll, describe, it, expect } from 'vitest'
 
 import { createWebApplication } from './application.js'
-import { Catch, type IContext, Controller, ErrorHandler, Get, Responder, ActionResult } from './index.js'
+import {
+  Catch,
+  type IContext,
+  Controller,
+  ErrHTTPNotFound,
+  ErrorHandler,
+  Get,
+  Responder,
+  type ResponderKit,
+  Router,
+  ActionResult,
+} from './index.js'
 import { node } from './platform/node.testkit.js'
 
 // A custom response kind with NO view/Fastify involvement: it renders itself through the platform-neutral
@@ -196,5 +208,77 @@ describe('number, boolean and null results', () => {
 
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('')
+  })
+})
+
+describe('ResponderKit', () => {
+  const kGreeting = token<string>(Symbol('greeting'))
+
+  class GreetingResult extends Responder {
+    respond(_ctx: IContext, kit: ResponderKit): ActionResult {
+      return kit.container.get(kGreeting)
+    }
+  }
+
+  @Catch(ErrHTTPNotFound)
+  class NotFoundGreeting {
+    handle(ctx: IContext): ActionResult {
+      ctx.status(404)
+      return new GreetingResult()
+    }
+  }
+
+  it("hands a Responder the application's bindings", async () => {
+    const app = createWebApplication({ adapter: node() }).mount(
+      new Router('/kit').get('/').handler(() => new GreetingResult()),
+    )
+    app.container.bind(kGreeting, t => t.toValue('hello'))
+    await app.bootstrap()
+
+    const res = await app.request('/kit')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('hello')
+    await app.close()
+  })
+
+  it('keeps the kit for later requests when a Responder tries to replace its container', async () => {
+    class ReplacingResult extends Responder {
+      respond(_ctx: IContext, kit: ResponderKit): ActionResult {
+        ;(kit as { container: ResponderKit['container'] }).container = {
+          get: () => 'replaced',
+          getOptional: () => 'replaced',
+        } as unknown as ResponderKit['container']
+        return 'replacing'
+      }
+    }
+    const app = createWebApplication({ adapter: node() }).mount(
+      new Router('/kit')
+        .get('/')
+        .handler(() => new GreetingResult())
+        .get('/replace')
+        .handler(() => new ReplacingResult()),
+    )
+    app.container.bind(kGreeting, t => t.toValue('hello'))
+    await app.bootstrap()
+
+    const replacing = await app.request('/kit/replace')
+    const after = await app.request('/kit')
+
+    expect(replacing.status).toBe(500)
+    expect(await after.text()).toBe('hello')
+    await app.close()
+  })
+
+  it('hands it the bindings on a request no route matched', async () => {
+    const app = createWebApplication({ adapter: node() }).errorHandling(e => e.globalHandlers(NotFoundGreeting))
+    app.container.bind(kGreeting, t => t.toValue('hello'))
+    await app.bootstrap()
+
+    const res = await app.request('/no-such-route')
+
+    expect(res.status).toBe(404)
+    expect(await res.text()).toBe('hello')
+    await app.close()
   })
 })

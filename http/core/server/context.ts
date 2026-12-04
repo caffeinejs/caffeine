@@ -5,6 +5,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import { resolveAppURL } from '../../base_path.js'
 import type { ContextVars, HeaderOptions, IContext, ServerContext } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
+import type { ResponderKit } from '../../response.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
 import {
@@ -29,7 +30,7 @@ import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
-import { HeldStream, isHopByHop, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
+import { HeldStream, isHopByHop, kResponderKit, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
 import { contentTooLarge, declaredOver, ErrRequestBodyConsumed, limitStream } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
@@ -68,6 +69,7 @@ export interface ServerShared extends Pick<
   readonly encodeProblem: ProblemEncoder
   /** `undefined` when the cookie feature is off. */
   readonly cookies: ServerCookies<Context> | undefined
+  readonly responderKit: ResponderKit
 }
 
 type Params = Readonly<Record<string, string | undefined>>
@@ -422,6 +424,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     for (const line of lines) {
       this.#append('set-cookie', line)
     }
+  }
+
+  get [kResponderKit](): ResponderKit {
+    return this.#shared.responderKit
   }
 
   body(body?: unknown): this {

@@ -160,6 +160,7 @@ export class HTTPServer {
       requestIDHeader: settings.requestIDHeader,
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
+      responderKit: Object.freeze({ container }),
     }
     this.#basePath = input.basePath
     this.#container = container

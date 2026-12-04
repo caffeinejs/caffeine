@@ -12,8 +12,6 @@
   },
   "ignorePatterns": [
     "**/dist/**",
-    "view/**",
-    "parked/**",
     ".agents/**",
     ".claude/skills/**",
     ".vscode/**",

@@ -1,5 +1,7 @@
 import { type Readable } from 'node:stream'
 
+import type { Container } from '@caffeinejs/di'
+
 import { type IContext } from './context.js'
 
 /**
@@ -33,6 +35,12 @@ export type ActionResultTypes =
 
 export type ActionResult = ActionResultTypes | PromiseLike<ActionResultTypes>
 
+/** What a {@link Responder} is handed besides the context, on every request, whether a route matched it or not. */
+export interface ResponderKit {
+  /** The application's container: the services the application and its features bound. */
+  readonly container: Pick<Container, 'get' | 'getOptional'>
+}
+
 export abstract class Responder {
-  abstract respond(ctx: IContext): ActionResult
+  abstract respond(ctx: IContext, kit: ResponderKit): ActionResult
 }
