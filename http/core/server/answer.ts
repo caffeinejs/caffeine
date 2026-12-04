@@ -14,6 +14,9 @@ import type { IRoute } from '../routing/route.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
 import type { Context } from './context.js'
 
+/** The server's `ResponderKit`, on `Context`: what `answer()` hands a `Responder`. */
+export const kResponderKit = Symbol('caffeine.http.responder.kit')
+
 // RFC 9110 §7.6.1: fields that describe one connection, never forwarded. A Node server writes its own, and HTTP/2
 // refuses `connection` outright.
 const HOP_BY_HOP = new Set([
@@ -272,7 +275,7 @@ export function answer(ctx: Context, result: unknown, unwrapped = false): void |
   }
 
   if (!unwrapped && result instanceof Responder) {
-    return answer(ctx, result.respond(ctx as unknown as IContext), true)
+    return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true)
   }
 
   ctx.body(result)

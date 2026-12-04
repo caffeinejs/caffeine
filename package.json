@@ -27,6 +27,7 @@
     "http-node",
     "caching",
     "html",
+    "templating",
     "static",
     "openapi",
     "messaging",
