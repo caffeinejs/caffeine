@@ -66,21 +66,6 @@ describe('static files in the OpenAPI document', () => {
     expect(Object.keys(document.paths ?? {}).filter(path => path.includes('{one}'))).toEqual([])
   })
 
-  // A brace in a parameter's pattern is the pattern's, not a character of the URL.
-  it("lists a route under a router whose parameter's pattern holds a brace", async () => {
-    app = createWebApplication({ adapter: node() })
-      .install(OpenAPI())
-      .use(openapi(o => o.docs(false).public()))
-      .mount(
-        new Router('/teams/:id(^[0-9]{2}$)').use(staticFiles(s => s.serve(root, { mode: 'scan', openapi: true }))),
-      ) as WebApplication<never, never, unknown, NodeAdapter>
-    await app.bootstrap()
-
-    const document = (await (await app.request('/openapi.json')).json()) as OpenAPIDocument
-
-    expect(Object.keys(document.paths ?? {}).filter(path => path.endsWith('/hello.txt'))).toHaveLength(1)
-  })
-
   it("lists a mount's routes with openapi: true, but not its fingerprinted URLs", async () => {
     const paths = await pathsOf(s => s.serve(root, { mode: 'scan', openapi: true }))
 

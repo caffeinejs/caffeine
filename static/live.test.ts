@@ -189,12 +189,12 @@ describe('a live mount', () => {
       expect((await get('/')).status).toBe(404)
     })
 
-    // Under a router's parameter, the redirect keeps the request's value.
-    it('redirects a directory under a parameter to the URL the request named', async () => {
+    // Under a router, the redirect keeps the router's path, percent-encoded as a request spells it.
+    it("redirects a directory under a router to the URL under the router's path", async () => {
       await write(['docs/index.html'])
       app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
         .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-        .mount(new Router('/tenants/:id').use(staticFiles(s => s.serve(root, { mode: 'live' })))) as WebApplication<
+        .mount(new Router('/café menu').use(staticFiles(s => s.serve(root, { mode: 'live' })))) as WebApplication<
         never,
         never,
         unknown,
@@ -202,10 +202,10 @@ describe('a live mount', () => {
       >
       origin = (await app.run()).address.origin
 
-      const res = await get('/tenants/42/docs')
+      const res = await get('/caf%C3%A9%20menu/docs')
 
       expect(res.status).toBe(301)
-      expect(res.headers.location).toBe('/tenants/42/docs/')
+      expect(res.headers.location).toBe('/caf%C3%A9%20menu/docs/')
     })
 
     it('is allowed in production', async () => {

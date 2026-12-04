@@ -111,20 +111,6 @@ describe('assetURL and assetIntegrity', () => {
     expect([res.status, await res.text()]).toEqual([200, 'café menu.js'])
   })
 
-  // The router's parameters are the request's: a value that needs escaping is escaped again in the URL.
-  it.each([
-    ['/api/tenants/7/page', '/api/tenants/7'],
-    ['/api/tenants/a%2Bb/page', '/api/tenants/a%2Bb'],
-  ])('fills the parameters of the router path from the request for %s', async (page, under) => {
-    await start(ctx => assetURL(ctx, 'assets/app.js'), '/tenants/:id')
-
-    const url = await read(page)
-    const res = await app!.request(url)
-
-    expect(url).toBe(`${under}/m/assets/app.${fp(files['assets/app.js']!.hash)}.js`)
-    expect([res.status, await res.text()]).toEqual([200, 'assets/app.js'])
-  })
-
   it('returns the subresource integrity value of a listed file, one unrouted included', async () => {
     await start(ctx => `${assetIntegrity(ctx, 'assets/app.js')} ${assetIntegrity(ctx, 'index.html')}`)
 

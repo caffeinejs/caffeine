@@ -16,7 +16,6 @@ import {
   type HTTPSetupContext,
   type IContext,
   type RouteMatcher,
-  type RoutePatternPart,
 } from '@caffeinejs/http'
 import { Day, Second, formatDuration, truncate } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -49,8 +48,8 @@ export type StaticConfigurer<C = unknown> = HTTPPluginConfigurer<StaticBuilder, 
 export interface ServedMount {
   readonly root: string
   readonly files: ReadonlyMap<string, PreparedFile>
-  /** The path `staticFiles(...)` is installed under, as the route syntax reads it: a parameter's value is the request's. */
-  readonly path: readonly RoutePatternPart[]
+  /** The path `staticFiles(...)` is installed under, percent-encoded as a request spells it. */
+  readonly path: string
   /** Each routed file's fingerprinted URL under {@link path}, percent-encoded, by its manifest key. */
   readonly urls: ReadonlyMap<string, string>
   /** Whether the mount reads the disk per request, which the static helpers do not. */
@@ -534,7 +533,7 @@ type RouteTarget =
       /** The URL of each index's directory, ending in `/`, by the key its index has in `files`. */
       readonly indexes: Map<string, string>
       /** The listing of each directory without an index, by its key as the wildcard captures it, without a slash. */
-      readonly listings: Map<string, DirectoryEntry<string>>
+      readonly listings: Map<string, DirectoryEntry>
     }
   | {
       /** A directory's listing, at the directory's own URL: the mount's root, or a top-level directory. */
@@ -558,17 +557,14 @@ type RouteTarget =
 
 /**
  * A listing a directory route answers with, and where it sends a request without the trailing slash: the directory's
- * URL (`string`) while routes are planned, its {@link Location} once they are wired.
+ * URL while routes are planned, under the server's path once they are wired.
  */
-interface DirectoryEntry<L> {
+interface DirectoryEntry {
   readonly listing: DirectoryListing
-  readonly location: L
+  readonly location: string
   readonly renderer: ListingRenderer
   readonly cacheControl: string
 }
-
-/** Where a request for a directory without its trailing slash is sent, built from the request's own path values. */
-type Location = (ctx: IContext) => string
 
 /** A URL the plugin claims, and the path under its mount that answers it: `''` for a live mount's root. */
 interface Claim {
@@ -605,16 +601,18 @@ class StaticFiles implements HTTPPlugin {
     const routes = routesOf(mounts, prefix !== '')
     // This registration's own routes, which its checks hold.
     const mine = Symbol('caffeine.static.route')
-    // Where the browser is sent for an index's directory, as a request for it spells it: the server's path read as
-    // the route syntax reads it, so "::" is the ":" it matches.
-    const parts = parseRoutePattern(prefix)
-    // OpenAPI reads a brace in a path's literal text as a parameter; one in a parameter's pattern is the pattern's.
-    const braced = parts.some(part => part.kind === 'text' && /[{}]/.test(part.text))
+    // The server's path as a request spells it: the route syntax reads "::" as the ":" it matches.
+    const literal = parseRoutePattern(prefix)
+      .map(part => (part.kind === 'text' ? part.text : ''))
+      .join('')
+    const path = encodeURI(literal)
+    // OpenAPI reads a brace in a path as a parameter.
+    const braced = /[{}]/.test(literal)
     const served: ServedMounts = {
       mounts: mounts.map(mount => ({
         root: mount.root,
         files: mount.files,
-        path: parts,
+        path,
         urls: new Map([...mount.aliases].map(([path, file]) => [file.path, encodeURI(`${mount.prefix}${path}`)])),
         live: mount.live,
       })),
@@ -630,7 +628,7 @@ class StaticFiles implements HTTPPlugin {
 
     // One router per kind of route, made when a route needs it: a router has one config and one visibility.
     const routers = new Map<string, Router>()
-    const location = locator(parts)
+    const location = locator(path)
 
     for (const [url, target] of routes) {
       const { anonymous, openapi } = target.mount
@@ -707,27 +705,9 @@ function hold(matcher: StaticMatcher, method: string, url: string, target: Route
   }
 }
 
-/**
- * Where a directory's URL under the server's path, `parts`, sends a request without its trailing slash: a parameter
- * takes the request's value, as `assetURL` fills it.
- */
-function locator(parts: readonly RoutePatternPart[]): (directory: string) => Location {
-  const segment = (part: RoutePatternPart, ctx: IContext): string => {
-    switch (part.kind) {
-      case 'text':
-        return encodeURI(part.text)
-      case 'param':
-        return encodeURIComponent(ctx.req.param(part.name) ?? '')
-      default:
-        return ''
-    }
-  }
-
-  return directory => {
-    const tail = encodeURI(directory)
-
-    return ctx => parts.map(part => segment(part, ctx)).join('') + tail
-  }
+/** Where a directory's URL under the server's path, `path`, sends a request without its trailing slash. */
+function locator(path: string): (directory: string) => string {
+  return directory => path + encodeURI(directory)
 }
 
 /** The router of `routers` for routes of one gate and one visibility, made on first use. */
@@ -748,7 +728,7 @@ function routerFor(routers: Map<string, Router>, mine: symbol, anonymous: boolea
 }
 
 /** What answers `target`'s route, its directories redirected through `location`. */
-function handlerOf(target: RouteTarget, location: (directory: string) => Location): StaticHandler {
+function handlerOf(target: RouteTarget, location: (directory: string) => string): StaticHandler {
   switch (target.kind) {
     case 'file':
       return fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
@@ -1148,13 +1128,13 @@ function describe(mount: PreparedMount, path: string): string {
  * The handler of a file's route. An index given its directory's `location` sends a request without the trailing slash
  * there, so the page's relative URLs resolve against the directory.
  */
-function fileHandler(file: PreparedFile, location: Location | undefined): (ctx: IContext) => FileResponder | IContext {
+function fileHandler(file: PreparedFile, location: string | undefined): (ctx: IContext) => FileResponder | IContext {
   // A responder holds nothing of a request: one serves every request for the file.
   const responder = new FileResponder(file, 'route')
 
   return location === undefined
     ? () => responder
-    : ctx => (unslashed(ctx) ? toDirectory(ctx, location(ctx), file.cacheControl.route) : responder)
+    : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file.cacheControl.route) : responder)
 }
 
 /** Whether `name` is one of `files` with a fingerprint before its extension, as `fingerprinted` writes it. */
@@ -1166,8 +1146,8 @@ function stale(name: string | undefined, files: ReadonlySet<string>): boolean {
 
 function directoryHandler(
   files: ReadonlyMap<string, PreparedFile>,
-  indexes: ReadonlyMap<string, Location>,
-  listings: ReadonlyMap<string, DirectoryEntry<Location>>,
+  indexes: ReadonlyMap<string, string>,
+  listings: ReadonlyMap<string, DirectoryEntry>,
 ): (ctx: IContext) => FileResponder | IContext {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
@@ -1179,7 +1159,7 @@ function directoryHandler(
 
     if (entry !== undefined && !escaped(ctx, lookup!)) {
       return unslashed(ctx)
-        ? toDirectory(ctx, entry.location(ctx), entry.cacheControl)
+        ? toDirectory(ctx, entry.location, entry.cacheControl)
         : sendListing(ctx, entry.listing, entry.renderer, entry.cacheControl)
     }
 
@@ -1191,7 +1171,7 @@ function directoryHandler(
 
     const location = indexes.get(lookup!)
     if (location !== undefined && unslashed(ctx)) {
-      return toDirectory(ctx, location(ctx), file.cacheControl.route)
+      return toDirectory(ctx, location, file.cacheControl.route)
     }
 
     let responder = responders.get(file)
@@ -1205,12 +1185,12 @@ function directoryHandler(
 }
 
 /** The handler of a listing's own route: the listing, or without the trailing slash a redirect to it. */
-function listingHandler(target: RouteTarget & { kind: 'listing' }, location: Location): (ctx: IContext) => IContext {
+function listingHandler(target: RouteTarget & { kind: 'listing' }, location: string): (ctx: IContext) => IContext {
   const { listing, mount } = target
 
   return ctx =>
     unslashed(ctx)
-      ? toDirectory(ctx, location(ctx), mount.listingCacheControl)
+      ? toDirectory(ctx, location, mount.listingCacheControl)
       : sendListing(ctx, listing, mount.listing!, mount.listingCacheControl)
 }
 

@@ -52,7 +52,7 @@ export function requestPath(ctx: IContext): string | undefined {
  */
 export function liveHandler(
   mount: PreparedMount,
-  location: (directory: string) => (ctx: IContext) => string,
+  location: (directory: string) => string,
 ): (ctx: IContext) => Promise<FileResponder | IContext> {
   return async ctx => {
     const path = requestPath(ctx)
@@ -82,7 +82,7 @@ export function liveHandler(
       return fileResponder(mount, path, found.real, found.stats)
     }
 
-    return directoryAnswer(ctx, mount, path, found.real, location(directoryURL(path, mount))(ctx))
+    return directoryAnswer(ctx, mount, path, found.real, location(directoryURL(path, mount)))
   }
 }
 

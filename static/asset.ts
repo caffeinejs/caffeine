@@ -2,18 +2,14 @@ import type { StaticRoot } from './config.js'
 import { ErrStaticFileUnavailable } from './errors.js'
 import { listedFile, servedMount, type StaticContext } from './send.js'
 
-/**
- * The slice of an `IContext` {@link assetURL} reads: the route, the base path the request came under and the values of
- * its path's parameters.
- */
+/** The slice of an `IContext` {@link assetURL} reads: the route and the base path the request came under. */
 export interface AssetContext extends StaticContext {
-  readonly req: { readonly basePath: string; param(name: string): string | undefined }
+  readonly req: { readonly basePath: string }
 }
 
 /**
  * The fingerprinted URL of a file a mount routes, for HTML a handler renders: the server's path under the base path
- * the request came with, a parameter in it filled with the request's value, then the file's path with the first 10
- * characters of its hash before the extension. That URL answers the file's bytes only, cached as `immutable`.
+ * the request came with, then the file's path with the first 10 characters of its hash before the extension. That URL answers the file's bytes only, cached as `immutable`.
  *
  * `path` and `root` read as `sendFile`'s do.
  *
@@ -38,17 +34,7 @@ export function assetURL(ctx: AssetContext, path: string, root?: StaticRoot): st
     throw new ErrStaticFileUnavailable('assetURL', 'unrouted', path, mount.root)
   }
 
-  const under = mount.path
-    .map(part =>
-      part.kind === 'text'
-        ? encodeURI(part.text)
-        : part.kind === 'param'
-          ? encodeURIComponent(ctx.req.param(part.name) ?? '')
-          : '',
-    )
-    .join('')
-
-  return ctx.req.basePath + under + url
+  return ctx.req.basePath + mount.path + url
 }
 
 /**
