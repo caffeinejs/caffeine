@@ -12,6 +12,9 @@
     },
     {
       "path": "../application/tsconfig.build.json"
+    },
+    {
+      "path": "../templating/tsconfig.build.json"
     }
   ],
   "exclude": [

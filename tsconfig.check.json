@@ -26,7 +26,13 @@
       "path": "./html"
     },
     {
+      "path": "./templating"
+    },
+    {
       "path": "./static"
+    },
+    {
+      "path": "./view"
     },
     {
       "path": "./openapi"

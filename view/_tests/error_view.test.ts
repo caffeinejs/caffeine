@@ -1,9 +1,20 @@
 import { fileURLToPath } from 'node:url'
 
-import { Catch, type ActionResult, type IContext, Controller, ErrorHandler, Get } from '@caffeinejs/http'
-import { createWebApplication } from '@caffeinejs/http/fastify'
+import {
+  Catch,
+  Controller,
+  ErrHTTPNotFound,
+  Get,
+  createWebApplication,
+  type ActionResult,
+  type ErrorHandler,
+  type IContext,
+} from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { Templating, handlebarsEngine, type TemplatingBuilder } from '@caffeinejs/templating'
+import { fileLoader } from '@caffeinejs/templating/fs'
 import handlebars from 'handlebars'
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect } from 'vitest'
 
 import { View, view } from '../index.js'
 
@@ -12,6 +23,26 @@ import { View, view } from '../index.js'
 
 const templatesRoot = fileURLToPath(new URL('./_testdata/templates', import.meta.url))
 
+// Every application a case builds is closed after it, whether or not it got as far as `bootstrap()`.
+const opened: { close(): Promise<unknown> }[] = []
+
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map(app => app.close()))
+})
+
+function viewApp() {
+  const app = createWebApplication({ adapter: node() })
+    .install(
+      Templating((t: TemplatingBuilder) =>
+        t.add(e => e.engine(handlebarsEngine(handlebars)).loader(fileLoader(templatesRoot))),
+      ),
+    )
+    .use(view())
+  opened.push(app)
+
+  return app
+}
+
 class ErrReturnView extends Error {}
 
 @Catch(ErrReturnView)
@@ -19,6 +50,14 @@ class ReturnViewHandler implements ErrorHandler<ErrReturnView> {
   handle(ctx: IContext, error: ErrReturnView): ActionResult {
     ctx.status(404)
     return View('message', { message: error.message })
+  }
+}
+
+@Catch(ErrHTTPNotFound)
+class NotFoundViewHandler implements ErrorHandler<ErrHTTPNotFound> {
+  handle(ctx: IContext, error: ErrHTTPNotFound): ActionResult {
+    ctx.status(404)
+    return View('message', { message: 'gone' })
   }
 }
 
@@ -34,15 +73,24 @@ void [ErrReturnController]
 
 describe('error handler returning a View()', () => {
   it('renders a returned View() as HTML', async () => {
-    const app = createWebApplication({})
-      .errorHandling(e => e.globalHandlers(ReturnViewHandler))
-      .with(view(v => v.add(e => e.engine({ handlebars }).root(templatesRoot).extension('hbs'))))
+    const app = viewApp().errorHandling(e => e.globalHandlers(ReturnViewHandler))
     await app.bootstrap()
 
     const res = await app.request('/err-return-view/view')
 
     expect(res.status).toBe(404)
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await res.text()).toBe('<p class="err">as html</p>\n')
+  })
+
+  it('renders a returned View() for a request no route matched', async () => {
+    const app = viewApp().errorHandling(e => e.globalHandlers(NotFoundViewHandler))
+    await app.bootstrap()
+
+    const res = await app.request('/no-such-route')
+
+    expect(res.status).toBe(404)
     expect(res.headers.get('content-type')).toMatch(/^text\/html/)
-    expect(await res.text()).toContain('as html')
+    expect(await res.text()).toBe('<p class="err">gone</p>\n')
   })
 })

@@ -10,11 +10,9 @@ ignore:
   - 'benchmarks/**'
   - 'docs/**'
   - 'examples/**'
-  - 'parked/**'
   - 'plugins/**'
   - 'test/**'
   - 'tools/**'
-  - 'view/**'
 
 coverage:
   status:

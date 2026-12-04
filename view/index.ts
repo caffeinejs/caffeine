@@ -1,4 +1,2 @@
-export * from './builder.js'
-export * from './engine_builder.js'
-export * from './plugin.js'
-export * from './view.js'
+export { View, viewLocals, type ViewRouteOptions } from './view.js'
+export { view } from './plugin.js'
