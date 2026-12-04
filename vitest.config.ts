@@ -43,6 +43,7 @@ export default defineConfig({
       './devtools/vitest.config.ts',
       './devtools-ui/vitest.config.ts',
       './plugins/eslint/vitest.config.ts',
+      './plugins/vite/vitest.config.ts',
       './examples/03-petstore/vitest.config.ts',
       './examples/04-spa-dashboard/vitest.config.ts',
       './examples/05-watt/vitest.config.ts',

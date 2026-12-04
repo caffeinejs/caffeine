@@ -100,6 +100,17 @@ describe('buildStatic', () => {
     expect(Object.keys(files['large.txt']!.variants)).toEqual(['br', 'gzip', 'zstd'])
   })
 
+  it('writes no variant with compress false, and removes those of an earlier build', async () => {
+    expect((await buildStatic({ root })).variants).toBe(9)
+
+    const report = await buildStatic({ root, compress: false })
+    const { files } = await readManifest(root)
+
+    expect(report.variants).toBe(0)
+    expect(Object.values(files).map(file => file.variants)).toEqual([{}, {}, {}, {}])
+    expect(await stored(root)).toEqual([])
+  })
+
   // A variant saving under 5% would cost a second file and a second ETag for nothing.
   it('keeps no variant that saves less than 5%', async () => {
     await writeFile(join(root, 'random.txt'), noise(2048))

@@ -27,6 +27,8 @@ export interface BuildOptions {
   readonly root: string
   /** Globs on root-relative paths, matched after the fixed rules, such as `['assets/*.map']`. Default `[]`. */
   readonly exclude?: readonly string[]
+  /** Writes the `br`, `gzip` and `zstd` variants. `false` lists every file with no variant. Default `true`. */
+  readonly compress?: boolean
   /**
    * Content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path
    * (`'.well-known/apple-app-site-association'`), the path first. Default `{}`.
@@ -64,7 +66,8 @@ const TEMPORARY = /^\.[0-9a-f]{12}\.tmp$/
 
 /**
  * Writes `br`, `gzip` and `zstd` variants of each compressible file under `root`, and `static.manifest.json` at its
- * root, which a `staticFiles(...)` mount serves from.
+ * root, which a `staticFiles(...)` mount serves from. With `compress: false` it writes none and lists every file
+ * without variants.
  *
  * Run it at the end of the front-end build. A file is compressed when its type is compressible and it holds at
  * least 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles but `.well-known/`, and
@@ -106,7 +109,7 @@ export async function buildStatic(options: BuildOptions): Promise<BuildReport> {
     const entry = await readFileEntry(root, file.path, file.type)
     const written: Partial<Record<Encoding, ManifestVariant>> = {}
 
-    if (file.compressible && entry.size >= SMALLEST_COMPRESSED) {
+    if (options.compress !== false && file.compressible && entry.size >= SMALLEST_COMPRESSED) {
       const before = previous.get(entry.hash)
 
       for (const encoding of ENCODINGS) {

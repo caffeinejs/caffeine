@@ -28,6 +28,7 @@ describe('caffeine static', () => {
     ['build', '--root'],
     ['build', '--root', '.', 'extra'],
     ['build', '--root', '.', '--watch'],
+    ['verify', '--root', '.', '--exclude', '*.map'],
   ]) {
     it(`rejects invalid arguments: ${args.join(' ')}`, () => {
       const result = run(...args)
@@ -83,6 +84,28 @@ describe('caffeine static', () => {
 
     const manifest = JSON.parse(await readFile(join(project, 'web', 'static.manifest.json'), 'utf8'))
     expect(manifest.files['app.js'].variants.zstd.path.endsWith('.zst')).toBe(true)
+
+    const verified = run('verify', '--root', 'web')
+    expect(verified.stderr).toBe('')
+    expect(verified.status).toBe(0)
+  })
+
+  it('leaves every file an --exclude glob matches out of the build, under Bun', async () => {
+    await mkdir(join(project, 'web'))
+    await writeFile(join(project, 'web', 'app.js'), 'console.log(1)\n'.repeat(200))
+    await writeFile(join(project, 'web', 'app.js.map'), '{}')
+    await mkdir(join(project, 'web', 'drafts'))
+    await writeFile(join(project, 'web', 'drafts', 'next.js'), 'export {}\n')
+    await mkdir(join(project, 'node_modules', '@caffeinejs'), { recursive: true })
+    await symlink(staticPackage, join(project, 'node_modules', '@caffeinejs', 'static'))
+
+    const built = run('build', '--root', 'web', '--exclude', '*.map', '--exclude', 'drafts/*')
+    expect(built.stderr).toBe('')
+    expect(built.status).toBe(0)
+    expect(built.stdout.trim()).toBe('1 files, 3 variants, 3000 bytes')
+
+    const manifest = JSON.parse(await readFile(join(project, 'web', 'static.manifest.json'), 'utf8'))
+    expect(Object.keys(manifest.files)).toEqual(['app.js'])
 
     const verified = run('verify', '--root', 'web')
     expect(verified.stderr).toBe('')
