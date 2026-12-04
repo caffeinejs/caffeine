@@ -6,9 +6,9 @@ import llmstxt from 'vitepress-plugin-llms'
 
 import { reloadScript } from './reload.js'
 
-// `scripts/dev.ts` builds with BLOG_DEV=1. Each such build gets one id: it is written into every page and into
-// `build-id.txt`, and the page reloads itself once the served id changes (`reload.ts`). A production build carries
-// neither.
+// `npm run dev` builds with BLOG_DEV=1 (`nodemon.json`). Each such build gets one id: it is written into every page
+// and into `build-id.txt`, and the page reloads itself once the served id changes (`reload.ts`). A production build
+// carries neither.
 const dev = process.env.BLOG_DEV === '1'
 const buildId = String(Date.now())
 

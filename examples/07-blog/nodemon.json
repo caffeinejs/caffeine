@@ -1,0 +1,15 @@
+{
+  "watch": ["site", "site/.vitepress"],
+  "ext": "*",
+  "ignore": [
+    "site/.vitepress/dist/",
+    "site/.vitepress/cache/",
+    "site/.vitepress/.temp/",
+    "site/.vitepress/config.ts.timestamp-*.mjs"
+  ],
+  "env": {
+    "BLOG_DEV": "1"
+  },
+  "signal": "SIGTERM",
+  "exec": "npm run build:site && tsx src/main.ts"
+}

@@ -518,7 +518,6 @@ describe('staticFiles', () => {
     expect(res.headers.get('vary')).toBe('Cookie, Accept-Encoding')
   })
 
-  // A Fastify reply would drop the header without a word: the application must hear of it at start-up.
   it('fails start-up on a header named __proto__ from headers(file)', async () => {
     const err = await refusal(s => s.serve(spa, { headers: () => ({ ['__proto__']: 'kept' }) }))
 

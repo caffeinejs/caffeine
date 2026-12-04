@@ -467,7 +467,6 @@ function extraHeaders(
   for (const [name, value] of Object.entries(given)) {
     const key = name.toLowerCase()
 
-    // A Fastify reply keeps its headers in a plain object, where that name sets the prototype: it would never be sent.
     if (key === '__proto__') {
       throw new ErrConfiguration(
         errMessage(

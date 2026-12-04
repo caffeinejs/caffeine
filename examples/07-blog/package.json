@@ -6,7 +6,7 @@
   "scripts": {
     "build": "npm run build:site && tsc",
     "build:site": "vitepress build site && caffeine static build --root site/.vitepress/dist",
-    "dev": "tsx scripts/dev.ts",
+    "dev": "nodemon",
     "start": "npm run build:site && tsx src/main.ts",
     "test": "vitest run"
   },
@@ -18,6 +18,7 @@
   "devDependencies": {
     "@caffeinejs/cli": "0.0.0",
     "@types/node": "^26.6.6",
+    "nodemon": "^3.1.14",
     "tsx": "^4.23.15",
     "vitepress": "^1.6.4",
     "vitepress-plugin-llms": "^1.15.0"

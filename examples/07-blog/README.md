@@ -22,9 +22,11 @@ Or, once the packages and the CLI are built (`npm run build` and `npm run build:
 npm run dev -w @caffeinejs/example-blog
 ```
 
-Open <http://127.0.0.1:9020>. Edit a file under `site/` and save: the loop stops the server, builds the site again
+Open <http://127.0.0.1:9020>. Edit a file under `site/` and save: nodemon stops the server, builds the site again
 and restarts the server, and the open page reloads itself. This takes a few seconds. It is a full-page reload,
 not module hot replacement, because Caffeine serves the built output in dev as it does in production.
+`nodemon.json` sets what is watched and the command that runs. Stop it with Ctrl+C: a SIGTERM sent to the
+nodemon process alone can leave the server it just started running.
 
 To build once and serve without the dev loop, run `npm start -w @caffeinejs/example-blog`.
 
@@ -56,16 +58,17 @@ variant among encodings weighted the same. A `Range` request is answered from th
 
 ```text
 07-blog/
+├── nodemon.json              the dev loop: what it watches and the command it runs
 ├── site/                     VitePress source
-│   ├── .vitepress/config.ts  cleanUrls, the llms plugin, the dev reload script
+│   ├── .vitepress/config.ts  cleanUrls, the llms plugin, the dev build id
+│   ├── .vitepress/reload.ts  the script a dev page polls the build id with
 │   ├── index.md
 │   ├── posts/*.md
 │   └── public/images/*.svg   served at /images/..., the URL both formats use
-├── src/
-│   ├── app.ts                one static mount with `negotiate: { extensions: ['.html', '.md'] }`
-│   ├── app.test.ts
-│   └── main.ts
-└── scripts/dev.ts            watch, build, restart
+└── src/
+    ├── app.ts                one static mount with `negotiate: { extensions: ['.html', '.md'] }`
+    ├── app.test.ts
+    └── main.ts
 ```
 
 Images live in `public/` and are linked by absolute path (`/images/espresso.svg`). VitePress would rewrite a

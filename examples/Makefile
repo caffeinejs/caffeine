@@ -95,7 +95,8 @@ example\:ad-exchange-traffic: ## send a running ad exchange example steady traff
 example\:blog: ## run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)
 	@$(MAKE) build:cli
 	@npm run build
-	@cd examples/07-blog && ../../node_modules/.bin/tsx scripts/dev.ts
+# nodemon runs here, not through `npm run dev`, so it lacks npm's PATH: its command runs `tsx` from node_modules/.bin.
+	@cd examples/07-blog && PATH="$(CURDIR)/node_modules/.bin:$$PATH" nodemon
 
 help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
