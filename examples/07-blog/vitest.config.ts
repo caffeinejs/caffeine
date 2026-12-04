@@ -6,7 +6,7 @@ export default defineConfig({
   test: {
     name: 'example-blog',
     globalSetup: ['./vitest.globalsetup.ts'],
-    include: ['src/**/*.test.ts', 'site/.vitepress/*.test.ts'],
+    include: ['src/**/*.test.ts'],
     environment: 'node',
     testTimeout: 30000,
     hookTimeout: 30000,

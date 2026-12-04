@@ -1,6 +1,6 @@
 {
   "name": "@caffeinejs/example-blog",
-  "description": "VitePress blog served as HTML and Markdown, with precompressed assets and a live-reload dev loop",
+  "description": "VitePress blog served as HTML and Markdown, with precompressed assets and a rebuild-on-save dev loop",
   "private": true,
   "type": "module",
   "scripts": {

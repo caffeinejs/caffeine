@@ -23,8 +23,8 @@ npm run dev -w @caffeinejs/example-blog
 ```
 
 Open <http://127.0.0.1:9020>. Edit a file under `site/` and save: nodemon stops the server, builds the site again
-and restarts the server, and the open page reloads itself. This takes a few seconds. It is a full-page reload,
-not module hot replacement, because Caffeine serves the built output in dev as it does in production.
+and restarts the server. This takes a few seconds; refresh the page to see the change. Caffeine serves the built
+output in dev as it does in production, so there is no hot reload.
 `nodemon.json` sets what is watched and the command that runs. Stop it with Ctrl+C: a SIGTERM sent to the
 nodemon process alone can leave the server it just started running.
 
@@ -60,8 +60,7 @@ variant among encodings weighted the same. A `Range` request is answered from th
 07-blog/
 ├── nodemon.json              the dev loop: what it watches and the command it runs
 ├── site/                     VitePress source
-│   ├── .vitepress/config.ts  cleanUrls, the llms plugin, the dev build id
-│   ├── .vitepress/reload.ts  the script a dev page polls the build id with
+│   ├── .vitepress/config.ts  cleanUrls and the llms plugin
 │   ├── index.md
 │   ├── posts/*.md
 │   └── public/images/*.svg   served at /images/..., the URL both formats use
