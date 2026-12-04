@@ -48,6 +48,7 @@ export default defineConfig({
       './examples/04-spa-dashboard/vitest.config.ts',
       './examples/05-watt/vitest.config.ts',
       './examples/06-ad-exchange/vitest.config.ts',
+      './examples/07-blog/vitest.config.ts',
       './test/vitest.config.ts',
     ],
   },

@@ -89,6 +89,14 @@ example\:ad-exchange-load: ## load test a running ad exchange example (fails whe
 example\:ad-exchange-traffic: ## send a running ad exchange example steady traffic with bursts, until Ctrl+C
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/traffic.ts
 
+.PHONY: example\:blog
+# Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
+# that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
+example\:blog: ## run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)
+	@$(MAKE) build:cli
+	@npm run build
+	@cd examples/07-blog && ../../node_modules/.bin/tsx scripts/dev.ts
+
 help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
@@ -97,3 +105,4 @@ help::
 	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange" "run the ad exchange example (8 VLatte DSPs, Prometheus, Tempo, Grafana in Docker; exchange on host at http://127.0.0.1:9500)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange-load" "load test a running ad exchange example (fails when p99 or the fill rate miss their budget)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange-traffic" "send a running ad exchange example steady traffic with bursts, until Ctrl+C"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:blog" "run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)"
