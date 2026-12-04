@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
+import { FeatureBuilder, kFeatureName } from '@caffeinejs/application'
 import {
   Catch,
   Router,
@@ -48,6 +49,18 @@ describe('view()', () => {
     const app = createWebApplication().use(view())
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_FEATURE_NOT_INSTALLED' })
+  })
+
+  it('fails start-up with a configuration error when a feature named "templating" bound no Templates', async () => {
+    class OtherTemplating extends FeatureBuilder {
+      readonly [kFeatureName] = 'templating'
+    }
+    const app = createWebApplication().install(new OtherTemplating()).use(view())
+
+    await expect(app.bootstrap()).rejects.toMatchObject({
+      code: 'ERR_CONFIGURATION',
+      message: expect.stringContaining('Cannot register view(): the "templating" feature bound no Templates'),
+    })
   })
 
   it('covers only the routes of the router it is registered on', async () => {

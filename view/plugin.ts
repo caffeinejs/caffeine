@@ -1,5 +1,6 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
-import type { HTTPPlugin } from '@caffeinejs/http'
+import { ErrConfiguration, type HTTPPlugin } from '@caffeinejs/http'
+import { errMessage } from '@caffeinejs/std/err'
 import { Templates } from '@caffeinejs/templating'
 
 import { kViewTemplates } from './view.js'
@@ -19,7 +20,18 @@ export function view<C = unknown>(): HTTPPlugin<C> {
         )
       }
 
-      const templates = context.container.get(Templates)
+      const templates = context.container.getOptional(Templates)
+      if (templates === undefined) {
+        throw new ErrConfiguration(
+          errMessage('Cannot register view(): the "templating" feature bound no Templates')
+            .solutions(
+              'Install the Templating() feature from @caffeinejs/templating: .install(Templating(t => t.add(...)))',
+              'Remove the other feature named "templating", which takes the name Templating() needs',
+            )
+            .reference('@caffeinejs/http', ErrConfiguration)
+            .build(),
+        )
+      }
 
       context.server.hook('onRequest', ctx => {
         ctx.vars.set(kViewTemplates, templates)
