@@ -29,6 +29,10 @@
               {
                 "const": "scan",
                 "type": "string"
+              },
+              {
+                "const": "live",
+                "type": "string"
               }
             ]
           },
@@ -43,11 +47,43 @@
               }
             ]
           },
+          "dotfiles": {
+            "anyOf": [
+              {
+                "const": "well-known",
+                "type": "string"
+              },
+              {
+                "const": "ignore",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "type": "string"
+              },
+              {
+                "const": "allow",
+                "type": "string"
+              }
+            ]
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "openapi": {
+            "type": "boolean"
+          },
           "unrouted": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "listing": {
+            "type": "boolean"
           },
           "fallback": {
             "type": "string"

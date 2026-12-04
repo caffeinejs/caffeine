@@ -1,3 +1,5 @@
+import { posix } from 'node:path'
+
 import { errMessage } from '@caffeinejs/std/err'
 
 /** A content coding a file has a variant in. The manifest keys variants by it. */
@@ -13,6 +15,12 @@ const ENCODINGS: readonly string[] = ['br', 'gzip', 'zstd'] satisfies readonly E
 
 const EXTENSION: Readonly<Record<Encoding, string>> = { br: 'br', gzip: 'gz', zstd: 'zst' }
 
+/**
+ * Which paths with a segment starting with `.` are served: `'well-known'` serves `.well-known/` at the root alone,
+ * `'ignore'` none, `'deny'` none and answers `403` on a live mount, `'allow'` all. A build reads `'deny'` as `'ignore'`.
+ */
+export type DotfilePolicy = 'well-known' | 'ignore' | 'deny' | 'allow'
+
 /** The directory under a root where the build keeps every variant, named by the hashes of its file and its own. */
 export const VARIANT_DIRECTORY = '.static-variants'
 
@@ -23,6 +31,182 @@ export const VARIANT_DIRECTORY = '.static-variants'
  */
 export function variantPath(file: string, variant: string, encoding: Encoding): string {
   return `${VARIANT_DIRECTORY}/${base64URL(file)}.${base64URL(variant)}.${EXTENSION[encoding]}`
+}
+
+/** The rule that keeps root-relative `path` out by its name: the build's variant directory, a dotfile, or the manifest. */
+export function pathRule(path: string, dotfiles: DotfilePolicy): 'variant' | 'dotfile' | 'manifest' | undefined {
+  if (path === VARIANT_DIRECTORY || path.startsWith(`${VARIANT_DIRECTORY}/`)) {
+    return 'variant'
+  }
+
+  if (
+    dotfiles !== 'allow' &&
+    path
+      .split('/')
+      .some(
+        (segment, i) => segment.startsWith('.') && !(dotfiles === 'well-known' && i === 0 && segment === '.well-known'),
+      )
+  ) {
+    return 'dotfile'
+  }
+
+  if (path === MANIFEST_FILE) {
+    return 'manifest'
+  }
+
+  return undefined
+}
+
+/** Whether a glob of `globs` matches root-relative `path`, a segment starting with `.` included. */
+export function matchesAny(path: string, globs: readonly string[]): boolean {
+  if (globs.length === 0) {
+    return false
+  }
+
+  // `matchesGlob` never matches a segment starting with `.` with a wildcard. The path and the glob both have each
+  // leading `.` turned into `\u0001`, a character `nameProblem` refuses, so no real name collides with it: `secret/**`
+  // then matches `secret/.env`, and `.well-known/*.txt` matches `.well-known/.note.txt`. The path as written is tried
+  // too, for a dot a glob writes inside a group.
+  const neutral = undotted(path)
+
+  return globs.some(glob => posix.matchesGlob(path, glob) || posix.matchesGlob(neutral, undottedGlob(glob)))
+}
+
+/** The extglob operators: each opens a group whose `|`-separated patterns start where the group does. */
+const EXTGLOB = new Set(['@', '!', '+', '*', '?'])
+
+/**
+ * `glob` with each `.` that could match the first character of a segment turned into `\u0001`, as {@link undotted}
+ * turns the path's: a `.` that starts a segment, one that starts a pattern of a `{…}` or `@(…)` group starting one, and
+ * one in a `[…]` set standing first in one. Every other character keeps its meaning.
+ */
+function undottedGlob(glob: string): string {
+  const state: GlobState = { first: true, groups: [] }
+  let out = ''
+
+  for (let i = 0; i < glob.length;) {
+    const [text, length] = undottedStep(glob, i, state)
+    out += text
+    i += length
+  }
+
+  return out
+}
+
+/** Where {@link undottedGlob} stands: whether the next character starts a segment, and the groups open around it. */
+interface GlobState {
+  first: boolean
+  /** Each open group's closing character, and whether its patterns start a segment. */
+  readonly groups: Array<{ readonly close: string; readonly first: boolean }>
+}
+
+/** The text {@link undottedGlob} writes for the syntax at `i` of `glob`, and how many characters it reads. */
+function undottedStep(glob: string, i: number, state: GlobState): [string, number] {
+  const char = glob[i]!
+  const group = state.groups.at(-1)
+
+  if (char === '/') {
+    state.first = true
+    return [char, 1]
+  }
+
+  if (char === '{' || (char === '(' && EXTGLOB.has(glob[i - 1] ?? ''))) {
+    state.groups.push({ close: char === '{' ? '}' : ')', first: state.first })
+    return [char, 1]
+  }
+
+  if (group?.close === char) {
+    state.groups.pop()
+    state.first = false
+    return [char, 1]
+  }
+
+  if (group !== undefined && (char === ',' || char === '|')) {
+    state.first = group.first
+    return [char, 1]
+  }
+
+  if (char === '[') {
+    const set = setAt(glob, i)
+    const text = state.first ? set.replaceAll('.', '\u0001') : set
+    state.first = false
+    return [text, set.length]
+  }
+
+  const text = state.first && char === '.' ? '\u0001' : char
+  // An extglob operator leaves the segment's start to the group it opens.
+  state.first = state.first && EXTGLOB.has(char) && glob[i + 1] === '('
+  return [text, 1]
+}
+
+/** The `[…]` set that starts at `i` of `glob`, a `]` first in it included, or `[` alone when nothing closes it. */
+function setAt(glob: string, i: number): string {
+  let from = i + 1
+
+  if (glob[from] === '!' || glob[from] === '^') {
+    from++
+  }
+
+  if (glob[from] === ']') {
+    from++
+  }
+
+  const end = glob.indexOf(']', from)
+
+  return end === -1 ? '[' : glob.slice(i, end + 1)
+}
+
+/** `path` with each segment's leading `.` turned into `\u0001`. */
+function undotted(path: string): string {
+  return path
+    .split('/')
+    .map(segment => (segment.startsWith('.') ? `\u0001${segment.slice(1)}` : segment))
+    .join('/')
+}
+
+/**
+ * What a mount does with root-relative `path`, a file's or a directory's: serve it, hide it (a `404`), or deny it (a
+ * `403`, `'deny'` only). A path under a hidden directory is hidden.
+ */
+export function pathServed(
+  path: string,
+  rules: { readonly dotfiles: DotfilePolicy; readonly exclude: readonly string[] },
+): 'serve' | 'hide' | 'deny' {
+  if (path === '') {
+    return 'serve'
+  }
+
+  const rule = pathRule(path, rules.dotfiles)
+
+  if (rule === 'dotfile' && rules.dotfiles === 'deny') {
+    return 'deny'
+  }
+
+  if (rule !== undefined) {
+    return 'hide'
+  }
+
+  return covers(path, rules.exclude) ? 'hide' : 'serve'
+}
+
+/** Whether a glob of `globs` matches root-relative `path` or a directory it is under. */
+export function covers(path: string, globs: readonly string[]): boolean {
+  if (globs.length === 0) {
+    return false
+  }
+
+  let at = -1
+
+  // Each directory on the way, then the path itself.
+  do {
+    at = path.indexOf('/', at + 1)
+
+    if (matchesAny(at === -1 ? path : path.slice(0, at), globs)) {
+      return true
+    }
+  } while (at !== -1)
+
+  return false
 }
 
 /** A base64 hash as a URL or a file name can carry it: base64url, without padding. */
@@ -161,9 +345,8 @@ function checkFile(path: string, file: unknown, shape: (detail: string) => ErrSt
     throw shape(problem)
   }
 
-  // The build never lists one; a manifest written by hand must not publish `.env` beside the bundle either.
-  if (path.split('/').some((segment, i) => segment.startsWith('.') && !(i === 0 && segment === '.well-known'))) {
-    throw shape(`"${at}" has a segment starting with ".", which is never served`)
+  if (path === VARIANT_DIRECTORY || path.startsWith(`${VARIANT_DIRECTORY}/`)) {
+    throw shape(`"${at}" is under the build's own ${VARIANT_DIRECTORY}/`)
   }
 
   if (!isObject(file)) {

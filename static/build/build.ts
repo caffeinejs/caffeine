@@ -9,6 +9,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import {
   MANIFEST_FILE,
   MANIFEST_VERSION,
+  type DotfilePolicy,
   type Encoding,
   type ManifestFile,
   type ManifestVariant,
@@ -25,6 +26,12 @@ import { KEPT_RATIO, SMALLEST_COMPRESSED, compressFile } from './_compress.js'
 export interface BuildOptions {
   /** The directory to read, written in place. A relative one is resolved against the working directory. */
   readonly root: string
+  /**
+   * Which paths with a segment starting with `.` are listed. `'deny'` reads as `'ignore'`. Default `'well-known'`. A
+   * mount serves a listed dotfile only when its own `dotfiles` allows it too. A dotfile without an extension needs its
+   * type in `types`, keyed by its path.
+   */
+  readonly dotfiles?: DotfilePolicy
   /** Globs on root-relative paths, matched after the fixed rules, such as `['assets/*.map']`. Default `[]`. */
   readonly exclude?: readonly string[]
   /** Writes the `br`, `gzip` and `zstd` variants. `false` lists every file with no variant. Default `true`. */
@@ -70,7 +77,7 @@ const TEMPORARY = /^\.[0-9a-f]{12}\.tmp$/
  * without variants.
  *
  * Run it at the end of the front-end build. A file is compressed when its type is compressible and it holds at
- * least 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles but `.well-known/`, and
+ * least 1 KiB, and a variant is kept when it is at most 95% of the file's size. Dotfiles `dotfiles` refuses, and
  * symlinks, are left out. Two builds of one tree write the same bytes. A rebuild keeps a variant the previous
  * manifest lists for the same bytes while its file is still there with the listed size and SHA-256, and compresses
  * the rest again, a coding that saved too little the last time included. Files are read and compressed as streams,

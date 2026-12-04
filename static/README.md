@@ -53,11 +53,15 @@ regular file, or has another size.
 
 - `root`: the directory to read, written in place.
 - `exclude`: globs on root-relative paths, such as `['assets/*.map']`. Default `[]`.
+- `dotfiles`: which paths with a segment starting with `.` are listed: `'well-known'` (only `.well-known/` at the root),
+  `'ignore'` or `'allow'`. `'deny'` reads as `'ignore'`. Default `'well-known'`. A dotfile without an extension needs
+  its content type in `types`, keyed by its path. A mount serves a listed dotfile only when its own `dotfiles` allows it
+  too.
 - `compress`: `false` lists every file with no variant. Default `true`.
 - `types`: content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path. Default `{}`.
 
 A file gets variants when its content type is compressible and it holds at least 1 KiB, and a variant is kept when it is
-at most 95% of the file's size. Dotfiles other than `.well-known/`, and symlinks, are left out. Two builds of one tree
+at most 95% of the file's size. Dotfiles `dotfiles` refuses, and symlinks, are left out. Two builds of one tree
 write the same bytes, and a rebuild reuses the variants of files that did not change: `BuildReport.reused` counts them.
 
 ### Vite
@@ -99,24 +103,69 @@ Run the build tool, then the CLI, with `@caffeinejs/cli` as a development depend
 `.serve(root, options)` adds one mount. `root` is a directory, relative to the working directory, or a `file:` URL. Every
 option is optional.
 
-| Option            | Default        | What it does                                                                                                |
-| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
-| `prefix`          | `'/'`          | The URL prefix the files register under, without the application's base path.                               |
-| `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                      |
-| `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up.                      |
-| `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                  |
-| `unrouted`        | `[]`           | Globs of files registered as no route, still sent by `sendFile`. `['**']` leaves every file off the router. |
-| `fallback`        | none           | The manifest key of a document that answers a browser navigation no route claims.                           |
-| `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                |
-| `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                    |
-| `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                |
-| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.   |
+| Option            | Default        | What it does                                                                                                          |
+| ----------------- | -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `prefix`          | `'/'`          | The URL prefix the files register under, without the application's base path.                                         |
+| `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                                |
+| `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up; `'live'` reads it per request. |
+| `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                            |
+| `dotfiles`        | `'well-known'` | Which paths with a segment starting with `.` the mount serves: `'well-known'`, `'ignore'`, `'deny'`, `'allow'`.       |
+| `exclude`         | `[]`           | Globs of files the mount never serves: no route, no `sendFile`, no listing entry.                                     |
+| `openapi`         | `false`        | Lists the mount's routes in a generated OpenAPI document.                                                             |
+| `listing`         | `false`        | Answers a directory URL without an index with a listing: `true` for JSON, or a renderer.                              |
+| `unrouted`        | `[]`           | Globs of files registered as no route, still sent by `sendFile`. `['**']` leaves every file off the router.           |
+| `fallback`        | none           | The manifest key of a document that answers a browser navigation no route claims.                                     |
+| `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                          |
+| `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                              |
+| `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                          |
+| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.             |
 
 A directory index requested without its trailing slash gets a `301` to the URL with the slash.
 
 One `staticFiles(...)` takes several `.serve(...)` calls, one mount each. Two mounts that answer one URL fail start-up
 with `ErrStaticRouteConflict`. When no `.serve(...)` was called, `.config(config.app.static)` reads the mounts from a
-node of the configuration tree: `{ mounts: [{ root: 'web/dist', immutable: ['assets/**'] }] }`.
+node of the configuration tree: `{ mounts: [{ root: 'web/dist', immutable: ['assets/**'] }] }`. `headers` and a `listing` renderer stay in code; the tree takes `listing: true`.
+
+### Dotfiles and excluded paths
+
+`dotfiles` decides, in every mode, which paths with a segment starting with `.` the mount serves, listings and the index
+a directory resolves to included. `'well-known'` serves `.well-known/` at the root alone, `'ignore'` serves none, and
+`'allow'` serves all. `'deny'` serves none and answers `403` instead of `404`; it needs `mode: 'live'`, and start-up
+fails on any other mode. A manifest's dotfile is served only when the build kept it too. In scan mode a dotfile without
+an extension fails start-up as untyped: leave it out with `exclude: ['**/.DS_Store']`.
+
+`exclude` globs match root-relative paths, and segments starting with `.` match too. A glob that matches a directory's
+own path, such as `'secret'`, hides everything under it. An excluded file has no route, no `sendFile`, no listing entry
+and no fingerprinted URL.
+
+### OpenAPI
+
+The mount's routes, listings included, stay out of a generated OpenAPI document, since they are served on the
+application's behalf and are not part of its API. `openapi: true` lists them. Fingerprinted URLs, and a URL holding `{`
+or `}`, are never listed.
+
+### Listings
+
+`listing` answers the URL of a directory that has no index with what the mount serves in it, under its `dotfiles`,
+`exclude` and `unrouted`: `true` for JSON, or a renderer, `{ type, render(listing) }`, that writes the listing in a
+format of your own. A listing holds at most 1000 entries, directories first, each list sorted by name; `truncated` says
+entries were left out. It is refused with `fallback`, which answers the same URLs.
+
+```ts
+import { staticFiles, type ListingRenderer } from '@caffeinejs/static'
+
+const plain: ListingRenderer = {
+  type: 'text/plain; charset=utf-8',
+  render: ({ path, directories, files }) =>
+    [`/${path}`, ...directories.map(name => `${name}/`), ...files.map(file => file.name)].join('\n'),
+}
+
+staticFiles(s => s.serve('web/dist', { listing: plain }))
+```
+
+`render` receives a `DirectoryListing`: `path`, `directories`, `files` (each with `name`, `size`, `type` and
+`lastModified`) and `truncated`. A file name can hold markup, so a renderer for HTML or Markdown must escape the names it
+writes. A listing is `Cache-Control: private, no-cache`, or `public, no-cache` on an `anonymous` mount.
 
 ## Single-page applications
 
@@ -216,6 +265,37 @@ fingerprinted URL; `assetIntegrity` does not.
 
 `mode: 'scan'` reads the directory at start-up instead of the manifest: no build step, and no variants. It is refused
 where `NODE_ENV` is `production`, with `ErrStaticScanInProduction`, unless the builder calls `.allowProduction()`.
+
+## Live directories
+
+`mode: 'live'` reads the disk on every request, so a file written after start-up is served: for a directory that
+changes while the server runs, such as uploads. It has no manifest and no compressed variants, and a file has no
+fingerprinted URL. The `ETag` is weak, from the size and the modification time, which a client cannot compare
+strongly: an `If-Match` naming it fails, and a download cannot resume with `If-Range`. A live mount is allowed where `NODE_ENV` is `production`.
+
+```ts
+staticFiles(s =>
+  s.serve('uploads', {
+    prefix: '/uploads',
+    mode: 'live',
+    listing: true,
+    headers: () => ({ 'content-security-policy': 'sandbox' }),
+  }),
+)
+```
+
+- `sendFile`, `assetURL` and `assetIntegrity` do not read a live mount.
+- `fallback` and `unrouted` are refused on it.
+- Start-up fails when another mount of the same `staticFiles(...)` has a file under its prefix, or when its prefix lies
+  under another mount's directory or fallback.
+- A symlink under the root, and a path that differs from a file's name only in case, answer `404`. On a case-folding
+  Linux directory a case alias is not detected.
+- Write a file to a temporary name and rename it into place: a file still being written is served cut short.
+- It serves uploaded HTML and SVG as such from the application's origin. On a directory that holds uploads, set
+  `headers` to send `content-security-policy: sandbox`, as above. `headers` runs per request on a live mount, and a
+  header it may not set fails that request, not start-up.
+- A live listing holds the directories the mount's rules do not hide, empty ones included. It keeps the first 1000
+  entries the directory yields, and stops reading after 10000.
 
 ## Verify a release
 

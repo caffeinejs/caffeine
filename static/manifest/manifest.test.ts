@@ -5,7 +5,15 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { ErrStaticManifest, MANIFEST_FILE, parseManifest } from './manifest.js'
+import {
+  ErrStaticManifest,
+  MANIFEST_FILE,
+  VARIANT_DIRECTORY,
+  matchesAny,
+  parseManifest,
+  pathRule,
+  pathServed,
+} from './manifest.js'
 import { readManifest } from './read.js'
 
 const committed = fileURLToPath(new URL('../_tests/_testdata/manifest', import.meta.url))
@@ -113,11 +121,6 @@ describe('readManifest', () => {
       { 'a.svg': { ...file, type: 'image/svg+xml\r\nx-injected: 1' } },
       '"files.a.svg.type" is not a header value',
     ],
-    [
-      'a dotfile',
-      { 'config/.env': file },
-      '"files.config/.env" has a segment starting with ".", which is never served',
-    ],
     ['a file that is not an object', { 'a.svg': 'a.svg' }, '"files.a.svg" is not an object'],
     ['an empty type', { 'a.svg': { ...file, type: '' } }, '"files.a.svg.type" is not a string'],
     ['variants that are a list', { 'a.svg': { ...file, variants: [] } }, '"files.a.svg.variants" is not an object'],
@@ -174,17 +177,20 @@ describe('readManifest', () => {
     expect(firstLine(await refusal(JSON.stringify({ version: 1, files })))).toBe(`Cannot serve "${root}": ${detail}`)
   })
 
-  // The dot-segment rule must not cost an application its ACME challenge or security.txt.
-  it('reads a file under a leading .well-known, and no other dot segment', async () => {
-    await writeFile(
-      join(root, MANIFEST_FILE),
-      JSON.stringify({ version: 1, files: { '.well-known/security.txt': file } }),
-    )
+  // The build's own directory is never a file of the site, under any dotfile policy.
+  it('refuses a file under .static-variants', async () => {
+    expect(
+      firstLine(await refusal(JSON.stringify({ version: 1, files: { '.static-variants/sample.txt': file } }))),
+    ).toBe(`Cannot serve "${root}": "files..static-variants/sample.txt" is under the build's own .static-variants/`)
+    expect(() =>
+      parseManifest(JSON.stringify({ version: 1, files: { '.static-variants/sample.txt': file } }), root, true),
+    ).toThrow(ErrStaticManifest)
+  })
 
-    expect(Object.keys((await readManifest(root)).files)).toEqual(['.well-known/security.txt'])
-    expect(firstLine(await refusal(JSON.stringify({ version: 1, files: { 'a/.well-known/x.txt': file } })))).toBe(
-      `Cannot serve "${root}": "files.a/.well-known/x.txt" has a segment starting with ".", which is never served`,
-    )
+  it("may list a dotfile, which the mount's policy decides", async () => {
+    await writeFile(join(root, MANIFEST_FILE), JSON.stringify({ version: 1, files: { '.env': file } }))
+
+    expect(Object.keys((await readManifest(root)).files)).toEqual(['.env'])
   })
 })
 
@@ -231,5 +237,69 @@ describe('strict manifest grammar', () => {
     expect(() => parseManifest(JSON.stringify(manifest), 'release', true)).toThrow(
       expect.objectContaining({ code: 'ERR_STATIC_MANIFEST' }),
     )
+  })
+})
+
+describe('pathRule', () => {
+  it('keeps .static-variants and its files out under allow', () => {
+    expect(pathRule(VARIANT_DIRECTORY, 'allow')).toBe('variant')
+    expect(pathRule(`${VARIANT_DIRECTORY}/a.br`, 'allow')).toBe('variant')
+  })
+})
+
+describe('matchesAny', () => {
+  it('matches a dot segment', () => {
+    expect(matchesAny('secret/.env', ['secret/**'])).toBe(true)
+    expect(matchesAny('.env', ['**'])).toBe(true)
+    expect(matchesAny('.env', ['.env'])).toBe(true)
+    expect(matchesAny('.env', ['*.txt'])).toBe(false)
+  })
+
+  it('matches a dot segment inside a group, and keeps a set that refuses a dot', () => {
+    expect(matchesAny('.well-known/.note.txt', ['{.well-known,public}/*.txt'])).toBe(true)
+    expect(matchesAny('.env', ['[!.]*'])).toBe(false)
+    expect(matchesAny('env', ['[!.]*'])).toBe(true)
+  })
+
+  it('matches a literal dot segment and a wildcard over a dotfile in one glob', () => {
+    expect(matchesAny('.well-known/.note.txt', ['.well-known/*.txt'])).toBe(true)
+    expect(matchesAny('a/.note.txt', ['.well-known/*.txt'])).toBe(false)
+  })
+
+  it('matches nothing when there is no glob', () => {
+    expect(matchesAny('a', [])).toBe(false)
+  })
+
+  it('reads a set as a set, a leading ] included, and does not throw on an unclosed one', () => {
+    expect(matchesAny('.env', ['[^.]*'])).toBe(false)
+    expect(matchesAny('.env', ['[.]env'])).toBe(true)
+    expect(matchesAny(']x', ['[]]x'])).toBe(true)
+    expect(matchesAny('.a', ['[].]a'])).toBe(true)
+    expect(() => matchesAny('a', ['[a'])).not.toThrow()
+  })
+
+  it('matches a dot segment through an extglob group', () => {
+    expect(matchesAny('.env', ['@(.env|x)'])).toBe(true)
+  })
+})
+
+describe('pathServed', () => {
+  it('hides everything under a directory a glob names', () => {
+    const rules = { dotfiles: 'well-known', exclude: ['secret'] } as const
+
+    expect(pathServed('secret', rules)).toBe('hide')
+    expect(pathServed('secret/a/x.txt', rules)).toBe('hide')
+    expect(pathServed('secrets.txt', rules)).toBe('serve')
+  })
+
+  it('hides the files a glob names but not the directory holding them', () => {
+    const rules = { dotfiles: 'well-known', exclude: ['secret/**'] } as const
+
+    expect(pathServed('secret', rules)).toBe('serve')
+    expect(pathServed('secret/x.txt', rules)).toBe('hide')
+  })
+
+  it("denies a dotfile under 'deny'", () => {
+    expect(pathServed('.git/config.txt', { dotfiles: 'deny', exclude: [] })).toBe('deny')
   })
 })

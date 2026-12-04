@@ -1,8 +1,10 @@
-import { constants, createReadStream, lstatSync, open as openCallback, realpathSync } from 'node:fs'
+import { close, constants, createReadStream, fstat, lstatSync, open as openCallback, realpathSync } from 'node:fs'
+import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join, sep } from 'node:path'
 import { Readable } from 'node:stream'
 
 import {
+  ErrHTTPNotFound,
   ErrHTTPPreconditionFailed,
   Responder,
   appendVary,
@@ -33,7 +35,10 @@ export interface FilePolicy {
   /** `Cache-Control` written by `sendFile`, which cannot see the gate of the route that called it. */
   readonly sendFileCacheControl: (path: string) => string
   /** Extra headers for one file, already checked. */
-  readonly headers: (path: string, file: ManifestFile) => Readonly<Record<string, string>> | undefined
+  readonly headers: (
+    path: string,
+    file: Pick<ManifestFile, 'type' | 'size' | 'lastModified'>,
+  ) => Readonly<Record<string, string>> | undefined
 }
 
 /** A mount's root as start-up checks files against it: as given, resolved, and each directory resolved once. */
@@ -63,13 +68,26 @@ export interface Representation {
 export interface PreparedFile {
   /** The manifest key. */
   readonly path: string
-  /** The manifest's base64 SHA-256 of the file's bytes. */
+  /** The manifest's base64 SHA-256 of the file's bytes, or `''` for a file a live mount serves. */
   readonly hash: string
+  /**
+   * What a live mount saw of the file when it checked it for one request, or `undefined` for a file checked at
+   * start-up. The open must find that same file, or the request is a `404`.
+   */
+  readonly live: LiveCheck | undefined
   readonly identity: Representation
   readonly variants: readonly Representation[]
   /** The variants' codings, smallest first, as negotiation takes them. */
   readonly encodings: readonly Encoding[]
   readonly cacheControl: { readonly route: string; readonly sendFile: string }
+}
+
+/** A file as a live mount checked it: which file it is, and the size and change time its headers were built from. */
+export interface LiveCheck {
+  readonly dev: number
+  readonly ino: number
+  readonly size: number
+  readonly mtimeMs: number
 }
 
 /** The part of a request {@link serveFile} reads. */
@@ -121,53 +139,8 @@ export function prepareFile(disk: RootOnDisk, path: string, entry: ManifestFile,
   const lastModified = new Date(entry.lastModified)
   const extra = policy.headers(path, entry)
 
-  const representation = (
-    encoding: Encoding | 'identity',
-    file: string,
-    size: number,
-    hash: string,
-  ): Representation => {
-    const absolute = checked(disk, file, size)
-    const validators = { etag: `"${hash}"`, lastModified }
-    const headers: Record<string, string> = {
-      'content-type': entry.type,
-      'content-length': String(size),
-      etag: validators.etag,
-      'last-modified': lastModified.toUTCString(),
-      'x-content-type-options': 'nosniff',
-    }
-
-    if (encoding === 'identity') {
-      headers['accept-ranges'] = 'bytes'
-    } else {
-      headers['content-encoding'] = encoding
-    }
-
-    Object.assign(headers, extra)
-    delete headers.vary
-    varyOf(headers, extra?.vary)
-
-    const notModifiedHeaders: Record<string, string> = {
-      etag: headers.etag!,
-      'last-modified': headers['last-modified']!,
-    }
-    // RFC 9110 §15.4.5 retains cache metadata from the corresponding 200 response.
-    for (const name of ['content-location', 'date', 'expires', 'vary']) {
-      const value = headers[name]
-      if (value !== undefined) {
-        notModifiedHeaders[name] = value
-      }
-    }
-
-    return {
-      encoding,
-      path: absolute,
-      size,
-      validators,
-      headers: Object.freeze(headers),
-      notModified: Object.freeze(notModifiedHeaders),
-    }
-  }
+  const representation = (encoding: Encoding | 'identity', file: string, size: number, hash: string): Representation =>
+    representationOf(encoding, checked(disk, file, size), size, { etag: `"${hash}"`, lastModified }, entry.type, extra)
 
   const identity = representation('identity', path, entry.size, entry.hash)
   const prepared = variants.map(([encoding, variant]) =>
@@ -181,6 +154,56 @@ export function prepareFile(disk: RootOnDisk, path: string, entry: ManifestFile,
     variants: prepared,
     encodings: variants.map(([encoding]) => encoding),
     cacheControl: { route: policy.routeCacheControl(path), sendFile: policy.sendFileCacheControl(path) },
+    live: undefined,
+  }
+}
+
+/** One representation's headers, computed as {@link prepareFile} computes them, for a file already checked on disk. */
+export function representationOf(
+  encoding: Encoding | 'identity',
+  absolute: string,
+  size: number,
+  validators: { readonly etag: string; readonly lastModified: Date },
+  type: string,
+  extra: Readonly<Record<string, string>> | undefined,
+): Representation {
+  const headers: Record<string, string> = {
+    'content-type': type,
+    'content-length': String(size),
+    etag: validators.etag,
+    'last-modified': validators.lastModified.toUTCString(),
+    'x-content-type-options': 'nosniff',
+  }
+
+  if (encoding === 'identity') {
+    headers['accept-ranges'] = 'bytes'
+  } else {
+    headers['content-encoding'] = encoding
+  }
+
+  Object.assign(headers, extra)
+  delete headers.vary
+  varyOf(headers, extra?.vary)
+
+  const notModifiedHeaders: Record<string, string> = {
+    etag: headers.etag!,
+    'last-modified': headers['last-modified']!,
+  }
+  // RFC 9110 §15.4.5 retains cache metadata from the corresponding 200 response.
+  for (const name of ['content-location', 'date', 'expires', 'vary']) {
+    const value = headers[name]
+    if (value !== undefined) {
+      notModifiedHeaders[name] = value
+    }
+  }
+
+  return {
+    encoding,
+    path: absolute,
+    size,
+    validators,
+    headers: Object.freeze(headers),
+    notModified: Object.freeze(notModifiedHeaders),
   }
 }
 
@@ -243,11 +266,11 @@ export async function serveFile(
         'content-range': `bytes ${start}-${end}/${selected.size}`,
       }
 
-      return { status: 206, headers, cacheControl, body: await openFile(selected, start, end) }
+      return { status: 206, headers, cacheControl, body: await openFile(selected, file.live, start, end) }
     }
   }
 
-  return { status: 200, headers: selected.headers, cacheControl, body: await openFile(selected) }
+  return { status: 200, headers: selected.headers, cacheControl, body: await openFile(selected, file.live) }
 }
 
 /**
@@ -277,6 +300,7 @@ function representationFor(file: PreparedFile, acceptEncoding: string | undefine
 
 async function openFile(
   representation: Representation,
+  live: LiveCheck | undefined,
   start = 0,
   // The last byte, always given: without it the stream reads once more to find the end, a read syscall per response.
   end = Math.max(representation.size - 1, 0),
@@ -286,6 +310,11 @@ async function openFile(
   try {
     fd = await openDescriptor(representation.path)
   } catch (err) {
+    // A live mount checked the file for this request alone: it has gone since.
+    if (live !== undefined) {
+      throw new ErrHTTPNotFound()
+    }
+
     // The file was there at start-up, so the deployment changed under a running server.
     const failure = new ErrStaticManifest(
       representation.path,
@@ -296,16 +325,51 @@ async function openFile(
     throw failure
   }
 
+  if (live !== undefined && !(await stillChecked(fd, representation.path, live))) {
+    await new Promise<void>(resolve => close(fd, () => resolve()))
+    throw new ErrHTTPNotFound()
+  }
+
   // A descriptor rather than a `FileHandle`: its stream reads with callbacks, not a promise per chunk. It closes the
   // descriptor when it ends or is destroyed, which the server does when the client goes away.
   return createReadStream('', { fd, start, end, highWaterMark: HIGH_WATER_MARK })
 }
 
+/**
+ * Whether the open file `fd` is the one a live mount checked at `path`: the same file, of the size and change time its
+ * headers state, and `path` still reaches it through no symlink. A file renamed into place, or a directory swapped for
+ * a symlink, since the check is not.
+ */
+async function stillChecked(fd: number, path: string, live: LiveCheck): Promise<boolean> {
+  try {
+    const opened = await new Promise<{ dev: number; ino: number; size: number; mtimeMs: number }>((resolve, reject) =>
+      fstat(fd, (err, stats) => (err === null ? resolve(stats) : reject(err))),
+    )
+
+    if (
+      opened.dev !== live.dev ||
+      opened.ino !== live.ino ||
+      opened.size !== live.size ||
+      opened.mtimeMs !== live.mtimeMs ||
+      (await realpath(path)) !== path
+    ) {
+      return false
+    }
+
+    // Read after the path resolved to itself: what it names now is the file that is open.
+    const named = await lstat(path)
+
+    return named.dev === opened.dev && named.ino === opened.ino
+  } catch {
+    return false
+  }
+}
+
 function openDescriptor(path: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    // A symlink swapped in after start-up is refused at open. Where a platform has no `O_NOFOLLOW` it is undefined,
-    // which `|` reads as 0.
-    openCallback(path, constants.O_RDONLY | constants.O_NOFOLLOW, (err, fd) =>
+    // A symlink swapped in after start-up is refused at open, and `O_NONBLOCK` keeps a FIFO swapped in from holding the
+    // open before it is refused. Where a platform has neither flag it is undefined, which `|` reads as 0.
+    openCallback(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK, (err, fd) =>
       err === null ? resolve(fd) : reject(err),
     )
   })

@@ -25,11 +25,12 @@ export interface StaticContext {
  * `path` is the manifest's key as written, such as `'100%.txt'`, or, with a leading `/`, a URL path: the slash is
  * dropped and each segment percent-decoded, so `'/100%25.txt'` names the same file. A decoded segment holding a `/`
  * names nothing. A path the manifest does not list, `..` included, is a `404`. `root` picks the mount by the root its
- * `.serve(...)` was given; without it, the first mount. On a request no route matched, such as one an error handler
- * answers, there is no route to find the mounts by.
+ * `.serve(...)` was given; without it, the first mount that is not in live mode, and when every mount is, the call
+ * throws. On a request no route matched, such as one an error handler answers, there is no route to find the mounts
+ * by.
  *
- * @throws {@link ErrStaticFileUnavailable} when no `staticFiles(...)` is installed, no mount serves `root`, or on a
- *   request no route matched
+ * @throws {@link ErrStaticFileUnavailable} when no `staticFiles(...)` is installed, no mount serves `root`, `root`
+ *   names a live mount, or on a request no route matched
  * @throws `ErrHTTPNotFound` when the mount lists no such file
  * @example
  * ```ts
@@ -50,7 +51,7 @@ export function sendFile(ctx: StaticContext, path: string, root?: StaticRoot): R
  * The mount a static helper reads: the one serving `root`, or the first.
  *
  * @throws {@link ErrStaticFileUnavailable} on a request no route matched, with no `staticFiles(...)` installed or
- *   serving no root, or with a root no mount serves
+ *   serving no root, with a root no mount serves, or a live mount: named by `root`, or the only ones there are
  */
 export function servedMount(
   ctx: StaticContext,
@@ -70,13 +71,24 @@ export function servedMount(
     throw new ErrStaticFileUnavailable(helper, 'uninstalled', path)
   }
 
+  // Without a root, the first mount the helpers can read: a live mount serves its files from its routes only.
   const mount =
-    root === undefined ? served.mounts[0] : served.mounts.find(({ root: served }) => served === resolveRoot(root))
+    root === undefined
+      ? served.mounts.find(({ live }) => !live)
+      : served.mounts.find(({ root: served }) => served === resolveRoot(root))
+
+  if (mount === undefined && root !== undefined) {
+    throw new ErrStaticFileUnavailable(helper, 'root', path, resolveRoot(root))
+  }
 
   if (mount === undefined) {
-    throw root === undefined
-      ? new ErrStaticFileUnavailable(helper, 'empty', path)
-      : new ErrStaticFileUnavailable(helper, 'root', path, resolveRoot(root))
+    throw served.mounts.length > 0
+      ? new ErrStaticFileUnavailable(helper, 'live', path, served.mounts[0]!.root)
+      : new ErrStaticFileUnavailable(helper, 'empty', path)
+  }
+
+  if (mount.live) {
+    throw new ErrStaticFileUnavailable(helper, 'live', path, mount.root)
   }
 
   return mount

@@ -2,6 +2,7 @@ export {
   ErrStaticManifest,
   MANIFEST_FILE,
   MANIFEST_VERSION,
+  type DotfilePolicy,
   type Encoding,
   type ManifestFile,
   type ManifestVariant,

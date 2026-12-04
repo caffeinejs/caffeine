@@ -27,12 +27,14 @@ import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from 'vitest'
 
+import { assetURL } from './asset.js'
 import { buildStatic } from './build/build.js'
 import { verifyStatic } from './build/verify.js'
 import type { MountOptions } from './config.js'
 import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { ErrStaticManifest, type StaticManifest } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
+import { sendFile } from './send.js'
 import { staticFiles, type StaticConfigurer } from './static.js'
 
 const { spa, fixtures } = inject('fixtures')
@@ -550,6 +552,101 @@ describe('staticFiles', () => {
 
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('proto')
+  })
+
+  describe('dotfiles and exclude', () => {
+    /** The application with `routes` mounted beside the mount. */
+    function startWith(configure: StaticConfigurer, routes: Router<any, any, any, any, any>) {
+      return start(configure).mount(routes) as WebApplication<never, never, unknown, NodeAdapter>
+    }
+
+    it('serves a listed dotfile only when the mount allows it', async () => {
+      const root = await tree('dotfile', ['.env.txt', 'hello.txt'], false)
+      await buildStatic({ root, dotfiles: 'allow' })
+      const routes = new Router().get('/send', ctx => sendFile(ctx, '.env.txt'))
+
+      await startWith(s => s.serve(root), routes).bootstrap()
+      expect([(await app!.request('/.env.txt')).status, (await app!.request('/send')).status]).toEqual([404, 404])
+      await app!.close()
+
+      await startWith(s => s.serve(root, { dotfiles: 'allow' }), routes).bootstrap()
+      const res = await app!.request('/.env.txt')
+      expect([res.status, await res.text()]).toEqual([200, '.env.txt'])
+    })
+
+    // A glob naming a directory covers what it holds, as exclude reads it.
+    it('keeps every file under a directory unrouted names off the router, and sendFile still sends them', async () => {
+      const root = await tree('unrouted-dir', ['assets/a.css', 'hello.txt'])
+      const routes = new Router().get('/send', ctx => sendFile(ctx, 'assets/a.css'))
+
+      await startWith(s => s.serve(root, { unrouted: ['assets'] }), routes).bootstrap()
+
+      expect([(await app!.request('/assets/a.css')).status, (await app!.request('/send')).status]).toEqual([404, 200])
+    })
+
+    it("stops serving .well-known under dotfiles 'ignore'", async () => {
+      const root = await tree('ignore', ['.well-known/security.txt'])
+      await start(s => s.serve(root, { dotfiles: 'ignore' })).bootstrap()
+
+      expect((await app!.request('/.well-known/security.txt')).status).toBe(404)
+    })
+
+    it("refuses dotfiles 'deny' on a manifest mount at start-up", async () => {
+      const root = await tree('deny', ['hello.txt'])
+
+      const err = await refusal(s => s.serve(root, { dotfiles: 'deny' }))
+
+      expect(err).toBeInstanceOf(ErrConfiguration)
+      expect(err.message).toContain("dotfiles 'deny'")
+    })
+
+    it('keeps an excluded file off every route, sendFile and assetURL', async () => {
+      const root = await tree('exclude', ['secret/x.txt', 'secret/.y.txt'], false)
+      await buildStatic({ root, dotfiles: 'allow' })
+      const routes = new Router()
+        .get('/send', ctx => sendFile(ctx, 'secret/x.txt'))
+        .get('/asset', ctx => {
+          try {
+            return assetURL(ctx, 'secret/x.txt')
+          } catch (err) {
+            return `${(err as Error).name}|${(err as Error).message.split('\n')[0]}`
+          }
+        })
+
+      await startWith(s => s.serve(root, { dotfiles: 'allow', exclude: ['secret/**'] }), routes).bootstrap()
+
+      expect([
+        (await app!.request('/secret/x.txt')).status,
+        (await app!.request('/secret/.y.txt')).status,
+        (await app!.request('/send')).status,
+      ]).toEqual([404, 404, 404])
+      expect(await (await app!.request('/asset')).text()).toBe(
+        `ErrStaticFileUnavailable|Cannot build the URL of "secret/x.txt": the mount of "${root}" lists no such file`,
+      )
+    })
+
+    it('applies exclude in scan mode', async () => {
+      const root = await tree('scan-exclude', ['secret/x.txt', 'hello.txt'], false)
+      await start(s => s.serve(root, { mode: 'scan', exclude: ['secret/**'] })).bootstrap()
+
+      expect([(await app!.request('/secret/x.txt')).status, (await app!.request('/hello.txt')).status]).toEqual([
+        404, 200,
+      ])
+    })
+
+    it('lets unrouted match dotfiles, which sendFile still sends', async () => {
+      const root = await tree('unrouted', ['private/x.txt', 'private/.h.txt'], false)
+      await buildStatic({ root, dotfiles: 'allow' })
+      const routes = new Router().get('/send', ctx => sendFile(ctx, 'private/.h.txt'))
+
+      await startWith(s => s.serve(root, { dotfiles: 'allow', unrouted: ['private/**'] }), routes).bootstrap()
+
+      expect([(await app!.request('/private/x.txt')).status, (await app!.request('/private/.h.txt')).status]).toEqual([
+        404, 404,
+      ])
+      const sent = await app!.request('/send')
+      expect([sent.status, await sent.text()]).toEqual([200, 'private/.h.txt'])
+    })
   })
 
   describe('in scan mode', () => {

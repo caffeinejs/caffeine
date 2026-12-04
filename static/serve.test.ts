@@ -1,10 +1,12 @@
-import { cp, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { cp, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 
 import {
   Catch,
+  ErrHTTPNotFound,
   ErrHTTPPreconditionFailed,
   Router,
   createWebApplication,
@@ -215,6 +217,58 @@ describe('serveFile', () => {
       cacheControl: 'public, no-cache',
       body: undefined,
     })
+  })
+
+  // A live file is gone when it cannot be opened: the client asked for what is not there. A manifest file the build
+  // listed is the server's fault.
+  it('answers a live file that cannot be opened with a 404 error, and a manifest file with ErrStaticManifest', async () => {
+    const missing = { ...page.identity, path: join(spa, 'missing.html') }
+    const checked = { dev: 0, ino: 0, size: 0, mtimeMs: 0 }
+
+    await expect(serveFile({ ...page, live: checked, identity: missing }, request({}), ROUTE)).rejects.toBeInstanceOf(
+      ErrHTTPNotFound,
+    )
+    await expect(serveFile({ ...page, live: undefined, identity: missing }, request({}), ROUTE)).rejects.toBeInstanceOf(
+      ErrStaticManifest,
+    )
+  })
+
+  // A FIFO swapped in for a checked file must not hold the open: it is refused, not waited on.
+  it('answers a live file replaced by a FIFO with a 404 error instead of waiting', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-fifo-')))
+
+    try {
+      const path = join(dir, 'a.txt')
+      await writeFile(path, 'first')
+      const { dev, ino, size, mtimeMs } = await stat(path)
+      await unlink(path)
+      execFileSync('mkfifo', [path])
+
+      const file = { ...page, live: { dev, ino, size, mtimeMs }, identity: { ...page.identity, path, size } }
+
+      await expect(serveFile(file, request({}), ROUTE)).rejects.toBeInstanceOf(ErrHTTPNotFound)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 5_000)
+
+  // A file renamed into place between the live check and the open: its bytes must not go out under the old headers.
+  it('answers a live file replaced since it was checked with a 404 error', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-live-')))
+
+    try {
+      const path = join(dir, 'a.txt')
+      await writeFile(path, 'first')
+      const { dev, ino, size, mtimeMs } = await stat(path)
+      await writeFile(join(dir, 'next.tmp'), 'second, and longer')
+      await rename(join(dir, 'next.tmp'), path)
+
+      const file = { ...page, live: { dev, ino, size, mtimeMs }, identity: { ...page.identity, path, size } }
+
+      await expect(serveFile(file, request({}), ROUTE)).rejects.toBeInstanceOf(ErrHTTPNotFound)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

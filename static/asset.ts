@@ -17,8 +17,8 @@ export interface AssetContext extends StaticContext {
  *
  * `path` and `root` read as `sendFile`'s do.
  *
- * @throws {@link ErrStaticFileUnavailable} when no mount is found as `sendFile` finds one, the mount lists no such
- *   file, or `unrouted` keeps it off the router
+ * @throws {@link ErrStaticFileUnavailable} when no mount is found as `sendFile` finds one, a live mount among them,
+ *   the mount lists no such file, or `unrouted` keeps it off the router
  * @example
  * ```ts
  * `<script type="module" src="${assetURL(ctx, 'assets/app.js')}"></script>`
@@ -57,8 +57,8 @@ export function assetURL(ctx: AssetContext, path: string, root?: StaticRoot): st
  *
  * `path` and `root` read as `sendFile`'s do.
  *
- * @throws {@link ErrStaticFileUnavailable} when no mount is found as `sendFile` finds one, or the mount lists no such
- *   file
+ * @throws {@link ErrStaticFileUnavailable} when no mount is found as `sendFile` finds one, a live mount among them,
+ *   or the mount lists no such file
  */
 export function assetIntegrity(ctx: StaticContext, path: string, root?: StaticRoot): string {
   const mount = servedMount(ctx, root, 'assetIntegrity', path)

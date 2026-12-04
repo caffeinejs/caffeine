@@ -53,9 +53,10 @@ export class ErrStaticRouteConflict extends ErrCaffeineWebApplication {
 /**
  * Why a static helper could not answer: the request matched no route (`'unmatched'`), no `staticFiles(...)` is
  * installed (`'uninstalled'`) or it serves no root (`'empty'`), no mount serves the root given (`'root'`), the mount
- * lists no such file (`'unlisted'`), or `unrouted` keeps the file off the router (`'unrouted'`).
+ * lists no such file (`'unlisted'`), `unrouted` keeps the file off the router (`'unrouted'`), or the mount is in live
+ * mode (`'live'`).
  */
-export type StaticFileMiss = 'unmatched' | 'uninstalled' | 'empty' | 'root' | 'unlisted' | 'unrouted'
+export type StaticFileMiss = 'unmatched' | 'uninstalled' | 'empty' | 'root' | 'unlisted' | 'unrouted' | 'live'
 
 /**
  * ErrStaticFileUnavailable is thrown by `sendFile`, `assetURL` and `assetIntegrity` when no mount can answer the call:
@@ -64,7 +65,7 @@ export type StaticFileMiss = 'unmatched' | 'uninstalled' | 'empty' | 'root' | 'u
 export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
   /**
    * @param path - The path the helper was given, named by `assetURL` and `assetIntegrity`
-   * @param root - The mount's root, read by `'root'`, `'unlisted'` and `'unrouted'`
+   * @param root - The mount's root, read by `'root'`, `'unlisted'`, `'unrouted'` and `'live'`
    */
   constructor(
     helper: 'sendFile' | 'assetURL' | 'assetIntegrity',
@@ -112,6 +113,14 @@ export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
         message = errMessage(
           `Cannot ${call}: unrouted keeps the file off the router of "${root}", so no URL answers it`,
         ).solutions('Remove the file from unrouted on its mount', 'Send it with sendFile from a route of your own')
+        break
+      case 'live':
+        message = errMessage(
+          `Cannot ${call}: the mount of "${root}" is in live mode, which serves files from its routes only`,
+        ).solutions(
+          "Serve the directory with mode 'manifest' or 'scan'",
+          "Link to the file's URL under the mount's prefix",
+        )
         break
     }
 

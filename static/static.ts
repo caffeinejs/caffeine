@@ -1,3 +1,4 @@
+import { realpathSync, statSync } from 'node:fs'
 import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { join, posix, relative } from 'node:path'
 
@@ -5,7 +6,6 @@ import {
   accessControlExempt,
   appendVary,
   ErrConfiguration,
-  ErrHTTPNotFound,
   ErrRouteConflict,
   literalPrefix,
   normalizeRoutePath,
@@ -21,12 +21,24 @@ import {
 import { Day, Second, formatDuration, truncate } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { asRequested, escaped, notFound, toDirectory, unslashed } from './_directory.js'
 import { StaticBuilder, kBuild } from './builder.js'
 import type { MountOptions, ResolvedMount } from './config.js'
 import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
-import { base64URL, nameProblem, type ManifestFile, type StaticManifest } from './manifest/manifest.js'
+import { JSON_LISTING, manifestListings, sendListing, type DirectoryListing, type ListingRenderer } from './listing.js'
+import { liveHandler } from './live.js'
+import {
+  base64URL,
+  covers,
+  nameProblem,
+  pathServed,
+  type DotfilePolicy,
+  type ManifestFile,
+  type StaticManifest,
+  validContentTypeHeader,
+} from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
-import { readFileEntry, scan } from './scan/scan.js'
+import { readFileEntry, scan, type ScanOptions } from './scan/scan.js'
 import { FileResponder, prepareFile, rootOnDisk, type FilePolicy, type PreparedFile } from './serve.js'
 import { isDocumentRequest } from './spa.js'
 
@@ -41,6 +53,8 @@ export interface ServedMount {
   readonly path: readonly RoutePatternPart[]
   /** Each routed file's fingerprinted URL under {@link path}, percent-encoded, by its manifest key. */
   readonly urls: ReadonlyMap<string, string>
+  /** Whether the mount reads the disk per request, which the static helpers do not. */
+  readonly live: boolean
 }
 
 /** What `sendFile`, `assetURL` and `assetIntegrity` read for a route: its server's mounts. */
@@ -64,17 +78,30 @@ declare module '@caffeinejs/http' {
 }
 
 /** A mount read and checked at start-up, ready to register. */
-interface PreparedMount extends Omit<ServedMount, 'path' | 'urls'> {
+export interface PreparedMount extends Omit<ServedMount, 'path' | 'urls'> {
   readonly prefix: string
   readonly anonymous: boolean
+  readonly openapi: boolean
   readonly index: string | false
   /** The file `fallback` names, which answers a navigation under the prefix no route claims. */
   readonly fallback: PreparedFile | undefined
-  readonly mode: 'manifest' | 'scan'
+  readonly mode: 'manifest' | 'scan' | 'live'
   /** The files registered as routes: every file `unrouted` does not match. */
   readonly routed: readonly PreparedFile[]
   /** Each routed file's fingerprinted URL path under the mount, and the file answering it, cached as immutable. */
   readonly aliases: ReadonlyMap<string, PreparedFile>
+  readonly dotfiles: DotfilePolicy
+  readonly exclude: readonly string[]
+  /** Headers and `Cache-Control` of every file, a live one's included. */
+  readonly policy: FilePolicy
+  /** The root's real path, native on a live mount: a live request's path must resolve to exactly this joined with it. */
+  readonly real: string
+  /** What writes the mount's listings, or `undefined` when `listing` is off. */
+  readonly listing: ListingRenderer | undefined
+  /** The listing of each directory without an index, by its path under the mount: none on a live mount. */
+  readonly listings: ReadonlyMap<string, DirectoryListing>
+  /** `Cache-Control` of a listing, which has no validator to revalidate against. */
+  readonly listingCacheControl: string
 }
 
 // What the server computes for every file; `headers(file)` may not set them.
@@ -101,7 +128,7 @@ const NAVIGATION_HEADERS = ['Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Accept'] as con
  * Serves static files from a manifest, as a plugin: `.use(staticFiles(s => s.serve(root)))`.
  *
  * Each mount reads `static.manifest.json`, which `buildStatic()` from `@caffeinejs/static/build` writes, and serves
- * the files it lists and nothing else, every header computed at start-up: a request reads no file system metadata.
+ * the files it lists and nothing else, every header computed at start-up: in manifest and scan mode a request reads no file system metadata.
  * A file at the mount's root is a route of its own, and each directory under it is one route answering from the
  * files it lists, so a miss under a directory is a `404` and a miss elsewhere falls through to the application's
  * routes, or, on a mount with a `fallback`, answers a navigation with that file. Compressed variants are negotiated by
@@ -115,7 +142,8 @@ const NAVIGATION_HEADERS = ['Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Accept'] as con
  * deploying it. Application routes are not checked against the files: one at exactly a file's URL, or at a fallback's
  * prefix or a wildcard there, fails start-up as a duplicate route (`ErrRouteConflict`), and one under a directory of
  * files wins, except at a top-level directory's own URL when the directory holds an index, which is a route of its own.
- * Install it once where it serves: on the application or a listener it serves at the server's paths, on a router or a
+ * A `mode: 'live'` mount instead reads the disk on each request, from one wildcard route under its prefix, so a file
+ * written after start-up is served. Install it once where it serves: on the application or a listener it serves at the server's paths, on a router or a
  * controller under that one's path. It asks a matcher built with the server's own factory how its routes rank, so it
  * serves under any matcher. One `staticFiles(...)` takes several `.serve(...)` calls.
  */
@@ -150,12 +178,55 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
     throw new ErrStaticScanInProduction(root)
   }
 
+  const dotfiles = options.dotfiles ?? 'well-known'
+  const exclude = options.exclude ?? []
+
+  if (dotfiles === 'deny' && mode !== 'live') {
+    throw new ErrConfiguration(
+      errMessage(`Cannot serve "${root}": dotfiles 'deny' answers 403 only on a live mount`)
+        .solutions(`Set dotfiles to 'ignore', which answers 404`, "Set mode: 'live' on the mount")
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
+
   const { policy, aliasCacheControl } = policyOf(root, options)
   const prefix = prefixOf(root, options.prefix)
-  const manifest = mode === 'scan' ? await scanned(root) : await readManifest(root)
+  const anonymous = options.anonymous === true
+  const openapi = options.openapi === true
+  const index = options.index ?? 'index.html'
+  const listing = listingOf(root, options)
+  const listingCacheControl = `${anonymous ? 'public' : 'private'}, no-cache`
+
+  if (mode === 'live') {
+    return {
+      root,
+      files: new Map(),
+      prefix,
+      anonymous,
+      openapi,
+      index,
+      fallback: undefined,
+      mode,
+      routed: [],
+      aliases: new Map(),
+      dotfiles,
+      exclude,
+      policy,
+      real: liveRoot(root, options),
+      live: true,
+      listing,
+      listings: new Map(),
+      listingCacheControl,
+    }
+  }
+
+  const manifest = mode === 'scan' ? await scanned(root, { dotfiles, exclude }) : await readManifest(root)
   const disk = rootOnDisk(root)
   const files = new Map<string, PreparedFile>()
-  const prepared = Object.entries(manifest.files).map(([path, entry]) => prepareFile(disk, path, entry, policy))
+  const prepared = Object.entries(manifest.files)
+    .filter(([path]) => pathServed(path, { dotfiles, exclude }) === 'serve')
+    .map(([path, entry]) => prepareFile(disk, path, entry, policy))
 
   for (const file of prepared) {
     files.set(file.path, file)
@@ -173,19 +244,32 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
   }
 
   const unrouted = options.unrouted ?? []
-  const routed = unrouted.includes('**')
-    ? []
-    : prepared.filter(file => !unrouted.some(glob => posix.matchesGlob(file.path, glob)))
+  const routed = unrouted.includes('**') ? [] : prepared.filter(file => !covers(file.path, unrouted))
 
   return {
     root,
     files,
     prefix,
-    anonymous: options.anonymous === true,
-    index: options.index ?? 'index.html',
+    anonymous,
+    openapi,
+    index,
     fallback,
     mode,
     routed,
+    dotfiles,
+    exclude,
+    policy,
+    real: disk.real,
+    live: false,
+    listing,
+    listings:
+      listing === undefined
+        ? new Map()
+        : manifestListings(
+            routed.map(file => [file.path, manifest.files[file.path]!] as const),
+            index,
+          ),
+    listingCacheControl,
     aliases: new Map(
       routed.map(file => [
         fingerprinted(file.path, file.hash),
@@ -195,6 +279,78 @@ async function prepareMount({ root, options }: ResolvedMount, allowProduction: b
   }
 }
 
+/** The renderer of the mount's listings, refusing one beside `fallback` or with a type no header can carry. */
+function listingOf(root: string, options: MountOptions): ListingRenderer | undefined {
+  const listing = options.listing === true ? JSON_LISTING : options.listing || undefined
+
+  if (listing === undefined) {
+    return undefined
+  }
+
+  if (options.fallback !== undefined) {
+    throw new ErrConfiguration(
+      errMessage(`Cannot serve "${root}": listing and fallback both answer the mount's directory URLs`)
+        .solutions('Remove listing or fallback from the mount')
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
+
+  if (!validContentTypeHeader(listing.type)) {
+    throw new ErrConfiguration(
+      errMessage(`Cannot serve "${root}": the listing renderer's type is not a valid Content-Type`)
+        .solutions("Set type to a media type such as 'text/markdown; charset=utf-8'")
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
+
+  return listing
+}
+
+/**
+ * The native real path of a live mount's root, refusing what a live mount cannot serve: `fallback`, `unrouted`, and a
+ * root that is not a directory.
+ */
+function liveRoot(root: string, options: MountOptions): string {
+  const refuse = (problem: string, ...solutions: string[]) =>
+    new ErrConfiguration(
+      errMessage(`Cannot serve "${root}": ${problem}`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+
+  if (options.fallback !== undefined) {
+    throw refuse(
+      'fallback is not supported in live mode',
+      'Remove fallback from the mount',
+      "Serve the directory with mode 'manifest' or 'scan'",
+    )
+  }
+
+  if ((options.unrouted ?? []).length > 0) {
+    throw refuse(
+      'unrouted is not supported in live mode',
+      'Add the files to exclude instead',
+      "Serve the directory with mode 'manifest' or 'scan'",
+    )
+  }
+
+  let real: string | undefined
+  try {
+    real = realpathSync.native(root)
+  } catch {
+    real = undefined
+  }
+
+  if (real === undefined || !statSync(real).isDirectory()) {
+    throw refuse('the root does not exist or is not a directory', 'Create the directory before the server starts')
+  }
+
+  return real
+}
+
 /** `path` with the first 10 characters of its hash before its extension: `logo.png` → `logo.Ab12-Cd_34.png`. */
 function fingerprinted(path: string, hash: string): string {
   const ext = posix.extname(path)
@@ -202,8 +358,8 @@ function fingerprinted(path: string, hash: string): string {
 }
 
 /** The manifest a scan of `root` makes, every file hashed and none with variants. */
-async function scanned(root: string): Promise<StaticManifest> {
-  const { files } = await scan(root)
+async function scanned(root: string, options: ScanOptions): Promise<StaticManifest> {
+  const { files } = await scan(root, options)
   // Keyed by the site's paths, "__proto__" among them.
   const entries: Record<string, ManifestFile> = Object.create(null)
 
@@ -258,8 +414,7 @@ function policyOf(
 
   const immutable = options.immutable ?? []
   const immutableDirective = `max-age=${Math.floor(maxAge / Second)}, immutable`
-  const directive = (path: string) =>
-    immutable.some(glob => posix.matchesGlob(path, glob)) ? immutableDirective : cacheControl.trim()
+  const directive = (path: string) => (covers(path, immutable) ? immutableDirective : cacheControl.trim())
   const scoped = (scopeName: string, path: string) => [scopeName, directive(path)].filter(Boolean).join(', ')
   const routeScope = options.anonymous === true ? 'public' : 'private'
 
@@ -276,7 +431,7 @@ function policyOf(
 function extraHeaders(
   root: string,
   path: string,
-  file: ManifestFile,
+  file: Pick<ManifestFile, 'type' | 'size' | 'lastModified'>,
   headers: MountOptions['headers'],
 ): Readonly<Record<string, string>> | undefined {
   const given = headers?.(file, path)
@@ -368,6 +523,8 @@ type RouteTarget =
       readonly mount: PreparedMount
       /** The URL of the directory the file is the index of, ending in `/`: the route answers that directory. */
       readonly directory?: string
+      /** Whether the file is a fingerprinted URL at the mount's root, not a file of the mount. */
+      readonly alias?: true
     }
   | {
       readonly kind: 'directory'
@@ -376,6 +533,16 @@ type RouteTarget =
       readonly first: PreparedFile
       /** The URL of each index's directory, ending in `/`, by the key its index has in `files`. */
       readonly indexes: Map<string, string>
+      /** The listing of each directory without an index, by its key as the wildcard captures it, without a slash. */
+      readonly listings: Map<string, DirectoryEntry<string>>
+    }
+  | {
+      /** A directory's listing, at the directory's own URL: the mount's root, or a top-level directory. */
+      readonly kind: 'listing'
+      readonly mount: PreparedMount
+      readonly listing: DirectoryListing
+      /** The directory's URL, ending in `/`. */
+      readonly directory: string
     }
   | {
       /** A mount's `fallback`: its file answers a navigation under the prefix no other route claims. */
@@ -383,14 +550,36 @@ type RouteTarget =
       readonly file: PreparedFile
       readonly mount: PreparedMount
     }
+  | {
+      /** A live mount's: it reads the disk for every URL under the prefix no other route claims. */
+      readonly kind: 'live'
+      readonly mount: PreparedMount
+    }
 
-/** A URL the plugin claims, and the file that answers it. */
+/**
+ * A listing a directory route answers with, and where it sends a request without the trailing slash: the directory's
+ * URL (`string`) while routes are planned, its {@link Location} once they are wired.
+ */
+interface DirectoryEntry<L> {
+  readonly listing: DirectoryListing
+  readonly location: L
+  readonly renderer: ListingRenderer
+  readonly cacheControl: string
+}
+
+/** Where a request for a directory without its trailing slash is sent, built from the request's own path values. */
+type Location = (ctx: IContext) => string
+
+/** A URL the plugin claims, and the path under its mount that answers it: `''` for a live mount's root. */
 interface Claim {
   readonly mount: PreparedMount
-  readonly file: PreparedFile
-  /** Whether the file answers as its mount's fallback, at the mount's prefix. */
+  readonly path: string
+  /** Whether the path answers as its mount's fallback, at the mount's prefix. */
   readonly fallback: boolean
 }
+
+/** What answers one of the plugin's routes. */
+type StaticHandler = (ctx: IContext) => FileResponder | IContext | Promise<FileResponder | IContext>
 
 /** The router as the plugin models it, to ask which route answers a URL. */
 type StaticMatcher = RouteMatcher<RouteTarget>
@@ -419,13 +608,15 @@ class StaticFiles implements HTTPPlugin {
     // Where the browser is sent for an index's directory, as a request for it spells it: the server's path read as
     // the route syntax reads it, so "::" is the ":" it matches.
     const parts = parseRoutePattern(prefix)
-    const literal = parts.map(part => (part.kind === 'text' ? part.text : '')).join('')
+    // OpenAPI reads a brace in a path's literal text as a parameter; one in a parameter's pattern is the pattern's.
+    const braced = parts.some(part => part.kind === 'text' && /[{}]/.test(part.text))
     const served: ServedMounts = {
       mounts: mounts.map(mount => ({
         root: mount.root,
         files: mount.files,
         path: parts,
         urls: new Map([...mount.aliases].map(([path, file]) => [file.path, encodeURI(`${mount.prefix}${path}`)])),
+        live: mount.live,
       })),
     }
 
@@ -435,74 +626,21 @@ class StaticFiles implements HTTPPlugin {
       route.options[kServedMounts] = prior === undefined ? served : { mounts: [...prior.mounts, ...served.mounts] }
     })
 
-    // Once every route is in, the router's own rules say what answers each file under a directory: a longer wildcard
-    // between this registration's mounts ranks above the directory's wildcard and would answer the file under its
-    // own gate. Asked of a matcher built with the server's own factory, which ranks routes as the server does.
-    context.server.hook('onReady', () => {
-      const matcher: StaticMatcher = server.matcher<RouteTarget>([])
-      const hold = (method: string, url: string, store: RouteTarget) => {
-        try {
-          matcher.add(method, url, undefined, store)
-        } catch (err) {
-          // A path already held answers the same: a second spelling of one of the registration's routes.
-          if (!(err instanceof ErrRouteConflict)) {
-            throw err
-          }
-        }
-      }
+    context.server.hook('onReady', () => checkRoutes(server.matcher<RouteTarget>([]), mounts, routes, atServer))
 
-      for (const [url, target] of routes) {
-        for (const method of ['GET', 'HEAD']) {
-          hold(method, url, target)
-        }
-      }
-
-      for (const mount of mounts) {
-        for (const file of mount.routed) {
-          const url = mount.prefix + file.path
-
-          if (!routes.has(url) && !answeredByMount(matcher, url, file.path.slice(file.path.indexOf('/') + 1))) {
-            const nested = nestedDirectory(matcher, url, mount, routes)
-
-            throw nested === undefined
-              ? new ErrStaticRouteConflict(atServer(url), describe(mount, file))
-              : new ErrStaticRouteConflict(
-                  atServer(url),
-                  describe(mount, file),
-                  describe(nested.mount, firstOf(nested)),
-                  nested.kind === 'fallback',
-                )
-          }
-        }
-      }
-    })
-
-    const open = staticRouter(mine).config(accessControlExempt())
-    const guarded = staticRouter(mine)
-    const mounted = new Set<Router>()
-    let n = 0
-
-    const location = (directory: string): string => encodeURI(`${literal}${directory}`)
+    // One router per kind of route, made when a route needs it: a router has one config and one visibility.
+    const routers = new Map<string, Router>()
+    const location = locator(parts)
 
     for (const [url, target] of routes) {
-      const into = target.mount.anonymous ? open : guarded
-      mounted.add(into)
-      into
-        .get(url)
-        .name(`static_${n++}`)
-        .handler(
-          target.kind === 'file'
-            ? fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
-            : target.kind === 'directory'
-              ? directoryHandler(
-                  target.files,
-                  new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
-                )
-              : fallbackHandler(target.file, target.mount),
-        )
+      const { anonymous, openapi } = target.mount
+      // OpenAPI reads `{name}` in a path as a parameter, and the generator refuses one the route does not declare.
+      const documented = openapi && !(target.kind === 'file' && target.alias === true) && !braced && !/[{}]/.test(url)
+
+      routerFor(routers, mine, anonymous, documented).get(url).name(atServer(url)).handler(handlerOf(target, location))
     }
 
-    context.server.mount(...mounted)
+    context.server.mount(...routers.values())
 
     for (const mount of mounts) {
       log.info(
@@ -520,9 +658,124 @@ class StaticFiles implements HTTPPlugin {
   }
 }
 
-/** A router for the plugin's routes: kept out of a generated document, and marked as the plugin's. */
-function staticRouter(mine: symbol): Router {
-  return new Router().detail('http', { internal: true }).config({ staticRoute: mine })
+/**
+ * Checks, once every route is in, what the router's own rules say answers each file under a directory: a longer
+ * wildcard between this registration's mounts ranks above the directory's wildcard and would answer the file under its
+ * own gate. `matcher` is built with the server's own factory, which ranks routes as the server does.
+ */
+function checkRoutes(
+  matcher: StaticMatcher,
+  mounts: readonly PreparedMount[],
+  routes: ReadonlyMap<string, RouteTarget>,
+  atServer: (url: string) => string,
+): void {
+  for (const [url, target] of routes) {
+    hold(matcher, 'GET', url, target)
+    hold(matcher, 'HEAD', url, target)
+  }
+
+  for (const mount of mounts) {
+    for (const file of mount.routed) {
+      const url = mount.prefix + file.path
+
+      if (routes.has(url) || answeredByMount(matcher, url, file.path.slice(file.path.indexOf('/') + 1))) {
+        continue
+      }
+
+      const nested = nestedDirectory(matcher, url, mount, routes)
+
+      throw nested === undefined
+        ? new ErrStaticRouteConflict(atServer(url), describe(mount, file.path))
+        : new ErrStaticRouteConflict(
+            atServer(url),
+            describe(mount, file.path),
+            describe(nested.mount, pathOf(nested)),
+            nested.kind === 'fallback',
+          )
+    }
+  }
+}
+
+/** Adds a route to `matcher`, passing over a path it already holds: a second spelling of one of the plugin's routes. */
+function hold(matcher: StaticMatcher, method: string, url: string, target: RouteTarget): void {
+  try {
+    matcher.add(method, url, undefined, target)
+  } catch (err) {
+    if (!(err instanceof ErrRouteConflict)) {
+      throw err
+    }
+  }
+}
+
+/**
+ * Where a directory's URL under the server's path, `parts`, sends a request without its trailing slash: a parameter
+ * takes the request's value, as `assetURL` fills it.
+ */
+function locator(parts: readonly RoutePatternPart[]): (directory: string) => Location {
+  const segment = (part: RoutePatternPart, ctx: IContext): string => {
+    switch (part.kind) {
+      case 'text':
+        return encodeURI(part.text)
+      case 'param':
+        return encodeURIComponent(ctx.req.param(part.name) ?? '')
+      default:
+        return ''
+    }
+  }
+
+  return directory => {
+    const tail = encodeURI(directory)
+
+    return ctx => parts.map(part => segment(part, ctx)).join('') + tail
+  }
+}
+
+/** The router of `routers` for routes of one gate and one visibility, made on first use. */
+function routerFor(routers: Map<string, Router>, mine: symbol, anonymous: boolean, documented: boolean): Router {
+  const key = `${anonymous}:${documented}`
+  let router = routers.get(key)
+
+  if (router === undefined) {
+    router = staticRouter(mine, documented)
+    routers.set(key, router)
+
+    if (anonymous) {
+      router.config(accessControlExempt())
+    }
+  }
+
+  return router
+}
+
+/** What answers `target`'s route, its directories redirected through `location`. */
+function handlerOf(target: RouteTarget, location: (directory: string) => Location): StaticHandler {
+  switch (target.kind) {
+    case 'file':
+      return fileHandler(target.file, target.directory === undefined ? undefined : location(target.directory))
+    case 'directory':
+      return directoryHandler(
+        target.files,
+        new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
+        new Map(
+          [...target.listings].map(([lookup, entry]) => [lookup, { ...entry, location: location(entry.location) }]),
+        ),
+      )
+    case 'listing':
+      return listingHandler(target, location(target.directory))
+    case 'live':
+      return liveHandler(target.mount, location)
+    case 'fallback':
+      return fallbackHandler(target.file, target.mount)
+  }
+}
+
+/**
+ * A router for the plugin's routes, marked as the plugin's and, unless `documented`, kept out of a generated document.
+ */
+function staticRouter(mine: symbol, documented: boolean): Router {
+  const router = new Router().name('Static')
+
+  return (documented ? router : router.detail('http', { internal: true })).config({ staticRoute: mine })
 }
 
 /** The parameters of the route `matcher` hands `url` to, or `undefined` for none or a spelling it cannot decode. */
@@ -554,7 +807,7 @@ function nestedDirectory(
   const taken = url.slice(0, url.length - star.length)
 
   for (const [other, target] of routes) {
-    if (target.kind !== 'file' && target.mount !== mount && other.slice(0, -1) === taken) {
+    if (target.kind !== 'file' && target.kind !== 'listing' && target.mount !== mount && other.slice(0, -1) === taken) {
       return target
     }
   }
@@ -587,94 +840,236 @@ function answeredByMount(matcher: StaticMatcher, url: string, rest: string): boo
  * @param nested - Whether the routes start under a router's or a controller's path, not at the server's root
  */
 function routesOf(mounts: readonly PreparedMount[], nested: boolean): Map<string, RouteTarget> {
-  const claimed = new Map<string, Claim>()
-  const claim = (url: string, mount: PreparedMount, file: PreparedFile, fallback = false) => {
-    const normalized = normalizeRoutePath(url)
-    const held = claimed.get(normalized)
-
-    if (held !== undefined) {
-      throw new ErrStaticRouteConflict(
-        url,
-        describe(held.mount, held.file),
-        describe(mount, file),
-        held.fallback || fallback,
-      )
-    }
-
-    claimed.set(normalized, { mount, file, fallback })
-  }
-  const routes = new Map<string, RouteTarget>()
+  const plan: RoutePlan = { routes: new Map(), claimed: new Map(), nested }
 
   for (const mount of mounts) {
-    for (const file of mount.routed) {
-      claim(mount.prefix + file.path, mount, file)
-
-      const slash = file.path.indexOf('/')
-      const index = mount.index !== false && posix.basename(file.path) === mount.index
-
-      let route: (RouteTarget & { kind: 'directory' }) | undefined
-      if (slash === -1) {
-        routes.set(mount.prefix + file.path, { kind: 'file', file, mount })
-      } else {
-        route = directoryRoute(routes, mount, file.path, file, slash)
-      }
-
-      if (index) {
-        const directory = indexURL(mount, file)
-        claim(directory, mount, file)
-
-        // The index's directory as its top-level directory's wildcard captures it: `''` at the mount's root and
-        // directly in a top-level directory, whose URL is then a route of its own.
-        const capture = directory.slice(mount.prefix.length + slash + 1)
-        if (capture === '') {
-          routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount, directory })
-        } else {
-          // Without its trailing slash, as the wildcard reaches it.
-          const lookup = capture.slice(0, -1)
-          route!.files.set(lookup, file)
-          route!.indexes.set(lookup, directory)
-        }
-      }
+    if (mount.live) {
+      liveRoutes(plan, mount)
+      continue
     }
 
-    for (const [path, file] of mount.aliases) {
-      const url = mount.prefix + path
-      claim(url, mount, file)
+    fileRoutes(plan, mount)
+    aliasRoutes(plan, mount)
+    listingRoutes(plan, mount)
+    fallbackRoutes(plan, mount)
+  }
 
-      const slash = path.indexOf('/')
-      if (slash === -1) {
-        routes.set(url, { kind: 'file', file, mount })
-      } else {
-        directoryRoute(routes, mount, path, file, slash)
-      }
+  shadowed(plan.routes)
+
+  return plan.routes
+}
+
+/** The routes {@link routesOf} plans, the URLs claimed so far, and whether they start under a router's path. */
+interface RoutePlan {
+  readonly routes: Map<string, RouteTarget>
+  readonly claimed: Map<string, Claim>
+  readonly nested: boolean
+}
+
+/** Claims `url` for `path` of `mount`, refusing a URL another file already answers as the router would match it. */
+function claim(plan: RoutePlan, url: string, mount: PreparedMount, path: string, fallback = false): void {
+  const normalized = normalizeRoutePath(url)
+  const held = plan.claimed.get(normalized)
+
+  if (held === undefined) {
+    plan.claimed.set(normalized, { mount, path, fallback })
+    return
+  }
+
+  if (held.mount.live) {
+    throw liveShadowed(held.mount, mount, path, url)
+  }
+
+  if (mount.live) {
+    throw liveShadowed(mount, held.mount, held.path, url)
+  }
+
+  throw new ErrStaticRouteConflict(
+    url,
+    describe(held.mount, held.path),
+    describe(mount, path),
+    held.fallback || fallback,
+  )
+}
+
+/** A live mount's routes: one wildcard under the prefix, and the prefix itself where the wildcard misses it. */
+function liveRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  const url = `${mount.prefix}*`
+  const held = plan.routes.get(url)
+
+  // Another mount's directory route or fallback at the same wildcard: claims hold files, not wildcards.
+  if (held !== undefined) {
+    throw liveShadowed(mount, held.mount, pathOf(held), url)
+  }
+
+  claim(plan, url, mount, '')
+  plan.routes.set(url, { kind: 'live', mount })
+
+  if (plan.nested || mount.prefix !== '/') {
+    const root = normalizeRoutePath(mount.prefix)
+    claim(plan, root, mount, '')
+    plan.routes.set(root, { kind: 'live', mount })
+  }
+}
+
+/** Each routed file's route: its own at the mount's root, its top-level directory's below, and its index's. */
+function fileRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  for (const file of mount.routed) {
+    claim(plan, mount.prefix + file.path, mount, file.path)
+
+    const slash = file.path.indexOf('/')
+    const route = slash === -1 ? undefined : directoryRoute(plan.routes, mount, file.path, file, slash)
+
+    if (slash === -1) {
+      plan.routes.set(mount.prefix + file.path, { kind: 'file', file, mount })
     }
 
-    if (mount.fallback !== undefined) {
-      const url = `${mount.prefix}*`
-      const held = routes.get(url)
+    if (mount.index !== false && posix.basename(file.path) === mount.index) {
+      indexRoute(plan, mount, file, slash, route)
+    }
+  }
+}
 
-      if (held !== undefined) {
-        throw new ErrStaticRouteConflict(
-          url,
-          describe(held.mount, firstOf(held)),
-          describe(mount, mount.fallback),
-          true,
-        )
-      }
+/** The route of an index's directory, or its entry in the directory route `route` that captures it. */
+function indexRoute(
+  plan: RoutePlan,
+  mount: PreparedMount,
+  file: PreparedFile,
+  slash: number,
+  route: (RouteTarget & { kind: 'directory' }) | undefined,
+): void {
+  const directory = indexURL(mount, file)
+  claim(plan, directory, mount, file.path)
 
-      routes.set(url, { kind: 'fallback', file: mount.fallback, mount })
+  // The index's directory as its top-level directory's wildcard captures it: `''` at the mount's root and directly in
+  // a top-level directory, whose URL is then a route of its own.
+  const capture = directory.slice(mount.prefix.length + slash + 1)
+  if (capture === '') {
+    plan.routes.set(normalizeRoutePath(directory), { kind: 'file', file, mount, directory })
+    return
+  }
 
-      // The router reads the prefix itself without its trailing slash, which the wildcard misses everywhere but at the
-      // server's root: unless the mount's own index answers there, the fallback does, and claims it as a file would.
-      const root = normalizeRoutePath(mount.prefix)
-      if ((nested || mount.prefix !== '/') && routes.get(root)?.mount !== mount) {
-        claim(root, mount, mount.fallback, true)
-        routes.set(root, { kind: 'fallback', file: mount.fallback, mount })
+  // Without its trailing slash, as the wildcard reaches it.
+  const lookup = capture.slice(0, -1)
+  route!.files.set(lookup, file)
+  route!.indexes.set(lookup, directory)
+}
+
+/** Each routed file's fingerprinted URL, routed as a file at the same place would be. */
+function aliasRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  for (const [path, file] of mount.aliases) {
+    const url = mount.prefix + path
+    claim(plan, url, mount, file.path)
+
+    const slash = path.indexOf('/')
+    if (slash === -1) {
+      plan.routes.set(url, { kind: 'file', file, mount, alias: true })
+    } else {
+      directoryRoute(plan.routes, mount, path, file, slash)
+    }
+  }
+}
+
+/**
+ * Each listing, which answers a directory without an index as an index would: at the directory's own URL at the
+ * mount's root and directly in a top-level directory, through that directory's wildcard deeper.
+ */
+function listingRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  for (const [path, listing] of mount.listings) {
+    const directory = mount.prefix + path
+    claim(plan, directory, mount, path)
+
+    const slash = path.indexOf('/')
+    const capture = path.slice(slash + 1)
+    if (capture === '') {
+      plan.routes.set(normalizeRoutePath(directory), { kind: 'listing', mount, listing, directory })
+      continue
+    }
+
+    // The top-level directory's route: a listed directory holds a routed file, which created it.
+    const route = plan.routes.get(`${mount.prefix}${path.slice(0, slash)}/*`)
+
+    if (route?.kind !== 'directory') {
+      throw new Error(`unreachable: no directory route holds "${path}"`)
+    }
+
+    // Without its trailing slash, as the wildcard reaches it.
+    route.listings.set(capture.slice(0, -1), {
+      listing,
+      location: directory,
+      renderer: mount.listing!,
+      cacheControl: mount.listingCacheControl,
+    })
+  }
+}
+
+/** A mount's fallback: the wildcard at its prefix, and the prefix itself where the wildcard misses it. */
+function fallbackRoutes(plan: RoutePlan, mount: PreparedMount): void {
+  if (mount.fallback === undefined) {
+    return
+  }
+
+  const url = `${mount.prefix}*`
+  const held = plan.routes.get(url)
+
+  if (held?.kind === 'live') {
+    throw liveShadowed(held.mount, mount, mount.fallback.path, url)
+  }
+
+  if (held !== undefined) {
+    throw new ErrStaticRouteConflict(
+      url,
+      describe(held.mount, pathOf(held)),
+      describe(mount, mount.fallback.path),
+      true,
+    )
+  }
+
+  plan.routes.set(url, { kind: 'fallback', file: mount.fallback, mount })
+
+  // The router reads the prefix itself without its trailing slash, which the wildcard misses everywhere but at the
+  // server's root: unless the mount's own index answers there, the fallback does, and claims it as a file would.
+  const root = normalizeRoutePath(mount.prefix)
+  if ((plan.nested || mount.prefix !== '/') && plan.routes.get(root)?.mount !== mount) {
+    claim(plan, root, mount, mount.fallback.path, true)
+    plan.routes.set(root, { kind: 'fallback', file: mount.fallback, mount })
+  }
+}
+
+/**
+ * Refuses a live mount another mount's route would answer for: a route under the live prefix, or a wildcard the live
+ * prefix lies under, `404`s what it does not serve, so the live mount's files there could never be reached.
+ */
+function shadowed(routes: ReadonlyMap<string, RouteTarget>): void {
+  for (const [url, target] of routes) {
+    if (target.kind !== 'live' || !url.endsWith('*')) {
+      continue
+    }
+
+    const live = target.mount
+
+    for (const [other, held] of routes) {
+      if (
+        held.mount !== live &&
+        (other.startsWith(live.prefix) || (other.endsWith('*') && live.prefix.startsWith(other.slice(0, -1))))
+      ) {
+        throw liveShadowed(live, held.mount, pathOf(held), other)
       }
     }
   }
+}
 
-  return routes
+/** The refusal of a live mount whose files the route of `other` at `url`, for `path`, would keep from being reached. */
+function liveShadowed(live: PreparedMount, other: PreparedMount, path: string, url: string): ErrConfiguration {
+  return new ErrConfiguration(
+    errMessage(`Cannot serve "${live.root}" in live mode: "${describe(other, path)}" answers "${url}" under its prefix`)
+      .solutions(
+        "Serve the live mount under a prefix no other mount's files use",
+        "Move the other mount's files out of the live prefix",
+      )
+      .reference('@caffeinejs/http', ErrConfiguration)
+      .build(),
+  )
 }
 
 /** Files `file` under its top-level directory's route, creating it: the route, which answers from its files. */
@@ -696,22 +1091,31 @@ function directoryRoute(
       mount,
       first: file,
       indexes: new Map(),
+      listings: new Map(),
     } as const
     routes.set(url, created)
     return created
   }
 
-  if (route.kind === 'directory' && route.mount.anonymous === mount.anonymous) {
+  if (route.kind === 'live') {
+    throw liveShadowed(route.mount, mount, file.path, url)
+  }
+
+  if (
+    route.kind === 'directory' &&
+    route.mount.anonymous === mount.anonymous &&
+    route.mount.openapi === mount.openapi
+  ) {
     route.files.set(lookup, file)
     return route
   }
 
-  // One route has one config: mounts that disagree on `anonymous` cannot share a directory, and a fallback at the
+  // One route has one config: mounts that disagree on `anonymous` or `openapi` cannot share a directory, and a fallback at the
   // directory's URL is another route.
   throw new ErrStaticRouteConflict(
     url,
-    describe(route.mount, firstOf(route)),
-    describe(mount, file),
+    describe(route.mount, pathOf(route)),
+    describe(mount, file.path),
     route.kind === 'fallback',
   )
 }
@@ -721,53 +1125,36 @@ function indexURL(mount: PreparedMount, file: PreparedFile): string {
   return mount.prefix + file.path.slice(0, file.path.length - posix.basename(file.path).length)
 }
 
-function firstOf(target: RouteTarget): PreparedFile {
-  return target.kind === 'directory' ? target.first : target.file
+/** The path under its mount of what a route answers with: a file's, or `''`, the root, for a live mount's. */
+function pathOf(target: RouteTarget): string {
+  switch (target.kind) {
+    case 'directory':
+      return target.first.path
+    case 'live':
+      return ''
+    case 'listing':
+      return target.listing.path
+    default:
+      return target.file.path
+  }
 }
 
 /** A file as a start-up error names it: its path from the working directory. */
-function describe(mount: PreparedMount, file: PreparedFile): string {
-  return relative(process.cwd(), join(mount.root, file.path)).replaceAll('\\', '/')
+function describe(mount: PreparedMount, path: string): string {
+  return relative(process.cwd(), join(mount.root, path)).replaceAll('\\', '/')
 }
 
 /**
  * The handler of a file's route. An index given its directory's `location` sends a request without the trailing slash
  * there, so the page's relative URLs resolve against the directory.
  */
-function fileHandler(file: PreparedFile, location: string | undefined): (ctx: IContext) => FileResponder | IContext {
+function fileHandler(file: PreparedFile, location: Location | undefined): (ctx: IContext) => FileResponder | IContext {
   // A responder holds nothing of a request: one serves every request for the file.
   const responder = new FileResponder(file, 'route')
 
   return location === undefined
     ? () => responder
-    : ctx => (unslashed(ctx) ? toDirectory(ctx, location, file) : responder)
-}
-
-/** Whether the request's path, as the client sent it, does not end in `/`. */
-function unslashed(ctx: IContext): boolean {
-  const path = ctx.req.path
-
-  if (path !== '/' || ctx.req.basePath === '') {
-    return !path.endsWith('/')
-  }
-
-  // The server reads the base path alone as "/", with or without its slash: only the URL as sent tells them apart.
-  return !new URL(ctx.req.raw.url).pathname.endsWith('/')
-}
-
-/**
- * Sends the request to `location`, an index's directory URL as the server registers it, under the base the request
- * came with and with its query: no part of the request's path goes into the `Location`, so it never names another host.
- * The redirect is cached as `index`, the file it leads to, is.
- */
-function toDirectory(ctx: IContext, location: string, index: PreparedFile): IContext {
-  // The query as the server reads it: from a "?" that ends the path, up to a "#".
-  const url = ctx.req.url
-  const end = url.search(/[?#]/)
-  const hash = url.indexOf('#', end)
-  const search = end === -1 || url[end] !== '?' ? '' : url.slice(end, hash === -1 ? undefined : hash)
-
-  return ctx.header('cache-control', index.cacheControl.route).redirect(ctx.req.basePath + location + search, 301)
+    : ctx => (unslashed(ctx) ? toDirectory(ctx, location(ctx), file.cacheControl.route) : responder)
 }
 
 /** Whether `name` is one of `files` with a fingerprint before its extension, as `fingerprinted` writes it. */
@@ -777,32 +1164,34 @@ function stale(name: string | undefined, files: ReadonlySet<string>): boolean {
   return match !== null && files.has(`${match[1]}${match[2] ?? ''}`)
 }
 
-/** A file's URL as `ctx.req.path` reads a request for it: a `%` stays `%25`. */
-function asRequested(url: string): string {
-  return url.replaceAll('%', '%25')
-}
-
 function directoryHandler(
   files: ReadonlyMap<string, PreparedFile>,
-  indexes: ReadonlyMap<string, string>,
+  indexes: ReadonlyMap<string, Location>,
+  listings: ReadonlyMap<string, DirectoryEntry<Location>>,
 ): (ctx: IContext) => FileResponder | IContext {
   // One responder per file, built on its first request: it holds nothing of a request.
   const responders = new Map<PreparedFile, FileResponder>()
 
   return ctx => {
-    // The router matches a reserved escape (`%2F`, `%2B`, …) as written and decodes it in the wildcard, which could
-    // then name a file by a URL another route answers. A file is served only when the request path ends in its URL as
-    // written; what the router matched before that is the scope's.
+    // What the router matched before the request's path ends in the file's URL as written is the scope's.
     const lookup = ctx.req.param('*')
+    const entry = lookup === undefined ? undefined : listings.get(lookup)
+
+    if (entry !== undefined && !escaped(ctx, lookup!)) {
+      return unslashed(ctx)
+        ? toDirectory(ctx, entry.location(ctx), entry.cacheControl)
+        : sendListing(ctx, entry.listing, entry.renderer, entry.cacheControl)
+    }
+
     const file = lookup === undefined ? undefined : files.get(lookup)
 
-    if (file === undefined || !normalizeRoutePath(ctx.req.path).endsWith(`/${asRequested(lookup!)}`)) {
-      throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
+    if (file === undefined || escaped(ctx, lookup!)) {
+      throw notFound(ctx)
     }
 
     const location = indexes.get(lookup!)
     if (location !== undefined && unslashed(ctx)) {
-      return toDirectory(ctx, location, file)
+      return toDirectory(ctx, location(ctx), file.cacheControl.route)
     }
 
     let responder = responders.get(file)
@@ -813,6 +1202,16 @@ function directoryHandler(
 
     return responder
   }
+}
+
+/** The handler of a listing's own route: the listing, or without the trailing slash a redirect to it. */
+function listingHandler(target: RouteTarget & { kind: 'listing' }, location: Location): (ctx: IContext) => IContext {
+  const { listing, mount } = target
+
+  return ctx =>
+    unslashed(ctx)
+      ? toDirectory(ctx, location(ctx), mount.listingCacheControl)
+      : sendListing(ctx, listing, mount.listing!, mount.listingCacheControl)
 }
 
 /**
@@ -831,7 +1230,7 @@ function fallbackHandler(file: PreparedFile, mount: PreparedMount): (ctx: IConte
     appendVary(ctx, NAVIGATION_HEADERS)
 
     if (stale(ctx.req.param('*'), roots) || !isDocumentRequest(ctx)) {
-      throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
+      throw notFound(ctx)
     }
 
     return responder

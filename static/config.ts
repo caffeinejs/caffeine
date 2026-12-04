@@ -1,6 +1,7 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { ManifestFile } from './manifest/manifest.js'
+import type { ListingRenderer } from './listing.js'
+import type { DotfilePolicy, ManifestFile } from './manifest/manifest.js'
 
 /** What `.serve(...)` accepts as a mount root: a directory, named or as a `file:` URL. */
 export type StaticRoot = string | URL
@@ -21,9 +22,20 @@ export interface MountOptions {
   /**
    * `'manifest'` serves what `static.manifest.json` lists. `'scan'` reads the directory at start-up instead, with no
    * build step and no compressed variants, and is refused where `NODE_ENV` is `production` unless
-   * `allowProduction()` is called. Default `'manifest'`.
+   * `allowProduction()` is called. `'live'` reads the disk on every request, so a file written after start-up is
+   * served: no manifest, no compressed variant, no fingerprinted URL, and a weak `ETag` from size and modification
+   * time, which a client cannot compare strongly: an `If-Match` naming it fails, and a download cannot resume with
+   * `If-Range`. Default `'manifest'`.
+   *
+   * A live mount is allowed in production. Symlinks and case aliases under its root are a `404`; on a case-folding
+   * Linux directory a case alias is not detected. Write a file to a temporary name and rename it into place: a file
+   * still being written is served cut short. It serves uploaded HTML and SVG as such from the application's origin:
+   * set `headers: () => ({ 'content-security-policy': 'sandbox' })` on one that holds uploads. `sendFile`,
+   * `assetURL` and `assetIntegrity` do not read it; `fallback` and `unrouted` are refused on it, and so is a prefix
+   * under which another mount of the same `staticFiles(...)` has a file, or which lies under another mount's
+   * directory or fallback.
    */
-  mode?: 'manifest' | 'scan'
+  mode?: 'manifest' | 'scan' | 'live'
   /**
    * The file name that also answers at its directory's path: `docs/index.html` at `docs/`, and a root one at the
    * prefix. That path without its trailing slash gets a `301` to it, so the page's relative URLs resolve. `false` for
@@ -31,11 +43,36 @@ export interface MountOptions {
    */
   index?: string | false
   /**
+   * Which paths with a segment starting with `.` the mount serves, in every mode, listings and the index a directory
+   * resolves to included. `'deny'` answers `403` and needs `mode: 'live'`. A manifest's dotfile is served only when
+   * the build kept it too. In scan mode a dotfile without an extension fails start-up as untyped: exclude it, such as
+   * `exclude: ['**`&#47;`.DS_Store']`. Default `'well-known'`.
+   */
+  dotfiles?: DotfilePolicy
+  /**
+   * Globs of root-relative paths the mount never serves: no route, no `sendFile`, no listing entry, no fingerprinted
+   * URL. Segments starting with `.` match too. A glob matching a directory's own path, such as `'secret'`, hides
+   * everything under it. Default `[]`.
+   */
+  exclude?: readonly string[]
+  /**
+   * Lists the mount's routes, listings included, in a generated OpenAPI document. Default `false`: they are served on
+   * the application's behalf and are not part of its API. Fingerprinted URLs, and a URL holding `{` or `}`, are never
+   * listed.
+   */
+  openapi?: boolean
+  /**
    * Globs of files registered as no route, still sent by `sendFile`, such as a single-page application's shell
    * `['index.html']`, or `['**']` for a bundle served only through `sendFile`. Such a file has no fingerprinted URL.
    * Default `[]`.
    */
   unrouted?: readonly string[]
+  /**
+   * Answers a directory URL with a listing of what the mount serves in it, when the directory has no index: `true` for
+   * JSON, or a {@link ListingRenderer}. Only what the mount serves is listed, under its `dotfiles`, `exclude` and
+   * `unrouted`, at most 1000 entries. Refused with `fallback`. Default `false`.
+   */
+  listing?: boolean | ListingRenderer
   /**
    * Manifest key of a document, such as a single-page application's shell `'index.html'`, that answers a browser
    * navigation to any URL under the prefix no route claims. Default: none.
@@ -62,14 +99,20 @@ export interface MountOptions {
   immutable?: readonly string[]
   /**
    * Extra headers for a file, computed once per file at start-up, such as CORS on fonts or a CSP on a document.
-   * `Vary` merges with the server's; `Cache-Control` and the headers the server computes are refused.
+   * `Vary` merges with the server's; `Cache-Control` and the headers the server computes are refused. On a live mount
+   * it runs per request, and a refused header fails that request instead of start-up.
    */
-  headers?: (file: ManifestFile, path: string) => Readonly<Record<string, string>> | undefined
+  headers?: (
+    file: Pick<ManifestFile, 'type' | 'size' | 'lastModified'>,
+    path: string,
+  ) => Readonly<Record<string, string>> | undefined
 }
 
 /** One mount as a configuration tree carries it: the root and the data members of {@link MountOptions}. */
-export interface StaticMountConfig extends Readonly<Omit<MountOptions, 'headers'>> {
+export interface StaticMountConfig extends Readonly<Omit<MountOptions, 'headers' | 'listing'>> {
   readonly root: string
+  /** `true` for a JSON listing; a renderer stays in code. */
+  readonly listing?: boolean
 }
 
 /** What `StaticBuilder.config` accepts. */

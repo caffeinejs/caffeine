@@ -24,7 +24,14 @@ import { Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, inject, it, vi } from 'vitest'
 
 import { buildStatic } from '../build/index.js'
-import { ErrStaticFileUnavailable, sendFile, staticFiles, type StaticConfigurer } from '../index.js'
+import {
+  assetIntegrity,
+  assetURL,
+  ErrStaticFileUnavailable,
+  sendFile,
+  staticFiles,
+  type StaticConfigurer,
+} from '../index.js'
 
 const { fixtures, fixtures2: other, spa } = inject('fixtures')
 
@@ -443,6 +450,90 @@ describe('sendFile', () => {
     expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
     expect((thrown as Error).message.split('\n')[0]).toBe(`Cannot send a file from "${other}": no mount serves it`)
+  })
+
+  // The live mount is first, so a lookup that takes `mounts[0]` finds it and fails: only the skip answers 200.
+  it('skips a live mount when no root is given', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+
+    try {
+      await writeFile(join(live, 'new.txt'), 'new')
+      const started = await start(
+        s => s.serve(live, { mode: 'live', prefix: '/up' }).serve(fixtures),
+        new Router().get('/pick', ctx => sendFile(ctx, 'hello.txt')),
+      )
+
+      const res = await started.request('/pick')
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('hello static world\n')
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses sendFile without a root when only a live mount is served', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+    let thrown: unknown
+
+    try {
+      await writeFile(join(live, 'a.txt'), 'a')
+      const started = await start(
+        s => s.serve(live, { mode: 'live' }),
+        new Router().get('/pick', ctx => {
+          try {
+            return sendFile(ctx, 'a.txt')
+          } catch (err) {
+            thrown = err
+            throw err
+          }
+        }),
+      )
+
+      expect((await started.request('/pick')).status).toBe(500)
+      expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
+      expect((thrown as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
+      expect((thrown as Error).message).toContain('live mode')
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses sendFile, assetURL and assetIntegrity on a live mount named by root', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+    const thrown: Record<string, unknown> = {}
+    const attempt = (name: string, call: () => unknown) => {
+      try {
+        return call()
+      } catch (err) {
+        thrown[name] = err
+        throw err
+      }
+    }
+
+    try {
+      await writeFile(join(live, 'new.txt'), 'new')
+      const started = await start(
+        s => s.serve(live, { mode: 'live', prefix: '/up' }).serve(fixtures),
+        new Router()
+          .get('/send', ctx => attempt('sendFile', () => sendFile(ctx, 'new.txt', live)))
+          .get('/url', ctx => attempt('assetURL', () => assetURL(ctx, 'new.txt', live)))
+          .get('/integrity', ctx => attempt('assetIntegrity', () => assetIntegrity(ctx, 'new.txt', live))),
+      )
+
+      for (const path of ['/send', '/url', '/integrity']) {
+        expect((await started.request(path)).status).toBe(500)
+      }
+
+      expect(Object.keys(thrown)).toEqual(['sendFile', 'assetURL', 'assetIntegrity'])
+      for (const err of Object.values(thrown)) {
+        expect(err).toBeInstanceOf(ErrStaticFileUnavailable)
+        expect((err as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
+        expect((err as Error).message).toContain('live mode')
+      }
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
   })
 })
 

@@ -431,6 +431,15 @@ describe('buildStatic', () => {
     expect(files['__proto__']!.size).toBe(5)
   })
 
+  it("lists a dotfile under 'allow', typed by its path", async () => {
+    await writeFile(join(root, '.env'), 'KEY=value')
+
+    await buildStatic({ root, dotfiles: 'allow', types: { '.env': 'text/plain; charset=utf-8' } })
+    const { files } = await readManifest(root)
+
+    expect(files['.env']!.type).toBe('text/plain; charset=utf-8')
+  })
+
   // Node reads no file past 2 GiB into one buffer; one large video must not stop the whole build. Sparse, so it
   // takes no disk.
   it('lists a file of 2 GiB, hashing it as it is read', { timeout: 60_000 }, async () => {
