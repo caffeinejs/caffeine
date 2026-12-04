@@ -1,6 +1,8 @@
 # @caffeinejs/static
 
-Static file serving for a CaffeineJS HTTP application, a single-page application included.
+Static file serving for a CaffeineJS HTTP application, a single-page application included. It serves the directory a
+front-end build produced, from a manifest written at build time (`static.manifest.json`) that lists every file and its
+`br`, `gzip` and `zstd` variants. Every header is computed at start-up, so a request reads no file system metadata.
 
 ```sh
 npm install -E @caffeinejs/static
@@ -8,26 +10,233 @@ npm install -E @caffeinejs/static
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
-## Verify a staged release
+| Import                     | What it holds                                                                                      |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `@caffeinejs/static`       | `staticFiles()`, `sendFile`, `assetURL`, `assetIntegrity`, `isDocumentRequest`, the `Err*` classes |
+| `@caffeinejs/static/build` | `buildStatic`, `verifyStatic`, `ErrStaticBuild`                                                    |
 
-After the frontend build finishes, run the finalizer on its output. Before publishing, verify the directory that will actually be deployed.
+## Quick start
+
+Build the front end's output directory once the front end has written it:
 
 ```ts
-import { buildStatic, verifyStatic } from '@caffeinejs/static/build'
+import { buildStatic } from '@caffeinejs/static/build'
 
 await buildStatic({ root: 'web/dist' })
-const { files, variants, bytes } = await verifyStatic({ root: 'staged/web' })
 ```
 
-`verifyStatic` reads the release without modifying it. It checks each stored object's length and SHA-256, then checks that each gzip, Brotli or zstd representation decodes to its identity's length and SHA-256. Its byte count includes the stored variants. A failure rejects with `ErrStaticManifest` and identifies the failing object. Install `@caffeinejs/cli` as a development dependency to run the same operations from a build tool. The command loads the selected project's `@caffeinejs/static/build` implementation.
+Or from a shell, with `@caffeinejs/cli` installed:
 
 ```sh
 caffeine static build --root web/dist
+```
+
+Then serve that directory:
+
+```ts
+import { createWebApplication } from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { staticFiles } from '@caffeinejs/static'
+
+const app = createWebApplication({ adapter: node() }).use(staticFiles(s => s.serve('web/dist')))
+
+await app.run()
+```
+
+Start-up fails, naming the file and the fix, when the manifest is missing, or when a file it lists is missing, is not a
+regular file, or has another size.
+
+## Build
+
+`buildStatic(options)` writes `static.manifest.json` at the root of the directory and the compressed variants in a
+`.static-variants/` directory under it. `BuildOptions` takes:
+
+- `root`: the directory to read, written in place.
+- `exclude`: globs on root-relative paths, such as `['assets/*.map']`. Default `[]`.
+- `compress`: `false` lists every file with no variant. Default `true`.
+- `types`: content types over the built-in table, keyed by extension (`'.xyz'`) or by root-relative path. Default `{}`.
+
+A file gets variants when its content type is compressible and it holds at least 1 KiB, and a variant is kept when it is
+at most 95% of the file's size. Dotfiles other than `.well-known/`, and symlinks, are left out. Two builds of one tree
+write the same bytes, and a rebuild reuses the variants of files that did not change: `BuildReport.reused` counts them.
+
+### Vite
+
+`caffeineStatic()` from `@caffeinejs/vite-plugin` runs `buildStatic` on the client build's output after Vite writes it.
+It takes the `buildStatic` options but `root`. Under `vite build --watch` it writes no variants unless `compress: true`,
+and it does nothing under `vite serve`.
+
+```ts
+import { caffeineStatic } from '@caffeinejs/vite-plugin'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [caffeineStatic({ exclude: ['assets/*.map'] })],
+  server: { proxy: { '/api': 'http://localhost:3000' } },
+})
+```
+
+In development, run the Vite dev server for the front end and proxy the API to the Caffeine server with
+`server.proxy`, as above. The port is wherever the Caffeine server listens.
+
+### Any other tool
+
+Run the build tool, then the CLI, with `@caffeinejs/cli` as a development dependency:
+
+```json
+{
+  "scripts": {
+    "build": "<tool> && caffeine static build --root dist"
+  }
+}
+```
+
+`--exclude GLOB` may be repeated, and `--cwd PROJECT` selects another project directory. See
+[`@caffeinejs/cli`](../cli/README.md#static-releases).
+
+## Mount options
+
+`.serve(root, options)` adds one mount. `root` is a directory, relative to the working directory, or a `file:` URL. Every
+option is optional.
+
+| Option            | Default        | What it does                                                                                                |
+| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `prefix`          | `'/'`          | The URL prefix the files register under, without the application's base path.                               |
+| `anonymous`       | `false`        | Exempts every route of the mount from authentication and marks its responses `public`.                      |
+| `mode`            | `'manifest'`   | `'manifest'` serves what the manifest lists; `'scan'` reads the directory at start-up.                      |
+| `index`           | `'index.html'` | The file name that also answers at its directory's path. `false` for none.                                  |
+| `unrouted`        | `[]`           | Globs of files registered as no route, still sent by `sendFile`. `['**']` leaves every file off the router. |
+| `fallback`        | none           | The manifest key of a document that answers a browser navigation no route claims.                           |
+| `cacheControl`    | `'no-cache'`   | `Cache-Control` of a file `immutable` does not match. It may not name `public` or `private`.                |
+| `immutableMaxAge` | `365 * Day`    | How long an `immutable` file and every fingerprinted URL is cached. At least one second.                    |
+| `immutable`       | `[]`           | Globs of files whose names a bundler fingerprinted, such as `['assets/**']`.                                |
+| `headers`         | none           | `(file, path) => headers`: extra headers per file, computed once at start-up. `Cache-Control` is refused.   |
+
+A directory index requested without its trailing slash gets a `301` to the URL with the slash.
+
+One `staticFiles(...)` takes several `.serve(...)` calls, one mount each. Two mounts that answer one URL fail start-up
+with `ErrStaticRouteConflict`. When no `.serve(...)` was called, `.config(config.app.static)` reads the mounts from a
+node of the configuration tree: `{ mounts: [{ root: 'web/dist', immutable: ['assets/**'] }] }`.
+
+## Single-page applications
+
+There are two ways to answer a client-side route.
+
+`fallback` answers a browser navigation to any URL under the prefix that no route claims with one document:
+
+```ts
+staticFiles(s => s.serve('web/dist', { anonymous: true, fallback: 'index.html' }))
+```
+
+`isDocumentRequest` decides. A URL whose last segment has an extension other than `.html` names a file and stays a
+`404`, and so does a request that is not a navigation, such as a `fetch`. Application routes at other paths, such as
+`/api/users`, still answer their own URLs. An application `GET` route at the fallback's prefix, or a `GET` wildcard
+there, fails start-up with `ErrRouteConflict`.
+
+When client routes need different authorization, declare them as application routes that return the document with
+`sendFile`, each router with its own policy, and keep the document off the mount's own routes with `unrouted`:
+
+```ts
+import { ErrHTTPNotFound, type IContext, Router } from '@caffeinejs/http'
+import { isDocumentRequest, sendFile, staticFiles } from '@caffeinejs/static'
+
+const DIST = 'web/dist'
+
+const shell = (ctx: IContext) => sendFile(ctx, 'index.html', DIST)
+
+const clientRoute = (ctx: IContext) => {
+  if (isDocumentRequest(ctx)) {
+    return shell(ctx)
+  }
+
+  throw new ErrHTTPNotFound(`Route ${ctx.req.method}:${ctx.req.url} not found`)
+}
+
+const site = staticFiles(s => s.serve(DIST, { unrouted: ['index.html'], anonymous: true }))
+
+const publicPages = new Router()
+  .authorize({ allowAnonymous: true })
+  .get('/', shell)
+  .get('/login', shell)
+  .get('/*', clientRoute)
+
+const memberPages = new Router().authorize().get('/dashboard', shell).get('/dashboard/*', clientRoute)
+```
+
+Install them on an application with an authentication scheme: `.use(authentication())`, the gate from
+`@caffeinejs/http`, then `.use(site)` and `.mount(publicPages, memberPages)`. Without the gate, start-up fails on the
+routes that `.authorize()` protects. An anonymous request for `/dashboard` then meets the authentication scheme's
+challenge before it reaches the document.
+
+`sendFile` answers with the mount's own headers, `Accept-Encoding`, preconditions and ranges included, and the
+`Cache-Control` it sends names `private`, never `public`. [`examples/04-spa-dashboard`](../examples/04-spa-dashboard)
+declares public, member and admin pages this way.
+
+## Fingerprinted URLs
+
+Each routed file also answers at a URL with a fingerprint before its extension: `assets/logo.png` at
+`assets/logo.Ab12-Cd_34.png`. The fingerprint is the first 10 characters of the file's base64url SHA-256. That URL is
+cached `immutable` for `immutableMaxAge`, and a stale fingerprint is a `404`.
+
+`assetURL(ctx, path)` returns the URL, with the application's base path and the mount's prefix, and `assetIntegrity(ctx,
+path)` returns the file's subresource integrity value, `sha256-<base64>`:
+
+```ts
+import { HTML } from '@caffeinejs/html'
+import { Controller, Get, type IContext } from '@caffeinejs/http'
+import { assetIntegrity, assetURL } from '@caffeinejs/static'
+
+@Controller('/')
+class HomeController {
+  @Get('/', p => [p.context()])
+  home(ctx: IContext) {
+    const href = assetURL(ctx, 'site.css')
+    const integrity = assetIntegrity(ctx, 'site.css')
+
+    return HTML(`<link rel="stylesheet" href="${href}" integrity="${integrity}">`)
+  }
+}
+```
+
+Both throw `ErrStaticFileUnavailable` for a file the mount does not list, and on a request that matched no route, such as
+one an error handler answers. `assetURL` also throws for a file `unrouted` keeps off the router, which has no
+fingerprinted URL; `assetIntegrity` does not.
+
+## Caching
+
+- A file `immutable` matches, and every fingerprinted URL, gets `max-age=<immutableMaxAge in seconds>, immutable`.
+  List in `immutable` only files whose names a bundler fingerprinted, such as `['assets/**']` from a bundler that
+  hashes every name there: a file whose name stays the same when its bytes change would be kept stale for that long.
+- Any other file gets `cacheControl`, `no-cache` by default, so every reuse is revalidated against its `ETag`.
+- The `Cache-Control` a mount sends names `private`, unless `anonymous: true` makes it `public`.
+- Each representation has its own strong `ETag`: the identity and each content coding.
+- Conditional requests and a single `Range` are honored.
+
+## Development without a build
+
+`mode: 'scan'` reads the directory at start-up instead of the manifest: no build step, and no variants. It is refused
+where `NODE_ENV` is `production`, with `ErrStaticScanInProduction`, unless the builder calls `.allowProduction()`.
+
+## Verify a release
+
+A mount checks each listed file's size at start-up, not its bytes, so a file replaced at the same length is served under
+the old `ETag`. Verify the directory that will be deployed, in CI or just before the deploy:
+
+```ts
+import { verifyStatic } from '@caffeinejs/static/build'
+
+const { files, variants, bytes } = await verifyStatic({ root: 'staged/web' })
+```
+
+`verifyStatic` reads the release without modifying it. It checks each stored object's length and SHA-256, then checks
+that each `gzip`, Brotli or zstd variant decodes to its file's length and SHA-256. Its `bytes` includes the stored
+variants. A failure rejects with `ErrStaticManifest`, which identifies the failing object. The CLI runs the same check:
+
+```sh
 caffeine static verify --root staged/web
 ```
 
-Use `--cwd PROJECT` to select another project. A relative `--root` resolves from that directory.
-Build reports the uncompressed bytes. Verify reports all stored bytes checked, including compressed variants.
+`build` reports the uncompressed bytes. `verify` reports every stored byte checked, compressed variants included.
 
 ## License
 

@@ -9,6 +9,7 @@ import {
   Post,
 } from '@caffeinejs/http'
 import { APIGroup } from '@caffeinejs/openapi'
+import { assetURL } from '@caffeinejs/static'
 
 import { Dashboard } from './html/Dashboard.js'
 
@@ -44,7 +45,7 @@ export class GithubAuthController {
       { label: 'Roles', value: roles.length ? roles.join(', ') : '—' },
     ]
 
-    return HTML(Dashboard({ name, avatar, rows }))
+    return HTML(Dashboard({ name, avatar, rows, stylesheet: assetURL(ctx, 'site.css') }))
   }
 
   // Signs the user out and returns home. Anonymous so signing out never 401s.
