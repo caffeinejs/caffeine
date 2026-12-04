@@ -101,13 +101,13 @@ describe('route hooks', () => {
     const order: string[] = []
     const group = new RouteGroupBuilder()
       .path('/pets')
-      .hook('onRequest', () => void order.push('group'))
+      .onRequest(() => void order.push('group'))
       .routes([
         new RouteBuilder()
           .method('GET')
           .path('/')
           .handle(() => ({}))
-          .hook('onRequest', ctx => void order.push(`route:${String(ctx)}`)),
+          .onRequest(ctx => void order.push(`route:${String(ctx)}`)),
       ])
     const declaredGroup: DeclaredRouteGroup<unknown> = {
       name: 'pets',

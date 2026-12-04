@@ -6,7 +6,14 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { HTTPPlugin } from '../../plugin.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
-import { assertHookName, REQUEST_HOOK_NAMES, type RequestHookName, type RequestHooks } from '../lifecycle/lifecycle.js'
+import {
+  assertHookName,
+  REQUEST_HOOK_NAMES,
+  kAddHook,
+  RequestHookAdder,
+  type RequestHookName,
+  type RequestHooks,
+} from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../middleware/middleware.js'
 import { useEntry, type UseEntry } from '../middleware/use_list.js'
@@ -27,7 +34,8 @@ import type {
   RouteValidationSchema,
 } from './spec.js'
 
-export class RouteGroupBuilder {
+/** Its `on…` methods cover every route of the group, after the hooks already added. */
+export class RouteGroupBuilder extends RequestHookAdder {
   #path?: string
   #prefix?: string
   #header?: Map<string, string | string[]>
@@ -134,14 +142,8 @@ export class RouteGroupBuilder {
     return this
   }
 
-  /**
-   * Adds a hook covering every route of the group, after those already added.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
-   */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]): this {
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks[RequestHookName]): void {
     this.#hooks = addHooks(this.#hooks, name, [fn], false)
-    return this
   }
 
   /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */
@@ -209,7 +211,8 @@ export class RouteGroupBuilder {
   }
 }
 
-export class RouteBuilder {
+/** Its `on…` methods cover this route alone, after the hooks already added. */
+export class RouteBuilder extends RequestHookAdder {
   #header?: Map<string, string | string[]>
   #path?: string
   #method?: string[]
@@ -324,14 +327,8 @@ export class RouteBuilder {
     return this
   }
 
-  /**
-   * Adds a hook for this route alone, after those already added.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
-   */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K]): this {
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks[RequestHookName]): void {
     this.#hooks = addHooks(this.#hooks, name, [fn], false)
-    return this
   }
 
   /** Puts hooks ahead of those already added: what a decorator, applied bottom-up, writes in the order read. */

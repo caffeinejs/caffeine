@@ -221,7 +221,7 @@ class CachingPlugin implements HTTPPlugin {
   register(context: HTTPSetupContext): void {
     const deps = this.#deps
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       const cacheOpts = route.options.cache
       if (cacheOpts !== undefined) {
         attachCacheHooks(route, cacheOpts, deps)

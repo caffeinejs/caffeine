@@ -72,7 +72,7 @@ class HealthProbes implements HTTPPlugin {
     const prefix = context.server.prefix
     const taken = new Set([live, ready, startup].map(path => routeURL(undefined, prefix, path)))
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       if (!taken.has(route.url) || route.options.healthProbe === PROBE) {
         return
       }

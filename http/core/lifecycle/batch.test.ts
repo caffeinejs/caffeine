@@ -11,11 +11,11 @@ describe('HookBatch', () => {
     const first = (): void => undefined
     const second = (): void => undefined
 
-    batch.add('preHandler', first)
-    batch.add('preHandler', second)
+    batch.add('onBeforeHandler', first)
+    batch.add('onBeforeHandler', second)
     batch.add('onReady', first)
 
-    expect(batch.request.preHandler).toEqual([first, second])
+    expect(batch.request.onBeforeHandler).toEqual([first, second])
     expect(batch.onReady).toEqual([first])
   })
 })

@@ -40,7 +40,7 @@ class Observer implements HTTPPlugin {
   constructor(private readonly seen: Seen[]) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRoute', route => {
+    server.onRoute(route => {
       this.seen.push({ methods: route.methods, url: route.url, route: route.route, group: route.group })
     })
   }

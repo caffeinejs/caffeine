@@ -78,7 +78,7 @@ describe('a controller with hook methods', () => {
       }
     }
 
-    const a = application(Early).hook('onRequest', ctx => {
+    const a = application(Early).onRequest(ctx => {
       ctx.body('early')
     })
     await a.bootstrap()

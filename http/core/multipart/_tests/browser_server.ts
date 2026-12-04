@@ -81,7 +81,7 @@ const routes = [
   // Refused by an `onRequest` hook before anything read the body, as an authorization hook refuses it.
   new Router('/refuse')
     .post('/')
-    .hook('onRequest', ctx => void ctx.status(401).body({ status: 401 }))
+    .onRequest(ctx => void ctx.status(401).body({ status: 401 }))
     .handler(() => {
       throw new Error('unreachable')
     }),

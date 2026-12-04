@@ -331,7 +331,7 @@ describe('validating the request', () => {
           additionalProperties: false,
         },
       })
-      .hook('onError', ctx => void (seen = { ...ctx.req.query() }))
+      .onError(ctx => void (seen = { ...ctx.req.query() }))
       .handler(() => 'ok')
     const served = await serve(router)
 
@@ -409,7 +409,7 @@ describe('validating the request', () => {
       .schema({ params, headers })
       .handler(() => 'late')
     app = createWebApplication()
-      .hook('onError', async () => {
+      .onError(async () => {
         erring()
         await errorHeld
       })

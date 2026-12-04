@@ -243,7 +243,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
         a.shutdown(s => s.shutdownTimeout(options.shutdownTimeout!))
       }
       if (options.onError !== undefined) {
-        a.hook('onError', options.onError)
+        a.onError(options.onError)
       }
       a.use(
         idempotency(i => {

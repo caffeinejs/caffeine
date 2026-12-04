@@ -74,24 +74,24 @@ const rawOf = (ctx: { req: { raw: unknown } }): Request => ctx.req.raw as Reques
 let seenRaw: Request | undefined
 routes
   .post('/raw-headers')
-  .hook('onRequest', ctx => void rawOf(ctx).headers)
+  .onRequest(ctx => void rawOf(ctx).headers)
   .handler(ctx => {
     seenRaw = rawOf(ctx)
     return { body: ctx.req.body() }
   })
 routes
   .post('/raw-read')
-  .hook('onRequest', async ctx => void (await rawOf(ctx).text()))
+  .onRequest(async ctx => void (await rawOf(ctx).text()))
   .handler(() => 'never')
 routes
   .post('/raw-read-stream')
   .body('stream')
-  .hook('onRequest', async ctx => void (await rawOf(ctx).text()))
+  .onRequest(async ctx => void (await rawOf(ctx).text()))
   .handler(() => 'never')
 routes
   .post('/raw-locked-stream')
   .body('stream')
-  .hook('onRequest', ctx => void rawOf(ctx).body?.getReader())
+  .onRequest(ctx => void rawOf(ctx).body?.getReader())
   .handler(() => 'never')
 
 const logged = vi.fn()
@@ -357,7 +357,7 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
 
 describe('Context while onSend runs', () => {
   const sending = createWebApplication()
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.status(201)
       ctx.body('replaced')
     })
@@ -527,7 +527,7 @@ describe('cookies', () => {
         return 'ok'
       }),
       app =>
-        app.hook('onSend', ctx => {
+        app.onSend(ctx => {
           seen = ctx.getHeader('set-cookie')
         }),
     )
@@ -541,7 +541,7 @@ describe('cookies', () => {
     const served = await serve(
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
-        app.hook('onRequest', ctx => {
+        app.onRequest(ctx => {
           ctx.cookie('m', '1')
         }),
     )
@@ -556,7 +556,7 @@ describe('cookies', () => {
     const served = await serve(
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
-        app.hook('onSend', ctx => {
+        app.onSend(ctx => {
           ctx.cookie('late', '1')
         }),
     )
@@ -572,7 +572,7 @@ describe('cookies', () => {
       app =>
         app
           .cookie(k => k.secret(S))
-          .hook('onSend', ctx => {
+          .onSend(ctx => {
             ctx.cookie('late', '1', { signed: true })
           }),
     )
@@ -685,7 +685,7 @@ describe('cookies', () => {
     it('hands the failure to the error chain, whose answer goes out with its own cookies', async () => {
       const onError = vi.fn()
       const served = await serve(new Router('/k').catchBy([Recovering]).get('/').handler(signing), app =>
-        app.cookie(k => k.signer(new Failing())).hook('onError', onError),
+        app.cookie(k => k.signer(new Failing())).onError(onError),
       )
 
       const res = await served.request('/k')
@@ -714,7 +714,7 @@ describe('cookies', () => {
     it("answers a plain 500 when the error answer's own cookies cannot be signed either", async () => {
       const onError = vi.fn()
       const served = await serve(new Router('/k').catchBy([SigningAgain]).get('/').handler(signing), app =>
-        app.cookie(k => k.signer(new Failing())).hook('onError', onError),
+        app.cookie(k => k.signer(new Failing())).onError(onError),
       )
 
       const res = await served.request('/k')
@@ -728,6 +728,40 @@ describe('cookies', () => {
         'Cannot write the response cookies',
       )
     })
+
+    // The refusal is taken back while its failure is answered: the hook that made it, settling then, must not let the
+    // request through.
+    it('never runs the handler of a refused request whose cookies could not be signed', async () => {
+      const failing = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const handler = vi.fn(() => 'secret')
+      const served = await serve(new Router('/k').get('/').handler(handler), app =>
+        app
+          .cookie(k => k.signer(new Failing()))
+          .onRequest(async ctx => {
+            ctx.cookie('s', 'v', { signed: true })
+            ctx.status(401).body('no')
+            await gate.promise
+          })
+          .onError(() => {
+            failing.resolve()
+            return held.promise
+          }),
+      )
+
+      const answering = served.request('/k')
+      await failing.promise
+      gate.resolve()
+      await new Promise(resolve => setImmediate(resolve))
+      const ranBeforeTheAnswer = handler.mock.calls.length
+      held.resolve()
+      const res = await answering
+
+      expect({ ranBeforeTheAnswer, calls: handler.mock.calls.length }).toEqual({ ranBeforeTheAnswer: 0, calls: 0 })
+      expect(res.status).toBe(500)
+      expect(await res.text()).not.toContain('secret')
+    })
   })
 
   it('refuses a cookie once the answer has gone out', async () => {
@@ -739,10 +773,10 @@ describe('cookies', () => {
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
         app
-          .hook('onResponse', ctx => {
+          .onResponse(ctx => {
             ctx.cookie('late', '1')
           })
-          .hook('onResponse', () => done()),
+          .onResponse(() => done()),
     )
 
     await (await served.request('/k')).text()
@@ -790,7 +824,7 @@ describe('response headers', () => {
   const headers = new Router('/h')
   headers
     .get('/listed')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       captured = ctx.getHeaders()
     })
     .handler(ctx => {
@@ -800,7 +834,7 @@ describe('response headers', () => {
     })
   headers
     .get('/copied')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.getHeaders()['x-a'] = 'changed'
     })
     .handler(ctx => {
@@ -809,7 +843,7 @@ describe('response headers', () => {
     })
   headers
     .get('/removed')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.removeHeader('X-Gone')
     })
     .handler(ctx => {
@@ -818,7 +852,7 @@ describe('response headers', () => {
     })
   headers
     .get('/late')
-    .hook('onResponse', ctx => {
+    .onResponse(ctx => {
       ctx.removeHeader('x-a')
       afterSent = ctx.getHeader('x-a')
       sent()
@@ -879,10 +913,10 @@ describe('withholdValidators', () => {
   ] as const) {
     const route = validators
       .get(path)
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         restores.set(path, withholdValidators(ctx))
       })
-      .hook('onSend', ctx => {
+      .onSend(ctx => {
         restores.get(path)?.()
         restored = ctx.req.header('if-none-match')
       })
@@ -898,7 +932,7 @@ describe('withholdValidators', () => {
   // refuse the request.
   validators
     .get('/required')
-    .hook('onRequest', ctx => void withholdValidators(ctx))
+    .onRequest(ctx => void withholdValidators(ctx))
     .schema({ headers: $t.Object({ 'if-none-match': $t.String() }) })
     .handler(() => 'ok')
 

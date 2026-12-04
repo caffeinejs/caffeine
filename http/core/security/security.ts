@@ -172,14 +172,14 @@ class AuthenticationGate implements HTTPPlugin {
     const id = Symbol(label)
     // Captured as each route registers: what a later hook writes on the route changes nothing this gate enforces.
     const authorizers = new WeakMap<RouteDefinition, AuthzRouteService>()
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       ownRoute(route, id, label)
       const authorizer = route.route.authorization.authorizer
       if (authorizer != null) {
         authorizers.set(route, authorizer)
       }
     })
-    context.server.hook('onRequest', ctx => {
+    context.server.onRequest(ctx => {
       const route = ctx.route
       // This gate's `onRoute` saw every route its `onRequest` covers: the entry names the innermost gate. A miss has
       // none, and is authenticated by the default scheme and authorized by nothing.

@@ -356,7 +356,7 @@ class StaticFiles implements HTTPPlugin {
     const mine = Symbol('caffeine.static.route')
     const served: ServedMounts = { mounts: mounts.map(({ root, files }) => ({ root, files })) }
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       // A second `staticFiles(...)` over the route adds its mounts: `sendFile` finds either by its root.
       const prior = route.options[kServedMounts]
       route.options[kServedMounts] = prior === undefined ? served : { mounts: [...prior.mounts, ...served.mounts] }
@@ -365,7 +365,7 @@ class StaticFiles implements HTTPPlugin {
     // Once every route is in, the router's own rules say what answers each file under a directory: a longer wildcard
     // between this registration's mounts ranks above the directory's wildcard and would answer the file under its
     // own gate. Asked of a matcher built with the server's own factory, which ranks routes as the server does.
-    context.server.hook('onReady', () => {
+    context.server.onReady(() => {
       const matcher: StaticMatcher = server.matcher<RouteTarget>([])
       const hold = (method: string, url: string, store: RouteTarget) => {
         try {

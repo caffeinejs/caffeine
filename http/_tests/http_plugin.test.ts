@@ -35,7 +35,7 @@ class Marking implements HTTPPlugin {
   }
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', ctx => void ctx.header(this.#header, this.#value))
+    server.onRequest(ctx => void ctx.header(this.#header, this.#value))
   }
 }
 
@@ -102,7 +102,7 @@ class Collector implements HTTPPlugin {
   constructor(private readonly seen: string[]) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRoute', route => {
+    server.onRoute(route => {
       this.seen.push(route.url)
     })
   }
@@ -337,7 +337,7 @@ describe('HTTPPlugin', () => {
     it("matches a path of the server's own and takes a request hook point", async () => {
       class Hooked implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
-          server.use('/only', stamp('x-hooked'), { hook: 'preHandler' })
+          server.use('/only', stamp('x-hooked'), { hook: 'onBeforeHandler' })
         }
       }
 

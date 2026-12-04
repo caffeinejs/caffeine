@@ -100,7 +100,7 @@ export class MultipartBuilder {
  *
  * The route's `bodyLimit`, else the server's, holds the whole body: raise it on an upload route. A bad boundary is a
  * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. They come after the route's
- * params, query and headers are validated, and after the `preHandler` hooks the application, its routers and the
+ * params, query and headers are validated, and after the `onBeforeHandler` hooks the application, its routers and the
  * route declare. A route's `multipart` option, set with `.config({ multipart: ... })` or `@Multipart(...)`, is laid
  * over these settings member by member. Over a route two `multipart()` cover, the innermost one's settings hold, the
  * route's over them.
@@ -120,7 +120,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
       const config = builder[kBuild]()
       const limits = resolveLimits(config, 'build multipart()')
 
-      context.server.hook('onRoute', route => {
+      context.server.onRoute(route => {
         const where = `serve "${route.methods.join('|')} ${route.url}"`
         const value = route.options.multipart
         // Checked wherever it is set, so a bad setting is reported as one on any route.
@@ -150,7 +150,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
         if (!hooked) {
           // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
           // a declared length over the limit is refused here.
-          route.hook('preHandler', ctx => {
+          route.onBeforeHandler(ctx => {
             if (
               BODY_METHODS.has(ctx.req.method) &&
               isMultipart((ctx as unknown as Context).req.wireHeader('content-type'))
@@ -165,14 +165,15 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
 }
 
 /**
- * The request's multipart body, on a route {@link multipart} covers. Call it from the handler or a `preHandler` hook:
- * called from an `onRequest` hook, it can read the body before `decompression()` decodes it. Any route's context is
- * taken, whatever its schema makes of its params, query and headers.
+ * The request's multipart body, on a route {@link multipart} covers. Call it from the handler or an `onBeforeHandler`
+ * hook: called from an `onRequest` hook, it can read the body before `decompression()` decodes it. Any route's context
+ * is taken, whatever its schema makes of its params, query and headers.
  *
  * @throws ErrMultipartNotEnabled on a route `multipart()` does not cover.
  * @throws ErrHTTPUnsupportedMediaType for a request whose body is not `multipart/form-data`.
  * @throws ErrMultipartMalformed for a bad boundary, and ErrHTTPContentTooLarge for a declared `Content-Length` over the
- *   limit, on the call that builds the body: by default `multipart()`'s `preHandler` hook, before the handler runs.
+ *   limit, on the call that builds the body: by default `multipart()`'s `onBeforeHandler` hook, before the handler
+ *   runs.
  */
 export function multipartBody(ctx: IContext<object, object, object, object, object, unknown>): MultipartBody {
   const limits = ctx.options[kMultipart]

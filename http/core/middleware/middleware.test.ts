@@ -186,26 +186,26 @@ describe('middleware pipeline', () => {
     await singleton.close()
   })
 
-  it('runs an onRequest middleware before a preHandler one', async () => {
+  it('runs an onRequest middleware before an onBeforeHandler one', async () => {
     const order: string[] = []
 
     const app = newApp()
+    app.use(
+      (_ctx, next) => {
+        order.push('onBeforeHandler')
+        next()
+      },
+      { hook: 'onBeforeHandler' },
+    )
     app.use((_ctx, next) => {
       order.push('onRequest')
       next()
     })
-    app.use(
-      (_ctx, next) => {
-        order.push('preHandler')
-        next()
-      },
-      { hook: 'preHandler' },
-    )
     await app.bootstrap()
 
     await app.request('/mw/echo')
 
-    expect(order).toEqual(['onRequest', 'preHandler'])
+    expect(order).toEqual(['onRequest', 'onBeforeHandler'])
     await app.close()
   })
 
@@ -215,10 +215,10 @@ describe('middleware pipeline', () => {
     const app = newApp()
     app.use(
       (_ctx, next) => {
-        reached.push('preHandler')
+        reached.push('onBeforeHandler')
         next()
       },
-      { hook: 'preHandler' },
+      { hook: 'onBeforeHandler' },
     )
     app.use((ctx, _next) => {
       ctx.status(401).body({ error: 'anonymous' })
@@ -253,7 +253,7 @@ describe('middleware pipeline', () => {
     let runs = 0
     class SlowSend implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
-        server.hook('onSend', async (_ctx, payload) => {
+        server.onSend(async (_ctx, payload) => {
           runs++
           await sleep(20)
           return payload
@@ -306,7 +306,7 @@ describe('middleware pipeline', () => {
 
     class Hinted implements Middleware {
       static get [kMiddlewareHook](): RequestHookName {
-        return 'preHandler'
+        return 'onBeforeHandler'
       }
 
       handle(_ctx: IContext, next: Next): void {
@@ -318,11 +318,11 @@ describe('middleware pipeline', () => {
     const app = newApp(container => {
       container.bind(Hinted, t => t.toClass(Hinted))
     })
+    app.use(Hinted)
     app.use((_ctx, next) => {
       order.push('onRequest')
       next()
     })
-    app.use(Hinted)
     await app.bootstrap()
 
     await app.request('/mw/echo')
@@ -336,7 +336,7 @@ describe('middleware pipeline', () => {
 
     class Hinted implements Middleware {
       static get [kMiddlewareHook](): RequestHookName {
-        return 'preHandler'
+        return 'onBeforeHandler'
       }
 
       handle(_ctx: IContext, next: Next): void {
@@ -380,7 +380,7 @@ describe('application middleware registration with a path', () => {
     return app
   }
 
-  for (const hook of ['onRequest', 'preHandler'] as const) {
+  for (const hook of ['onRequest', 'onBeforeHandler'] as const) {
     it.each(['function', 'instance', 'class', 'symbol', 'string', 'factory'] as const)(
       `runs a path-scoped %s target with the ${hook} option without affecting sibling paths`,
       async kind => {
@@ -596,7 +596,7 @@ describe('application middleware registration with a path', () => {
           reached.push('later hook')
           next()
         },
-        { hook: 'preHandler' },
+        { hook: 'onBeforeHandler' },
       )
       server.mount(
         new Router()
@@ -625,7 +625,7 @@ describe('application middleware registration with a path', () => {
     server.use('/private', (ctx, _next) => {
       ctx.status(401).body('blocked')
     })
-    for (const hook of ['onRequest', 'preHandler'] as const) {
+    for (const hook of ['onRequest', 'onBeforeHandler'] as const) {
       server.use(
         '/private',
         (_ctx, next) => {

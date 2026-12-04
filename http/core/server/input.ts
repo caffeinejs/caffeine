@@ -156,7 +156,7 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
-      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s preHandler hook.
+      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
       if (ctx.options[kMultipart] !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
         return
       }

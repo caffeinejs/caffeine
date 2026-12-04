@@ -19,13 +19,13 @@ import { newProblem } from '../error/problem.js'
 import type { GuardTarget } from '../guards/guard.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import {
+  andThen,
   asError,
   isThenable,
   runAll,
   runErrorHooks,
   runHooks,
   runSendHooks,
-  type HookEntry,
   type SendPayload,
 } from '../lifecycle/lifecycle.js'
 import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/route_definition.js'
@@ -280,7 +280,10 @@ export class HTTPServer {
         !this.#closing,
       )
       flight.ctx = current
-      flight.onResponse = store.hooks.onResponse
+      const hooks = store.hooks
+      flight.hooks = hooks
+      flight.native = native
+      flight.platform = platform as ServerPlatform<unknown, ContextPlatform, unknown>
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
 
@@ -291,8 +294,11 @@ export class HTTPServer {
         end => {
           flight.scope = end
           // Kept only for what runs after the answer left, outside this continuation.
-          if (flight.onResponse.length > 0) {
+          if (hooks.onResponse.length > 0 || hooks.onRequestAborted.length > 0 || hooks.onRequestEnd.length > 0) {
             flight.frame = this.#storage?.getStore()
+          }
+          if (hooks.onRequestAborted.length > 0) {
+            flight.watch(platform.signal(native))
           }
           return pipeline.run(failure)
         },
@@ -324,7 +330,8 @@ export class HTTPServer {
     if (ctx?.responded !== true) {
       this.#shared.logger.error({ reqId: ctx?.req.id, err }, 'Cannot serve the request')
     }
-    flight.sent()
+    // No answer left: `onRequestAborted` runs, not `onResponse`.
+    flight.sent(false)
   }
 
   /** Runs every `onReady`, the root's plugins' first, then each scope's, in the order they registered. */
@@ -629,9 +636,12 @@ class InFlight implements SendHooks {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
   scope: (() => void | Promise<void>) | undefined
-  /** The request's frame, which `onResponse` runs in: set as the request enters its scope. */
+  /** The request's frame, which the hooks of its end run in: set as the request enters its scope. */
   frame: ExecutionContext | undefined
-  onResponse: readonly HookEntry<Context>[] = []
+  hooks: StoreHooks | undefined
+  /** What the runtime handed for the request, and its platform: whether the client left, read once the answer is over. */
+  native: unknown
+  platform: ServerPlatform<unknown, ContextPlatform, unknown> | undefined
   fail: ((reason: Error) => void) | undefined
 
   readonly #flights: Set<InFlight>
@@ -641,6 +651,8 @@ class InFlight implements SendHooks {
   #cancel: ((reason: Error) => void) | undefined
   #finished = false
   #cutReason: Error | undefined
+  #leaving: Promise<void> | undefined
+  #unwatch: (() => void) | undefined
   #uncounted = false
 
   readonly #storage: ContextStorage | undefined
@@ -659,20 +671,36 @@ class InFlight implements SendHooks {
     this.#unread = unread
   }
 
+  /** Runs `onRequestAborted` as soon as `signal` says the client left. */
+  watch(signal: AbortSignal): void {
+    // A forced close destroys the connection: its own reason is the one to give.
+    const left = (): void => void this.#leave(this.#cutReason ?? (signal.reason as Error))
+
+    if (signal.aborted) {
+      left()
+      return
+    }
+
+    signal.addEventListener('abort', left, { once: true })
+    this.#unwatch = () => signal.removeEventListener('abort', left)
+  }
+
   /**
-   * Runs `onResponse`, then releases the request scope and the drain count, once. An arrow: a platform may call it
-   * detached.
+   * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain count,
+   * once. An arrow: a platform may call it detached.
    */
-  readonly sent = (): void => {
+  readonly sent = (whole: boolean): void => {
     if (this.#finished) {
       return
     }
 
     this.#finished = true
+    this.#unwatch?.()
     this.#unread?.delete(this)
     this.ctx?.markResponded()
 
-    const ran = this.#runOnResponse()
+    const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
+    const ran = andThen(gone ? this.#leave(this.#cutReason) : this.#run('onResponse'), () => this.#run('onRequestEnd'))
     if (isThenable(ran)) {
       void Promise.resolve(ran).then(() => this.#release())
     } else {
@@ -680,18 +708,38 @@ class InFlight implements SendHooks {
     }
   }
 
+  // Once: the client leaving and the answer finding it gone are one abort. `#leaving` is set before a hook runs: one that
+  // answers the request comes back here, and must wait for the rest.
+  #leave(reason: Error | undefined): Promise<void> {
+    if (this.#leaving === undefined) {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      this.#leaving = promise
+      // Found by the answer: the client's own signal gives its reason, where it has one. Read, not listened to.
+      const client = reason === undefined ? this.platform?.signal(this.native) : undefined
+      this.ctx?.abort(
+        reason ??
+          (client?.aborted === true
+            ? (client.reason as Error)
+            : new DOMException('This operation was aborted', 'AbortError')),
+      )
+      void andThen(this.#run('onRequestAborted'), resolve)
+    }
+
+    return this.#leaving
+  }
+
   // In the request's frame, re-entered: a stream's end fires outside it. A request whose scope never opened has none.
-  #runOnResponse(): void | Promise<void> {
+  #run(point: 'onResponse' | 'onRequestAborted' | 'onRequestEnd'): void | Promise<void> {
     const ctx = this.ctx
     const frame = this.frame
+    const hooks = this.hooks
 
-    if (ctx === undefined || frame === undefined || this.#storage === undefined) {
+    if (ctx === undefined || frame === undefined || hooks === undefined || this.#storage === undefined) {
       return
     }
 
-    const entries = this.onResponse
     return this.#storage.run(frame, () =>
-      runAll(entries, ctx, err => ctx.logger.error({ reqId: ctx.req.id, err }, 'onResponse hook failed')),
+      runAll(hooks[point], ctx, err => ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)),
     )
   }
 
@@ -734,8 +782,9 @@ class InFlight implements SendHooks {
 
   // A forced close cuts the request as Fastify's destroys its socket: an answer being sent fails its reader, and a
   // request not yet answered fails its caller and aborts its handler, whose late result then goes nowhere.
+  // A request whose answer is over is not cut: the hooks of its end settle on their own.
   cut(reason: Error): void {
-    if (this.#cutReason !== undefined) {
+    if (this.#cutReason !== undefined || this.#finished) {
       return
     }
     this.#cutReason = reason
@@ -785,6 +834,8 @@ class Pipeline<N, R> {
   readonly #hooks: InFlight
   readonly #head: boolean
   #answeringError = false
+  /** The status an answer taken back starts from: the route's own once its handler is reached. */
+  #freshStatus = 200
 
   constructor(
     shared: ServerShared,
@@ -833,18 +884,18 @@ class Pipeline<N, R> {
       return
     }
 
-    // The body is read and the request validated before `preHandler`, which sees what validation produced.
+    // The body is read and the request validated before `onBeforeHandler`, which sees what validation produced.
     const input = this.#store.input
     const read = input === undefined ? undefined : readInput(this.#ctx, input)
     return isThenable(read) ? read.then(() => this.#beforeHandler()) : this.#beforeHandler()
   }
 
   #beforeHandler(): void | PromiseLike<void> {
-    const ran = runHooks(this.#store.hooks.preHandler, this.#ctx)
-    return isThenable(ran) ? ran.then(() => this.#afterPreHandler()) : this.#afterPreHandler()
+    const ran = runHooks(this.#store.hooks.onBeforeHandler, this.#ctx)
+    return isThenable(ran) ? ran.then(() => this.#afterBeforeHandler()) : this.#afterBeforeHandler()
   }
 
-  #afterPreHandler(): void | PromiseLike<void> {
+  #afterBeforeHandler(): void | PromiseLike<void> {
     return this.#ctx.sent || this.#ctx.expired ? undefined : this.#handle()
   }
 
@@ -869,14 +920,12 @@ class Pipeline<N, R> {
 
     if (store.status !== undefined) {
       ctx.status(store.status)
+      this.#freshStatus = store.status
     }
 
-    const result = store.handle(ctx, ctx)
-
-    // What the handler settles with once its timeout fired is dropped: the 503 stands, whoever is writing it.
-    return isThenable(result)
-      ? Promise.resolve(result).then(settled => (ctx.expired ? undefined : answer(ctx, settled)))
-      : answer(ctx, result)
+    // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers'
+    // answer stands, whoever is writing it.
+    return answer(ctx, store.handle(ctx, ctx), false, true)
   }
 
   /**
@@ -973,6 +1022,11 @@ class Pipeline<N, R> {
   }
 
   #resolveError(err: Error): void | Promise<void> {
+    // A forced close cut the request while its `onError` hooks ran: the container may be gone.
+    if (this.#ctx.responded) {
+      return
+    }
+
     try {
       const handled = answerError(this.#shared, this.#ctx, this.#store, err)
       return isThenable(handled)
@@ -1034,26 +1088,12 @@ class Pipeline<N, R> {
     return this.#runSend()
   }
 
-  // The answer's cookies could not be written. The answer they were for is taken back, and the failure is answered as
-  // a handler's throw is: `onError`, then the error chain, whose answer gets a cookie pass of its own. Unless that
-  // answer's cookies failed too, or a forced close cut the request meanwhile.
   #flushFailed(failure: unknown): R | Promise<R> {
-    const ctx = this.#ctx
-
-    if (ctx.responded) {
-      return undefined as R
+    if (this.#answeringError && !this.#ctx.responded) {
+      this.#logSend(failure, 'Cannot write the response cookies')
     }
 
-    if (this.#answeringError) {
-      return this.#sendFailed(failure, 'Cannot write the response cookies')
-    }
-
-    dropped(ctx.payload ?? null)
-    ctx.reopen()
-    // The failed batch went with the answer it was for: what the error chain sets goes out with its own.
-    ctx[kCookieFlush] = 'open'
-
-    return this.#errorThenRespond(failure)
+    return this.#answerAgain(failure)
   }
 
   // The `onSend` hooks, then the answer the context holds goes out.
@@ -1103,32 +1143,37 @@ class Pipeline<N, R> {
     return this.#send()
   }
 
-  // A throw from `onSend`: logged, observed by `onError` unless an error is already being answered, and answered with
-  // a 500 that no `onSend` runs over.
-  #sendFailed(failure: unknown, message = 'onSend hook failed'): R | Promise<R> {
+  #sendFailed(failure: unknown): R | Promise<R> {
+    this.#ctx.closeSending()
+    this.#logSend(failure, 'onSend hook failed')
+    return this.#answerAgain(failure)
+  }
+
+  #logSend(failure: unknown, message: string): void {
+    this.#shared.logger.error({ reqId: this.#ctx.req.id, err: asError(failure) }, message)
+  }
+
+  // The answer is taken back, and the failure answered as a handler's throw is: `onError`, then the error chain, whose
+  // answer gets a cookie pass and an `onSend` pass of its own. A failure over that answer gets a plain 500.
+  #answerAgain(failure: unknown): R | Promise<R> {
     const ctx = this.#ctx
-    const err = asError(failure)
-    ctx.closeSending()
-    this.#shared.logger.error({ reqId: ctx.req.id, err }, message)
 
-    const answer500 = (): R => {
-      if (ctx.responded) {
-        return undefined as R
-      }
+    // A forced close cut the request meanwhile.
+    if (ctx.responded) {
+      return undefined as R
+    }
 
-      dropped(ctx.payload ?? null)
-      ctx.reopen()
+    dropped(ctx.payload ?? null)
+    ctx.reopen(this.#freshStatus)
+
+    if (this.#answeringError) {
       sendProblem(this.#shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }))
       return this.#send()
     }
 
-    if (this.#answeringError) {
-      return answer500()
-    }
-
-    this.#answeringError = true
-    const observed = this.#runOnError(err)
-    return isThenable(observed) ? Promise.resolve(observed).then(answer500) : answer500()
+    // Cookies already written stay on the head; those the error chain sets go out in a pass of their own.
+    ctx[kCookieFlush] = 'open'
+    return this.#errorThenRespond(failure)
   }
 
   // Sends what the context holds, under the length rules of Fastify's `reply.send` and HEAD route.
@@ -1201,7 +1246,8 @@ class Pipeline<N, R> {
           : this.#platform.respond(this.#native, { status, headers }, payload, hooks)
     } catch (err) {
       this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Cannot send the answer')
-      hooks.sent()
+      // Nothing left: `onRequestAborted` runs, not `onResponse`.
+      hooks.sent(false)
       throw err
     }
 

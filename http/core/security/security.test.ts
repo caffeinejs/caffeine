@@ -148,7 +148,7 @@ describe('authentication() on the engine', () => {
       .use(authentication())
       .use({
         register(context) {
-          context.server.hook('onRoute', route => {
+          context.server.onRoute(route => {
             route.route.authorization.authorizer = undefined
           })
         },
@@ -172,7 +172,7 @@ describe('authentication() on the engine', () => {
   it('authenticates a request no route matches, and authorizes nothing', async () => {
     const seen: boolean[] = []
     const { app } = gated()
-    app.use(authentication()).hook('onRequest', ctx => void seen.push(ctx.user.authenticated))
+    app.use(authentication()).onRequest(ctx => void seen.push(ctx.user.authenticated))
     await app.bootstrap()
 
     expect((await app.request('/nope', { headers: { 'x-a': 'alice' } })).status).toBe(404)
@@ -205,7 +205,7 @@ describe('authentication() on the engine', () => {
   it('keeps what a hook registered before it set, on a refusal', async () => {
     const { app } = gated()
     app
-      .hook('onRequest', ctx => void ctx.header('x-before', '1'))
+      .onRequest(ctx => void ctx.header('x-before', '1'))
       .use(authentication())
       .mount(guarded('/p'))
     await app.bootstrap()
@@ -222,7 +222,7 @@ describe('authentication() on the engine', () => {
     const { app } = gated()
     app
       .use(authentication())
-      .hook('onRequest', () => void ran++)
+      .onRequest(() => void ran++)
       .mount(guarded('/p'))
     await app.bootstrap()
 

@@ -33,8 +33,8 @@ export interface HTTPIdempotentOptions {
   /**
    * Whether the response is stored, asked once it is known. `false` releases the key, so a retry runs the handler
    * again: answer it only for a response given before any effect, as `ctx => ctx.statusCode !== 429` does on a route
-   * whose 429 is answered before it charges. A request the
-   * handler timeout cut is never released, since its handler may still be running. Default: every response.
+   * whose 429 is answered before it charges. A request its handler timeout, a forced close or a client that left cut
+   * off is never released, since its handler may still be running. Default: every response.
    *
    * Synchronous: do a lookup in the handler, and read its result here.
    *
@@ -223,7 +223,7 @@ export class IdempotencyHTTPBuilder {
  * The HTTP side of idempotency: claims the key of every route that declares `@HTTPIdempotent` before its handler
  * runs, and stores the response as it goes out. It runs on the `IdempotencyService` that `Idempotency()` binds.
  *
- * It claims after every other `preHandler` hook of the route, so the access checks plugins add run before a replay
+ * It claims after every other `onBeforeHandler` hook of the route, so the access checks plugins add run before a replay
  * answers, and a request one refuses claims nothing. An access check added at position `'last'` by a plugin registered
  * after this one runs after it.
  *
@@ -274,7 +274,7 @@ export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<Idempot
       const service = context.container.get(IdempotencyService)
       const logger = context.logger.child({ name: 'idempotency' })
 
-      context.server.hook('onRoute', route => {
+      context.server.onRoute(route => {
         const options = route.options.idempotency
         if (options === undefined || options === false) {
           return

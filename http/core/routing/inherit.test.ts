@@ -111,8 +111,8 @@ describe('inheritGroupSpec — hooks', () => {
     const send = (): void => undefined
 
     const merged = inheritGroupSpec(
-      new RouteGroupBuilder().hook('onRequest', outer).hook('onSend', send).toRouteGroup(),
-      new RouteGroupBuilder().hook('onRequest', inner).toRouteGroup(),
+      new RouteGroupBuilder().onRequest(outer).onSend(send).toRouteGroup(),
+      new RouteGroupBuilder().onRequest(inner).toRouteGroup(),
     )
 
     expect(merged.hooks?.onRequest).toEqual([outer, inner])

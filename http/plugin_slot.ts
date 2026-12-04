@@ -4,7 +4,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
-import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import {
   isMiddlewareClass,
@@ -23,7 +23,7 @@ import type { LevelStep } from './core/server/hooks.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | 'useFn' | 'hook'
+type Operation = 'mount' | 'use' | 'useFn' | HookName
 
 /** How many `context.server.use(...)` or `context.server.useFn(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
@@ -44,7 +44,7 @@ export interface SlotIdentity {
  * order written. Every operation is refused unless {@link resolve} is running, so a context kept past its slot is
  * refused whether the slot finished or failed; the identity stays readable.
  */
-export class PluginSlot implements ScopedServer<any> {
+export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   /** What was mounted while the slot was open, in call order. */
   readonly mounted: AnyRouter[] = []
 
@@ -60,6 +60,7 @@ export class PluginSlot implements ScopedServer<any> {
    * @param parent - The slot this one is nested in.
    */
   constructor(prefix = '', parent?: PluginSlot) {
+    super()
     this.#prefix = prefix
     this.#nested = parent !== undefined
   }
@@ -201,7 +202,7 @@ export class PluginSlot implements ScopedServer<any> {
       } else if (entry.hook !== undefined) {
         throw configurationError(
           `Cannot apply the hook point "${entry.hook}" ${where}: a hook point applies to a middleware, and what was registered has none of its own`,
-          'Leave "{ hook }" out: a plugin adds its hooks at the points it names with "context.server.hook(...)"',
+          'Leave "{ hook }" out: a plugin adds its hooks with the methods named after their points, such as "context.server.onRequest(...)"',
         )
       }
     } catch (err) {
@@ -216,17 +217,6 @@ export class PluginSlot implements ScopedServer<any> {
     }
 
     return steps
-  }
-
-  hook<K extends HookName>(name: K, fn: HookFn<K, any>): this {
-    // Set only while an entry of an open slot runs.
-    if (this.#running === undefined) {
-      throw slotClosed('hook')
-    }
-
-    assertHookName(name, HOOK_NAMES, 'with context.server.hook')
-    this.#running.hook(name, fn as HookFn<K>)
-    return this
   }
 
   mount(...routers: AnyRouter[]): this {
@@ -253,6 +243,15 @@ export class PluginSlot implements ScopedServer<any> {
     this.#running.use(useEntry(parsed.path, parsed.target, parsed.hook, factory))
     return this
   }
+
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
+    // Set only while an entry of an open slot runs.
+    if (this.#running === undefined) {
+      throw slotClosed(name)
+    }
+
+    this.#running.hook(name, fn as HookFn<HookName>)
+  }
 }
 
 /**
@@ -265,11 +264,12 @@ export function isServerScope(server: ScopedServer<any>): boolean {
 }
 
 /** One entry's `context.server`: its slot's, open only while that entry's start-up part runs. */
-class EntryServer implements ScopedServer<any> {
+class EntryServer extends HookAdder<any> implements ScopedServer<any> {
   readonly #slot: PluginSlot
   #open = true
 
   constructor(slot: PluginSlot) {
+    super()
     this.#slot = slot
   }
 
@@ -305,12 +305,6 @@ class EntryServer implements ScopedServer<any> {
     this.#open = false
   }
 
-  hook<K extends HookName>(name: K, fn: HookFn<K, any>): this {
-    assertOpen(this.#open, 'hook')
-    this.#slot.hook(name, fn)
-    return this
-  }
-
   mount(...routers: AnyRouter[]): this {
     assertOpen(this.#open, 'mount')
     this.#slot.mount(...routers)
@@ -327,6 +321,11 @@ class EntryServer implements ScopedServer<any> {
     assertOpen(this.#open, 'useFn')
     this.#slot.useFn(...args)
     return this
+  }
+
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
+    assertOpen(this.#open, name)
+    this.#slot[name](fn as never)
   }
 }
 

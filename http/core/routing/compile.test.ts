@@ -120,7 +120,7 @@ describe('the access-control mark', () => {
         () =>
           new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
-              server.hook('onRoute', route => {
+              server.onRoute(route => {
                 seen.push(route.route.authorization)
               })
             }

@@ -33,7 +33,7 @@ function stamping(name: string, header: string, log?: string[]): HTTPPlugin {
   return {
     register({ server }: HTTPSetupContext): void {
       log?.push(name)
-      server.hook('onRequest', ctx => void ctx.header(header, 'yes'))
+      server.onRequest(ctx => void ctx.header(header, 'yes'))
     },
   }
 }
@@ -49,7 +49,7 @@ class Marking implements HTTPPlugin {
   }
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', ctx => void ctx.header(this.#header, this.#value))
+    server.onRequest(ctx => void ctx.header(this.#header, this.#value))
   }
 }
 
@@ -313,8 +313,8 @@ describe('scoped plugin registration', () => {
       () =>
         new (class implements HTTPPlugin {
           register({ server }: HTTPSetupContext): void {
-            server.hook('onReady', () => void seen.push('ready'))
-            server.hook('onClose', () => void seen.push('close'))
+            server.onReady(() => void seen.push('ready'))
+            server.onClose(() => void seen.push('close'))
           }
         })(),
     )

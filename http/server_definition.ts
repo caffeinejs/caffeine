@@ -19,7 +19,7 @@ export type BasePathConfigurer<C> = (
 export class ServerDefinition<C = unknown> {
   /** What its `.server(...)` calls return, in call order. */
   readonly server: ServerConfigurer<object, C>[] = []
-  /** Its `use`, `useFn` and `hook` calls in the order written, sealed when its server is built. */
+  /** Its `use`, `useFn` and `on…` method calls in the order written, sealed when its server is built. */
   readonly uses = new UseList()
   /** What its `.basePath(...)` set; the last call wins. */
   basePath: BasePathConfigurer<C> | undefined

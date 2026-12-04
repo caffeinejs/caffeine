@@ -25,8 +25,12 @@ export interface ResponseHead {
 
 /** What the engine hands `respond`: how to say the answer has left, and how to cut it while it streams. */
 export interface SendHooks {
-  /** The answer has left: called once, at once for a whole body, when a streamed one ends. Safe to pass detached. */
-  readonly sent: () => void
+  /**
+   * The answer is over: called once, at once for a whole body, when a streamed one ends. `whole` is `false` when the
+   * platform can tell it did not all leave: the client left, the server cut it, or its source failed. Safe to pass
+   * detached.
+   */
+  readonly sent: (whole: boolean) => void
   /** Registers how to cut a streamed answer still being sent, for a forced close. */
   cancelWith(cancel: (reason: Error) => void): void
 }
@@ -82,7 +86,7 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /** `extra` is what the runtime handed its entry after the request. */
   context(native: N, extra: unknown): P
   /**
-   * Sends the answer; a list-valued header goes out as one field line per value. Calls `hooks.sent` once it has left,
+   * Sends the answer; a list-valued header goes out as one field line per value. Calls `hooks.sent` once it is over,
    * and, for a stream, registers with `hooks.cancelWith` how to cut it: a reader of its body then fails with the reason.
    */
   respond(native: N, head: ResponseHead, payload: SendPayload, hooks: SendHooks): R

@@ -325,14 +325,14 @@ describe('a Node stream answer read as web bytes', () => {
   const streams = new Router('/n')
   streams
     .get('/replaced')
-    .hook('onSend', async (_ctx, payload) => {
+    .onSend(async (_ctx, payload) => {
       await (payload as ReadableStream).cancel()
       return 'replaced'
     })
     .handler(() => source())
   streams
     .get('/head')
-    .hook('onSend', () => {})
+    .onSend(() => {})
     .handler(() => source())
 
   const served = createWebApplication()
@@ -372,11 +372,11 @@ describe('a Node stream answer an onSend hook is handed', () => {
   const streams = new Router('/k')
   streams
     .get('/kept')
-    .hook('onSend', () => {})
+    .onSend(() => {})
     .handler(() => Readable.from(['a', 'b', 'c']))
   streams
     .get('/partly-read')
-    .hook('onSend', async (_ctx, payload) => {
+    .onSend(async (_ctx, payload) => {
       const reader = (payload as ReadableStream<Uint8Array>).getReader()
       await reader.read()
       reader.releaseLock()

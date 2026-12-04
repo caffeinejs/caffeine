@@ -32,7 +32,7 @@ import {
 } from './errors.js'
 import type { HTTPIdempotentExecution, HTTPIdempotentOptions, PluginSettings } from './http.js'
 
-// What one request carries between its `preHandler` and its `onSend` hooks.
+// What one request carries between its `onBeforeHandler` and its `onSend` hooks.
 export interface RequestState {
   execution: IdempotentExecution<StoredResponse> | undefined
   replayed: boolean
@@ -41,10 +41,10 @@ export interface RequestState {
   completed: StoredResponse | undefined
   // The response as the handler answered it, before any other `onSend` hook transformed it; `'unavailable'` until then.
   captured: StoredResponse | 'unavailable'
-  // This plugin's last `onSend` ran: it took charge of the execution, and `onResponse` leaves it alone.
+  // This plugin's last `onSend` ran: it took charge of the execution, and `onRequestEnd` leaves it alone.
   sendRan: boolean
   // The execution is being settled. It stays open while its record is written, and a late `onSend` could otherwise
-  // settle a request `onResponse` is settling after a forced shutdown.
+  // settle a request `onRequestEnd` is settling after a forced shutdown.
   settling: boolean
 }
 
@@ -138,8 +138,7 @@ export function attachIdempotencyHooks(
   }
 
   // Last, so every access check a plugin adds runs before a replay answers, and a request one refuses claims nothing.
-  route.hook(
-    'preHandler',
+  route.onBeforeHandler(
     async ctx => {
       if (!protectedMethods.has(ctx.req.method)) {
         return
@@ -224,9 +223,9 @@ export function attachIdempotencyHooks(
     try {
       const keep = storeIf?.(ctx)
       decision = keep === false ? 'release' : response()
-      // A timed-out handler may still be running: the key stays reserved whatever storeIf says, so no retry runs
-      // beside it.
-      if (decision === 'release' && ctx.expired) {
+      // A handler its timeout, a forced close or a client that left cut off may still be running: the key stays
+      // reserved whatever storeIf says, so no retry runs beside it. An answer taken back leaves no handler running.
+      if (decision === 'release' && ctx.signal.aborted) {
         decision = 'unavailable'
       }
     } catch (error) {
@@ -253,8 +252,7 @@ export function attachIdempotencyHooks(
 
   // First among the onSend hooks: the response as the handler answered it, before any transform, so a replay runs
   // every transform once, and compression codes it for each request.
-  route.hook(
-    'onSend',
+  route.onSend(
     (ctx, payload) => {
       const state = stateOf(ctx)
       if (state === undefined || state.replayed) {
@@ -267,6 +265,13 @@ export function attachIdempotencyHooks(
 
       const execution = unsettledOf(ctx)
       if (execution === undefined) {
+        return undefined
+      }
+
+      // Expired with nothing aborted: a failed `onSend` took the handler's answer back, and this is the error answer that
+      // replaces it. The response stays unavailable. A timeout or a forced close aborts as it expires.
+      if (ctx.expired && !ctx.signal.aborted) {
+        state.captured = 'unavailable'
         return undefined
       }
 
@@ -297,8 +302,7 @@ export function attachIdempotencyHooks(
 
   // Last among the onSend hooks: the record is written only once every other hook took the response, so one that
   // fails after it cannot leave a stored response the client never received.
-  route.hook(
-    'onSend',
+  route.onSend(
     async ctx => {
       const state = stateOf(ctx)
       if (state !== undefined) {
@@ -320,11 +324,11 @@ export function attachIdempotencyHooks(
 
   // Runs once for every request, whatever answered it. An answered request whose execution is still unsettled is one
   // whose `onSend` never ran, such as when an earlier `onSend` hook threw: the handler may have run, so a retry is
-  // refused, not run again, unless `storeIf` answers false; that holds for a handler timeout, a client that left and
-  // a forced shutdown alike, once the request was answered. A request nothing answered was cut by a forced shutdown:
-  // its work may still be running, so the record is left to the lease, which lapses once the service is destroyed,
-  // and another instance runs it.
-  route.hook('onResponse', async ctx => {
+  // refused, not run again, after a handler timeout, a client that left and a forced shutdown alike, once the request
+  // was answered; `storeIf` answering false releases the key only for a request nothing cut off. A request nothing
+  // answered was cut by a forced shutdown: its work may still be running, so the record is left to the lease, which
+  // lapses once the service is destroyed, and another instance runs it.
+  route.onRequestEnd(async ctx => {
     const state = stateOf(ctx)
     const execution = unsettledOf(ctx)
     if (state === undefined || execution === undefined || state.sendRan || !ctx.sent) {

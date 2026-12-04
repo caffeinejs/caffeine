@@ -137,7 +137,7 @@ export interface IRoute<R = unknown> {
  */
 export interface CompiledHooks<R = unknown> {
   readonly onRequest: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
-  readonly preHandler: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
+  readonly onBeforeHandler: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
   readonly onSend: readonly ((
     req: R,
     ctx: IContext,
@@ -145,6 +145,8 @@ export interface CompiledHooks<R = unknown> {
   ) => SendPayload | void | PromiseLike<SendPayload | void>)[]
   readonly onResponse: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
   readonly onError: readonly ((req: R, ctx: IContext, err: Error) => void | PromiseLike<void>)[]
+  readonly onRequestAborted: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
+  readonly onRequestEnd: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
 }
 
 export interface RouteAuthorization {

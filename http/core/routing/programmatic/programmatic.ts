@@ -11,7 +11,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { HTTPPlugin, HTTPPluginFactory } from '../../../plugin.js'
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
-import type { RequestHookName, RequestHooks } from '../../lifecycle/lifecycle.js'
+import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import {
   parseUse,
   type MiddlewareFactory,
@@ -65,6 +65,14 @@ type AllMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS
  *
  * Declared as a chain — `router.get('/a').handler(f).get('/b').handler(g)` — the router's type accumulates a
  * descriptor per route, which is what a generated client reads. See {@link RoutesOf}.
+ *
+ * Its `on…` methods cover every route of this router and the routers nested under it, after the hooks of the routers it
+ * is nested in and before each route's own. Unlike a middleware, a hook has no path and no `next`: it runs at its point,
+ * answers with `ctx.body(...)`, and fails by throwing.
+ *
+ * ```ts
+ * new Router('/pets').onRequest(ctx => { ctx.header('x-served-by', 'pets') })
+ * ```
  */
 export class Router<
   V = Record<never, never>,
@@ -72,7 +80,7 @@ export class Router<
   GD = undefined,
   GP extends string = '',
   R = never,
-> {
+> extends RequestHookAdder<V, C> {
   /** Phantom — names the routes this router declares, for `RoutesOf`. Never assigned, never read. */
   declare readonly __routes?: R
 
@@ -88,6 +96,7 @@ export class Router<
   readonly #state: RouterState
 
   constructor(path: LiteralGroupPath<GP> = '' as LiteralGroupPath<GP>) {
+    super()
     this.#state = {
       builder: new RouteGroupBuilder(),
       path,
@@ -470,20 +479,8 @@ export class Router<
     return this
   }
 
-  /**
-   * Adds a request hook covering every route of this router and the routers nested under it, after the hooks of the
-   * routers it is nested in and before each route's own. Unlike a middleware, a hook has no path and no `next`: it
-   * runs at its point, answers with `ctx.body(...)`, and fails by throwing.
-   *
-   * ```ts
-   * new Router('/pets').hook('onSend', (ctx, payload) => { ctx.header('x-served-by', 'pets') })
-   * ```
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
-   */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks<V, C>[K]): this {
-    this.#state.builder.hook(name, fn as RequestHooks[K])
-    return this
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void {
+    this.#state.builder[name](fn as never)
   }
 
   /**
@@ -494,10 +491,10 @@ export class Router<
    * neither, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
    * is relative to the router.
    *
-   * Runs before the router's own `hook(...)` hooks, whatever order the calls are written in: a router's hooks run after
-   * the guards. A plugin registers on each server the router is mounted on, once per place, with `context.server`
-   * scoped to this router there. A router is written without knowing which application it will be mounted into, so the
-   * configuration there is typed `unknown`.
+   * Runs before the hooks the router's own `on…` methods add, whatever order the calls are written in: a router's hooks
+   * run after the guards. A plugin registers on each server the router is mounted on, once per place, with
+   * `context.server` scoped to this router there. A router is written without knowing which application it will be
+   * mounted into, so the configuration there is typed `unknown`.
    *
    * ```ts
    * const pets = new Router('/pets').use(authentication(g => g.name('pets')))

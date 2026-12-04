@@ -36,7 +36,7 @@ class Hooking implements HTTPPlugin {
   constructor(readonly hook: () => void) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', this.hook)
+    server.onRequest(this.hook)
   }
 }
 

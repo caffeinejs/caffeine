@@ -34,7 +34,7 @@ class HTMLPlugin implements HTTPPlugin {
   register({ server }: HTTPSetupContext): void {
     const settings = this.#settings
 
-    server.hook('onRoute', route => {
+    server.onRoute(route => {
       const declared = route.options.html
       route.options.html = { ...declared, autoDoctype: declared?.autoDoctype ?? settings.autoDoctype ?? true }
     })
