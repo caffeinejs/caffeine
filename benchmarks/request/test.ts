@@ -67,6 +67,13 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
+    name: 'nestjs (node, observe)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'nestjs-observe', 'nestjs.js')],
+    port: 3035,
+    requiresBuild: true,
+  },
+  {
     name: 'express',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'express', 'express.js')],

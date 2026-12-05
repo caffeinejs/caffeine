@@ -21,6 +21,7 @@
     "request/nestjs-node/nestjs.ts",
     "request/nestjs-request-scope/nestjs.ts",
     "request/nestjs-resilience/nestjs.ts",
+    "request/nestjs-observe/nestjs.ts",
     "mixedscopes/nestjs/nestjs.ts",
     "authn/nestjs/nestjs.ts",
     "authn/shared.ts",

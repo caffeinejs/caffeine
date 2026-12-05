@@ -18,6 +18,7 @@ const servers: ServerConfig[] = [
   { name: 'nestjs (node)', port: 3019, ...built('nestjs-node', 'nestjs.js') },
   { name: 'nestjs (fastify, request scoped)', port: 3029, ...built('nestjs-request-scope', 'nestjs.js') },
   { name: 'nestjs (fastify, resilience)', port: 3034, ...built('nestjs-resilience', 'nestjs.js') },
+  { name: 'nestjs (node, observe)', port: 3035, ...built('nestjs-observe', 'nestjs.js') },
   { name: 'express', port: 3027, ...built('express', 'express.js') },
   { name: 'caffeine', port: 3023, ...built('caffeine', 'caffeine.js') },
   { name: 'caffeine (request scoped)', port: 3025, ...built('caffeine-request-scope', 'caffeine.js') },
@@ -52,5 +53,6 @@ await runLoadBenchmark({
     'elysia',
     '@caffeinejs/http',
     '@nestjs/resilience',
+    '@nestjs/observe',
   ],
 })
