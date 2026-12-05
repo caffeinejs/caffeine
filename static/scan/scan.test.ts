@@ -50,6 +50,64 @@ describe('scan', () => {
     ])
   })
 
+  // An excluded directory must not fail the scan over a file in it nothing types.
+  it('skips every file under a directory exclude names, an untyped one included', async () => {
+    await tree(['secret/a/x.unknown', 'a.txt'])
+
+    const { files, skipped } = await scan(root, { exclude: ['secret'] })
+
+    expect(files.map(({ path }) => path)).toEqual(['a.txt'])
+    expect(skipped).toEqual([{ path: 'secret/a/x.unknown', reason: 'excluded' }])
+  })
+
+  it("keeps typed dotfiles under 'allow'", async () => {
+    await tree(['.env.txt', '.git/config.txt', 'a.txt'])
+
+    const { files, skipped } = await scan(root, { dotfiles: 'allow' })
+
+    expect(files.map(({ path }) => path)).toEqual(['.env.txt', '.git/config.txt', 'a.txt'])
+    expect(skipped).toEqual([])
+  })
+
+  it("skips .well-known as a dotfile under 'ignore'", async () => {
+    await tree(['.well-known/security.txt', 'a.txt'])
+
+    const { files, skipped } = await scan(root, { dotfiles: 'ignore' })
+
+    expect(files.map(({ path }) => path)).toEqual(['a.txt'])
+    expect(skipped).toEqual([{ path: '.well-known/security.txt', reason: 'dotfile' }])
+  })
+
+  it("reads 'deny' as 'ignore'", async () => {
+    await tree(['.well-known/security.txt', '.env.txt', 'a.txt'])
+
+    const { files, skipped } = await scan(root, { dotfiles: 'deny' })
+
+    expect(files.map(({ path }) => path)).toEqual(['a.txt'])
+    expect(skipped).toEqual([
+      { path: '.env.txt', reason: 'dotfile' },
+      { path: '.well-known/security.txt', reason: 'dotfile' },
+    ])
+  })
+
+  it("fails the scan on an untyped dotfile under 'allow'", async () => {
+    await tree(['.env'])
+
+    const err = (await scan(root, { dotfiles: 'allow' }).catch((err: unknown) => err)) as Error
+
+    expect(err).toBeInstanceOf(ErrStaticBuild)
+    expect(err.message).toContain('no content type for ".env"')
+  })
+
+  it("skips a dotfile under an excluded glob under 'allow'", async () => {
+    await tree(['secret/.env.txt', 'a.txt'])
+
+    const { files, skipped } = await scan(root, { dotfiles: 'allow', exclude: ['secret/**'] })
+
+    expect(files.map(({ path }) => path)).toEqual(['a.txt'])
+    expect(skipped).toEqual([{ path: 'secret/.env.txt', reason: 'excluded' }])
+  })
+
   // The build's own directory holds its variants, served only as a file's representations, never as files; beside a
   // file, a .gz is a file of the site like any other.
   it("leaves out the build's variants and the manifest, and reads x.gz beside x as a file of its own", async () => {

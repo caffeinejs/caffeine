@@ -1,7 +1,10 @@
+import { Buffer } from 'node:buffer'
+import { posix } from 'node:path'
+
 import { errMessage } from '@caffeinejs/std/err'
 
 /** A content coding a file has a variant in. The manifest keys variants by it. */
-export type Encoding = 'br' | 'gzip'
+export type Encoding = 'br' | 'gzip' | 'zstd'
 
 /** The format version this package writes and reads. */
 export const MANIFEST_VERSION = 1
@@ -9,28 +12,241 @@ export const MANIFEST_VERSION = 1
 /** The manifest's file name, at the root it describes. */
 export const MANIFEST_FILE = 'static.manifest.json'
 
-const ENCODINGS: readonly string[] = ['br', 'gzip'] satisfies readonly Encoding[]
+const ENCODINGS: readonly string[] = ['br', 'gzip', 'zstd'] satisfies readonly Encoding[]
 
-/** The directory under a root where the build keeps every variant, named by the hashes of its file and its own. */
-export const VARIANT_DIRECTORY = '.static-variants'
+const EXTENSION: Readonly<Record<Encoding, string>> = { br: 'br', gzip: 'gz', zstd: 'zst' }
 
 /**
- * Where the build keeps the variant in `encoding` of a file whose bytes hash to `file`, the variant's own hashing to
- * `variant` (both base64), and the one path a manifest may list it at. Named by its own hash, it is never written
- * over with other bytes; named by its file's, it is listed for no other file.
+ * Which paths with a segment starting with `.` are served: `'well-known'` serves `.well-known/` at the root alone,
+ * `'ignore'` none, `'deny'` none and answers `403` on a live mount, `'allow'` all. A build reads `'deny'` as `'ignore'`.
  */
-export function variantPath(file: string, variant: string, encoding: Encoding): string {
-  const name = (hash: string) => {
-    let end = hash.length
+export type DotfilePolicy = 'well-known' | 'ignore' | 'deny' | 'allow'
 
-    while (end > 0 && hash[end - 1] === '=') {
-      end--
-    }
+/**
+ * The directory under a root where the build keeps every variant, named by its file's name and the hashes of its file
+ * and its own.
+ */
+export const VARIANT_DIRECTORY = '.static-variants'
 
-    return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
+/** At most this many characters of a file's name start the names of its variants. */
+const VARIANT_NAME_LENGTH = 64
+
+/**
+ * The start of the name of every variant of the file at root-relative `path` whose bytes hash to `file` (base64):
+ * its name, lowercased, with each character outside `[a-z0-9._-]` and a leading `.` replaced by `_`, cut to 64
+ * characters, then the start of its hash. The same on any file system: one that ignores case or normalizes Unicode
+ * reads no two names of the build as one.
+ */
+export function variantStem(path: string, file: string): string {
+  const name = posix
+    .basename(path)
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9._-]/gu, '_')
+    .replace(/^\./, '_')
+    .slice(0, VARIANT_NAME_LENGTH)
+
+  return `${VARIANT_DIRECTORY}/${name}.${shortHash(file)}`
+}
+
+/**
+ * Where the build keeps the variant in `encoding` of the file at root-relative `path` whose bytes hash to `file`,
+ * the variant's own hashing to `variant` (both base64), and the one path a manifest may list it at: its file's name
+ * and the start of both hashes.
+ */
+export function variantPath(path: string, file: string, variant: string, encoding: Encoding): string {
+  return `${variantStem(path, file)}.${shortHash(variant)}.${EXTENSION[encoding]}`
+}
+
+/** The first 8 bytes of a base64 SHA-256, in lowercase hex, which a file system that ignores case reads as written. */
+function shortHash(hash: string): string {
+  return Buffer.from(hash, 'base64').toString('hex', 0, 8)
+}
+
+/** The rule that keeps root-relative `path` out by its name: the build's variant directory, a dotfile, or the manifest. */
+export function pathRule(path: string, dotfiles: DotfilePolicy): 'variant' | 'dotfile' | 'manifest' | undefined {
+  if (path === VARIANT_DIRECTORY || path.startsWith(`${VARIANT_DIRECTORY}/`)) {
+    return 'variant'
   }
 
-  return `${VARIANT_DIRECTORY}/${name(file)}.${name(variant)}.${encoding === 'br' ? 'br' : 'gz'}`
+  if (
+    dotfiles !== 'allow' &&
+    path
+      .split('/')
+      .some(
+        (segment, i) => segment.startsWith('.') && !(dotfiles === 'well-known' && i === 0 && segment === '.well-known'),
+      )
+  ) {
+    return 'dotfile'
+  }
+
+  if (path === MANIFEST_FILE) {
+    return 'manifest'
+  }
+
+  return undefined
+}
+
+/** Whether a glob of `globs` matches root-relative `path`, a segment starting with `.` included. */
+export function matchesAny(path: string, globs: readonly string[]): boolean {
+  if (globs.length === 0) {
+    return false
+  }
+
+  // `matchesGlob` never matches a segment starting with `.` with a wildcard. The path and the glob both have each
+  // leading `.` turned into `\u0001`, a character `nameProblem` refuses, so no real name collides with it: `secret/**`
+  // then matches `secret/.env`, and `.well-known/*.txt` matches `.well-known/.note.txt`. The path as written is tried
+  // too, for a dot a glob writes inside a group.
+  const neutral = undotted(path)
+
+  return globs.some(glob => posix.matchesGlob(path, glob) || posix.matchesGlob(neutral, undottedGlob(glob)))
+}
+
+/** The extglob operators: each opens a group whose `|`-separated patterns start where the group does. */
+const EXTGLOB = new Set(['@', '!', '+', '*', '?'])
+
+/**
+ * `glob` with each `.` that could match the first character of a segment turned into `\u0001`, as {@link undotted}
+ * turns the path's: a `.` that starts a segment, one that starts a pattern of a `{…}` or `@(…)` group starting one, and
+ * one in a `[…]` set standing first in one. Every other character keeps its meaning.
+ */
+function undottedGlob(glob: string): string {
+  const state: GlobState = { first: true, groups: [] }
+  let out = ''
+
+  for (let i = 0; i < glob.length;) {
+    const [text, length] = undottedStep(glob, i, state)
+    out += text
+    i += length
+  }
+
+  return out
+}
+
+/** Where {@link undottedGlob} stands: whether the next character starts a segment, and the groups open around it. */
+interface GlobState {
+  first: boolean
+  /** Each open group's closing character, and whether its patterns start a segment. */
+  readonly groups: Array<{ readonly close: string; readonly first: boolean }>
+}
+
+/** The text {@link undottedGlob} writes for the syntax at `i` of `glob`, and how many characters it reads. */
+function undottedStep(glob: string, i: number, state: GlobState): [string, number] {
+  const char = glob[i]!
+  const group = state.groups.at(-1)
+
+  if (char === '/') {
+    state.first = true
+    return [char, 1]
+  }
+
+  if (char === '{' || (char === '(' && EXTGLOB.has(glob[i - 1] ?? ''))) {
+    state.groups.push({ close: char === '{' ? '}' : ')', first: state.first })
+    return [char, 1]
+  }
+
+  if (group?.close === char) {
+    state.groups.pop()
+    state.first = false
+    return [char, 1]
+  }
+
+  if (group !== undefined && (char === ',' || char === '|')) {
+    state.first = group.first
+    return [char, 1]
+  }
+
+  if (char === '[') {
+    const set = setAt(glob, i)
+    const text = state.first ? set.replaceAll('.', '\u0001') : set
+    state.first = false
+    return [text, set.length]
+  }
+
+  const text = state.first && char === '.' ? '\u0001' : char
+  // An extglob operator leaves the segment's start to the group it opens.
+  state.first = state.first && EXTGLOB.has(char) && glob[i + 1] === '('
+  return [text, 1]
+}
+
+/** The `[…]` set that starts at `i` of `glob`, a `]` first in it included, or `[` alone when nothing closes it. */
+function setAt(glob: string, i: number): string {
+  let from = i + 1
+
+  if (glob[from] === '!' || glob[from] === '^') {
+    from++
+  }
+
+  if (glob[from] === ']') {
+    from++
+  }
+
+  const end = glob.indexOf(']', from)
+
+  return end === -1 ? '[' : glob.slice(i, end + 1)
+}
+
+/** `path` with each segment's leading `.` turned into `\u0001`. */
+function undotted(path: string): string {
+  return path
+    .split('/')
+    .map(segment => (segment.startsWith('.') ? `\u0001${segment.slice(1)}` : segment))
+    .join('/')
+}
+
+/**
+ * What a mount does with root-relative `path`, a file's or a directory's: serve it, hide it (a `404`), or deny it (a
+ * `403`, `'deny'` only). A path under a hidden directory is hidden.
+ */
+export function pathServed(
+  path: string,
+  rules: { readonly dotfiles: DotfilePolicy; readonly exclude: readonly string[] },
+): 'serve' | 'hide' | 'deny' {
+  if (path === '') {
+    return 'serve'
+  }
+
+  const rule = pathRule(path, rules.dotfiles)
+
+  if (rule === 'dotfile' && rules.dotfiles === 'deny') {
+    return 'deny'
+  }
+
+  if (rule !== undefined) {
+    return 'hide'
+  }
+
+  return covers(path, rules.exclude) ? 'hide' : 'serve'
+}
+
+/** Whether a glob of `globs` matches root-relative `path` or a directory it is under. */
+export function covers(path: string, globs: readonly string[]): boolean {
+  if (globs.length === 0) {
+    return false
+  }
+
+  let at = -1
+
+  // Each directory on the way, then the path itself.
+  do {
+    at = path.indexOf('/', at + 1)
+
+    if (matchesAny(at === -1 ? path : path.slice(0, at), globs)) {
+      return true
+    }
+  } while (at !== -1)
+
+  return false
+}
+
+/** A base64 hash as a URL or a file name can carry it: base64url, without padding. */
+export function base64URL(hash: string): string {
+  let end = hash.length
+
+  while (end > 0 && hash[end - 1] === '=') {
+    end--
+  }
+
+  return hash.slice(0, end).replaceAll('+', '-').replaceAll('/', '_')
 }
 
 /** A compressed copy of a file, which the build keeps under {@link VARIANT_DIRECTORY}. */
@@ -99,8 +315,11 @@ export function assertStoredHash(root: string, key: string, actual: string, expe
   }
 }
 
-/** Parses v1 manifest text. An entry limit selects strict stored-release validation for portable sources. */
-export function parseManifest(text: string, root: string, maxEntries?: number): StaticManifest {
+/**
+ * Parses v1 manifest text. `strict` also requires every field and refuses what `buildStatic` never writes: a timestamp
+ * finer than the second, an ill-formed Unicode name, an entry named after the manifest.
+ */
+export function parseManifest(text: string, root: string, strict = false): StaticManifest {
   let parsed: unknown
 
   try {
@@ -114,8 +333,6 @@ export function parseManifest(text: string, root: string, maxEntries?: number): 
   if (!isObject(parsed)) {
     throw shape(`${MANIFEST_FILE} does not hold an object`)
   }
-
-  const strict = maxEntries !== undefined
 
   if (strict) {
     requireFields(parsed, ['version', 'files'], MANIFEST_FILE, shape)
@@ -133,14 +350,8 @@ export function parseManifest(text: string, root: string, maxEntries?: number): 
     throw shape(`"files" is not an object`)
   }
 
-  const paths = Object.keys(parsed.files)
-
-  if (maxEntries !== undefined && paths.length > maxEntries) {
-    throw shape(`"files" exceeds the limit of ${maxEntries} identities`)
-  }
-
-  for (const path of paths) {
-    if (maxEntries !== undefined && path === MANIFEST_FILE) {
+  for (const path of Object.keys(parsed.files)) {
+    if (strict && path === MANIFEST_FILE) {
       throw shape(`"${path}" is reserved for the release manifest`)
     }
 
@@ -163,9 +374,8 @@ function checkFile(path: string, file: unknown, shape: (detail: string) => ErrSt
     throw shape(problem)
   }
 
-  // The build never lists one; a manifest written by hand must not publish `.env` beside the bundle either.
-  if (path.split('/').some((segment, i) => segment.startsWith('.') && !(i === 0 && segment === '.well-known'))) {
-    throw shape(`"${at}" has a segment starting with ".", which is never served`)
+  if (path === VARIANT_DIRECTORY || path.startsWith(`${VARIANT_DIRECTORY}/`)) {
+    throw shape(`"${at}" is under the build's own ${VARIANT_DIRECTORY}/`)
   }
 
   if (!isObject(file)) {
@@ -217,7 +427,7 @@ function checkFile(path: string, file: unknown, shape: (detail: string) => ErrSt
     checkFields(vat, variant, shape)
 
     // Any other path would send bytes the file's rules never checked, or another file's variant as this one's.
-    const expected = variantPath(file.hash as string, variant.hash as string, encoding as Encoding)
+    const expected = variantPath(path, file.hash as string, variant.hash as string, encoding as Encoding)
 
     if (variant.path !== expected) {
       throw shape(`"${vat}.path" is not "${expected}", the path the build writes it at`)
@@ -251,7 +461,7 @@ function checkFields(at: string, value: Record<string, unknown>, shape: (detail:
 
 // A path the build could have written: POSIX segments under the root, none empty, `.` or `..`, and no character a
 // header or a file system path would read differently.
-export function isRelativePath(path: string): boolean {
+function isRelativePath(path: string): boolean {
   return (
     path !== '' &&
     !/[\\\0]/.test(path) &&

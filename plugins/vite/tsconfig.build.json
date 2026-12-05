@@ -18,6 +18,9 @@
   "references": [
     {
       "path": "../../cli/tsconfig.build.json"
+    },
+    {
+      "path": "../../static/tsconfig.build.json"
     }
   ]
 }

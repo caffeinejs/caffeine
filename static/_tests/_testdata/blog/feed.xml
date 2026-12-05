@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>The Caffeine Blog</title>
+  <entry><title>Hello, world</title><link href="posts/hello-world"/></entry>
+  <entry><title>Negotiation basics</title><link href="posts/negotiation-basics"/></entry>
+</feed>
