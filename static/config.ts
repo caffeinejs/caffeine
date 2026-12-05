@@ -46,7 +46,9 @@ export interface MountOptions {
    * `If-Range`. Default `'manifest'`.
    *
    * A live mount is allowed in production. Symlinks and case aliases under its root are a `404`; on a case-folding
-   * Linux directory a case alias is not detected. Write a file to a temporary name and rename it into place: a file
+   * Linux directory a case alias is not detected. A path it cannot look up for another reason, such as a file under a
+   * directory it cannot search, is a `403`, and a GET for a file whose open fails for a reason other than its absence
+   * reaches the application's error handler as `ErrStaticFileUnreadable`, a `500` by default. Write a file to a temporary name and rename it into place: a file
    * still being written is served cut short. It serves uploaded HTML and SVG as such from the application's origin:
    * set `headers: () => ({ 'content-security-policy': 'sandbox' })` on one that holds uploads. `sendFile`,
    * `assetURL` and `assetIntegrity` do not read it; `fallback`, `unrouted` and `negotiate` are refused on it, and so

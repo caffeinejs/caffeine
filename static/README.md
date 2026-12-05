@@ -334,6 +334,11 @@ staticFiles(s =>
   under another mount's directory or fallback.
 - A symlink under the root, and a path that differs from a file's name only in case, answer `404`. On a case-folding
   Linux directory a case alias is not detected.
+- A path the server cannot look up for a reason other than its absence, such as a file under a directory it cannot
+  search, answers `403`. A GET for a file whose open fails for a reason other than its absence, such as its
+  permissions, reaches the application's error handler as `ErrStaticFileUnreadable`, a `500` by default. A file
+  missing at the open, a directory listing that cannot be read, and a file that is no longer the one checked once it
+  opens answer `404`.
 - Write a file to a temporary name and rename it into place: a file still being written is served cut short.
 - It serves uploaded HTML and SVG as such from the application's origin. On a directory that holds uploads, set
   `headers` to send `content-security-policy: sandbox`, as above. `headers` runs per request on a live mount, and a

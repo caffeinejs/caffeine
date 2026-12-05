@@ -128,3 +128,27 @@ export class ErrStaticFileUnavailable extends ErrCaffeineWebApplication {
     this.name = 'ErrStaticFileUnavailable'
   }
 }
+
+/**
+ * ErrStaticFileUnreadable is thrown by a live mount's route when a file it checked cannot be opened, for a reason
+ * other than its absence: a permission, the open file limit, an I/O error. `cause` holds the file system's error.
+ * The application's error handler answers it, a 500 by default.
+ */
+export class ErrStaticFileUnreadable extends ErrCaffeineWebApplication {
+  /** @param path - The path on disk of the file */
+  constructor(path: string, cause: NodeJS.ErrnoException) {
+    const message = errMessage(`Cannot serve "${path}": opening it failed with ${cause.code}`)
+
+    if (cause.code === 'EACCES' || cause.code === 'EPERM') {
+      message.solutions('Give the server process read access to the file')
+    } else if (cause.code === 'EMFILE') {
+      message.solutions('Raise the open file limit of the server process')
+    } else if (cause.code === 'ENFILE') {
+      message.solutions('Raise the system-wide open file limit')
+    }
+
+    super(message.reference('@caffeinejs/static', ErrStaticFileUnreadable).build(), 'ERR_STATIC_FILE_UNREADABLE')
+    this.name = 'ErrStaticFileUnreadable'
+    this.cause = cause
+  }
+}

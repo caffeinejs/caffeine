@@ -1034,6 +1034,23 @@ describe('staticFiles', () => {
       expect(await (await app!.request('/assets/private/report.txt')).text()).toBe('assets/private/report.txt')
     })
 
+    // Either order: the live mount claims its prefix first here, and the index of the mount declared after it answers
+    // that URL too.
+    it('from a scan mount with an index at the prefix of a live mount declared before it', async () => {
+      const live = join(dir, 'live')
+      await mkdir(live)
+      const site = await tree('site', ['index.html'], false)
+
+      const err = await refusal(s =>
+        s.serve(live, { mode: 'live', prefix: '/up' }).serve(site, { mode: 'scan', prefix: '/up' }),
+      )
+
+      expect(err).toBeInstanceOf(ErrConfiguration)
+      expect(firstLine(err)).toBe(
+        `Cannot serve "${live}" in live mode: "${name(site, 'index.html')}" answers "/up/" under its prefix`,
+      )
+    })
+
     // Only the router's duplicate is a conflict: another plugin's refusal of the route must reach the reader as written.
     it('but lets another error from registering a route through as it was thrown', async () => {
       const refused = new Error('refused by policy')

@@ -1,16 +1,27 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { accessSync, constants, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { CaffeineIoC } from '@caffeinejs/di'
-import { createWebApplication, ErrConfiguration, Router, type WebApplication } from '@caffeinejs/http'
+import {
+  Catch,
+  createWebApplication,
+  ErrConfiguration,
+  ErrHTTPForbidden,
+  Router,
+  type ErrorHandler,
+  type IContext,
+  type WebApplication,
+} from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { fails } from './_tests/modes.js'
 import type { MountOptions } from './config.js'
+import { ErrStaticFileUnreadable } from './errors.js'
 import { isoSecond } from './scan/scan.js'
 import { staticFiles, type StaticConfigurer } from './static.js'
 
@@ -321,6 +332,170 @@ describe('a live mount', () => {
 
       expect((await get('/secret.txt')).status).toBe(200)
       expect((await get('/SECRET.txt')).status).toBe(404)
+    })
+
+    it('answers 404 for a directory it can search but not read, with listing on', async context => {
+      await write(['unlisted/a.txt'])
+      const unlisted = join(root, 'unlisted')
+      await chmod(unlisted, 0o300)
+
+      try {
+        context.skip(!fails(() => readdirSync(unlisted)), 'this user reads a directory whatever its mode')
+        await live({ listing: true })
+
+        expect((await get('/unlisted/')).status).toBe(404)
+      } finally {
+        await chmod(unlisted, 0o755)
+      }
+    })
+  })
+
+  describe('a path the disk refuses', () => {
+    const LOCKED = [
+      { name: 'a file under a directory it cannot search', url: '/locked/a.txt' },
+      { name: 'a directory it cannot search, which may hold an index', url: '/locked/' },
+    ] as const
+
+    it.for(LOCKED)('answers 403 for $name and hands the cause to the error handler', async ({ url }, context) => {
+      await write(['locked/a.txt'])
+      const locked = join(root, 'locked')
+      await chmod(locked, 0o000)
+
+      try {
+        context.skip(
+          !fails(() => accessSync(locked, constants.X_OK)),
+          'this user searches a directory whatever its mode',
+        )
+        let caught: unknown
+
+        @Catch(ErrHTTPForbidden)
+        class Refused implements ErrorHandler<ErrHTTPForbidden> {
+          handle(_ctx: IContext, err: ErrHTTPForbidden): never {
+            caught = err
+            throw err
+          }
+        }
+
+        app = createWebApplication({ adapter: node() })
+          .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+          .errorHandling(e => e.globalHandlers(Refused))
+          .use(staticFiles(s => s.serve(root, { mode: 'live', listing: true }))) as WebApplication<
+          never,
+          never,
+          unknown,
+          NodeAdapter
+        >
+        origin = (await app.run()).address.origin
+
+        const res = await get(url)
+
+        expect(res.status).toBe(403)
+        expect(caught).toBeInstanceOf(ErrHTTPForbidden)
+        expect(((caught as Error).cause as NodeJS.ErrnoException).code).toBe('EACCES')
+        expect(res.body).not.toContain(root)
+        expect(res.body).not.toContain(await realpath(root))
+      } finally {
+        await chmod(locked, 0o755)
+      }
+    })
+
+    it('answers 403 for a name too long to look up', async () => {
+      await live()
+
+      expect((await get(`/${'n'.repeat(256)}`)).status).toBe(403)
+    })
+
+    it.each([
+      ['ENOTDIR', '/a.txt/b'],
+      ['ELOOP', '/loop'],
+    ])('answers 404 for a path the disk names nothing at, %s', async (_code, url) => {
+      await write(['a.txt'])
+      await symlink('loop', join(root, 'loop'))
+      await live()
+
+      expect((await get(url)).status).toBe(404)
+    })
+
+    // A symlink names nothing, wherever it points: a target the server cannot search must not turn it into a 403,
+    // which would tell a client about a directory that can lie outside the root.
+    it.for([
+      { name: 'a symlink to a file', link: 'link.txt', target: 'locked/x.txt', url: '/link.txt' },
+      { name: 'a file under a symlinked directory', link: 'linked', target: 'locked', url: '/linked/x.txt' },
+    ])('answers 404 for $name whose target it cannot search', async ({ link, target, url }, context) => {
+      const outside = join(dir, 'outside')
+      await write(['locked/x.txt'], outside)
+      await symlink(join(outside, target), join(root, link))
+      const locked = join(outside, 'locked')
+      await chmod(locked, 0o000)
+
+      try {
+        context.skip(
+          !fails(() => accessSync(locked, constants.X_OK)),
+          'this user searches a directory whatever its mode',
+        )
+        await live()
+
+        expect((await get(url)).status).toBe(404)
+      } finally {
+        await chmod(locked, 0o755)
+      }
+    })
+
+    it('hands a file it cannot open to the error handler as ErrStaticFileUnreadable', async context => {
+      await write(['a.txt'])
+      const file = join(root, 'a.txt')
+      await chmod(file, 0o000)
+
+      try {
+        context.skip(!fails(() => accessSync(file, constants.R_OK)), 'this user reads a file whatever its mode')
+        let caught: unknown
+
+        @Catch(ErrStaticFileUnreadable)
+        class Unreadable implements ErrorHandler<ErrStaticFileUnreadable> {
+          handle(_ctx: IContext, err: ErrStaticFileUnreadable): never {
+            caught = err
+            throw err
+          }
+        }
+
+        app = createWebApplication({ adapter: node() })
+          .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+          .errorHandling(e => e.globalHandlers(Unreadable))
+          .use(staticFiles(s => s.serve(root, { mode: 'live' }))) as WebApplication<never, never, unknown, NodeAdapter>
+        origin = (await app.run()).address.origin
+
+        const res = await get('/a.txt')
+
+        expect(res.status).toBe(500)
+        expect(caught).toBeInstanceOf(ErrStaticFileUnreadable)
+        expect((caught as Error).message.split('\n')[0]).toBe(
+          `Cannot serve "${join(await realpath(root), 'a.txt')}": opening it failed with EACCES`,
+        )
+        expect((caught as ErrStaticFileUnreadable).code).toBe('ERR_STATIC_FILE_UNREADABLE')
+        expect(((caught as Error).cause as NodeJS.ErrnoException).code).toBe('EACCES')
+      } finally {
+        await chmod(file, 0o644)
+      }
+    })
+
+    it('answers 500 without naming the path when no handler catches it', async context => {
+      await write(['a.txt'])
+      const file = join(root, 'a.txt')
+      await chmod(file, 0o000)
+
+      try {
+        context.skip(!fails(() => accessSync(file, constants.R_OK)), 'this user reads a file whatever its mode')
+        await live()
+
+        const res = await get('/a.txt')
+
+        expect(res.status).toBe(500)
+        expect((JSON.parse(res.body) as { code: string }).code).toBe('ERR_INTERNAL')
+        expect(res.body).not.toContain(root)
+        expect(res.body).not.toContain(await realpath(root))
+      } finally {
+        await chmod(file, 0o644)
+      }
     })
   })
 

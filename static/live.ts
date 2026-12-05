@@ -9,7 +9,7 @@ import { contentTypeOf } from './content_type.js'
 import { readListing, sendListing } from './listing.js'
 import { nameProblem, pathServed } from './manifest/manifest.js'
 import { isoSecond } from './scan/scan.js'
-import { FileResponder, representationOf } from './serve.js'
+import { FileResponder, namesNothing, representationOf } from './serve.js'
 import type { PreparedMount } from './static.js'
 
 /**
@@ -131,7 +131,8 @@ interface OnDisk {
 
 /**
  * What `path` names on disk, when it resolves to exactly itself under the mount's real root and is a regular file or
- * a directory. Any failure to read it names nothing.
+ * a directory. A path missing on disk names nothing; any other failure is a `403`, the path being one it cannot
+ * verify.
  */
 async function onDisk(mount: PreparedMount, path: string): Promise<OnDisk | undefined> {
   const absolute = path === '' ? mount.real : join(mount.real, path)
@@ -151,9 +152,24 @@ async function onDisk(mount: PreparedMount, path: string): Promise<OnDisk | unde
     const stats = await lstat(absolute)
 
     return stats.isFile() || stats.isDirectory() ? { real: absolute, stats } : undefined
-  } catch {
-    return undefined
+  } catch (err) {
+    // `realpath` follows a symlink before it can be refused: one whose target cannot be searched still names nothing.
+    if (namesNothing(err) || (await throughSymlink(mount.real, path))) {
+      return undefined
+    }
+
+    throw new ErrHTTPForbidden(undefined, { cause: err })
   }
+}
+
+/** Whether a segment of `path` under `root` is a symlink, of the segments the disk lets it read. */
+async function throughSymlink(root: string, path: string): Promise<boolean> {
+  const segments = path.split('/')
+  const stats = await Promise.all(
+    segments.map((_, i) => lstat(join(root, ...segments.slice(0, i + 1))).catch(() => undefined)),
+  )
+
+  return stats.some(stat => stat?.isSymbolicLink() === true)
 }
 
 /** The index of the directory at `path`, when the mount has one and serves it. */

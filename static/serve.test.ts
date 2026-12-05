@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { cp, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { accessSync, constants, unlinkSync } from 'node:fs'
+import { chmod, cp, mkdtemp, readFile, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
@@ -15,10 +17,12 @@ import {
   type WebApplication,
 } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
-import { afterEach, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, inject, it, vi } from 'vitest'
 
-import { descriptorsOn } from './_tests/threadpool.js'
+import { fails } from './_tests/modes.js'
+import { descriptorsOn, holdThreadpool, within } from './_tests/threadpool.js'
 import { buildStatic } from './build/build.js'
+import { ErrStaticFileUnreadable } from './errors.js'
 import { ErrStaticManifest, type StaticManifest } from './manifest/manifest.js'
 import { readManifest } from './manifest/read.js'
 import { sendFile } from './send.js'
@@ -220,9 +224,9 @@ describe('serveFile', () => {
     })
   })
 
-  // A live file is gone when it cannot be opened: the client asked for what is not there. A manifest file the build
-  // listed is the server's fault.
-  it('answers a live file that cannot be opened with a 404 error, and a manifest file with ErrStaticManifest', async () => {
+  // A live file missing at the open is gone: the client asked for what is not there. A manifest
+  // file the build listed is the server's fault.
+  it('answers a live file that is missing with a 404 error, and a manifest file with ErrStaticManifest', async () => {
     const missing = { ...page.identity, path: join(spa, 'missing.html') }
     const checked = { dev: 0, ino: 0, size: 0, mtimeMs: 0 }
 
@@ -252,6 +256,115 @@ describe('serveFile', () => {
       await rm(dir, { recursive: true, force: true })
     }
   }, 5_000)
+
+  it('answers a live file swapped for a symlink with a 404 error', async () => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-open-')))
+
+    try {
+      const path = join(dir, 'a.txt')
+      await writeFile(path, 'first')
+      const { dev, ino, size, mtimeMs } = await stat(path)
+      await symlink('a.txt', join(dir, 'link.txt'))
+
+      const file = {
+        ...page,
+        live: { dev, ino, size, mtimeMs },
+        identity: { ...page.identity, path: join(dir, 'link.txt'), size },
+      }
+
+      await expect(serveFile(file, request({}), ROUTE)).rejects.toBeInstanceOf(ErrHTTPNotFound)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  // The file opens, then the held threadpool keeps the check that follows waiting: deleted in between, the path no
+  // longer reaches the open file, which must not go out. Each pass lets one queued file system call run.
+  it.skipIf(process.platform !== 'linux')(
+    'answers a live file deleted once opened, before its path is checked, with a 404 error',
+    { timeout: 15_000 },
+    async () => {
+      const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-open-')))
+
+      try {
+        const path = join(dir, 'a.txt')
+        await writeFile(path, 'first')
+        const { dev, ino, size, mtimeMs } = await stat(path)
+        const file = { ...page, live: { dev, ino, size, mtimeMs }, identity: { ...page.identity, path, size } }
+        const hold = await holdThreadpool()
+        const served = serveFile(file, request({}), ROUTE)
+        // A failed wait must not leave an unhandled rejection behind.
+        served.catch(() => undefined)
+
+        try {
+          await vi.waitFor(
+            () => {
+              if (descriptorsOn(path) === 0) {
+                hold.passOne()
+                throw new Error('Cannot see the file open yet')
+              }
+            },
+            { timeout: 5_000 },
+          )
+          unlinkSync(path)
+        } finally {
+          await hold.release()
+        }
+
+        await expect(within(served, 'the 404')).rejects.toBeInstanceOf(ErrHTTPNotFound)
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+
+  it('hands a live file swapped for a socket to the error handler as ErrStaticFileUnreadable', async () => {
+    // A socket path holds about 100 bytes, which a deep temporary directory can pass: this one stays short.
+    const dir = await realpath(await mkdtemp('/tmp/cs-'))
+    const server = createServer()
+
+    try {
+      const path = join(dir, 'a.txt')
+      await writeFile(path, 'first')
+      const { dev, ino, size, mtimeMs } = await stat(path)
+      await unlink(path)
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(path, resolve)
+      })
+
+      const file = { ...page, live: { dev, ino, size, mtimeMs }, identity: { ...page.identity, path, size } }
+      const err = await serveFile(file, request({}), ROUTE).catch((e: unknown) => e)
+
+      expect(err).toBeInstanceOf(ErrStaticFileUnreadable)
+      // Linux names the refusal ENXIO; macOS's EOPNOTSUPP has no libuv name, so only the call is the same everywhere.
+      expect(((err as Error).cause as NodeJS.ErrnoException).syscall).toBe('open')
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('hands a live file it cannot open to the error handler as ErrStaticFileUnreadable', async context => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'caffeine-serve-open-')))
+    const path = join(dir, 'a.txt')
+
+    try {
+      await writeFile(path, 'first')
+      const { dev, ino, size, mtimeMs } = await stat(path)
+      await chmod(path, 0o000)
+      context.skip(!fails(() => accessSync(path, constants.R_OK)), 'this user reads a file whatever its mode')
+
+      const file = { ...page, live: { dev, ino, size, mtimeMs }, identity: { ...page.identity, path, size } }
+      const err = await serveFile(file, request({}), ROUTE).catch((e: unknown) => e)
+
+      expect(err).toBeInstanceOf(ErrStaticFileUnreadable)
+      expect(((err as Error).cause as NodeJS.ErrnoException).code).toBe('EACCES')
+    } finally {
+      await chmod(path, 0o644)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 
   // A FIFO opens at once without a writer and reads as empty: streamed, it would end short of the length the headers
   // state.

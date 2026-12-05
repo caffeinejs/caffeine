@@ -298,6 +298,16 @@ describe('matchesAny', () => {
   it('matches a dot segment through an extglob group', () => {
     expect(matchesAny('.env', ['@(.env|x)'])).toBe(true)
   })
+
+  it('reads a dot that starts a pattern of an extglob group as starting the segment', () => {
+    expect(matchesAny('.outer/.env', ['*/@(x|.env)'])).toBe(true)
+    expect(matchesAny('.outer/.env', ['*/@(x|.txt)'])).toBe(false)
+  })
+
+  it('keeps a dot in a set inside a segment literal', () => {
+    expect(matchesAny('.a/x.y', ['*/x[.]y'])).toBe(true)
+    expect(matchesAny('.a/xzy', ['*/x[.]y'])).toBe(false)
+  })
 })
 
 describe('pathServed', () => {

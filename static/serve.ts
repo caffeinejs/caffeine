@@ -29,6 +29,7 @@ import {
 import { selectEncoding } from '@caffeinejs/http/compress'
 import { KiB } from '@caffeinejs/std/bytes'
 
+import { ErrStaticFileUnreadable } from './errors.js'
 import {
   ErrStaticManifest,
   REBUILD_SOLUTIONS,
@@ -81,7 +82,8 @@ export interface PreparedFile {
   readonly hash: string
   /**
    * What a live mount saw of the file when it checked it for one request, or `undefined` for a file checked at
-   * start-up. The open must find that same file, or the request is a `404`.
+   * start-up. The open must find that same file, or the request is a `404`; an open that fails for a reason other
+   * than the file's absence is {@link ErrStaticFileUnreadable}.
    */
   readonly live: LiveCheck | undefined
   readonly identity: Representation
@@ -225,7 +227,10 @@ export function representationOf(
  * whole `200`. A client that accepts no representation on disk gets identity, for a plugin that compresses to code.
  *
  * @throws {@link ErrHTTPPreconditionFailed} when `If-Match` or `If-Unmodified-Since` no longer holds
- * @throws ErrStaticManifest for a file it cannot open: the application's error handler answers it, a 500 by default
+ * @throws ErrStaticManifest for a file checked at start-up that it cannot open: the application's error handler
+ * answers it, a 500 by default
+ * @throws {@link ErrStaticFileUnreadable} for a live file it cannot open for a reason other than its absence: the
+ * application's error handler answers it, a 500 by default
  */
 export async function serveFile(
   file: PreparedFile,
@@ -319,9 +324,11 @@ async function openFile(
   try {
     fd = await openDescriptor(representation.path)
   } catch (err) {
-    // A live mount checked the file for this request alone: it has gone since.
+    // A live mount checked the file for this request alone: missing now, it has gone since.
     if (live !== undefined) {
-      throw new ErrHTTPNotFound()
+      throw namesNothing(err)
+        ? new ErrHTTPNotFound()
+        : new ErrStaticFileUnreadable(representation.path, err as NodeJS.ErrnoException)
     }
 
     // The file was there at start-up, so the deployment changed under a running server.
@@ -405,6 +412,12 @@ function statDescriptor(fd: number): Promise<Stats> {
 
 function closeDescriptor(fd: number): Promise<void> {
   return new Promise(resolve => close(fd, () => resolve()))
+}
+
+/** Whether `err`, a live mount's failure to reach a path, says it names nothing: absent, under a file, or a symlink. */
+export function namesNothing(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException).code
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP'
 }
 
 function openDescriptor(path: string): Promise<number> {
