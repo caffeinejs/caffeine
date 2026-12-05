@@ -17,7 +17,8 @@ export default defineConfig({
   oxc: false,
   test: {
     name: 'static',
-    pool: 'threads',
+    // A test holding the libuv threadpool (_tests/threadpool.ts) owns its process's pool only in a process of its own.
+    pool: 'forks',
     include: ['**/*.test.ts'],
     globalSetup: ['_tests/global_setup.ts'],
     environment: 'node',

@@ -8,9 +8,26 @@ const mountSchema = $t.Object({
   root: $t.String(),
   prefix: $t.Optional($t.String()),
   anonymous: $t.Optional($t.Boolean()),
-  mode: $t.Optional($t.UnionEnum(['manifest', 'scan'])),
+  mode: $t.Optional($t.UnionEnum(['manifest', 'scan', 'live'])),
   index: $t.Optional($t.Union([$t.String(), $t.Literal(false)])),
+  negotiate: $t.Optional(
+    $t.Object({
+      extensions: $t.Array($t.String()),
+      unmatched: $t.Optional($t.UnionEnum(['preferred', 'not-acceptable'])),
+    }),
+  ),
+  trailingSlash: $t.Optional(
+    $t.Object({
+      file: $t.Optional($t.UnionEnum(['serve', 'not-found'])),
+      directory: $t.Optional($t.UnionEnum(['redirect', 'serve'])),
+    }),
+  ),
+  dotfiles: $t.Optional($t.UnionEnum(['well-known', 'ignore', 'deny', 'allow'])),
+  exclude: $t.Optional($t.Array($t.String())),
+  openapi: $t.Optional($t.Boolean()),
   unrouted: $t.Optional($t.Array($t.String())),
+  listing: $t.Optional($t.Boolean()),
+  fallback: $t.Optional($t.String()),
   cacheControl: $t.Optional($t.String()),
   immutableMaxAge: $t.Optional($t.Duration()),
   immutable: $t.Optional($t.Array($t.String())),

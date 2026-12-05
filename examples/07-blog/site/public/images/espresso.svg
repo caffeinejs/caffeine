@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">A cup of espresso</title>
+  <desc id="desc">A white espresso cup on a saucer, with steam rising from dark coffee.</desc>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6efe6" />
+      <stop offset="1" stop-color="#e8d9c5" />
+    </linearGradient>
+    <linearGradient id="coffee" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3b2314" />
+      <stop offset="0.5" stop-color="#6b4026" />
+      <stop offset="1" stop-color="#3b2314" />
+    </linearGradient>
+    <linearGradient id="porcelain" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#d9d4cc" />
+      <stop offset="0.35" stop-color="#ffffff" />
+      <stop offset="1" stop-color="#cfc9c0" />
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#wall)" />
+  <rect y="270" width="640" height="90" fill="#b98b5e" />
+  <ellipse cx="320" cy="282" rx="170" ry="26" fill="#a37549" />
+  <ellipse cx="320" cy="276" rx="160" ry="22" fill="url(#porcelain)" stroke="#bdb5aa" stroke-width="2" />
+  <path d="M220 150 L420 150 L400 262 Q320 284 240 262 Z" fill="url(#porcelain)" stroke="#bdb5aa" stroke-width="2" />
+  <path d="M420 172 Q478 172 474 210 Q470 246 406 240" fill="none" stroke="#e4ded6" stroke-width="16" stroke-linecap="round" />
+  <path d="M420 172 Q478 172 474 210 Q470 246 406 240" fill="none" stroke="#bdb5aa" stroke-width="2" />
+  <ellipse cx="320" cy="150" rx="100" ry="16" fill="url(#coffee)" stroke="#bdb5aa" stroke-width="2" />
+  <ellipse cx="300" cy="147" rx="40" ry="5" fill="#a8774f" opacity="0.6" />
+  <g fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" opacity="0.85">
+    <path d="M280 120 C260 100 300 84 280 60 C266 44 290 30 284 16" />
+    <path d="M320 124 C300 104 340 88 320 64 C306 48 330 34 324 20" />
+    <path d="M360 120 C340 100 380 84 360 60 C346 44 370 30 364 16" />
+  </g>
+</svg>

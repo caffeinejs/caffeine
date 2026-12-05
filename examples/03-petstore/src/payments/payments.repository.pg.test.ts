@@ -79,7 +79,7 @@ describe.skipIf(!up)('PaymentsRepository on PostgreSQL', { timeout: 60_000 }, ()
     } finally {
       try {
         if (created) {
-          await admin?.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`)
+          await admin?.query(`DROP DATABASE IF EXISTS ${DATABASE}`)
         }
       } finally {
         await admin?.end()

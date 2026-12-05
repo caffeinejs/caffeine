@@ -5,7 +5,15 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { ErrStaticManifest, MANIFEST_FILE, parseManifest } from './manifest.js'
+import {
+  ErrStaticManifest,
+  MANIFEST_FILE,
+  VARIANT_DIRECTORY,
+  matchesAny,
+  parseManifest,
+  pathRule,
+  pathServed,
+} from './manifest.js'
 import { readManifest } from './read.js'
 
 const committed = fileURLToPath(new URL('../_tests/_testdata/manifest', import.meta.url))
@@ -43,7 +51,7 @@ describe('readManifest', () => {
     expect(Object.keys(manifest.files)).toEqual(['assets/app.js', 'favicon.svg'])
     expect(manifest.files['assets/app.js']!.variants.br).toEqual({
       hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
-      path: '.static-variants/oXLO3K5HR0thXFTVEKXYSo3qMDLpWFh0MLQTU4vj8zM.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br',
+      path: '.static-variants/app.js.a172cedcae47474b.dc068c8ef3993bc2.br',
       size: 512,
     })
     expect(manifest.files['favicon.svg']!.variants).toEqual({})
@@ -113,11 +121,6 @@ describe('readManifest', () => {
       { 'a.svg': { ...file, type: 'image/svg+xml\r\nx-injected: 1' } },
       '"files.a.svg.type" is not a header value',
     ],
-    [
-      'a dotfile',
-      { 'config/.env': file },
-      '"files.config/.env" has a segment starting with ".", which is never served',
-    ],
     ['a file that is not an object', { 'a.svg': 'a.svg' }, '"files.a.svg" is not an object'],
     ['an empty type', { 'a.svg': { ...file, type: '' } }, '"files.a.svg.type" is not a string'],
     ['variants that are a list', { 'a.svg': { ...file, variants: [] } }, '"files.a.svg.variants" is not an object'],
@@ -128,25 +131,30 @@ describe('readManifest', () => {
     ],
     [
       'an encoding it does not read',
-      { 'a.svg': { ...file, variants: { zstd: {} } } },
-      '"files.a.svg.variants.zstd" is not an encoding this server reads',
+      { 'a.svg': { ...file, variants: { deflate: {} } } },
+      '"files.a.svg.variants.deflate" is not an encoding this server reads',
     ],
     [
       'a variant out of the root',
       { 'a.svg': { ...file, variants: { br: { hash: file.hash, path: '/etc/passwd', size: 1 } } } },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.br", the path the build writes it at',
     ],
     // A variant's bytes are sent as the file's: a hand-written manifest must not publish `.env` through one.
     [
       'a variant that points at a dotfile',
       { 'a.svg': { ...file, variants: { gzip: { hash: file.hash, path: '.env', size: 1 } } } },
-      '"files.a.svg.variants.gzip.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.gz", the path the build writes it at',
+      '"files.a.svg.variants.gzip.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.gz", the path the build writes it at',
     ],
     // Named by its file's hash and its own, a variant at another path is a file of the site, or another file's.
     [
       'a variant at a file of the site',
       { 'a.svg': { ...file, variants: { br: { hash: file.hash, path: 'a.svg.br', size: 1 } } } },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.br", the path the build writes it at',
+    ],
+    [
+      'a zstd variant at a file of the site',
+      { 'a.svg': { ...file, variants: { zstd: { hash: file.hash, path: 'a.svg.zst', size: 1 } } } },
+      '"files.a.svg.variants.zstd.path" is not ".static-variants/a.svg.acdb1373d1761939.acdb1373d1761939.zst", the path the build writes it at',
     ],
     // Bytes that do hash as listed, built for another file: sent as this one's, they would answer with that file.
     [
@@ -157,33 +165,53 @@ describe('readManifest', () => {
           variants: {
             br: {
               hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
-              path: '.static-variants/oXLO3K5HR0thXFTVEKXYSo3qMDLpWFh0MLQTU4vj8zM.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br',
+              path: '.static-variants/app.js.a172cedcae47474b.dc068c8ef3993bc2.br',
               size: 1,
             },
           },
         },
       },
-      '"files.a.svg.variants.br.path" is not ".static-variants/rNsTc9F2GTnLXaozMiIymFKVgUZKkK-uOZJ-eu-O3UY.3AaMjvOZO8KpKL_ledZHabZeRWKB93lFQCovYxMqhg4.br", the path the build writes it at',
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.dc068c8ef3993bc2.br", the path the build writes it at',
+    ],
+    // Named like this file, but by another file's bytes: an index.html of another directory.
+    [
+      'a variant of another file of the same name',
+      {
+        'a.svg': {
+          ...file,
+          variants: {
+            br: {
+              hash: '3AaMjvOZO8KpKL/ledZHabZeRWKB93lFQCovYxMqhg4=',
+              path: '.static-variants/a.svg.e3b0c44298fc1c14.dc068c8ef3993bc2.br',
+              size: 1,
+            },
+          },
+        },
+      },
+      '"files.a.svg.variants.br.path" is not ".static-variants/a.svg.acdb1373d1761939.dc068c8ef3993bc2.br", the path the build writes it at',
     ],
   ])('refuses %s, naming the field', async (_case, files, detail) => {
     expect(firstLine(await refusal(JSON.stringify({ version: 1, files })))).toBe(`Cannot serve "${root}": ${detail}`)
   })
 
-  // The dot-segment rule must not cost an application its ACME challenge or security.txt.
-  it('reads a file under a leading .well-known, and no other dot segment', async () => {
-    await writeFile(
-      join(root, MANIFEST_FILE),
-      JSON.stringify({ version: 1, files: { '.well-known/security.txt': file } }),
-    )
+  // The build's own directory is never a file of the site, under any dotfile policy.
+  it('refuses a file under .static-variants', async () => {
+    expect(
+      firstLine(await refusal(JSON.stringify({ version: 1, files: { '.static-variants/sample.txt': file } }))),
+    ).toBe(`Cannot serve "${root}": "files..static-variants/sample.txt" is under the build's own .static-variants/`)
+    expect(() =>
+      parseManifest(JSON.stringify({ version: 1, files: { '.static-variants/sample.txt': file } }), root, true),
+    ).toThrow(ErrStaticManifest)
+  })
 
-    expect(Object.keys((await readManifest(root)).files)).toEqual(['.well-known/security.txt'])
-    expect(firstLine(await refusal(JSON.stringify({ version: 1, files: { 'a/.well-known/x.txt': file } })))).toBe(
-      `Cannot serve "${root}": "files.a/.well-known/x.txt" has a segment starting with ".", which is never served`,
-    )
+  it("may list a dotfile, which the mount's policy decides", async () => {
+    await writeFile(join(root, MANIFEST_FILE), JSON.stringify({ version: 1, files: { '.env': file } }))
+
+    expect(Object.keys((await readManifest(root)).files)).toEqual(['.env'])
   })
 })
 
-describe('portable manifest grammar', () => {
+describe('strict manifest grammar', () => {
   const file = {
     hash: '47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=',
     lastModified: '2026-11-18T07:30:00Z',
@@ -193,26 +221,26 @@ describe('portable manifest grammar', () => {
   }
 
   it.each(['2026-11-18T07:30:00', '2026-11-18T07:30:00.001Z', '2026-02-30T07:30:00Z'])(
-    'requires the timestamp emitted by the writer for portable records (%s)',
+    'requires the timestamp emitted by the writer in a strict manifest (%s)',
     lastModified => {
       const text = JSON.stringify({ version: 1, files: { 'a.txt': { ...file, lastModified } } })
-      expect(() => parseManifest(text, 'release', 1)).toThrow('UTC timestamp to the second')
+      expect(() => parseManifest(text, 'release', true)).toThrow('UTC timestamp to the second')
       expect(parseManifest(text, 'legacy').files['a.txt']?.lastModified).toBe(lastModified)
     },
   )
 
-  it('requires distinct UTF-8 encodings for portable identity keys', () => {
+  it('requires distinct UTF-8 encodings for identity keys in a strict manifest', () => {
     const invalid = JSON.stringify({ version: 1, files: { ['\ud800']: file, '\ufffd': file } })
-    expect(() => parseManifest(invalid, 'release', 2)).toThrow('ill-formed Unicode')
+    expect(() => parseManifest(invalid, 'release', true)).toThrow('ill-formed Unicode')
     expect(Object.keys(parseManifest(invalid, 'legacy').files)).toHaveLength(2)
 
     const valid = JSON.stringify({ version: 1, files: { '📁/a': file } })
-    expect(parseManifest(valid, 'release', 1).files['📁/a']).toEqual(file)
+    expect(parseManifest(valid, 'release', true).files['📁/a']).toEqual(file)
   })
 
-  it('reserves the manifest filename in a portable release', () => {
+  it('reserves the manifest filename in a strict manifest', () => {
     const text = JSON.stringify({ version: 1, files: { [MANIFEST_FILE]: file } })
-    expect(() => parseManifest(text, 'release', 1)).toThrow('reserved for the release manifest')
+    expect(() => parseManifest(text, 'release', true)).toThrow('reserved for the release manifest')
   })
 
   it.each([
@@ -222,9 +250,83 @@ describe('portable manifest grammar', () => {
       'a stored variant path',
       { version: 1, files: { 'a.txt': { ...file, variants: { gzip: { size: 0, hash: file.hash } } } } },
     ],
-  ])('rejects a portable manifest missing %s', (_field, manifest) => {
-    expect(() => parseManifest(JSON.stringify(manifest), 'release', 1)).toThrow(
+  ])('rejects a strict manifest missing %s', (_field, manifest) => {
+    expect(() => parseManifest(JSON.stringify(manifest), 'release', true)).toThrow(
       expect.objectContaining({ code: 'ERR_STATIC_MANIFEST' }),
     )
+  })
+})
+
+describe('pathRule', () => {
+  it('keeps .static-variants and its files out under allow', () => {
+    expect(pathRule(VARIANT_DIRECTORY, 'allow')).toBe('variant')
+    expect(pathRule(`${VARIANT_DIRECTORY}/a.br`, 'allow')).toBe('variant')
+  })
+})
+
+describe('matchesAny', () => {
+  it('matches a dot segment', () => {
+    expect(matchesAny('secret/.env', ['secret/**'])).toBe(true)
+    expect(matchesAny('.env', ['**'])).toBe(true)
+    expect(matchesAny('.env', ['.env'])).toBe(true)
+    expect(matchesAny('.env', ['*.txt'])).toBe(false)
+  })
+
+  it('matches a dot segment inside a group, and keeps a set that refuses a dot', () => {
+    expect(matchesAny('.well-known/.note.txt', ['{.well-known,public}/*.txt'])).toBe(true)
+    expect(matchesAny('.env', ['[!.]*'])).toBe(false)
+    expect(matchesAny('env', ['[!.]*'])).toBe(true)
+  })
+
+  it('matches a literal dot segment and a wildcard over a dotfile in one glob', () => {
+    expect(matchesAny('.well-known/.note.txt', ['.well-known/*.txt'])).toBe(true)
+    expect(matchesAny('a/.note.txt', ['.well-known/*.txt'])).toBe(false)
+  })
+
+  it('matches nothing when there is no glob', () => {
+    expect(matchesAny('a', [])).toBe(false)
+  })
+
+  it('reads a set as a set, a leading ] included, and does not throw on an unclosed one', () => {
+    expect(matchesAny('.env', ['[^.]*'])).toBe(false)
+    expect(matchesAny('.env', ['[.]env'])).toBe(true)
+    expect(matchesAny(']x', ['[]]x'])).toBe(true)
+    expect(matchesAny('.a', ['[].]a'])).toBe(true)
+    expect(() => matchesAny('a', ['[a'])).not.toThrow()
+  })
+
+  it('matches a dot segment through an extglob group', () => {
+    expect(matchesAny('.env', ['@(.env|x)'])).toBe(true)
+  })
+
+  it('reads a dot that starts a pattern of an extglob group as starting the segment', () => {
+    expect(matchesAny('.outer/.env', ['*/@(x|.env)'])).toBe(true)
+    expect(matchesAny('.outer/.env', ['*/@(x|.txt)'])).toBe(false)
+  })
+
+  it('keeps a dot in a set inside a segment literal', () => {
+    expect(matchesAny('.a/x.y', ['*/x[.]y'])).toBe(true)
+    expect(matchesAny('.a/xzy', ['*/x[.]y'])).toBe(false)
+  })
+})
+
+describe('pathServed', () => {
+  it('hides everything under a directory a glob names', () => {
+    const rules = { dotfiles: 'well-known', exclude: ['secret'] } as const
+
+    expect(pathServed('secret', rules)).toBe('hide')
+    expect(pathServed('secret/a/x.txt', rules)).toBe('hide')
+    expect(pathServed('secrets.txt', rules)).toBe('serve')
+  })
+
+  it('hides the files a glob names but not the directory holding them', () => {
+    const rules = { dotfiles: 'well-known', exclude: ['secret/**'] } as const
+
+    expect(pathServed('secret', rules)).toBe('serve')
+    expect(pathServed('secret/x.txt', rules)).toBe('hide')
+  })
+
+  it("denies a dotfile under 'deny'", () => {
+    expect(pathServed('.git/config.txt', { dotfiles: 'deny', exclude: [] })).toBe('deny')
   })
 })

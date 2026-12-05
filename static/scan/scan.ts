@@ -7,9 +7,10 @@ import { Second } from '@caffeinejs/std/duration'
 
 import { contentTypeOf } from '../content_type.js'
 import {
-  MANIFEST_FILE,
-  VARIANT_DIRECTORY,
+  covers,
   nameProblem,
+  pathRule,
+  type DotfilePolicy,
   type ManifestFile,
   validContentTypeHeader,
 } from '../manifest/manifest.js'
@@ -17,6 +18,8 @@ import { ErrStaticBuild } from './errors.js'
 
 /** What the scan reads besides the fixed rules. */
 export interface ScanOptions {
+  /** Which paths with a segment starting with `.` are kept. `'deny'` reads as `'ignore'`. Default `'well-known'`. */
+  readonly dotfiles?: DotfilePolicy
   /** Globs on root-relative paths, matched after the fixed rules. */
   readonly exclude?: readonly string[]
   /** Extension (`'.xyz'`) or root-relative path to content type, over the built-in table. */
@@ -49,14 +52,14 @@ export interface ScanResult {
  * Walks `root` and decides, file by file, what is served.
  *
  * Fixed rules first: a symlink or anything else that is not a regular file is skipped; a file in the build's own
- * `.static-variants/` is skipped as a `variant`; any other path with a segment starting with `.` is skipped, but under
- * a leading `.well-known/`; the manifest is skipped. Then the names: one holding a character the router or a URL reads
- * as syntax, a control character, or not in Unicode NFC fails the scan. Then `exclude`. Then the type: a file nothing types fails the scan. Every file a rule drops is in `skipped`.
+ * `.static-variants/` is skipped as a `variant`; a path with a segment starting with `.` is skipped as a dotfile unless
+ * `dotfiles` keeps it; the manifest is skipped. Then the names: one holding a character the router or a URL reads
+ * as syntax, a control character, or not in Unicode NFC fails the scan. Then `exclude`, which matches segments starting with `.` too, and skips every file under a directory it names. Then the type: a file nothing types fails the scan. Every file a rule drops is in `skipped`.
  *
  * @throws {@link ErrStaticBuild} naming the files a name or a type refuses, or a root that cannot be read
  */
 export async function scan(root: string, options: ScanOptions = {}): Promise<ScanResult> {
-  const { exclude = [], types = {} } = options
+  const { dotfiles = 'well-known', exclude = [], types = {} } = options
   let entries: Dirent[]
 
   try {
@@ -77,7 +80,7 @@ export async function scan(root: string, options: ScanOptions = {}): Promise<Sca
   const invalidTypes: string[] = []
 
   for (const { entry, path } of listed) {
-    const reason = fixedRule(entry, path)
+    const reason = fixedRule(entry, path, dotfiles)
 
     if (reason !== undefined) {
       skipped.push({ path, reason })
@@ -91,7 +94,7 @@ export async function scan(root: string, options: ScanOptions = {}): Promise<Sca
       continue
     }
 
-    if (exclude.some(glob => posix.matchesGlob(path, glob))) {
+    if (covers(path, exclude)) {
       skipped.push({ path, reason: 'excluded' })
       continue
     }
@@ -159,7 +162,7 @@ export async function hashFile(path: string): Promise<{ hash: string; size: numb
   return { hash: hash.digest('base64'), size }
 }
 
-function fixedRule(entry: Dirent, path: string): SkipReason | undefined {
+function fixedRule(entry: Dirent, path: string, dotfiles: DotfilePolicy): SkipReason | undefined {
   if (entry.isSymbolicLink()) {
     return 'symlink'
   }
@@ -168,20 +171,7 @@ function fixedRule(entry: Dirent, path: string): SkipReason | undefined {
     return 'not-a-file'
   }
 
-  if (path.startsWith(`${VARIANT_DIRECTORY}/`)) {
-    return 'variant'
-  }
-
-  const segments = path.split('/')
-  if (segments.some((segment, i) => segment.startsWith('.') && !(i === 0 && segment === '.well-known'))) {
-    return 'dotfile'
-  }
-
-  if (path === MANIFEST_FILE) {
-    return 'manifest'
-  }
-
-  return undefined
+  return pathRule(path, dotfiles)
 }
 
 function untypedError(root: string, paths: readonly string[]): ErrStaticBuild {
@@ -217,6 +207,6 @@ function listOf(problems: readonly string[]): string {
   return problems.length > 5 ? `${shown}; and ${problems.length - 5} more` : shown
 }
 
-function isoSecond(mtimeMs: number): string {
+export function isoSecond(mtimeMs: number): string {
   return new Date(Math.floor(mtimeMs / Second) * Second).toISOString().replace('.000Z', 'Z')
 }
