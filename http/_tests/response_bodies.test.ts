@@ -95,7 +95,7 @@ describe('a handler that returns a Blob, a File or an ArrayBuffer sends the byte
     await expectPatterned(res, { type: PDF })
   })
 
-  it('sends an ArrayBuffer as bytes, as Fastify sends a Uint8Array', async () => {
+  it('sends an ArrayBuffer as bytes under application/octet-stream', async () => {
     await expectPatterned(await app.request('/bodies/array-buffer'), { type: OCTET })
   })
 

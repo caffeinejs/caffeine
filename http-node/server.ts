@@ -3,8 +3,7 @@ import type { ListenOptions, Server as NetServer } from 'node:net'
 import { ErrApplicationClosed } from '@caffeinejs/application'
 import type { Logger } from '@caffeinejs/application/logger'
 import type { ServerAddress } from '@caffeinejs/http'
-import { type HostedServer, type HTTPServer, logListening } from '@caffeinejs/http/platform'
-import inject from 'light-my-request'
+import { FetchServer, type HostedServer, type HTTPServer, logListening } from '@caffeinejs/http/platform'
 
 import {
   closeServer,
@@ -13,14 +12,12 @@ import {
   type NodeHTTPServer,
   type OpenConnections,
 } from './connections.js'
-import { fetchInProcess } from './inject.js'
-import { serveNode, type NodePlatform, type NodeResponse } from './platform.js'
 
 /** One server the Node adapter built. */
 export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
   readonly #server: NodeHTTPServer
   readonly #engine: HTTPServer
-  readonly #platform: NodePlatform
+  readonly #inProcess: FetchServer
   readonly #listen: ListenOptions | undefined
   readonly #open: OpenConnections
   readonly #logger: Logger
@@ -30,14 +27,13 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
   constructor(
     server: NodeHTTPServer,
     engine: HTTPServer,
-    platform: NodePlatform,
     listen: ListenOptions | undefined,
     open: OpenConnections,
     logger: Logger,
   ) {
     this.#server = server
     this.#engine = engine
-    this.#platform = platform
+    this.#inProcess = new FetchServer(engine)
     this.#listen = listen
     this.#open = open
     this.#logger = logger
@@ -56,13 +52,7 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
       return Promise.reject(new ErrApplicationClosed('reach the server'))
     }
 
-    // Served through the Node platform as a socket's request is, and counted toward `close()` only until answered:
-    // a body a test never reads cannot hold it.
-    return fetchInProcess(
-      injection => inject((_req, res) => serveNode(this.#engine, this.#platform, res as NodeResponse, true), injection),
-      input,
-      options,
-    )
+    return this.#inProcess.request(input, options)
   }
 
   /** As {@link request}: the server listens itself, so a request handed to it here has no connection to keep. */

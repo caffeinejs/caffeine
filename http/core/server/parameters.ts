@@ -44,7 +44,7 @@ export const engineCompilers: IRouteCompilers<Context> = {
   },
 }
 
-/** The port `host` names, or `null` when it names none, as Fastify's `request.port` reads it. Handles `[::1]:8080`. */
+/** The port `host` names, or `null` when it names none. Handles `[::1]:8080`. */
 export function portOf(host: string): number | null {
   const colon = host.lastIndexOf(':')
 

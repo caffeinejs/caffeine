@@ -95,8 +95,8 @@ export class ConsoleLogger implements Logger {
 
   child(bindings: Bindings, options?: ChildOptions): Logger {
     return new ConsoleLogger({
-      // An empty level means the caller named none, so the parent's is inherited: Fastify derives its
-      // per-request child with the route's `logLevel`, which is `''` unless the route set one.
+      // An empty level means the caller named none, so the parent's is inherited: a host that derives a
+      // per-request child passes `''` for a route that set no level.
       level: options?.level || this.#level,
       bindings: { ...this.#bindings, ...bindings },
     })

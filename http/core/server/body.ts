@@ -7,7 +7,7 @@ import { ErrHTTP, ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedM
 import { mediaTypeEssence } from '../error/serializer.js'
 import { parseQuery } from './query.js'
 
-/** The methods whose request body is read, as Fastify reads it: never a GET, HEAD or TRACE body. */
+/** The methods whose request body is read: never a GET, HEAD or TRACE body. */
 export const BODY_METHODS: ReadonlySet<string> = new Set(['DELETE', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'QUERY'])
 
 /** The largest body a route reads unless the server or the route says otherwise. */
@@ -26,7 +26,7 @@ type ReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['re
 
 const EMPTY = new Uint8Array(0)
 const DECODER = new TextDecoder()
-// Fastify's defaults: a `__proto__` key, or a `constructor` holding `prototype`, refuses the body.
+// A `__proto__` key, or a `constructor` holding `prototype`, refuses the body.
 const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'error' } as const
 
 /** A body something read or decoded before the route did: the route cannot read the bytes the client sent. Answers 500. */

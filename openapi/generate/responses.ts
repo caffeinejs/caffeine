@@ -1,5 +1,12 @@
 import { hasFileSchema } from '@caffeinejs/application/schema'
-import { mediaTypeEssence, ProblemSchema, statusPhrase, type IRoute } from '@caffeinejs/http'
+import {
+  isRouteResponse,
+  mediaTypeEssence,
+  ProblemSchema,
+  statusPhrase,
+  type IRoute,
+  type RouteResponse,
+} from '@caffeinejs/http'
 
 import type { ResponseDetail } from '../decorators/detail.js'
 import type { OpenAPIOptions } from '../options.js'
@@ -27,6 +34,9 @@ const RANGES: Record<string, string> = {
  * the validation failure the error handler answers whenever a request slot has a schema, one status for the body
  * and another for the parameters, and the 401/403 pair on a route
  * the authorization pipeline protects. Anything declared explicitly always wins over an inferred entry.
+ *
+ * A route whose entries are all response objects is assumed no success response; an error status listing every format
+ * the error handler serves, without schemas, is documented as the problem it sends.
  */
 export function deriveResponses(
   route: IRoute<unknown>,
@@ -39,20 +49,32 @@ export function deriveResponses(
 ): Record<string, ResponseObject> {
   const responses = new Map<string, ResponseObject>()
 
-  // 1. Success, from @Status and @Produces. A 204 carries no content by definition.
+  // 1. Success, from @Status and @Produces. A 204 carries no content by definition. A route whose entries are all
+  // response objects lists every status it answers, so none is assumed, unless it declared a status of its own.
   const successStatus = String(route.statusCode ?? 200)
   const successTypes = responseMediaTypes(route)
   const headers = deriveHeaders(route)
+  const entries = Object.values(route.schema?.response ?? {})
+  const objects = new Set<string>()
 
-  responses.set(successStatus, {
-    description: reasonOf(successStatus) ?? 'Success',
-    ...(headers === undefined ? {} : { headers }),
-    ...(successStatus === '204' ? {} : { content: emptyContent(successTypes) }),
-  })
+  if (route.statusCode !== undefined || entries.length === 0 || !entries.every(isRouteResponse)) {
+    responses.set(successStatus, {
+      description: reasonOf(successStatus) ?? 'Success',
+      ...(headers === undefined ? {} : { headers }),
+      ...(successStatus === '204' ? {} : { content: emptyContent(successTypes) }),
+    })
+  }
 
-  // 2. Declared response schemas.
+  // 2. Declared response schemas, and response objects as written.
   for (const [status, authored] of Object.entries(route.schema?.response ?? {})) {
     const key = normalizeStatus(status)
+
+    if (isRouteResponse(authored)) {
+      responses.set(key, responseOf(authored, key, status, options, registry, context, problemMediaTypes))
+      objects.add(key)
+      continue
+    }
+
     const schema = registry.register(authored, 'output', `${context} response.${status}`)
     const existing = responses.get(key)
 
@@ -67,6 +89,17 @@ export function deriveResponses(
             ),
           }),
     })
+  }
+
+  // The route's own headers sit under the success response an author wrote as an object, the author's winning.
+  const success = responses.get(successStatus)
+  if (objects.has(successStatus) && success !== undefined && headers !== undefined) {
+    const authored = new Set(Object.keys(success.headers ?? {}).map(name => name.toLowerCase()))
+    const merged = {
+      ...success.headers,
+      ...Object.fromEntries(Object.entries(headers).filter(([name]) => !authored.has(name.toLowerCase()))),
+    }
+    responses.set(successStatus, { ...success, headers: merged })
   }
 
   // 3. Inferred, never overwriting anything declared. A failed body and failed parameters answer apart, and a file body
@@ -92,6 +125,72 @@ export function deriveResponses(
   return Object.fromEntries([...responses].sort(byStatus))
 }
 
+/** A response object as written: its description, its headers and its media types, each with its schema or `{}`. */
+function responseOf(
+  entry: RouteResponse,
+  key: string,
+  status: string,
+  options: OpenAPIOptions,
+  registry: ComponentRegistry,
+  context: string,
+  problemMediaTypes: readonly string[],
+): ResponseObject {
+  const headers = Object.entries(entry.headers ?? {}).map(([name, { description, schema }]): [string, HeaderObject] => [
+    name,
+    {
+      ...(description === undefined ? {} : { description }),
+      schema:
+        schema === undefined
+          ? { type: 'string' }
+          : registry.register(schema, 'output', `${context} response.${status} header ${name}`),
+    },
+  ])
+
+  const bodyless = key === '204' || key === '205' || key === '304'
+  const content = entry.content ?? {}
+  const problem =
+    isErrorStatus(key) &&
+    problemMediaTypes.every(type =>
+      Object.keys(content).some(
+        listed => mediaTypeEssence(listed) === mediaTypeEssence(type) && content[listed]?.schema === undefined,
+      ),
+    )
+
+  let problemSchema: SchemaObject | undefined
+  const problemOf = (): SchemaObject =>
+    (problemSchema ??= registry.register(
+      options.errorSchema ?? ProblemSchema,
+      'output',
+      `${context} response.${status}`,
+    ))
+
+  return {
+    description: entry.description ?? reasonOf(key) ?? 'Response',
+    ...(headers.length === 0 ? {} : { headers: Object.fromEntries(headers) }),
+    ...(bodyless || entry.content === undefined
+      ? {}
+      : {
+          content: Object.fromEntries(
+            Object.entries(content).map(([type, { schema }]): [string, MediaTypeObject] => [
+              type,
+              schema !== undefined
+                ? { schema: registry.register(schema, 'output', `${context} response.${status} ${type}`) }
+                : problem && problemMediaTypes.some(listed => mediaTypeEssence(listed) === mediaTypeEssence(type))
+                  ? problemContent(type, problemOf)
+                  : {},
+            ]),
+          ),
+        }),
+  }
+}
+
+/** Whether a status is an error: a `4XX` or `5XX` range, or a number from 400 to 599. */
+function isErrorStatus(status: string): boolean {
+  return (
+    status === '4XX' || status === '5XX' || (/^\d+$/.test(status) && Number(status) >= 400 && Number(status) <= 599)
+  )
+}
+
 function addInferred(
   responses: Map<string, ResponseObject>,
   status: string,
@@ -104,21 +203,23 @@ function addInferred(
     return
   }
 
-  const schema = registry.register(options.errorSchema ?? ProblemSchema, 'output', `${context} response.${status}`)
+  let schema: SchemaObject | undefined
+  const problem = (): SchemaObject =>
+    (schema ??= registry.register(options.errorSchema ?? ProblemSchema, 'output', `${context} response.${status}`))
 
   responses.set(status, {
     description: reasonOf(status) ?? 'Error',
-    content: Object.fromEntries(problemMediaTypes.map(mediaType => [mediaType, problemContent(mediaType, schema)])),
+    content: Object.fromEntries(problemMediaTypes.map(mediaType => [mediaType, problemContent(mediaType, problem)])),
   })
 }
 
 // The server picks the format from `Accept`, so the document lists every one. The two JSON formats are the problem
 // itself, Markdown is text, and a format the application added has a shape only its serializer knows.
-function problemContent(mediaType: string, schema: SchemaObject): MediaTypeObject {
+function problemContent(mediaType: string, schema: () => SchemaObject): MediaTypeObject {
   switch (mediaTypeEssence(mediaType)) {
     case 'application/json':
     case 'application/problem+json':
-      return { schema }
+      return { schema: schema() }
     case 'text/markdown':
       return { schema: { type: 'string' } }
     default:

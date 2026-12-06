@@ -1,14 +1,18 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
-import type { AnySchema } from '@caffeinejs/application/schema'
+import { isStandardSchema, isTypeBoxSchema, type AnySchema } from '@caffeinejs/application/schema'
 import type { Ctor, InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
+import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import type { Guard } from '../guards/guard.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { UseEntry } from '../middleware/use_list.js'
+import { isPlainObject } from './_merge.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
 
 /**
@@ -97,8 +101,158 @@ export interface RouteValidationSchema {
    * declared properties — a handler returning a non-conforming object is not rejected, its extra fields are simply
    * omitted. A codec in it is encoded first, so `$t.Duration()` sends `"5s"`. A string the handler returns is sent as
    * it is.
+   *
+   * A status takes a schema, or a {@link RouteResponse}. A route whose entries are all response objects lists every
+   * status it answers.
    */
-  response?: Record<number | string, AnySchema>
+  response?: Record<number | string, AnySchema | RouteResponse>
+}
+
+/**
+ * One response of a route: what the status means, its body by media type and the headers it carries.
+ *
+ * A media type matches the answer's `Content-Type` without parameters, else `'*\/*'` does; `'text/*'` matches nothing.
+ * An answer written as JSON is serialized with the matched schema. Under a media type `content` does not list, it fails
+ * with `ErrInvalidPayloadType`, a `500`, when `content` declares a schema, which it would bypass, and goes out as
+ * `JSON.stringify` writes it otherwise. A string, bytes or a stream go out as they are. Without `content` the response
+ * has no body and nothing is checked.
+ */
+export interface RouteResponse {
+  /** What the response means, for a reader such as a generated document. Default: the status's reason phrase. */
+  readonly description?: string
+  /** The body by media type, such as `'text/html; charset=utf-8'` or `'*\/*'`, each at most once. */
+  readonly content?: Readonly<Record<string, RouteResponseContent>>
+  /** The headers it carries, by name, for a reader such as a generated document; never checked when sent. */
+  readonly headers?: Readonly<Record<string, RouteResponseHeader>>
+}
+
+/** One media type of a {@link RouteResponse}. */
+export interface RouteResponseContent {
+  /** The schema an answer written as JSON under this type is serialized with. Absent: a body no schema describes. */
+  readonly schema?: AnySchema
+}
+
+/** One header of a {@link RouteResponse}, other than `Content-Type`, which its media types give. */
+export interface RouteResponseHeader {
+  readonly description?: string
+  /** Its value's schema. Default, in a generated document: a string. */
+  readonly schema?: AnySchema
+}
+
+const RESPONSE_KEYS = new Set(['description', 'content', 'headers'])
+const CONTENT_KEYS = new Set(['schema'])
+const HEADER_KEYS = new Set(['description', 'schema'])
+
+function isSchema(value: unknown): boolean {
+  return isTypeBoxSchema(value) || isStandardSchema(value) || (typeof value === 'function' && '~standard' in value)
+}
+
+// A `$t` schema is a plain object with no string keys, so it has to be excluded explicitly.
+function isMap(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value) && !isSchema(value)
+}
+
+function hasOnly(value: Record<string, unknown>, keys: ReadonlySet<string>): boolean {
+  return Object.keys(value).every(key => keys.has(key))
+}
+
+function shaped(entry: unknown): entry is Record<string, unknown> {
+  return isMap(entry) && hasOnly(entry, RESPONSE_KEYS)
+}
+
+function contentProblem(content: unknown): string | undefined {
+  if (!isMap(content)) {
+    return 'its content is not an object of media types'
+  }
+
+  const seen = new Map<string, string>()
+  for (const [type, media] of Object.entries(content)) {
+    if (!isMap(media) || !hasOnly(media, CONTENT_KEYS)) {
+      return `media type "${type}" takes { schema } only`
+    }
+
+    if (media.schema !== undefined && !isSchema(media.schema)) {
+      return `the schema of media type "${type}" is not a $t or Standard Schema`
+    }
+
+    const essence = mediaTypeEssence(type)
+    const first = seen.get(essence)
+    if (first !== undefined) {
+      return `"${first}" and "${type}" are one media type`
+    }
+
+    seen.set(essence, type)
+  }
+
+  return undefined
+}
+
+function headersProblem(headers: unknown): string | undefined {
+  if (!isMap(headers)) {
+    return 'its headers are not an object of headers'
+  }
+
+  for (const [name, header] of Object.entries(headers)) {
+    if (
+      !isMap(header) ||
+      !hasOnly(header, HEADER_KEYS) ||
+      (header.description !== undefined && typeof header.description !== 'string') ||
+      (header.schema !== undefined && !isSchema(header.schema))
+    ) {
+      return `header "${name}" takes { description, schema } only`
+    }
+
+    if (name.toLowerCase() === 'content-type') {
+      return `header "${name}" is given by the content's media types`
+    }
+  }
+
+  return undefined
+}
+
+function problemOf(entry: Record<string, unknown>): string | undefined {
+  if (entry.description !== undefined && typeof entry.description !== 'string') {
+    return 'its description is not a string'
+  }
+
+  if (entry.content !== undefined) {
+    const problem = contentProblem(entry.content)
+    if (problem !== undefined) {
+      return problem
+    }
+  }
+
+  return entry.headers === undefined ? undefined : headersProblem(entry.headers)
+}
+
+/** Whether `entry` is a well-formed {@link RouteResponse}. */
+export function isRouteResponse(entry: unknown): entry is RouteResponse {
+  return shaped(entry) && problemOf(entry) === undefined
+}
+
+/**
+ * Whether a `response` entry is a response object rather than a schema.
+ *
+ * @throws ErrConfiguration for an entry shaped as a response object that is malformed, naming `where`
+ */
+export function checkRouteResponse(entry: unknown, where: string): entry is RouteResponse {
+  if (!shaped(entry)) {
+    return false
+  }
+
+  const problem = problemOf(entry)
+  if (problem !== undefined) {
+    throw new ErrConfiguration(
+      errMessage(`Cannot compile "${where}": ${problem}`)
+        .solutions(
+          'Declare it as { description, content: { [mediaType]: { schema } }, headers: { [name]: { description, schema } } }',
+        )
+        .reference('@caffeinejs/http', ErrConfiguration)
+        .build(),
+    )
+  }
+
+  return true
 }
 
 /**
@@ -168,6 +322,8 @@ export interface RouteDetail {
      * application's routes skips it.
      */
     internal?: boolean
+    /** A reader that describes the routes lists the HEAD the server answers for this GET route beside it. */
+    head?: boolean
   }
 }
 

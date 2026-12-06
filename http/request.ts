@@ -11,6 +11,11 @@ export interface IRequest<
   THeaders = Record<string, string>,
   TBody = unknown,
 > {
+  /**
+   * The request as a web `Request`. Its body is held to the route's limit, as the route's own read is, except the
+   * runtime's own `Request` handed to `fetch`, which only the runtime's limit holds: read that body with
+   * `ctx.req.body()`.
+   */
   get raw(): Request
 
   /**

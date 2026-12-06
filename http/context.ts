@@ -160,8 +160,14 @@ export interface IContext<
    */
   get expired(): boolean
 
-  /** The route's compiled response serializer for `status`; `undefined` when its schema declares none. */
-  serializerFor(status: number): CompiledSerializer | undefined
+  /**
+   * The route's compiled response serializer for `status` and the answer's media type `type`, `'application/json'` by
+   * default; `undefined` when its schema declares none.
+   *
+   * @throws ErrInvalidPayloadType when the status's response `content` declares a schema and lists neither `type` nor
+   * `'*\/*'`
+   */
+  serializerFor(status: number, type?: string): CompiledSerializer | undefined
 
   /**
    * The request's principal. The authentication hook is the expected writer; a handler that needs a

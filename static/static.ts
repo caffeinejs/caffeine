@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
 import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { join, posix, relative } from 'node:path'
@@ -7,7 +8,9 @@ import {
   appendVary,
   ErrConfiguration,
   ErrRouteConflict,
+  kErrorHandlingOptions,
   literalPrefix,
+  mediaTypeEssence,
   normalizeRoutePath,
   parseRoutePattern,
   Router,
@@ -16,6 +19,9 @@ import {
   type HTTPSetupContext,
   type IContext,
   type RouteMatcher,
+  type RouteResponse,
+  type RouteResponseContent,
+  type RouteResponseHeader,
 } from '@caffeinejs/http'
 import { Day, Second, formatDuration, truncate } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -23,6 +29,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { asRequested, escaped, notFound, toDirectory, unslashed } from './_directory.js'
 import { StaticBuilder, kBuild } from './builder.js'
 import type { MountOptions, ResolvedMount, TrailingSlash } from './config.js'
+import { contentTypeOf } from './content_type.js'
 import { ErrStaticRouteConflict, ErrStaticScanInProduction } from './errors.js'
 import { JSON_LISTING, manifestListings, sendListing, type DirectoryListing, type ListingRenderer } from './listing.js'
 import { liveHandler } from './live.js'
@@ -39,7 +46,14 @@ import {
 import { readManifest } from './manifest/read.js'
 import { groupOf, negotiated, negotiatedGroups, negotiationOf, type NegotiatedGroup } from './negotiate.js'
 import { readFileEntry, scan, type ScanOptions } from './scan/scan.js'
-import { FileResponder, prepareFile, rootOnDisk, type FilePolicy, type PreparedFile } from './serve.js'
+import {
+  FileResponder,
+  prepareFile,
+  rootOnDisk,
+  type FilePolicy,
+  type PreparedFile,
+  type Representation,
+} from './serve.js'
 import { isDocumentRequest } from './spa.js'
 
 /** Authors static file serving through {@link StaticBuilder}. */
@@ -659,12 +673,28 @@ class StaticFiles implements HTTPPlugin {
     const routers = new Map<string, Router>()
     const location = locator(path)
 
+    const names = routeNames([...routes.keys()], atServer)
+    // What an error answers in, as the error handler negotiates it: every format it serves, none with a schema.
+    const error: RouteResponse = {
+      content: contentOf([...context.container.get(kErrorHandlingOptions).formats.values()].map(f => f.mediaType)),
+    }
+
     for (const [url, target] of routes) {
       const { anonymous, openapi } = target.mount
       // OpenAPI reads `{name}` in a path as a parameter, and the generator refuses one the route does not declare.
       const documented = openapi && !(target.kind === 'file' && target.alias === true) && !braced && !/[{}]/.test(url)
+      const atRoot = atServer(url) === '/' && context.server.basePath === ''
+      const { handler, responses } = routeOf(target, url, location, atRoot, error)
+      const chain = routerFor(routers, mine, anonymous, documented)
+        .get(url)
+        .name(names.get(url)!)
+        .schema({ response: responses })
 
-      routerFor(routers, mine, anonymous, documented).get(url).name(atServer(url)).handler(handlerOf(target, location))
+      if (documented) {
+        chain.detail('http', { head: true })
+      }
+
+      chain.handler(handler)
     }
 
     context.server.mount(...routers.values())
@@ -770,32 +800,349 @@ function routerFor(routers: Map<string, Router>, mine: symbol, anonymous: boolea
   return router
 }
 
-/** What answers `target`'s route, its directories redirected through `location`. */
-function handlerOf(target: RouteTarget, location: (directory: string) => string): StaticHandler {
+/** How each header static writes is described in a generated document. */
+const HEADER_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  'accept-ranges': 'Whether a range of the file may be asked for',
+  'cache-control': 'How the answer may be cached',
+  'content-encoding': 'How the body is compressed',
+  'content-length': 'The size of the body',
+  'content-range': 'The bytes sent, of the whole',
+  etag: "The file's validator",
+  'last-modified': 'When the file last changed',
+  location: 'The URL with a trailing slash',
+  vary: 'The request headers the answer depends on',
+  'x-content-type-options': 'Keeps the client to the content type',
+}
+
+/** What a route serves: its files' media types and the headers each answer about them carries, and its listings' types. */
+interface Served {
+  readonly types: readonly string[]
+  /** The types of the files a range can be taken of: those with bytes (an empty file answers a range whole). */
+  readonly rangedTypes: readonly string[]
+  /** Header names, `content-type` left out, of a 200, a 206 and a 304. */
+  readonly headers: ReadonlySet<string>
+  readonly rangeHeaders: ReadonlySet<string>
+  readonly notModifiedHeaders: ReadonlySet<string>
+  readonly listings: readonly string[]
+  /** Whether a file a range can be taken of is one that `Vary` is written before (negotiation or a fallback). */
+  readonly varies: boolean
+}
+
+/** `names` as response headers, each described when static knows it. */
+function headersOf(names: Iterable<string>): Record<string, RouteResponseHeader> {
+  return Object.fromEntries(
+    [...new Set(names)].map(name => [
+      name,
+      Object.hasOwn(HEADER_DESCRIPTIONS, name) ? { description: HEADER_DESCRIPTIONS[name] } : {},
+    ]),
+  )
+}
+
+function typeOf(file: PreparedFile): string {
+  return file.identity.headers['content-type']!
+}
+
+/** One `{}` per distinct media type essence, the first spelling of each, in the order first seen. */
+function contentOf(types: readonly string[]): Record<string, RouteResponseContent> {
+  const content: Record<string, RouteResponseContent> = {}
+  const seen = new Set<string>()
+
+  for (const type of types) {
+    const essence = mediaTypeEssence(type)
+
+    if (!seen.has(essence)) {
+      seen.add(essence)
+      content[type] = {}
+    }
+  }
+
+  return content
+}
+
+/**
+ * What serving `files` answers: a 200 carries the headers of each one's identity and variants
+ * (`Representation.headers`), a 206 those of the non-empty identities, which a range always takes, plus
+ * `content-range`, a 304 those of `Representation.notModified`; each adds `cache-control`, and `vary` when any of
+ * `files` is in `varying` (negotiation or a fallback writes it before answering that file).
+ */
+function servedOf(
+  files: readonly PreparedFile[],
+  listings: readonly string[],
+  varying: ReadonlySet<PreparedFile>,
+): Served {
+  const names = (representations: readonly Representation[], from: 'headers' | 'notModified') =>
+    representations.flatMap(representation => Object.keys(representation[from])).filter(name => name !== 'content-type')
+  const ranged = files.filter(file => file.identity.size > 0)
+  const extra = varying.size > 0 ? ['cache-control', 'vary'] : ['cache-control']
+
+  return {
+    types: files.map(typeOf),
+    rangedTypes: ranged.map(typeOf),
+    headers: new Set([
+      ...names(
+        files.flatMap(file => [file.identity, ...file.variants]),
+        'headers',
+      ),
+      ...extra,
+    ]),
+    rangeHeaders: new Set([
+      ...names(
+        ranged.map(file => file.identity),
+        'headers',
+      ),
+      'content-range',
+      ...extra,
+    ]),
+    notModifiedHeaders: new Set([
+      ...names(
+        files.flatMap(file => [file.identity, ...file.variants]),
+        'notModified',
+      ),
+      ...extra,
+    ]),
+    listings,
+    varies: ranged.some(file => varying.has(file)),
+  }
+}
+
+/**
+ * What a live mount serves under `types` (`[]` when it serves no file there): a 200 and a 206 carry
+ * `representationOf`'s identity headers (`content-length`, `etag`, `last-modified`, `x-content-type-options`,
+ * `accept-ranges`, `vary`; `static/serve.ts:181-197`) and `cache-control`, a 206 also `content-range`, a 304 `etag`,
+ * `last-modified`, `vary`, `cache-control`; `rangedTypes` is `types`.
+ */
+function liveServed(types: readonly string[], listings: readonly string[]): Served {
+  const identity = [
+    'content-length',
+    'etag',
+    'last-modified',
+    'x-content-type-options',
+    'accept-ranges',
+    'vary',
+    'cache-control',
+  ]
+
+  const serving = types.length > 0
+
+  return {
+    types,
+    rangedTypes: types,
+    headers: new Set(serving ? identity : []),
+    rangeHeaders: new Set(serving ? [...identity, 'content-range'] : []),
+    notModifiedHeaders: new Set(serving ? ['etag', 'last-modified', 'vary', 'cache-control'] : []),
+    listings,
+    varies: false,
+  }
+}
+
+/** The statuses of serving: a 200 when anything is served, 304 and 412 when files are, 206 and 416 when ranges are. */
+function servedResponses(served: Served, error: RouteResponse): Record<number, RouteResponse> {
+  const { types, rangedTypes, listings } = served
+  const responses: Record<number, RouteResponse> = {}
+
+  if (types.length > 0 || listings.length > 0) {
+    responses[200] = {
+      headers: headersOf([
+        ...served.headers,
+        ...(listings.length > 0 ? ['cache-control', 'x-content-type-options'] : []),
+      ]),
+      content: contentOf([...types, ...listings]),
+    }
+  }
+
+  if (types.length > 0) {
+    responses[304] = { headers: headersOf(served.notModifiedHeaders) }
+    responses[412] = error
+  }
+
+  if (rangedTypes.length > 0) {
+    responses[206] = { headers: headersOf(served.rangeHeaders), content: contentOf(rangedTypes) }
+    responses[416] = { headers: headersOf(['content-range', ...(served.varies ? ['vary'] : [])]) }
+  }
+
+  return responses
+}
+
+/** `error` with the `Vary` static writes before it is answered, as negotiation and a fallback do. */
+function varied(error: RouteResponse): RouteResponse {
+  return { ...error, headers: headersOf(['vary']) }
+}
+
+const MOVED: RouteResponse = {
+  description: 'Redirects to the URL with a trailing slash',
+  headers: headersOf(['location', 'cache-control']),
+}
+
+/**
+ * The name of each route, by its URL: its URL under the server's path in letters, digits and `_`, `*` read as `all`
+ * and the root as `index`; where it, or its HEAD's `_head`, reads like another's, 8 hex characters of its URL's
+ * SHA-256, then a count, keep it apart.
+ */
+function routeNames(urls: readonly string[], atServer: (url: string) => string): Map<string, string> {
+  const plain = (url: string): string =>
+    atServer(url)
+      .split('/')
+      .map(segment => (segment === '*' ? 'all' : segment.replaceAll(/[^A-Za-z0-9]+/g, '_').replaceAll(/^_+|_+$/g, '')))
+      .filter(segment => segment !== '')
+      .join('_') || 'index'
+  const plains = new Map(urls.map(url => [url, plain(url)]))
+  const owners = new Map<string, number>()
+
+  for (const name of plains.values()) {
+    for (const used of [name, `${name}_head`]) {
+      owners.set(used, (owners.get(used) ?? 0) + 1)
+    }
+  }
+
+  const names = new Map<string, string>()
+  const taken = new Set<string>()
+  const clashing: string[] = []
+
+  for (const [url, name] of plains) {
+    if (owners.get(name) === 1 && owners.get(`${name}_head`) === 1) {
+      names.set(url, name)
+      taken.add(name)
+      taken.add(`${name}_head`)
+    } else {
+      clashing.push(url)
+    }
+  }
+
+  for (const url of clashing.toSorted()) {
+    const hex = createHash('sha256').update(atServer(url)).digest('hex').slice(0, 8)
+    const base = `${plains.get(url)}_${hex}`
+    let name = base
+
+    for (let count = 2; taken.has(name) || taken.has(`${name}_head`); count++) {
+      name = `${base}_${count}`
+    }
+
+    names.set(url, name)
+    taken.add(name)
+    taken.add(`${name}_head`)
+  }
+
+  return names
+}
+
+/** What answers `target`'s route, and what it answers with, by status. */
+function routeOf(
+  target: RouteTarget,
+  url: string,
+  location: (directory: string) => string,
+  atRoot: boolean,
+  error: RouteResponse,
+): { readonly handler: StaticHandler; readonly responses: Record<number, RouteResponse> } {
+  const redirects = target.mount.trailingSlash.directory === 'redirect' && !atRoot
+
   switch (target.kind) {
-    case 'file':
-      return fileHandler(
-        target.file,
-        target.directory === undefined ? undefined : location(target.directory),
-        target.group,
-        target.mount.trailingSlash,
-      )
-    case 'directory':
-      return directoryHandler(
-        target.files,
-        new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
-        new Map(
-          [...target.listings].map(([lookup, entry]) => [lookup, { ...entry, location: location(entry.location) }]),
+    case 'file': {
+      const { group } = target
+      const files = group === undefined ? [target.file] : group.representations.map(r => r.responder.file)
+      // Negotiation writes `Vary` before a refusal; a 404 and a redirect are answered before it.
+      const refusal = group === undefined ? error : varied(error)
+      const responses = servedResponses(servedOf(files, [], new Set(group === undefined ? [] : files)), refusal)
+
+      if (target.directory === undefined && target.mount.trailingSlash.file === 'not-found') {
+        responses[404] = error
+      }
+
+      if (target.directory !== undefined && redirects) {
+        responses[301] = MOVED
+      }
+
+      if (group?.unmatched === 'not-acceptable') {
+        responses[406] = refusal
+      }
+
+      return {
+        handler: fileHandler(
+          target.file,
+          target.directory === undefined ? undefined : location(target.directory),
+          target.group,
+          target.mount.trailingSlash,
         ),
-        target.groups,
-        target.mount.trailingSlash,
+        responses,
+      }
+    }
+    case 'directory': {
+      const groups = [...target.groups.values()]
+      const files = [
+        ...target.files.values(),
+        ...groups.flatMap(group => group.representations.map(r => r.responder.file)),
+      ]
+      const listings = [...target.listings.values()].map(entry => entry.renderer.type)
+      // A negotiated file's refusals carry the `Vary` negotiation writes; a miss is answered before it.
+      const responses = servedResponses(
+        servedOf(files, listings, new Set(groups.flatMap(group => group.representations.map(r => r.responder.file)))),
+        groups.length > 0 ? varied(error) : error,
       )
-    case 'listing':
-      return listingHandler(target, location(target.directory))
-    case 'live':
-      return liveHandler(target.mount, location)
+
+      responses[404] = error
+
+      if (redirects && (target.indexes.size > 0 || target.listings.size > 0)) {
+        responses[301] = MOVED
+      }
+
+      if (groups.some(group => group.unmatched === 'not-acceptable')) {
+        responses[406] = varied(error)
+      }
+
+      return {
+        handler: directoryHandler(
+          target.files,
+          new Map([...target.indexes].map(([lookup, directory]) => [lookup, location(directory)])),
+          new Map(
+            [...target.listings].map(([lookup, entry]) => [lookup, { ...entry, location: location(entry.location) }]),
+          ),
+          target.groups,
+          target.mount.trailingSlash,
+        ),
+        responses,
+      }
+    }
+    case 'listing': {
+      const responses = servedResponses(servedOf([], [target.mount.listing!.type], new Set()), error)
+
+      if (redirects) {
+        responses[301] = MOVED
+      }
+
+      return { handler: listingHandler(target, location(target.directory)), responses }
+    }
+    case 'live': {
+      const { mount } = target
+      const listings = mount.listing === undefined ? [] : [mount.listing.type]
+      const wildcard = url.endsWith('*')
+      // The index a directory answers with: the wildcard cannot tell which directories hold one, so it assumes any may.
+      const index = wildcard
+        ? mount.index !== false && pathServed(`a/${mount.index}`, { dotfiles: mount.dotfiles, exclude: [] }) === 'serve'
+        : mount.index !== false && pathServed(mount.index, mount) === 'serve'
+      const types = wildcard
+        ? ['*/*']
+        : index
+          ? [contentTypeOf(mount.index as string)?.type ?? 'application/octet-stream']
+          : []
+      const responses = servedResponses(liveServed(types, listings), error)
+
+      responses[404] = error
+      responses[403] = error
+
+      if (redirects && (index || listings.length > 0)) {
+        responses[301] = MOVED
+      }
+
+      return { handler: liveHandler(mount, location), responses }
+    }
     case 'fallback':
-      return fallbackHandler(target.file, target.mount)
+      return {
+        handler: fallbackHandler(target.file, target.mount),
+        // The fallback writes `Vary` before it answers anything, its miss included.
+        responses: {
+          ...servedResponses(servedOf([target.file], [], new Set([target.file])), varied(error)),
+          404: varied(error),
+        },
+      }
   }
 }
 

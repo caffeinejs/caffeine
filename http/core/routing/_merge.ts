@@ -56,7 +56,7 @@ export function ownKeys(value: object): PropertyKey[] {
 }
 
 // Only these merge member by member: a class instance, such as a RegExp or a Date, would come out as a bare `{}`.
-function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
+export function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
   if (typeof value !== 'object' || value === null) {
     return false
   }

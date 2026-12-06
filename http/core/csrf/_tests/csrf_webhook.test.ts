@@ -85,7 +85,7 @@ function github(accepted: unknown[], router = new Router('/webhooks')) {
     .post('/github')
     .body('buffer')
     .handler(ctx => {
-      const body = ctx.req.body() as Buffer
+      const body = Buffer.from(ctx.req.body() as Uint8Array)
       if (!signedOver(body, ctx.req.header('x-hub-signature-256'))) {
         throw new ErrHTTPUnauthorized('Cannot accept the delivery: its signature does not match')
       }

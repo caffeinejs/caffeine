@@ -254,16 +254,48 @@ export type DeclaredRoute<M extends string, P extends string, S extends RouteVal
  * is nothing to read and `unknown` is the honest answer.
  */
 export type OutputOf<S extends RouteValidationSchema, O> = S extends { response: infer R }
-  ? [SuccessBody<R>] extends [never]
-    ? HandlerOutput<O>
-    : SuccessBody<R>
+  ? R extends { 200: infer E }
+    ? SuccessOf<E, O>
+    : R extends { 201: infer E }
+      ? SuccessOf<E, O>
+      : HandlerOutput<O>
   : HandlerOutput<O>
 
-type SuccessBody<R> = R extends { 200: infer S extends AnySchema }
-  ? InferWire<S, 'output'>
-  : R extends { 201: infer S extends AnySchema }
-    ? InferWire<S, 'output'>
-    : never
+/** Whether a response object leaves its body to no schema: no content, unknown content, or a media type without one. */
+type Unschemed<E> = E extends { readonly content: infer C }
+  ? string extends keyof C
+    ? true
+    : [keyof C] extends [never]
+      ? true
+      : true extends { [T in keyof C]: C[T] extends { readonly schema: AnySchema } ? false : true }[keyof C]
+        ? true
+        : false
+  : true
+
+/** The wire types of a response object's media schemas. */
+type MediaWire<E> = E extends { readonly content: infer C }
+  ? {
+      [T in keyof C]: C[T] extends { readonly schema: infer S extends AnySchema } ? InferWire<S, 'output'> : never
+    }[keyof C]
+  : never
+
+/** What a caller reads at status `K`. */
+type BodyOf<K, E> = E extends AnySchema
+  ? InferWire<E, 'output'>
+  : K extends 204 | 205 | 304
+    ? undefined
+    : Unschemed<E> extends true
+      ? unknown
+      : MediaWire<E>
+
+/** What a route answers with at its success status `E`, its handler returning `O`. */
+type SuccessOf<E, O> = E extends AnySchema
+  ? [InferWire<E, 'output'>] extends [never]
+    ? HandlerOutput<O>
+    : InferWire<E, 'output'>
+  : Unschemed<E> extends true
+    ? HandlerOutput<O>
+    : MediaWire<E>
 
 type HandlerOutput<O> =
   Awaited<O> extends { readonly req: unknown; status: (code: number) => unknown } ? unknown : Awaited<O>
@@ -276,7 +308,7 @@ type HandlerOutput<O> =
  * `number` stops `res.status === 200` narrowing to the 200 body. {@link OutputOf} still reads what it always read.
  */
 export type ResponsesOf<S extends RouteValidationSchema> = S extends { response: infer R }
-  ? { [K in Extract<keyof R, number> as K]: R[K] extends AnySchema ? InferWire<R[K], 'output'> : never }
+  ? { [K in Extract<keyof R, number> as K]: BodyOf<K, R[K]> }
   : unknown
 
 /** Re-bases a set of route descriptors under a prefix, for a router mounted inside another. */

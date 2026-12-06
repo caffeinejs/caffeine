@@ -180,12 +180,7 @@ function whileConnected(res: NodeResponse): Transform {
  * Serves one Node request on `engine`. A failure that escapes the engine, which logged it, is answered 500 while the
  * head has not gone out; otherwise, and for a request a forced close cut, the response is destroyed.
  */
-export function serveNode(
-  engine: HTTPServer,
-  platform: NodePlatform,
-  res: NodeResponse,
-  drainAtRespond: boolean,
-): void {
+export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
   let answer: void | Promise<void>
 
   // A connection closing after a refused body processes no request that follows on it (RFC 9112 §9.6). While the answer
@@ -217,7 +212,7 @@ export function serveNode(
   }
 
   try {
-    answer = engine.serve(platform, res, undefined, drainAtRespond)
+    answer = engine.serve(platform, res, undefined)
   } catch {
     fail(res)
     return
@@ -225,21 +220,18 @@ export function serveNode(
 
   if (isThenable(answer)) {
     // A forced close fails what it cuts with a 503 error: the response is destroyed, as its socket is, not answered.
-    // An in-process caller is handed that error, as one under no adapter is.
     answer.then(undefined, (err: unknown) => {
-      if (!(err instanceof ErrHTTPServiceUnavailable)) {
-        fail(res)
-      } else if (drainAtRespond) {
-        res.destroy(err)
-      } else {
+      if (err instanceof ErrHTTPServiceUnavailable) {
         destroy(res)
+      } else {
+        fail(res)
       }
     })
   }
 }
 
-// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500
-// as Fastify answers it. Once the head is out, the response can only be cut.
+// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500.
+// Once the head is out, the response can only be cut.
 function fail(res: NodeResponse): void {
   if (res.headersSent) {
     destroy(res)
@@ -496,8 +488,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
 }
 
 /**
- * Reads the body whole, as Fastify's `rawBody` does: counted as it arrives, and held to its `Content-Length`. The bytes
- * are kept for `ctx.req.raw`.
+ * Reads the body whole: counted as it arrives, and held to its `Content-Length`. The bytes are kept for `ctx.req.raw`.
  */
 function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
   const incoming = res.req

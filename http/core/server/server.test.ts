@@ -581,7 +581,7 @@ describe('HTTPServer', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  // Fastify sends at `ctx.body`, so a handler may keep writing into the stream it answered with.
+  // The answer goes out at `ctx.body`, so a handler may keep writing into the stream it answered with.
   it('sends the answer at ctx.body while the handler keeps writing into the stream', async () => {
     const served = await serve(
       new Router('/s')
@@ -640,7 +640,7 @@ describe('HTTPServer', () => {
     expect(logger.warn).toHaveBeenCalledTimes(1)
   })
 
-  // The answer is final at ctx.body whichever way the handler runs, as Fastify sends it there.
+  // The answer is final at ctx.body whichever way the handler runs.
   it('ignores a header a synchronous handler writes after the answer', async () => {
     const logger = capturing()
     const served = await serve(
@@ -1497,7 +1497,7 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
-  // As Fastify destroys the socket of a request still in flight: the caller's request fails rather than waiting on a
+  // A request still in flight is cut: the caller's request fails rather than waiting on a
   // handler that never settles, and the request scope ends with it.
   it.each<[string, (served: FetchApp) => Response | Promise<Response>]>([
     ['fetch', served => fetchOn(served, '/s')],
