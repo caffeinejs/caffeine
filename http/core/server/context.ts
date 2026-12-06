@@ -828,8 +828,9 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * The request as a web `Request`, one per request. Once the route has read the body, the one under `node()` serves
-   * the bytes read, and under any other adapter it is the runtime's own `Request`, its body used.
+   * The request as a web `Request`, one per request. Once the route has read the body, the one a socket brought to
+   * `node()` serves the bytes read; any other is the runtime's own `Request`, or the one `request()` handed on, its
+   * body used.
    */
   get raw(): Request {
     return (this.#raw ??= this.#platform.request(this.#native, this.#limit))

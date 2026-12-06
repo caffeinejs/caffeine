@@ -39,9 +39,6 @@
     "clean:dist": "rm -rf dist",
     "test": "vitest run"
   },
-  "dependencies": {
-    "light-my-request": "^6.6.0"
-  },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
     "@caffeinejs/http": "0.0.0",
