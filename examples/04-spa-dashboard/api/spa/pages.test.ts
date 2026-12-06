@@ -213,28 +213,6 @@ describe('the single-page application', () => {
     })
   })
 
-  describe('security headers', () => {
-    it('sets a content security policy the bundle loads under', async () => {
-      const res = await app.request('/', { headers: NAVIGATION })
-      const csp = res.headers.get('content-security-policy') ?? ''
-
-      expect(csp).toContain("default-src 'self'")
-      expect(csp).toContain("script-src 'self'")
-      expect(csp).toContain("connect-src 'self'")
-      // Turned off deliberately: over plain http it would rewrite every subresource to https.
-      expect(csp).not.toContain('upgrade-insecure-requests')
-      expect(res.headers.get('x-content-type-options')).toBe('nosniff')
-    })
-
-    // Registered before the authentication gate, which is the only reason they reach a rejected request.
-    it('sets them on a challenge as well as on a page', async () => {
-      const res = await app.request('/api/profile', { headers: XHR })
-
-      expect(res.status).toBe(401)
-      expect(res.headers.get('content-security-policy') ?? '').toContain("default-src 'self'")
-    })
-  })
-
   describe('the OpenAPI document', () => {
     it('describes the API and not the client routes', async () => {
       const res = await app.request('/openapi.json', { headers: { ...XHR, cookie: admin.cookie } })

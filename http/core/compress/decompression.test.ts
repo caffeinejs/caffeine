@@ -269,7 +269,11 @@ describe('decompression() decoding request bodies', () => {
       },
       'ended',
     ],
-    ['a failure of the body', (c: Upstream) => c.error(new Error('gone')), 'gone'],
+    [
+      'a failure of the body',
+      (c: Upstream) => c.error(new Error('gone')),
+      'Cannot send the request body: its stream failed',
+    ],
   ] as const)('reads a streamed gzip body past its padding to the end: %s', async (_, then, outcome) => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
@@ -301,18 +305,25 @@ describe('decompression() decoding request bodies', () => {
           new Promise<boolean>(resolve => setImmediate(() => resolve(false))),
         ])
         release()
-        return { content: Buffer.from(first.value!).toString(), early, rest: await rest }
+        const result = { content: Buffer.from(first.value!).toString(), early, rest: await rest }
+        saw(result)
+        return result
       })
     const app = await serve(streamed)
+    let saw!: (result: unknown) => void
+    const seen = new Promise<unknown>(resolve => (saw = resolve))
 
-    const res = await app.request('/stream', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
-      body,
-      duplex: 'half',
-    } as RequestInit)
+    // What the route reads is under test: a body that fails rejects the call itself, as `request()` documents.
+    await app
+      .request('/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+        body,
+        duplex: 'half',
+      } as RequestInit)
+      .catch(() => undefined)
 
-    expect(await res.json()).toEqual({ content: '{"a":1}', early: false, rest: outcome })
+    expect(await seen).toEqual({ content: '{"a":1}', early: false, rest: outcome })
   })
 
   it('stops reading a streamed body once it is known not to be its coding', async () => {
@@ -456,27 +467,34 @@ describe('decompression() decoding request bodies', () => {
       .handler(async ctx => {
         try {
           await new Response(ctx.req.body() as ReadableStream<Uint8Array>).arrayBuffer()
-          return { failed: false }
+          saw({ failed: false })
         } catch (err) {
-          return { failed: true, invalid: (err as Error).message.includes('not valid') }
+          saw({ failed: true, invalid: (err as Error).message.includes('not valid') })
         }
+        return { ok: true }
       })
+    let saw!: (result: unknown) => void
+    const seen = new Promise<unknown>(resolve => (saw = resolve))
     const coded = gzipSync(PETS_JSON)
-    const res = await (
-      await serve(streamed)
-    ).request('/stream', {
-      method: 'POST',
-      headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip' },
-      body: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(coded.subarray(0, 20))
-          controller.error(new Error('the client went away'))
-        },
-      }),
-      duplex: 'half',
-    } as RequestInit)
 
-    expect(await res.json()).toEqual({ failed: true, invalid: false })
+    // What the route reads is under test: a body that fails rejects the call itself, as `request()` documents.
+    await (
+      await serve(streamed)
+    )
+      .request('/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip' },
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(coded.subarray(0, 20))
+            controller.error(new Error('the client went away'))
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit)
+      .catch(() => undefined)
+
+    expect(await seen).toEqual({ failed: true, invalid: false })
   })
 
   it('never decodes a GET, whose body is not read', async () => {

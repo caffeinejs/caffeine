@@ -68,6 +68,12 @@ describe('fetchPlatform', () => {
     expect(fetchPlatform.headers(new Request('http://api.example/x')).host).toBe('api.example')
   })
 
+  // The request target is what a client puts on the wire: the path and query, never the fragment.
+  it('leaves the fragment out of the request target', () => {
+    expect(fetchPlatform.target(new Request('http://x/ok?k=v#part'))).toBe('/ok?k=v')
+    expect(fetchPlatform.target(new Request('http://x#part'))).toBe('/')
+  })
+
   it('reads a Host header the request sends over its URL', () => {
     const request = new Request('http://a.example/x', { headers: { host: 'b.example' } })
 

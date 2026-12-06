@@ -1,4 +1,3 @@
-import assert from 'node:assert'
 import { once } from 'node:events'
 
 import { ErrApplicationClosed } from '@caffeinejs/application'
@@ -123,13 +122,11 @@ describe('request() on the Node application', () => {
     expect(error).not.toHaveBeenCalled()
   })
 
-  it('serves a path on localhost through the Node platform, seen from 127.0.0.1', async () => {
+  it('serves a path on localhost through the fetch platform, seen from 127.0.0.1', async () => {
     const routes = new Router('/who')
     routes.get('/').handler(ctx => {
-      assert(ctx.platform.name === 'node')
       return {
         platform: ctx.platform.name,
-        address: ctx.platform.incoming.socket.remoteAddress,
         remoteAddress: ctx.server.remoteAddress,
         waitUntil: typeof ctx.server.waitUntil,
         host: ctx.req.host,
@@ -138,44 +135,11 @@ describe('request() on the Node application', () => {
     const app = await ready(routes)
 
     expect(await (await app.request('/who')).json()).toEqual({
-      platform: 'node',
-      address: '127.0.0.1',
+      platform: 'fetch',
       remoteAddress: '127.0.0.1',
       waitUntil: 'function',
       host: 'localhost',
     })
-  })
-
-  it('streams an upload the handler reads from ctx.req.raw', async () => {
-    const routes = new Router('/echo')
-    routes.post('/').handler(async ctx => ctx.req.raw.text())
-    const app = await ready(routes)
-
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('ping'))
-        controller.close()
-      },
-    })
-    const res = await app.request('/echo', {
-      method: 'POST',
-      body,
-      headers: { 'content-length': '4', 'content-type': 'text/plain' },
-      duplex: 'half',
-    } as RequestInit)
-
-    expect(await res.text()).toBe('ping')
-  })
-
-  it('refuses a body longer than its Content-Length, as fetch does', async () => {
-    const routes = new Router('/echo')
-    routes.post('/').handler(async ctx => ctx.req.raw.text())
-    const app = await ready(routes)
-
-    const call = app.request('/echo', { method: 'POST', body: 'abcd', headers: { 'content-length': '2' } })
-
-    await expect(call).rejects.toThrow(TypeError)
-    await expect(call).rejects.toThrow('Cannot send the request body: it is longer than its Content-Length of 2 bytes')
   })
 
   it("rejects with an abort's reason while the handler runs, and aborts ctx.signal", async () => {

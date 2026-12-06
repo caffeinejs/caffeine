@@ -253,7 +253,7 @@ describe('the Node application', () => {
 
     expect(
       ((await (await built.fetch(new Request('http://localhost/hi'))).json()) as { platform: string }).platform,
-    ).toBe('node')
+    ).toBe('fetch')
   })
 
   it('serves a listener on its own listen settings', async () => {

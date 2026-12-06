@@ -7,7 +7,7 @@ import type { ServerContext } from '../../context.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
 import type { FetchContextPlatform } from './fetch.js'
 
-/** What `ctx.platform` is under `node()`: Node's request and response. */
+/** What `ctx.platform` is for a request a socket brought to `node()`: Node's request and response. */
 export interface NodeContextPlatform {
   readonly name: 'node'
   readonly incoming: IncomingMessage | Http2ServerRequest

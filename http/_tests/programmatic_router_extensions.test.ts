@@ -58,14 +58,18 @@ describe('route extensions', () => {
       await app.close()
     })
 
-    it('should read the body as a buffer', async () => {
+    it('should read the body as bytes', async () => {
       const router = new Router('/ext-buffer')
       router
         .post('/upload')
         .body('buffer')
         .handler(ctx => {
-          const body = ctx.req.body() as Buffer
-          return { isBuffer: Buffer.isBuffer(body), text: body.toString() }
+          const body = ctx.req.body() as Uint8Array
+          return {
+            isBytes: body instanceof Uint8Array,
+            isBuffer: Buffer.isBuffer(body),
+            text: new TextDecoder().decode(body),
+          }
         })
 
       const app = createWebApplication({ adapter: node() }).mount(router)
@@ -77,7 +81,7 @@ describe('route extensions', () => {
         body: 'raw bytes',
       })
 
-      expect(await res.json()).toEqual({ isBuffer: true, text: 'raw bytes' })
+      expect(await res.json()).toEqual({ isBytes: true, isBuffer: false, text: 'raw bytes' })
 
       await app.close()
     })
