@@ -11,6 +11,8 @@ import {
   contentSecurityPolicyValue,
   isPlainObject,
   mergeContentSecurityPolicy,
+  overlay,
+  refusal,
   resolveContentSecurityPolicy,
   type ContentSecurityPolicyConfig,
   type ResolvedContentSecurityPolicy,
@@ -298,13 +300,13 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
       const own = resolve(config, 'build helmet()')
 
       context.server.onRoute(route => {
-        const where = `serve "${route.methods.join('|')} ${route.url}"`
         const value = route.options.helmet
         // A route that did not opt in is not this policy's: another one over it may cover it.
         if (!global && (value === undefined || value === false)) {
           return
         }
 
+        const where = `serve "${route.methods.join('|')} ${route.url}"`
         if (route.options[kHelmetPolicy] !== undefined) {
           throw refusal(
             where,
@@ -329,17 +331,18 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
         }
 
         route.options[kHelmetPolicy] = policy
+        if (policy === null) {
+          return
+        }
+
+        // First of the route's send hooks, right after the handler: a nonce it took keeps the answer out of a
+        // response cache, whose hook decides what to store before the last ones run.
+        if (policy.csp?.hasNonce === true) {
+          route.onSend(keepOutOfCaches, { position: 'first' })
+        }
         // Last of the route's send hooks: the status, the nonce and the headers are final only once every other hook,
         // a response cache's included, has run.
-        if (policy !== null) {
-          const written = policy
-          // First of the route's send hooks, right after the handler: a nonce it took keeps the answer out of a
-          // response cache, whose hook decides what to store before the last ones run.
-          if (written.csp !== undefined && written.csp.nonceAt.length > 0) {
-            route.onSend(keepOutOfCaches, { position: 'first' })
-          }
-          route.onSend(ctx => writeHeaders(ctx, written), { position: 'last' })
-        }
+        route.onSend(writeRouteHeaders, { position: 'last' })
       })
 
       // A request no route matches runs the server's own hooks alone. The policy is told to it as early as it can be,
@@ -370,7 +373,7 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
  */
 export function cspNonce(ctx: IContext<object, object, object, object, object, unknown>): string {
   const policy = policyOf(ctx)
-  if (policy === undefined || policy === null || policy.csp === undefined || policy.csp.nonceAt.length === 0) {
+  if (policy?.csp?.hasNonce !== true) {
     throw configurationError(
       `Cannot read the CSP nonce of "${ctx.req.method} ${ctx.route?.url ?? ctx.req.path}": no helmet() policy over it names nonceDirectives`,
       "Set contentSecurityPolicy({ nonceDirectives: ['script-src'] }) on helmet() or on the route",
@@ -401,6 +404,11 @@ function policyOf(ctx: IContext<object, object, object, object, object, unknown>
   return ctx.route === undefined ? ctx.vars[kUnmatchedPolicy] : ctx.options[kHelmetPolicy]
 }
 
+// Writes the headers of the policy `onRoute` set on the route.
+function writeRouteHeaders(ctx: IContext): void {
+  writeHeaders(ctx, ctx.options[kHelmetPolicy]!)
+}
+
 // Writes a policy's headers on the answer going out, leaving those it already carries.
 function writeHeaders(ctx: IContext, policy: ResolvedHelmet): void {
   for (const [name, value] of policy.headers) {
@@ -409,7 +417,7 @@ function writeHeaders(ctx: IContext, policy: ResolvedHelmet): void {
     }
   }
 
-  if (policy.hsts !== undefined && ctx.req.protocol === 'https' && !ctx.hasHeader('strict-transport-security')) {
+  if (policy.hsts !== undefined && !ctx.hasHeader('strict-transport-security') && ctx.req.protocol === 'https') {
     ctx.header('strict-transport-security', policy.hsts)
   }
 
@@ -418,7 +426,7 @@ function writeHeaders(ctx: IContext, policy: ResolvedHelmet): void {
     return
   }
 
-  if (csp.nonceAt.length === 0) {
+  if (!csp.hasNonce) {
     if (!ctx.hasHeader(csp.name)) {
       ctx.header(csp.name, csp.value)
     }
@@ -448,9 +456,9 @@ interface TokenMember {
   readonly header: string
   /** The tokens a string may name; empty for a member that is only on or off. */
   readonly tokens: readonly string[]
-  /** What goes out when the member is unset; `undefined` for nothing. */
-  readonly unset: string | undefined
-  /** What goes out for `true`. */
+  /** Writes nothing when the member is unset, rather than `on`. */
+  readonly offByDefault?: true
+  /** What goes out for `true`, and when the member is unset unless {@link offByDefault}. */
   readonly on: string
   /** How a token is written on the wire. */
   readonly wire?: (token: string) => string
@@ -485,7 +493,7 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     key: 'crossOriginEmbedderPolicy',
     header: 'cross-origin-embedder-policy',
     tokens: COEP,
-    unset: undefined,
+    offByDefault: true,
     on: 'require-corp',
     helmetShape: 'policy',
   },
@@ -493,7 +501,6 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     key: 'crossOriginOpenerPolicy',
     header: 'cross-origin-opener-policy',
     tokens: COOP,
-    unset: 'same-origin',
     on: 'same-origin',
     helmetShape: 'policy',
   },
@@ -501,28 +508,25 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     key: 'crossOriginResourcePolicy',
     header: 'cross-origin-resource-policy',
     tokens: CORP,
-    unset: 'same-origin',
     on: 'same-origin',
     helmetShape: 'policy',
   },
-  { key: 'originAgentCluster', header: 'origin-agent-cluster', tokens: [], unset: '?1', on: '?1' },
+  { key: 'originAgentCluster', header: 'origin-agent-cluster', tokens: [], on: '?1' },
 ]
 const AFTER_REFERRER: readonly TokenMember[] = [
-  { key: 'xContentTypeOptions', header: 'x-content-type-options', tokens: [], unset: 'nosniff', on: 'nosniff' },
+  { key: 'xContentTypeOptions', header: 'x-content-type-options', tokens: [], on: 'nosniff' },
   {
     key: 'xDnsPrefetchControl',
     header: 'x-dns-prefetch-control',
     tokens: ['on', 'off'],
-    unset: 'off',
     on: 'off',
     helmetShape: 'allow',
   },
-  { key: 'xDownloadOptions', header: 'x-download-options', tokens: [], unset: 'noopen', on: 'noopen' },
+  { key: 'xDownloadOptions', header: 'x-download-options', tokens: [], on: 'noopen' },
   {
     key: 'xFrameOptions',
     header: 'x-frame-options',
     tokens: FRAME,
-    unset: 'SAMEORIGIN',
     on: 'SAMEORIGIN',
     wire: token => token.toUpperCase(),
     helmetShape: 'action',
@@ -531,31 +535,38 @@ const AFTER_REFERRER: readonly TokenMember[] = [
     key: 'xPermittedCrossDomainPolicies',
     header: 'x-permitted-cross-domain-policies',
     tokens: CROSS_DOMAIN,
-    unset: 'none',
     on: 'none',
     helmetShape: 'permittedPolicies',
   },
-  { key: 'xXssProtection', header: 'x-xss-protection', tokens: [], unset: '0', on: '0' },
+  { key: 'xXssProtection', header: 'x-xss-protection', tokens: [], on: '0' },
 ]
 
-const MEMBERS: ReadonlySet<string> = new Set([
-  'contentSecurityPolicy',
-  'crossOriginEmbedderPolicy',
-  'crossOriginOpenerPolicy',
-  'crossOriginResourcePolicy',
-  'originAgentCluster',
-  'referrerPolicy',
-  'strictTransportSecurity',
-  'xContentTypeOptions',
-  'xDnsPrefetchControl',
-  'xDownloadOptions',
-  'xFrameOptions',
-  'xPermittedCrossDomainPolicies',
-  'xXssProtection',
-  'permissionsPolicy',
-  'reportingEndpoints',
-])
-const HSTS_MEMBERS: ReadonlySet<string> = new Set(['maxAge', 'includeSubDomains', 'preload'])
+const MEMBERS: ReadonlySet<string> = new Set(
+  Object.keys({
+    contentSecurityPolicy: true,
+    crossOriginEmbedderPolicy: true,
+    crossOriginOpenerPolicy: true,
+    crossOriginResourcePolicy: true,
+    originAgentCluster: true,
+    referrerPolicy: true,
+    strictTransportSecurity: true,
+    xContentTypeOptions: true,
+    xDnsPrefetchControl: true,
+    xDownloadOptions: true,
+    xFrameOptions: true,
+    xPermittedCrossDomainPolicies: true,
+    xXssProtection: true,
+    permissionsPolicy: true,
+    reportingEndpoints: true,
+  } satisfies Record<keyof HelmetConfig, true>),
+)
+const HSTS_MEMBERS: ReadonlySet<string> = new Set(
+  Object.keys({
+    maxAge: true,
+    includeSubDomains: true,
+    preload: true,
+  } satisfies Record<keyof StrictTransportSecurityConfig, true>),
+)
 const DEFAULT_MAX_AGE: Duration = 365 * Day
 // The preload list takes a host whose HSTS lasts a year or more, subdomains included.
 const PRELOAD_MAX_AGE: Duration = 365 * Day
@@ -618,7 +629,7 @@ function resolve(config: HelmetConfig, where: string): ResolvedHelmet {
 function tokenOf(config: HelmetConfig, member: TokenMember, where: string): string | undefined {
   const value: unknown = config[member.key]
   if (value === undefined) {
-    return member.unset
+    return member.offByDefault ? undefined : member.on
   }
   if (value === true) {
     return member.on
@@ -786,11 +797,6 @@ function maxAgeOf(value: unknown, where: string): unknown {
   }
 }
 
-/** `base` with every member of `over` that is not `undefined` written over it. */
-function overlay<T extends HelmetConfig>(base: T, over: object): T {
-  return { ...base, ...Object.fromEntries(Object.entries(over).filter(([, value]) => value !== undefined)) }
-}
-
 /** A route's `helmet` object over the plugin's: {@link overlay}, its CSP overlaying the plugin's directive by directive. */
 function overlayRoute(base: HelmetConfig, over: Record<string, unknown>): HelmetConfig {
   const merged = overlay(base, over)
@@ -847,8 +853,4 @@ function helmetToken(value: unknown, shape: NonNullable<TokenMember['helmetShape
     return held === true ? 'on' : held === false ? 'off' : undefined
   }
   return typeof held === 'string' ? held.toLowerCase() : undefined
-}
-
-function refusal(where: string, reason: string, ...solutions: string[]): ErrConfiguration {
-  return configurationError(`Cannot ${where}: ${reason}`, ...solutions)
 }

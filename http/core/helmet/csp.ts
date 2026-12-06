@@ -41,10 +41,10 @@ export interface ResolvedContentSecurityPolicy {
   readonly name: 'content-security-policy' | 'content-security-policy-report-only'
   /** The header value without a nonce. */
   readonly value: string
-  /** Each directive as written, `name src src`, in order. */
-  readonly directives: readonly string[]
-  /** The indexes into {@link directives} that carry a nonce. */
-  readonly nonceAt: readonly number[]
+  /** {@link value} split right after each directive that carries a nonce: `[value]` when none does. */
+  readonly segments: readonly string[]
+  /** Whether the policy has a directive that carries a nonce. */
+  readonly hasNonce: boolean
 }
 
 /** The directives whose value is a source list: the fetch directives, and the document and navigation ones. */
@@ -115,7 +115,14 @@ const DEFAULT_DIRECTIVES: readonly (readonly [name: string, sources: readonly st
   ['upgrade-insecure-requests', []],
 ]
 
-const MEMBERS: ReadonlySet<string> = new Set(['useDefaults', 'directives', 'reportOnly', 'nonceDirectives'])
+const MEMBERS: ReadonlySet<string> = new Set(
+  Object.keys({
+    useDefaults: true,
+    directives: true,
+    reportOnly: true,
+    nonceDirectives: true,
+  } satisfies Record<keyof ContentSecurityPolicyConfig, true>),
+)
 const NONCE_DIRECTIVES: ReadonlySet<string> = new Set(['script-src', 'script-src-elem', 'style-src', 'style-src-elem'])
 // Written bare, in any case, each is a host name the browser looks for, not the keyword the author meant.
 const KEYWORDS: ReadonlySet<string> = new Set([
@@ -183,7 +190,7 @@ export function resolveContentSecurityPolicy(
 
   const resolved = new Map<string, readonly string[]>(csp.useDefaults === false ? [] : DEFAULT_DIRECTIVES)
   const written = csp.directives ?? {}
-  if (typeof written !== 'object' || written === null || Array.isArray(written)) {
+  if (!isPlainObject(written)) {
     throw refusal(
       where,
       'the Content-Security-Policy\'s "directives" must be an object of directive names',
@@ -214,18 +221,27 @@ export function resolveContentSecurityPolicy(
     throw noDefaultSrc(where)
   }
 
-  const directives: string[] = []
-  const indexes = new Map<string, number>()
+  const nonceNameSet = nonceNames(csp.nonceDirectives, resolved, where)
+  const segments: string[] = []
+  let value = ''
+  let running = ''
   for (const [name, sources] of resolved) {
-    indexes.set(name, directives.length)
-    directives.push(sources.length === 0 ? name : `${name} ${sources.join(' ')}`)
+    const text = sources.length === 0 ? name : `${name} ${sources.join(' ')}`
+    const piece = value === '' ? text : `; ${text}`
+    value += piece
+    running += piece
+    if (nonceNameSet.has(name)) {
+      segments.push(running)
+      running = ''
+    }
   }
+  segments.push(running)
 
   return {
     name: csp.reportOnly === true ? 'content-security-policy-report-only' : 'content-security-policy',
-    value: directives.join('; '),
-    directives,
-    nonceAt: nonceIndexes(csp.nonceDirectives, resolved, indexes, where),
+    value,
+    segments,
+    hasNonce: nonceNameSet.size > 0,
   }
 }
 
@@ -253,10 +269,7 @@ export function mergeContentSecurityPolicy(
 
   // Own keys first, an unknown one included, for resolution to refuse; then each member read as resolution reads it,
   // so one a getter holds counts too.
-  const merged: Record<string, unknown> = {
-    ...base,
-    ...Object.fromEntries(Object.entries(over).filter(([, value]) => value !== undefined)),
-  }
+  const merged: Record<string, unknown> = { ...overlay(base, over) }
   for (const key of ['useDefaults', 'reportOnly', 'nonceDirectives'] as const) {
     const value = over[key] ?? base[key]
     if (value !== undefined) {
@@ -296,6 +309,11 @@ function writesOneTwice(directives: object): boolean {
   return new Set(names).size !== names.length
 }
 
+/** `base` with every member of `over` that is not `undefined` written over it. */
+export function overlay<T extends object>(base: T, over: object): T {
+  return { ...base, ...Object.fromEntries(Object.entries(over).filter(([, value]) => value !== undefined)) }
+}
+
 /** Whether `value` is an object that is not an array: what a member holding named settings must be. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -303,19 +321,11 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 
 /** The header value, with `'nonce-…'` added to each nonce directive when the request has a nonce. */
 export function contentSecurityPolicyValue(csp: ResolvedContentSecurityPolicy, nonce: string | undefined): string {
-  if (nonce === undefined || csp.nonceAt.length === 0) {
-    return csp.value
-  }
-
-  const directives = [...csp.directives]
-  for (const index of csp.nonceAt) {
-    directives[index] = `${directives[index]} 'nonce-${nonce}'`
-  }
-  return directives.join('; ')
+  return nonce === undefined ? csp.value : csp.segments.join(` 'nonce-${nonce}'`)
 }
 
 // `scriptSrc` and `script-src` name one directive: the first is what configuration folds an environment variable to.
-function dashCase(key: string): string {
+export function dashCase(key: string): string {
   return key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)
 }
 
@@ -431,21 +441,19 @@ function trustedTypes(sources: readonly string[]): string | undefined {
   return bad === undefined ? undefined : `has "${bad}", which is not a policy name`
 }
 
-function nonceIndexes(
+function nonceNames(
   nonceDirectives: unknown,
   resolved: ReadonlyMap<string, readonly string[]>,
-  indexes: ReadonlyMap<string, number>,
   where: string,
-): readonly number[] {
+): ReadonlySet<string> {
   if (nonceDirectives === undefined) {
-    return []
+    return new Set()
   }
 
   if (!Array.isArray(nonceDirectives)) {
     throw refusal(where, '"nonceDirectives" must be a list of directives', 'Write "nonceDirectives: [\'script-src\']"')
   }
 
-  const at: number[] = []
   const seen = new Set<string>()
   for (const written of nonceDirectives as unknown[]) {
     const name = typeof written === 'string' ? dashCase(written) : undefined
@@ -477,10 +485,9 @@ function nonceIndexes(
         `Give "${name}" the sources it allows, such as "'self'"`,
       )
     }
-    at.push(indexes.get(name)!)
   }
 
-  return at
+  return seen
 }
 
 function noDefaultSrc(where: string) {
@@ -492,6 +499,6 @@ function noDefaultSrc(where: string) {
   )
 }
 
-function refusal(where: string, reason: string, ...solutions: string[]) {
+export function refusal(where: string, reason: string, ...solutions: string[]) {
   return configurationError(`Cannot ${where}: ${reason}`, ...solutions)
 }

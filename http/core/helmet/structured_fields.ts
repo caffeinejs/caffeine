@@ -1,6 +1,6 @@
 import { originProblem } from '../csrf/origin.js'
 import { isSafeReturnPath } from '../security/auth/internal/remote/config.js'
-import { configurationError } from '../server/error.js'
+import { dashCase, isPlainObject, refusal } from './csp.js'
 
 /**
  * The features of a `Permissions-Policy`, each named as on the wire (`clipboard-write`) or in camelCase
@@ -17,7 +17,6 @@ export type ReportingEndpointsConfig = Readonly<Record<string, string>>
 
 // An RFC 8941 key: what a dictionary member's name must be.
 const KEY = /^[a-z*][a-z0-9_\-.*]*$/
-const FEATURE_KEY = /^[a-z*][a-zA-Z0-9_\-.*]*$/
 const VISIBLE = /^[\x21-\x7E]+$/
 const LOOPBACK: ReadonlySet<string> = new Set(['localhost', '[::1]'])
 // 127.0.0.0/8, as the URL parser writes an IPv4 host.
@@ -35,7 +34,7 @@ export function permissionsPolicyValue(config: PermissionsPolicyConfig, where: s
   const seen = new Set<string>()
   const members: string[] = []
   for (const [key, allowlist] of features) {
-    const name = FEATURE_KEY.test(key) ? key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`) : key
+    const name = dashCase(key)
     if (!KEY.test(name)) {
       throw refusal(
         where,
@@ -88,7 +87,7 @@ export function reportingEndpointsValue(config: ReportingEndpointsConfig, where:
 }
 
 function entriesOf(config: unknown, where: string, member: string, off: string): [string, unknown][] {
-  if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+  if (!isPlainObject(config)) {
     throw refusal(where, `${member} must be an object, or false`, off)
   }
 
@@ -158,8 +157,4 @@ function trustworthy(url: string): boolean {
 // An RFC 8941 string: in double quotes, with `\` and `"` escaped.
 function sfString(text: string): string {
   return `"${text.replace(/[\\"]/g, char => `\\${char}`)}"`
-}
-
-function refusal(where: string, reason: string, ...solutions: string[]) {
-  return configurationError(`Cannot ${where}: ${reason}`, ...solutions)
 }
