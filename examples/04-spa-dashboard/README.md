@@ -14,8 +14,8 @@ A single-page application and the API it talks to, on one origin, with one authe
 - **Both route sources side by side** — `@Controller` classes for `/api/profile` and `/api/admin`, a
   programmatic `new Router()` for `/api/projects`. They compile identically.
 - **CSRF protection by Fetch Metadata** — the framework's `csrf()`, which judges every unsafe request by
-  `Sec-Fetch-Site` and `Origin`, so the client sends no token — and **security headers** with `helmet`, written by a
-  middleware (`SecurityHeaders`) used ahead of the authentication gate, so they reach a 401 too. `@caffeinejs/http` ships no wrapper for it.
+  `Sec-Fetch-Site` and `Origin`, so the client sends no token — and **security headers** with the framework's
+  `helmet()`, written on every answer as it goes out, so they reach a 401 too.
 - **A real front-end build**: esbuild, content-hashed asset names, then `buildStatic()`, which writes `br`, `gzip` and
   `zstd` variants of each file worth compressing to `.static-variants/`, and the manifest the static mount serves
   from.
@@ -164,9 +164,10 @@ Every value has a default, so the example runs with nothing set. Copy `.env.exam
   sends neither header is no browser and carries no victim's cookies.
 - **Signing out clears the session cookie**, through the cookie scheme's `revoke`. There is no second cookie to
   clear.
-- **Content-Security-Policy** is stated rather than inherited. Two helmet defaults are off because this demo
-  runs over plain http: `upgrade-insecure-requests` would rewrite every subresource to `https:` on any host
-  that is not localhost, and HSTS would be a footgun. Behind TLS, drop both overrides.
+- **Content-Security-Policy** is stated rather than inherited. `upgrade-insecure-requests` is off because this
+  demo runs over plain http, where it would rewrite every subresource to `https:` on any host that is not
+  localhost; behind TLS, drop that override. `Strict-Transport-Security` needs none: `helmet()` writes it on
+  HTTPS answers only.
 
 ## Out of scope
 

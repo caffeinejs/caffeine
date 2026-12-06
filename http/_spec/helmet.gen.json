@@ -1,0 +1,371 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HelmetConfigSchema",
+  "type": "object",
+  "properties": {
+    "contentSecurityPolicy": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "useDefaults": {
+              "type": "boolean"
+            },
+            "directives": {
+              "type": "object",
+              "patternProperties": {
+                "^(.*)$": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "reportOnly": {
+              "type": "boolean"
+            },
+            "nonceDirectives": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "const": "script-src",
+                    "type": "string"
+                  },
+                  {
+                    "const": "script-src-elem",
+                    "type": "string"
+                  },
+                  {
+                    "const": "style-src",
+                    "type": "string"
+                  },
+                  {
+                    "const": "style-src-elem",
+                    "type": "string"
+                  },
+                  {
+                    "const": "scriptSrc",
+                    "type": "string"
+                  },
+                  {
+                    "const": "scriptSrcElem",
+                    "type": "string"
+                  },
+                  {
+                    "const": "styleSrc",
+                    "type": "string"
+                  },
+                  {
+                    "const": "styleSrcElem",
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "crossOriginEmbedderPolicy": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "require-corp",
+              "type": "string"
+            },
+            {
+              "const": "credentialless",
+              "type": "string"
+            },
+            {
+              "const": "unsafe-none",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "crossOriginOpenerPolicy": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "same-origin",
+              "type": "string"
+            },
+            {
+              "const": "same-origin-allow-popups",
+              "type": "string"
+            },
+            {
+              "const": "noopener-allow-popups",
+              "type": "string"
+            },
+            {
+              "const": "unsafe-none",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "crossOriginResourcePolicy": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "same-origin",
+              "type": "string"
+            },
+            {
+              "const": "same-site",
+              "type": "string"
+            },
+            {
+              "const": "cross-origin",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "originAgentCluster": {
+      "type": "boolean"
+    },
+    "referrerPolicy": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "no-referrer",
+              "type": "string"
+            },
+            {
+              "const": "no-referrer-when-downgrade",
+              "type": "string"
+            },
+            {
+              "const": "same-origin",
+              "type": "string"
+            },
+            {
+              "const": "origin",
+              "type": "string"
+            },
+            {
+              "const": "strict-origin",
+              "type": "string"
+            },
+            {
+              "const": "origin-when-cross-origin",
+              "type": "string"
+            },
+            {
+              "const": "strict-origin-when-cross-origin",
+              "type": "string"
+            },
+            {
+              "const": "unsafe-url",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "const": "no-referrer",
+                "type": "string"
+              },
+              {
+                "const": "no-referrer-when-downgrade",
+                "type": "string"
+              },
+              {
+                "const": "same-origin",
+                "type": "string"
+              },
+              {
+                "const": "origin",
+                "type": "string"
+              },
+              {
+                "const": "strict-origin",
+                "type": "string"
+              },
+              {
+                "const": "origin-when-cross-origin",
+                "type": "string"
+              },
+              {
+                "const": "strict-origin-when-cross-origin",
+                "type": "string"
+              },
+              {
+                "const": "unsafe-url",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "strictTransportSecurity": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "maxAge": {
+              "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+              "type": "string"
+            },
+            "includeSubDomains": {
+              "type": "boolean"
+            },
+            "preload": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "xContentTypeOptions": {
+      "type": "boolean"
+    },
+    "xDnsPrefetchControl": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "on",
+              "type": "string"
+            },
+            {
+              "const": "off",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "xDownloadOptions": {
+      "type": "boolean"
+    },
+    "xFrameOptions": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "deny",
+              "type": "string"
+            },
+            {
+              "const": "sameorigin",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "xPermittedCrossDomainPolicies": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "const": "none",
+              "type": "string"
+            },
+            {
+              "const": "master-only",
+              "type": "string"
+            },
+            {
+              "const": "by-content-type",
+              "type": "string"
+            },
+            {
+              "const": "all",
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "xXssProtection": {
+      "type": "boolean"
+    },
+    "permissionsPolicy": {
+      "anyOf": [
+        {
+          "type": "object",
+          "patternProperties": {
+            "^(.*)$": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "const": false,
+          "type": "boolean"
+        }
+      ]
+    },
+    "reportingEndpoints": {
+      "anyOf": [
+        {
+          "type": "object",
+          "patternProperties": {
+            "^(.*)$": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "const": false,
+          "type": "boolean"
+        }
+      ]
+    }
+  }
+}
