@@ -74,6 +74,11 @@ describe('fetchPlatform', () => {
     expect(fetchPlatform.target(new Request('http://x#part'))).toBe('/')
   })
 
+  // A URL with no path after its authority, such as a URN, still names the root.
+  it('takes the root as the request target of a URL with no path', () => {
+    expect(fetchPlatform.target(new Request('urn:x'))).toBe('/')
+  })
+
   it('reads a Host header the request sends over its URL', () => {
     const request = new Request('http://a.example/x', { headers: { host: 'b.example' } })
 

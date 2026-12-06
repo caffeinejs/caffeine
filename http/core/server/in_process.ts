@@ -231,6 +231,19 @@ function framed(
     release(error)
   }
 
+  // Counts `bytes` against the length and the limit: past either fails what the server reads, else it is handed on.
+  const accept = (controller: ReadableByteStreamController, bytes: Uint8Array): void => {
+    sent += bytes.byteLength
+    if (length !== undefined && sent > length) {
+      refuse(controller, mismatch())
+    } else if (limit !== undefined && sent > limit) {
+      refuse(controller, contentTooLarge(limit))
+    } else {
+      // A copy: a byte stream takes over the buffer it is handed, and a `Buffer` may share Node's pool.
+      controller.enqueue(new Uint8Array(bytes))
+    }
+  }
+
   const stream = new ReadableStream(
     {
       type: 'bytes',
@@ -277,15 +290,7 @@ function framed(
           return
         }
 
-        sent += chunk.value.byteLength
-        if (length !== undefined && sent > length) {
-          refuse(controller, mismatch())
-        } else if (limit !== undefined && sent > limit) {
-          refuse(controller, contentTooLarge(limit))
-        } else {
-          // A copy: a byte stream takes over the buffer it is handed, and a `Buffer` may share Node's pool.
-          controller.enqueue(new Uint8Array(chunk.value))
-        }
+        accept(controller, chunk.value)
       },
       cancel: release,
     },

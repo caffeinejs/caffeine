@@ -125,6 +125,24 @@ describe('requestInProcess', () => {
     release()
   })
 
+  it('rejects with the reason, and serves nothing, when the signal aborts while a body is measured', async () => {
+    let reached = false
+    const served = await serve(
+      new Router('/a').post('/').handler(() => {
+        reached = true
+        return 'a'
+      }),
+    )
+    const controller = new AbortController()
+    const reason = new Error('client left')
+
+    const pending = served.request('/a', { method: 'POST', body: 'x', signal: controller.signal })
+    controller.abort(reason)
+
+    await expect(pending).rejects.toBe(reason)
+    expect(reached).toBe(false)
+  })
+
   // The answer is the caller's once handed over, but the caller can still hang up: the body it is reading fails, as a
   // client's body does when its connection drops, and the server lets the request go.
   it('fails the body being read with the reason when the signal aborts after the answer was handed over', async () => {
