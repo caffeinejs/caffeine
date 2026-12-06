@@ -13,7 +13,7 @@ export default defineConfig({
   resolve: { alias: sourceAliases },
   test: {
     include: ['**/*.browser.test.ts'],
-    globalSetup: ['./core/multipart/_tests/browser_server.ts'],
+    globalSetup: ['./core/multipart/_tests/browser_server.ts', './core/helmet/_tests/browser_server.ts'],
     testTimeout: 30_000,
     api: { host: '127.0.0.1' },
     browser: {

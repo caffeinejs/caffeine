@@ -72,6 +72,10 @@
       "types": "./dist/core/health/index.d.ts",
       "default": "./dist/core/health/index.js"
     },
+    "./helmet": {
+      "types": "./dist/core/helmet/index.d.ts",
+      "default": "./dist/core/helmet/index.js"
+    },
     "./listener": {
       "types": "./dist/core/listener/index.d.ts",
       "default": "./dist/core/listener/index.js"
