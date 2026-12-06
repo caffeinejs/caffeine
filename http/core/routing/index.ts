@@ -26,3 +26,4 @@ export { ErrRouteRequirementUnmet, kRouteRequirements, type RouteRequirement } f
 export * from './route.js'
 export * from './routing.js'
 export type * from './spec.js'
+export { isRouteResponse } from './spec.js'

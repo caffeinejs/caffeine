@@ -8,7 +8,7 @@ const CHILD_KEYWORDS = ['properties', 'patternProperties'] as const
 const LIST_KEYWORDS = ['anyOf', 'allOf', 'oneOf'] as const
 
 /**
- * Rewrites JSON Schema that Ajv, as Fastify configures it, would mishandle or compile poorly.
+ * Rewrites JSON Schema that Ajv, with `coerceTypes: 'array'`, would mishandle or compile poorly.
  *
  * Two collapses, both value-preserving:
  *
@@ -22,7 +22,7 @@ const LIST_KEYWORDS = ['anyOf', 'allOf', 'oneOf'] as const
  *
  * The dialect cannot emit either shape itself: TypeBox's own `Value` (which validates configuration) throws
  * `Unknown type` on a schema it did not build. So the union is what `$t` produces, and this normalizes it on the
- * way to Fastify — the same division of labour as the per-slot `additionalProperties` policy.
+ * way to the validator — the same division of labour as the per-slot `additionalProperties` policy.
  *
  * The two rules are disjoint. A nullable union needs a `{ type: 'null' }` branch and a non-const other; a literal
  * union needs every branch to be exactly `const` plus `type`. `$t.Nullable($t.Literal('a'))` is refused by both and

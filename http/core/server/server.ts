@@ -36,8 +36,14 @@ import { assertRequirements, kRouteRequirements } from '../routing/requirement.j
 import type { IRoute, IRouteGroup, RouteGroupScope } from '../routing/route.js'
 import { ScopeChains } from '../routing/scope_chain.js'
 import { assertGated, gateOf } from '../security/gate.js'
-import type { CompiledSerializer } from '../validation/validation.js'
-import { answer, compileSerializers, connectionFields, HeldStream, NO_SERIALIZER } from './answer.js'
+import {
+  answer,
+  compileSerializers,
+  connectionFields,
+  HeldStream,
+  NO_SERIALIZER,
+  type SerializerLookup,
+} from './answer.js'
 import { Context, kAppendCookies, pathEnd, requestPath, type ServerShared } from './context.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type LevelInput, type StoreHooks } from './hooks.js'
@@ -60,12 +66,12 @@ export interface RouteStore {
   readonly status: number | undefined
   /** The route's `@Timeout`, else the server's `handlerTimeout`. */
   readonly timeout: Duration | undefined
-  /** The automatic HEAD route of a GET, which replaces `content-length` as Fastify's does. */
+  /** The automatic HEAD route of a GET, which replaces `content-length`. */
   readonly twin: boolean
   /** How the route reads its body and validates its request; `undefined` for a miss, which reads neither. */
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
-  readonly serializerFor: (status: number) => CompiledSerializer | undefined
+  readonly serializerFor: SerializerLookup
 }
 
 export interface HTTPServerInput {
@@ -781,7 +787,7 @@ class InFlight implements SendHooks {
     }
   }
 
-  // A forced close cuts the request as Fastify's destroys its socket: an answer being sent fails its reader, and a
+  // A forced close cuts the request: an answer being sent fails its reader, and a
   // request not yet answered fails its caller and aborts its handler, whose late result then goes nowhere.
   // A request whose answer is over is not cut: the hooks of its end settle on their own.
   cut(reason: Error): void {
@@ -1177,7 +1183,7 @@ class Pipeline<N, R> {
     return this.#errorThenRespond(failure)
   }
 
-  // Sends what the context holds, under the length rules of Fastify's `reply.send` and HEAD route.
+  // Sends what the context holds, under the `content-length` rules of a send and of a HEAD route.
   #send(): R {
     const ctx = this.#ctx
     const hooks = this.#hooks

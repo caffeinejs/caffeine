@@ -12,6 +12,7 @@ import {
   createWebApplication,
   ErrHTTPForbidden,
   ErrHTTPNotFound,
+  ErrInvalidPayloadType,
   Get,
   Post,
   Router,
@@ -31,7 +32,7 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ErrIdempotencyKeyReused } from '../errors.js'
+import { ErrIdempotencyConfiguration, ErrIdempotencyKeyReused } from '../errors.js'
 import { Idempotency } from '../feature.js'
 import type {
   IdempotencyAcquireResult,
@@ -990,6 +991,91 @@ describe('idempotency()', () => {
     expect(second.headers.get('idempotent-replayed')).toBe('true')
     expect(await first.text()).toBe('{"id":1}')
     expect(await second.text()).toBe('{"id":1}')
+  })
+
+  it('stores the body as the serializer of its media type writes it', async () => {
+    const router = new Router('')
+    router
+      .post('/vnd')
+      .schema({
+        response: { 201: { content: { 'application/vnd.v1+json': { schema: $t.Object({ id: $t.Number() }) } } } },
+      })
+      .status(201)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        const row = { id: 1, x: 2 }
+        ctx.header('content-type', 'application/vnd.v1+json')
+        await executionOf(ctx)!.complete(row, { status: 201 })
+        return row
+      })
+    const { app } = await start([router])
+
+    const first = await post(app, '/vnd', {}, { 'idempotency-key': 'k1' })
+    const second = await post(app, '/vnd', {}, { 'idempotency-key': 'k1' })
+
+    expect([first.status, first.headers.get('content-type'), await first.text()]).toEqual([
+      201,
+      'application/vnd.v1+json; charset=utf-8',
+      '{"id":1}',
+    ])
+    expect([second.status, second.headers.get('content-type'), await second.text()]).toEqual([
+      201,
+      'application/vnd.v1+json; charset=utf-8',
+      '{"id":1}',
+    ])
+    expect(second.headers.get('idempotent-replayed')).toBe('true')
+  })
+
+  it('refuses to complete where its media type would bypass a schema', async () => {
+    let refused: (Error & { cause?: unknown }) | undefined
+    const router = new Router('')
+    router
+      .post('/vnd')
+      .schema({
+        response: { 201: { content: { 'application/vnd.v1+json': { schema: $t.Object({ id: $t.Number() }) } } } },
+      })
+      .status(201)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        ctx.header('content-type', 'application/hal+json')
+        try {
+          await executionOf(ctx)!.complete({ id: 1, x: 2 }, { status: 201 })
+        } catch (error) {
+          refused = error as Error
+        }
+        return 'done'
+      })
+    const { app } = await start([router])
+
+    await post(app, '/vnd', {}, { 'idempotency-key': 'k1' })
+
+    expect(refused).toBeInstanceOf(ErrIdempotencyConfiguration)
+    expect(refused?.message.split('\n')[0]).toBe(
+      'Cannot complete "POST /vnd" as "application/hal+json": the route\'s response content for 201 does not list it',
+    )
+    expect(refused?.cause).toBeInstanceOf(ErrInvalidPayloadType)
+  })
+
+  it('completes under a JSON type in any case', async () => {
+    const router = new Router('')
+    router
+      .post('/any-case')
+      .schema({ response: { 201: $t.Object({ id: $t.Number() }) } })
+      .status(201)
+      .config({ idempotency: {} })
+      .handler(async ctx => {
+        const row = { id: 1, x: 2 }
+        ctx.header('content-type', 'Application/JSON')
+        await executionOf(ctx)!.complete(row, { status: 201 })
+        return row
+      })
+    const { app } = await start([router])
+
+    await post(app, '/any-case', {}, { 'idempotency-key': 'k1' })
+    const replay = await post(app, '/any-case', {}, { 'idempotency-key': 'k1' })
+
+    expect(replay.headers.get('idempotent-replayed')).toBe('true')
+    expect(await replay.text()).toBe('{"id":1}')
   })
 
   // A route package may resolve its own copy of the plugin: without the execution, its handler could not complete the key.

@@ -238,8 +238,8 @@ export function serveNode(
   }
 }
 
-// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500
-// as Fastify answers it. Once the head is out, the response can only be cut.
+// Sending failed before the head went out, such as `writeHead` refusing a header value with a CR or LF: answered 500.
+// Once the head is out, the response can only be cut.
 function fail(res: NodeResponse): void {
   if (res.headersSent) {
     destroy(res)
@@ -496,8 +496,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
 }
 
 /**
- * Reads the body whole, as Fastify's `rawBody` does: counted as it arrives, and held to its `Content-Length`. The bytes
- * are kept for `ctx.req.raw`.
+ * Reads the body whole: counted as it arrives, and held to its `Content-Length`. The bytes are kept for `ctx.req.raw`.
  */
 function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
   const incoming = res.req

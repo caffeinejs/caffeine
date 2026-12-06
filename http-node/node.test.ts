@@ -131,7 +131,7 @@ describe('the Node application', () => {
     expect(address.port).not.toBe(1)
   })
 
-  // Fastify's default: a port alone never binds every interface.
+  // A port alone never binds every interface.
   it('binds loopback when run() names a port and no host', async () => {
     const { address } = await app().run({ port: 0 })
 

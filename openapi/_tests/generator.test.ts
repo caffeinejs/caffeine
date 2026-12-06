@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
-import { $p, type IRoute } from '@caffeinejs/http'
+import { $p, type IRoute, type RouteValidationSchema } from '@caffeinejs/http'
 import { describe, expect, it } from 'vitest'
 
 import { ErrOpenAPIOperationConflict } from '../errors.js'
@@ -1171,5 +1171,312 @@ describe('responses', () => {
     )
 
     expect(Object.keys(responses)).toEqual(['200', '404', '4XX', 'default'])
+  })
+
+  const PROBLEM = {
+    'application/json': { schema: { $ref: '#/components/schemas/Problem' } },
+    'application/problem+json': { schema: { $ref: '#/components/schemas/Problem' } },
+    'text/markdown': { schema: { type: 'string' } },
+  }
+  const ERROR_FORMATS = { 'application/json': {}, 'application/problem+json': {}, 'text/markdown': {} }
+
+  it("documents a response object's media types, each with its schema", () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        response: { 200: { content: { 'text/plain': {}, 'application/json': { schema: petSchema } } } },
+      }),
+    )
+
+    expect(responses).toEqual({
+      '200': {
+        description: 'OK',
+        content: { 'text/plain': {}, 'application/json': { schema: { $ref: '#/components/schemas/Pet' } } },
+      },
+    })
+  })
+
+  it('assumes no success where every entry is a response object', () => {
+    const responses = responsesOf(fixtureRoute('GET', '/', 'list').schema({ response: { 304: {} } }))
+
+    expect(responses).toEqual({ '304': { description: 'Not Modified' } })
+  })
+
+  it('keeps the assumed success beside a bare schema', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({ response: { 404: { description: 'No pet' }, 422: petSchema } }),
+    )
+
+    expect(Object.keys(responses)).toEqual(['200', '404', '422'])
+  })
+
+  it('keeps a declared status beside response objects', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list')
+        .statusCode(201)
+        .schema({ response: { 404: { description: 'Missing' } } }),
+      {},
+      { header: new Map([['cache-control', 'no-store']]) },
+    )
+
+    expect(responses['201']).toEqual({
+      description: 'Created',
+      headers: { 'cache-control': { schema: { type: 'string' } } },
+      content: { 'application/json': {} },
+    })
+    expect(responses['404']).toEqual({ description: 'Missing' })
+  })
+
+  it("takes a response object's description and headers", () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        response: {
+          301: {
+            description: 'Redirects to the URL with a trailing slash',
+            headers: {
+              location: { description: 'The URL with a trailing slash' },
+              'retry-after': { schema: $t.Integer() },
+            },
+          },
+        },
+      }),
+    )
+
+    expect(responses['301']).toEqual({
+      description: 'Redirects to the URL with a trailing slash',
+      headers: {
+        location: { description: 'The URL with a trailing slash', schema: { type: 'string' } },
+        'retry-after': { schema: { type: 'integer' } },
+      },
+    })
+  })
+
+  it.each([
+    [204, 'No Content'],
+    [205, 'Reset Content'],
+    [304, 'Not Modified'],
+  ])('documents no body for %s', (status, reason) => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({ response: { [status]: { content: { 'text/plain': {} } } } }),
+    )
+
+    expect(responses[String(status)]).toEqual({ description: reason })
+  })
+
+  it('documents a status listing every error format as the problem', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({ response: { 404: { content: ERROR_FORMATS } } }),
+    )
+
+    expect(responses['404']?.content).toEqual(PROBLEM)
+  })
+
+  it("keeps an error format's own schema where the other formats list none", () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        response: {
+          404: {
+            content: { 'application/json': { schema: petSchema }, 'application/problem+json': {}, 'text/markdown': {} },
+          },
+        },
+      }),
+    )
+
+    expect(responses['404']?.content).toEqual({
+      'application/json': { schema: { $ref: '#/components/schemas/Pet' } },
+      'application/problem+json': {},
+      'text/markdown': {},
+    })
+  })
+
+  it('leaves a lone JSON error body undescribed', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({ response: { 404: { content: { 'application/json': {} } } } }),
+    )
+
+    expect(responses['404']?.content).toEqual({ 'application/json': {} })
+  })
+
+  it('documents only Markdown without registering Problem', () => {
+    const applicationProblem = $t.Object({ x: $t.String() }, { $id: 'Problem' })
+    const router = fixtureRouter('/pets', r =>
+      r.routes([
+        fixtureRoute('GET', '/a', 'a').schema({ response: { 200: applicationProblem } }),
+        fixtureRoute('GET', '/b', 'b').schema({
+          querystring: $t.Object({ q: $t.String() }),
+          response: { 404: { content: { 'text/markdown': {} } } },
+        }),
+      ]),
+    )
+
+    const document = generateDocument({
+      routeGroups: [router],
+      options: fixtureOptions(),
+      problemMediaTypes: ['text/markdown'],
+    })
+    const responses = operationAt(document, '/pets/b')?.responses ?? {}
+
+    expect(responses['404']?.content).toEqual({ 'text/markdown': { schema: { type: 'string' } } })
+    expect(responses['400']?.content).toEqual({ 'text/markdown': { schema: { type: 'string' } } })
+  })
+
+  it('uses the configured error schema', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({ response: { 404: { content: ERROR_FORMATS } } }),
+      { errorSchema },
+    )
+
+    for (const mediaType of ['application/json', 'application/problem+json']) {
+      expect(responses['404']?.content?.[mediaType]?.schema).toMatchObject({
+        properties: { message: { type: 'string' }, statusCode: { type: 'integer' } },
+      })
+    }
+  })
+
+  it("keeps an error format's own schema", () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        response: { 404: { content: { 'application/json': { schema: petSchema } } } },
+      }),
+    )
+
+    expect(responses['404']?.content).toEqual({
+      'application/json': { schema: { $ref: '#/components/schemas/Pet' } },
+    })
+  })
+
+  it('still infers validation errors beside response objects', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        querystring: $t.Object({ q: $t.String() }),
+        response: { 200: { content: { 'text/plain': {} } } },
+      }),
+    )
+
+    expect(Object.keys(responses)).toEqual(['200', '400'])
+  })
+
+  it('merges route headers under the success response, authored ones winning', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list').schema({
+        response: { 200: { content: { 'text/plain': {} }, headers: { etag: { description: 'The version' } } } },
+      }),
+      {},
+      {
+        header: new Map([
+          ['ETag', 'x'],
+          ['cache-control', 'no-store'],
+        ]),
+      },
+    )
+
+    expect(responses['200']?.headers).toEqual({
+      etag: { description: 'The version', schema: { type: 'string' } },
+      'cache-control': { schema: { type: 'string' } },
+    })
+  })
+
+  it('lets authored openapi detail merge over a response object', () => {
+    const responses = responsesOf(
+      fixtureRoute('GET', '/', 'list')
+        .schema({ response: { 200: { content: { 'text/plain': {} } } } })
+        .detail('openapi', { responses: { 200: { description: 'The file' } } }),
+    )
+
+    expect(responses['200']).toEqual({ description: 'The file', content: { 'text/plain': {} } })
+  })
+})
+
+describe('HEAD beside a GET route', () => {
+  const response: NonNullable<RouteValidationSchema['response']> = {
+    200: { content: { 'text/plain': {} }, headers: { etag: {} } },
+    206: { content: { 'text/plain': {} } },
+    304: {},
+    412: { content: { 'application/problem+json': {} } },
+    416: {},
+  }
+  const flagged = () => fixtureRoute('GET', '/', 'file').schema({ response }).detail('http', { head: true })
+  const probe = () => fixtureRoute('HEAD', '/', 'probe')
+
+  function documentOf(routes: Array<ReturnType<typeof fixtureRoute>>, options = fixtureOptions()) {
+    const router = fixtureRouter('/file', r => r.routes(routes), { name: 'Files' })
+    return generateDocument({ routeGroups: [router], options })
+  }
+
+  it('documents a HEAD operation beside a GET route whose detail sets head', () => {
+    const document = documentOf([flagged()])
+    const get = operationAt(document, '/file')
+
+    expect(operationAt(document, '/file', 'head')).toEqual({
+      ...get,
+      operationId: 'Files_file_head',
+      responses: {
+        '200': { description: 'OK', headers: { etag: { schema: { type: 'string' } } } },
+        '304': { description: 'Not Modified' },
+        '412': { description: 'Precondition Failed' },
+      },
+    })
+  })
+
+  it('leaves HEAD out without the flag', () => {
+    const document = documentOf([fixtureRoute('GET', '/', 'file').schema({ response })])
+
+    expect(operationAt(document, '/file', 'head')).toBe(undefined)
+  })
+
+  it("keeps an explicit HEAD route's operation, declared before or after", () => {
+    for (const routes of [
+      [flagged(), probe()],
+      [probe(), flagged()],
+    ]) {
+      expect(operationAt(documentOf(routes), '/file', 'head')?.operationId).toBe('Files_probe')
+    }
+  })
+
+  it('documents no HEAD where a hidden or excluded explicit HEAD answers', () => {
+    const hidden = () => probe().detail('openapi', { hidden: true })
+    const excluded = fixtureOptions({ include: (_, route) => route.name !== 'probe' })
+
+    for (const [routes, options] of [
+      [[flagged(), hidden()], fixtureOptions()],
+      [[hidden(), flagged()], fixtureOptions()],
+      [[flagged(), probe()], excluded],
+      [[probe(), flagged()], excluded],
+    ] as const) {
+      expect(operationAt(documentOf([...routes], options), '/file', 'head')).toBe(undefined)
+    }
+  })
+
+  it('keeps the generated HEAD beside a hidden explicit HEAD for one host', () => {
+    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
+      name: 'Files',
+    })
+    const routes = router.routes.map(route =>
+      route.name === 'probe'
+        ? { ...route, options: { constraints: new Map([['host', { value: 'example.com' }]]) } }
+        : route,
+    )
+
+    const document = generateDocument({ routeGroups: [{ ...router, routes }], options: fixtureOptions() })
+
+    expect(operationAt(document, '/file', 'head')?.operationId).toBe('Files_file_head')
+  })
+
+  it('counts an empty constraints map on a hidden explicit HEAD as unconstrained', () => {
+    const router = fixtureRouter('/file', r => r.routes([flagged(), probe().detail('openapi', { hidden: true })]), {
+      name: 'Files',
+    })
+    const routes = router.routes.map(route =>
+      route.name === 'probe' ? { ...route, options: { ...route.options, constraints: new Map() } } : route,
+    )
+
+    const document = generateDocument({ routeGroups: [{ ...router, routes }], options: fixtureOptions() })
+
+    expect(operationAt(document, '/file', 'head')).toBe(undefined)
+  })
+
+  it('throws on a HEAD operationId another operation holds', () => {
+    expect(() => documentOf([flagged(), fixtureRoute('GET', '/head', 'file_head')])).toThrow(
+      ErrOpenAPIOperationConflict,
+    )
   })
 })

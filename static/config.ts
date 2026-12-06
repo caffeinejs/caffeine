@@ -92,7 +92,7 @@ export interface MountOptions {
   /**
    * Lists the mount's routes, listings included, in a generated OpenAPI document. Default `false`: they are served on
    * the application's behalf and are not part of its API. Fingerprinted URLs, and a URL holding `{` or `}`, are never
-   * listed.
+   * listed. Each route documents the statuses, media types and headers it answers, and its HEAD beside its GET.
    */
   openapi?: boolean
   /**

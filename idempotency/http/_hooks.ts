@@ -1,6 +1,7 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import {
   ErrHTTPUnsupportedMediaType,
+  ErrInvalidPayloadType,
   mediaTypeEssence,
   SAFE_METHODS,
   type IContext,
@@ -633,7 +634,7 @@ function httpExecution(
       const headers = storedHeaders(ctx.getHeaders(), replayHeaders)
       const type = ctx.getHeader('content-type')
       // The server refuses to send an object under such a type: a retry would replay what the first response never was.
-      if (type !== undefined && !type.includes('json')) {
+      if (type !== undefined && !mediaTypeEssence(type).includes('json')) {
         throw new ErrIdempotencyConfiguration(
           errMessage(`Cannot complete "${where}" as "${type}": complete stores a JSON body`)
             .solutions('Set a JSON content type, or return the response without calling complete')
@@ -646,7 +647,27 @@ function httpExecution(
       headers['content-type'] = withCharset(type ?? 'application/json')
       // As the route's serializer writes it for the status, so a field its schema leaves out is never stored.
       // `undefined`, and a value JSON writes nothing for, would replay an empty body.
-      const write = ctx.serializerFor(status)
+      const answeredAs = type ?? 'application/json'
+      let write: ReturnType<typeof ctx.serializerFor>
+      try {
+        write = ctx.serializerFor(status, answeredAs)
+      } catch (err) {
+        if (!(err instanceof ErrInvalidPayloadType)) {
+          throw err
+        }
+
+        const failure = new ErrIdempotencyConfiguration(
+          errMessage(
+            `Cannot complete "${where}" as "${answeredAs}": the route's response content for ${status} does not list it`,
+          )
+            .solutions("Answer with a media type the route's response lists")
+            .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+            .build(),
+        )
+        failure.cause = err
+        throw failure
+      }
+
       const json = (body === undefined || write === undefined ? JSON.stringify(body) : write(body)) as
         | string
         | undefined

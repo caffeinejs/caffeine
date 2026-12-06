@@ -13,11 +13,17 @@ import {
   Authentication,
   authentication,
   Authorization,
+  Catch,
   ErrConfiguration,
+  ErrHTTPNotFound,
   findMyWayMatcher,
   Guards,
   type HTTPPlugin,
   Router,
+  RouteInventory,
+  type ActionResult,
+  type ErrorHandler,
+  type IContext,
   type HTTPPluginFactory,
   type RouteMatcher,
   type RouteMatcherFactory,
@@ -1432,6 +1438,86 @@ describe('staticFiles', () => {
       ) as WebApplication<never, never, unknown, NodeAdapter>
 
       await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_ROUTE_CONFLICT' })
+    })
+  })
+
+  describe('route names and answers beside the documented responses', () => {
+    @Catch(ErrHTTPNotFound)
+    class JSONNotFound implements ErrorHandler<ErrHTTPNotFound> {
+      handle(ctx: IContext): ActionResult {
+        ctx.status(404)
+        ctx.header('content-type', 'application/vnd.error+json')
+
+        return { missing: true }
+      }
+    }
+
+    /** What the server answers for `url`: status, content type and body. */
+    async function answer(url: string) {
+      const res = await app!.request(url)
+
+      return { status: res.status, type: res.headers.get('content-type'), body: await res.text() }
+    }
+
+    it('names its routes after their URLs', async () => {
+      const root = await tree('named', ['app.js', 'index.html', 'docs/index.html', 'a.b.txt', 'a_b.txt'], false)
+      await start(s => s.serve(root, { mode: 'scan' })).bootstrap()
+      const handlers = app!.container.get(RouteInventory).servers[0]!.routes.map(route => route.handler)
+
+      expect(handlers).toEqual(expect.arrayContaining(['app_js', 'index', 'index_html', 'docs', 'docs_all']))
+      expect(handlers.filter(name => /^a_b_txt_[0-9a-f]{8}$/.test(name ?? ''))).toHaveLength(2)
+    })
+
+    // Documenting a route adds no answer of its own: what the answer is does not depend on `openapi`.
+    it.each([false, true])("answers a global error handler's JSON 404 as it is, with openapi %s", async openapi => {
+      const root = await tree('handled', ['docs/index.html'], false)
+      app = createWebApplication({ adapter: node() })
+        .errorHandling(e => e.globalHandlers(JSONNotFound))
+        .use(staticFiles(s => s.serve(root, { mode: 'scan', openapi }))) as WebApplication<
+        never,
+        never,
+        unknown,
+        NodeAdapter
+      >
+      await app.bootstrap()
+
+      expect(await answer('/docs/nope')).toEqual({
+        status: 404,
+        type: 'application/vnd.error+json; charset=utf-8',
+        body: '{"missing":true}',
+      })
+    })
+
+    it.each([false, true])("lets a hook answer JSON on a file's URL, with openapi %s", async openapi => {
+      const root = await tree('hooked', ['app.js'], false)
+      const hooking = plugin(server => {
+        server.onRequest(ctx => {
+          if (ctx.req.path === '/app.js') {
+            ctx.body({ hooked: true })
+          }
+        })
+      })
+      await start(s => s.serve(root, { mode: 'scan', openapi }), [hooking]).bootstrap()
+
+      const res = await answer('/app.js')
+
+      expect([res.status, res.body]).toEqual([200, '{"hooked":true}'])
+    })
+
+    it('serves a file with an extra header named like an Object member, documented or not', async () => {
+      const root = await tree('header-constructor', ['app.js'], false)
+      await start(s => s.serve(root, { mode: 'scan', headers: () => ({ constructor: 'x' }) })).bootstrap()
+
+      const res = await app!.request('/app.js')
+
+      expect([res.status, res.headers.get('constructor')]).toEqual([200, 'x'])
+    })
+
+    it('starts a live mount whose index and listing are both JSON', async () => {
+      const root = await tree('json-live', ['index.json'], false)
+      await start(s => s.serve(root, { mode: 'live', index: 'index.json', listing: true })).bootstrap()
+
+      expect((await app!.request('/')).status).toBe(200)
     })
   })
 

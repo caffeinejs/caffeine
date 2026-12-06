@@ -3,7 +3,8 @@ import { expectTypeOf } from 'vitest'
 import { z } from 'zod'
 
 import { Router } from '../../../index.js'
-import type { JoinGroupPath, JoinPath, RoutesOf } from './types.js'
+import type { RouteResponse } from '../spec.js'
+import type { JoinGroupPath, JoinPath, OutputOf, ResponsesOf, RoutesOf } from './types.js'
 
 /**
  * A route's descriptor is what a typed client sends and receives, so a codec is the text on the wire there, while
@@ -58,3 +59,85 @@ new Router().group('/x' as string, r =>
     return null
   }),
 )
+
+// A response object in the route's response schema: what a caller reads at each status.
+const petSchema = $t.Object({ id: $t.Integer(), name: $t.String() })
+type Pet = { id: number; name: string }
+
+expectTypeOf<
+  ResponsesOf<{
+    response: {
+      200: { content: { 'application/json': { schema: typeof petSchema } } }
+      201: { description: 'x' }
+      404: { content: { 'text/plain': {} } }
+      422: { content: { 'application/json': { schema: typeof petSchema }; 'text/csv': {} } }
+    }
+  }>
+>().toEqualTypeOf<{ 200: Pet; 201: unknown; 404: unknown; 422: unknown }>()
+
+expectTypeOf<
+  ResponsesOf<{
+    response: {
+      204: { content: { 'application/json': { schema: typeof petSchema } } }
+      205: { content: { 'application/json': { schema: typeof petSchema } } }
+      304: { content: { 'application/json': { schema: typeof petSchema } } }
+    }
+  }>
+>().toEqualTypeOf<{ 204: undefined; 205: undefined; 304: undefined }>()
+
+const tagSchema = $t.Object({ tag: $t.String() })
+type Tag = { tag: string }
+
+expectTypeOf<
+  ResponsesOf<{
+    response: {
+      200: {
+        content: {
+          'application/json': { schema: typeof petSchema }
+          'application/vnd.v1+json': { schema: typeof tagSchema }
+        }
+      }
+    }
+  }>
+>().toEqualTypeOf<{ 200: Pet | Tag }>()
+
+expectTypeOf<ResponsesOf<{ response: { 204: typeof petSchema } }>>().toEqualTypeOf<{ 204: Pet }>()
+expectTypeOf<ResponsesOf<{ response: { 200: RouteResponse } }>>().toEqualTypeOf<{ 200: unknown }>()
+
+expectTypeOf<
+  OutputOf<{ response: { 200: { content: { 'application/json': { schema: typeof petSchema } } } } }, string>
+>().toEqualTypeOf<Pet>()
+expectTypeOf<
+  OutputOf<
+    {
+      response: {
+        200: {
+          content: {
+            'application/json': { schema: typeof petSchema }
+            'application/vnd.v1+json': { schema: typeof tagSchema }
+          }
+        }
+      }
+    },
+    string
+  >
+>().toEqualTypeOf<Pet | Tag>()
+expectTypeOf<OutputOf<{ response: { 200: { content: { 'text/html': {} } } } }, string>>().toEqualTypeOf<string>()
+expectTypeOf<
+  OutputOf<
+    { response: { 200: { content: { 'application/json': { schema: typeof petSchema }; 'text/html': {} } } } },
+    string
+  >
+>().toEqualTypeOf<string>()
+expectTypeOf<OutputOf<{ response: { 200: { headers: { etag: {} } } } }, string>>().toEqualTypeOf<string>()
+
+expectTypeOf<OutputOf<{ response: { 200: ReturnType<typeof $t.Unknown> } }, string>>().toEqualTypeOf<unknown>()
+expectTypeOf<OutputOf<{ response: { 200: ReturnType<typeof $t.Any> } }, string>>().toEqualTypeOf<any>()
+expectTypeOf<OutputOf<{ response: { 200: ReturnType<typeof $t.Never> } }, string>>().toEqualTypeOf<string>()
+
+const pets = new Router('/p')
+  .get('/')
+  .schema({ response: { 200: { content: { 'application/json': { schema: petSchema } } } } })
+  .handler(() => ({ id: 1, name: 'a' }))
+
+expectTypeOf<RoutesOf<typeof pets>['output']>().toEqualTypeOf<Pet>()

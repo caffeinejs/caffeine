@@ -122,7 +122,7 @@ describe('reading the body', () => {
     await expect(app.bootstrap()).rejects.toThrow('is not a whole number of bytes above 0')
   })
 
-  // A GET or HEAD body is never read, so a schema for it would refuse every request: refused where Fastify refuses it.
+  // A GET or HEAD body is never read, so a schema for it would refuse every request: refused at bootstrap.
   it('fails bootstrap() for a body schema on a route whose method carries no body', async () => {
     const router = new Router('/g')
       .get('/')
@@ -310,7 +310,7 @@ describe('validating the request', () => {
     expect((await problem(res)).detail).toBe('Invalid query string')
   })
 
-  // Fastify's order: params, body, querystring, headers.
+  // The order: params, body, querystring, headers.
   it('names the path parameters when both they and the body fail', async () => {
     const served = await serve(pets)
 

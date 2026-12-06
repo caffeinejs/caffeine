@@ -122,7 +122,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** @see {@link IContext.auth} */
   auth?: AuthenticationState
 
-  /** `null` until authentication writes it, as on Fastify. */
+  /** `null` until authentication writes it. */
   user: Principal = null as unknown as Principal
 
   /** The controller instance a decorated group's `onRequest` resolved. */
@@ -296,9 +296,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#store.definition?.options ?? kNoRouteOptions
   }
 
-  /** The route's serializer for an answer of `status`, when its schema declares one. */
-  serializerFor(status: number): CompiledSerializer | undefined {
-    return this.#store.serializerFor(status)
+  /** The route's serializer for an answer of `status` and media type `type`, when its schema declares one. */
+  serializerFor(status: number, type?: string): CompiledSerializer | undefined {
+    return this.#store.serializerFor(status, type)
   }
 
   /** See {@link IContext.signal}. Aborts when the client leaves and when the request's timeout fires. */
@@ -351,8 +351,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
     const name = key.toLowerCase()
 
-    // An append adds a value, and so does a cookie: it is a value of its own, never a replacement for another, as
-    // Fastify's `reply.header` treats it.
+    // An append adds a value, and so does a cookie: it is a value of its own, never a replacement for another.
     if (opts?.append || (name === 'set-cookie' && this.#headers[name] !== undefined)) {
       return this.#append(name, value)
     }
@@ -613,7 +612,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     callback?.()
   }
 
-  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`, as on Fastify.
+  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`.
   #late(method: string): boolean {
     if (!this.#answered || this.#sending) {
       return false
@@ -896,13 +895,13 @@ export class ContextRequest implements IRequest<
     }
   }
 
-  /** The value of the server's `requestIDHeader` when the request carries one, else a number in Fastify's form. */
+  /** The value of the server's `requestIDHeader` when the request carries one, else `req-` and a base 36 number. */
   get id(): string {
     if (this.#requestID === undefined) {
       const name = this.#shared.requestIDHeader
       const given = name === undefined ? undefined : this.#platform.header(this.#native, name)
 
-      // Fastify's default form, so log lines read the same on either server.
+      // The default form, when no header names one.
       this.#requestID = given === undefined || given === '' ? `req-${this.#id.toString(36)}` : given
     }
 
@@ -947,7 +946,7 @@ export class ContextRequest implements IRequest<
   query(key?: string): Record<string, string> | string | undefined {
     const query = (this.#parsedQuery ??= parseQuery(this.#query))
 
-    // A repeated key reads back as its list, as on Fastify: the declared type is the single-value one. Own names only:
+    // A repeated key reads back as its list: the declared type is the single-value one. Own names only:
     // what validation produced has a prototype, whose members are no parameter.
     if (key === undefined) {
       return query as Record<string, string>

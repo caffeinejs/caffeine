@@ -12,8 +12,8 @@ export interface ConstraintStrategy<T = string> {
   readonly name: string
 
   /**
-   * Whether a route that declares no value for this constraint is excluded once a request derives one. Fastify's
-   * built-in `version` behaves this way. Leave it unset for a constraint an unconstrained route may still match.
+   * Whether a route that declares no value for this constraint is excluded once a request derives one. Leave it
+   * unset for a constraint an unconstrained route may still match.
    */
   readonly mustMatchWhenDerived?: boolean
 

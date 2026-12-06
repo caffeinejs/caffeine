@@ -5,16 +5,16 @@ import { parseRoutePattern } from '@caffeinejs/http'
  */
 export interface PathParameter {
   name: string
-  /** A regex the segment must match, taken from Fastify's `:id(...)` syntax, with anchors stripped. */
+  /** A regex the segment must match, taken from the route path's `:id(...)` syntax, with anchors stripped. */
   pattern?: string
   /** Whether the segment came from a wildcard rather than a named parameter. */
   wildcard?: boolean
 }
 
-/** The result of translating one Fastify path into OpenAPI path templates. */
+/** The result of translating one route path into OpenAPI path templates. */
 export interface TranslatedPath {
   /**
-   * The templates this route answers on. Normally one; a Fastify optional parameter (`/:id?`) produces two,
+   * The templates this route answers on. Normally one; an optional parameter (`/:id?`) produces two,
    * because OpenAPI has no way to mark a path segment optional.
    */
   templates: string[]

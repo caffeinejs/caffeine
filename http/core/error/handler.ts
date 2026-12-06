@@ -42,8 +42,8 @@ export function resolveByErrorChain<T>(map: Map<Ctor<Error>, T>, error: Error): 
  * handles, then enrol it — `.errorHandling(e => e.globalHandlers(Handler))` to render that error anywhere in the
  * application, or `@CatchWith(Handler)` to render it for one controller or route.
  *
- * Like a controller handler (and Fastify's own `setErrorHandler`), it may either send the response via
- * `ctx` (e.g. `ctx.status(404)` then `ctx.body(...)`, or `ctx.notFound(...)`) and return nothing, or
+ * Like a controller handler, it may either send the response via `ctx` (e.g. `ctx.status(404)` then
+ * `ctx.body(...)`, or `ctx.notFound(...)`) and return nothing, or
  * **return** a value the framework finalizes — a plain object serialized as JSON, or a `View(...)` result
  * rendered as HTML.
  *

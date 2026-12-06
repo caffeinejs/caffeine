@@ -180,8 +180,8 @@ describe('Context', () => {
     },
   )
 
-  // Log lines carry the id, so they read the same on either server.
-  it('numbers request ids as Fastify does', async () => {
+  // Log lines carry the id.
+  it('returns req-b for the eleventh request', async () => {
     const counted = createWebApplication().mount(new Router('/id').get('/').handler(ctx => ctx.req.id))
     await counted.bootstrap()
 
@@ -614,7 +614,7 @@ describe('cookies', () => {
       )
     })
 
-    // As on Fastify: the read is a promise, and it rejects rather than throws.
+    // The read is a promise, and it rejects rather than throws.
     it('rejects a signed read', async () => {
       const served = await serve(
         new Router('/k').get('/').handler(async ctx =>
@@ -1048,6 +1048,17 @@ describe('IContext.expired and IContext.serializerFor', () => {
       seen = ctx
       return { id: 1 }
     })
+  timed
+    .post('/typed')
+    .status(201)
+    .schema({
+      response: { 201: { content: { 'application/vnd.v1+json': { schema: $t.Object({ id: $t.Number() }) } } } },
+    })
+    .handler(ctx => {
+      ctx.header('content-type', 'application/vnd.v1+json')
+      seen = ctx
+      return { id: 1 }
+    })
   const served = createWebApplication().mount(timed)
 
   beforeAll(async () => {
@@ -1075,5 +1086,11 @@ describe('IContext.expired and IContext.serializerFor', () => {
 
     expect(seen!.serializerFor(201)!({ id: 1, x: 2 })).toBe('{"id":1}')
     expect(seen!.serializerFor(404)).toBe(undefined)
+  })
+
+  it("hands out the serializer of the answer's media type", async () => {
+    await served.request('/t/typed', { method: 'POST' })
+
+    expect(seen!.serializerFor(201, 'application/vnd.v1+json')!({ id: 1, x: 2 })).toBe('{"id":1}')
   })
 })

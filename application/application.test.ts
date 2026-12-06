@@ -1123,8 +1123,8 @@ describe('closing at any point of the lifecycle', () => {
     expect(Recorder.destroyed).toBe(1)
   })
 
-  // Stopping a platform while it is still starting races the start: under Fastify, the socket then opens after the
-  // close resolved, and the process never exits.
+  // Stopping a platform while it is still starting races the start: the socket then opens after the close
+  // resolved, and the process never exits.
   it('lets a start under way finish, then stops what it opened', async () => {
     const app = new Platform()
 
@@ -1238,8 +1238,8 @@ describe('closing at any point of the lifecycle', () => {
 })
 
 // An application runs once. A host that restarts one builds a new one — Watt a new worker, Kubernetes a new process
-// — because nothing it brought up can be brought up again: the container is disposed, the configuration closed and,
-// under Fastify, the server refuses to listen again.
+// — because nothing it brought up can be brought up again: the container is disposed, the configuration closed and
+// the server refuses to listen again.
 describe('running once', () => {
   it('refuses a second run(), even while the first is still booting, and starts once', async () => {
     const dispatcher = new CountingDispatcher()

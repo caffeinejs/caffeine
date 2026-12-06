@@ -101,7 +101,7 @@ describe('answerError', () => {
     expect((await json('/e/global')).body).toEqual({ by: 'global', name: 'ErrGlobalLevel' })
   })
 
-  // As Fastify's parent handler takes what a group's handler threw.
+  // What a group's handler threw goes on to the global handlers.
   it('hands what a scoped handler threw to the global handlers', async () => {
     expect((await json('/e/rethrown')).body).toEqual({ by: 'global', name: 'ErrRethrown' })
   })

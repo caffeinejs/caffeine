@@ -186,7 +186,7 @@ h2 {
   white-space: nowrap;
 }
 
-/* The repository link, as the Fastify site draws it: the GitHub mark and the star count in a bordered box. */
+/* The repository link: the GitHub mark and the star count in a bordered box. */
 .github-stars {
   position: relative;
   display: inline-flex;

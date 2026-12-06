@@ -26,8 +26,8 @@ function source(size: number, line: (i: number) => string): string {
 }
 
 /**
- * Writes the site and runs `buildStatic` over it, then copies each variant beside its file, where `@fastify/static`'s
- * `preCompressed` looks for it, so both servers read the same files and variants.
+ * Writes the site and runs `buildStatic` over it, then copies each variant beside its file, where the reference
+ * server's `preCompressed` looks for it, so both servers read the same files and variants.
  */
 export async function buildFixture(): Promise<void> {
   await rm(FIXTURE, { recursive: true, force: true })

@@ -9,8 +9,10 @@ import { Responder } from '../../response.js'
 import type { VaryReply } from '../../vary.js'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { withCharset } from '../error/encode.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import { isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
+import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
 import type { Context } from './context.js'
 
@@ -69,14 +71,14 @@ export class ErrResponseBodyConsumed extends ErrCaffeineWebApplication {
 
 /**
  * What a server sends for an answer, before it serializes — a handler's, a `Responder`'s, a catch handler's,
- * `ctx.body(...)`'s, an `ErrHTTP`'s body: the same answer, in a shape Fastify sends as the bytes it holds, with
+ * `ctx.body(...)`'s, an `ErrHTTP`'s body: the same answer, in a shape that goes out as the bytes it holds, with
  * the headers the answer carries written to the reply. `undefined` when the answer has no body.
  *
- * Fastify sends a stream, a typed array and a string as they are and serializes anything else as JSON, so a
- * `Blob`, a `File` and an `ArrayBuffer` would go out as `{}`. A `Blob` is streamed rather than read into memory,
- * since one can be a file on disk. A stream is labelled as the bytes Fastify labels a typed array, unless the
- * route or the handler named a type. A `Response` is taken apart here rather than handed on: its status and
- * headers reach the reply before the `onSend` hooks run, so they see what goes out, and Fastify's HEAD route, which
+ * A stream, a typed array and a string go out as they are; anything else goes out as JSON, under a JSON type only.
+ * A `Blob`, a `File` and an `ArrayBuffer` would go out as `{}`, so an `ArrayBuffer` goes out as a view of its bytes
+ * and a `Blob` is streamed rather than read into memory, since one can be a file on disk. A stream is labelled `application/octet-stream`, as a typed array is, unless
+ * the route or the handler named a type. A `Response` is taken apart here rather than handed on: its status and
+ * headers reach the reply before the `onSend` hooks run, so they see what goes out, and a HEAD route, which
  * cannot measure a `Response`, gets a body it can drop.
  */
 export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = false): unknown {
@@ -84,7 +86,7 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
     return value
   }
 
-  // The common answers need nothing here: a plain object or an array is JSON, and Fastify sends a view of bytes.
+  // The common answers need nothing here: a plain object or an array is JSON, and a view of bytes goes out as it is.
   const prototype: unknown = Object.getPrototypeOf(value)
   if (
     prototype === Object.prototype ||
@@ -111,7 +113,7 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
     return value
   }
 
-  // Branded, as Fastify itself tells one apart, so a Response from another realm is one too.
+  // Told apart by its brand, so a Response from another realm is one too.
   if (Object.prototype.toString.call(value) === '[object Response]') {
     return unwrap(reply, value as Response, keepStatus)
   }
@@ -137,7 +139,7 @@ function unwrap(target: AnswerTarget, response: Response, keepStatus: boolean): 
   const decoded =
     (response.type === 'basic' || response.type === 'cors') && decodedByFetch(headers.get('content-encoding'))
 
-  // Fastify's own copy otherwise: `set-cookie` is appended, every other header replaced.
+  // A plain copy otherwise: `set-cookie` is appended, every other header replaced.
   for (const [name, value] of headers) {
     if (describesConnection(name) || (decoded && (name === 'content-encoding' || name === 'content-length'))) {
       continue
@@ -195,7 +197,7 @@ function defaultType(target: AnswerTarget, type: string): void {
   }
 }
 
-/** A Node stream or a web stream: what Fastify pipes rather than serializes. */
+/** A Node stream or a web stream: what is piped rather than serialized. */
 function isStream(value: object): boolean {
   return typeof (value as { pipe?: unknown }).pipe === 'function' || isWebStream(value)
 }
@@ -214,39 +216,109 @@ export class ErrInvalidPayloadType extends ErrCaffeineWebApplication {
 
 const ENCODER = new TextEncoder()
 
+/** The serializer for a status and the answer's media type, `'application/json'` by default. */
+export type SerializerLookup = (status: number, type?: string) => CompiledSerializer | undefined
+
 /** The serializer lookup of a route that declares no response schema, and of a request no route matched. */
-export const NO_SERIALIZER = (_status: number): CompiledSerializer | undefined => undefined
+export const NO_SERIALIZER: SerializerLookup = () => undefined
+
+/** A response entry: a bare schema's serializer, a response object without content, or one with media types. */
+type SerializerEntry =
+  | CompiledSerializer
+  | { readonly key: string; readonly unchecked: true }
+  | {
+      readonly key: string
+      readonly types: ReadonlyMap<string, CompiledSerializer | undefined>
+      readonly schemas: boolean
+    }
 
 /**
- * The serializer each answer of `route` is written with, by status, as Fastify picks one: the exact status, then its
- * class (`2xx`, in any case), then `default`; `undefined` when none applies.
+ * The serializer each answer of `route` is written with, by status and media type: the exact status, then its class
+ * (`2xx`, in any case), then `default`; in a response object, the answer's media type without parameters, then `*\/*`.
+ * `undefined` when none applies. The lookup throws `ErrInvalidPayloadType` for a media type a response object does
+ * not list, when its content declares a schema.
  *
  * @param context - The route in failures, e.g. `POST /pets`.
- * @throws ErrConfiguration for a response schema `compiler` cannot compile.
+ * @throws ErrConfiguration for a response schema `compiler` cannot compile, or a malformed response object.
  */
 export function compileSerializers(
   route: IRoute<Context>,
   context: string,
   compiler: SchemaCompiler,
-): (status: number) => CompiledSerializer | undefined {
+): SerializerLookup {
   const response = route.schema?.response
   if (response === undefined || Object.keys(response).length === 0) {
     return NO_SERIALIZER
   }
 
-  const serializers = new Map<string, CompiledSerializer>()
-  for (const [key, schema] of Object.entries(response)) {
+  const entries = new Map<string, SerializerEntry>()
+  for (const [key, entry] of Object.entries(response)) {
     const status = key.toLowerCase()
-    serializers.set(status, compiler.serializer({ schema, context: `${context} response ${status}` }))
+    if (!checkRouteResponse(entry, `${context} response ${key}`)) {
+      entries.set(status, compiler.serializer({ schema: entry, context: `${context} response ${status}` }))
+    } else if (entry.content === undefined) {
+      entries.set(status, { key, unchecked: true })
+    } else {
+      const types = new Map<string, CompiledSerializer | undefined>()
+      for (const [type, media] of Object.entries(entry.content)) {
+        const essence = mediaTypeEssence(type)
+        types.set(
+          essence,
+          media.schema === undefined
+            ? undefined
+            : compiler.serializer({ schema: media.schema, context: `${context} response ${status} ${essence}` }),
+        )
+      }
+
+      entries.set(status, {
+        key,
+        types,
+        schemas: Object.values(entry.content).some(media => media.schema !== undefined),
+      })
+    }
   }
 
-  return status =>
-    serializers.get(String(status)) ?? serializers.get(`${Math.floor(status / 100)}xx`) ?? serializers.get('default')
+  return (status, type = 'application/json') => {
+    const entry = entries.get(String(status)) ?? entries.get(`${Math.floor(status / 100)}xx`) ?? entries.get('default')
+    if (entry === undefined) {
+      return undefined
+    }
+
+    if (typeof entry === 'function') {
+      return entry
+    }
+
+    if ('unchecked' in entry) {
+      return undefined
+    }
+
+    const essence = mediaTypeEssence(type)
+    if (entry.types.has(essence)) {
+      return entry.types.get(essence)
+    }
+
+    if (entry.types.has('*/*')) {
+      return entry.types.get('*/*')
+    }
+
+    if (entry.schemas) {
+      throw new ErrInvalidPayloadType(
+        errMessage(
+          `Cannot send the ${status} answer as "${type}": the route's response for ${entry.key} does not list it`,
+        )
+          .solutions(`Add "${essence}" or "*/*" to the response's content`, 'Answer with a type the response lists')
+          .reference('@caffeinejs/http', ErrInvalidPayloadType)
+          .build(),
+      )
+    }
+
+    return undefined
+  }
 }
 
 /**
- * What `value` goes out as on the engine, with the headers it carries written to `ctx`: {@link payloadOf}, then the
- * rules of Fastify's `reply.send`, JSON written by the route's serializer for `status`. `null` for no body.
+ * What `value` goes out as on the engine, with the headers it carries written to `ctx`: {@link payloadOf}, then text,
+ * bytes and a stream as they are, and JSON written by the route's serializer for `status`. `null` for no body.
  *
  * @throws ErrInvalidPayloadType for a value that is not text, bytes or a stream under a type that is not JSON.
  * @throws ErrResponseBodyConsumed for a `Response` whose body was read.
@@ -332,14 +404,14 @@ export class HeldStream {
   }
 }
 
-// What Fastify's `reply.send` does with what `payloadOf` hands it.
+// What goes out for what `payloadOf` hands it.
 function serialize(ctx: Context, payload: unknown, status: number): SendPayload | HeldStream {
   if (payload === undefined) {
     return null
   }
 
   const type = ctx.getHeader('content-type')
-  const json = type === undefined || type.includes('json')
+  const json = type === undefined || mediaTypeEssence(type).includes('json')
 
   if (typeof payload === 'string') {
     if (type === undefined) {
@@ -360,7 +432,7 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
     return isWebStream(payload) ? asBytes(ctx, payload) : new HeldStream(payload)
   }
 
-  // An empty body under a type that is not JSON, as Fastify sends it.
+  // An empty body under a type that is not JSON stays empty.
   if (payload === null && !json) {
     return null
   }
@@ -376,15 +448,15 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
     )
   }
 
+  const write = ctx.serializerFor(status, type ?? 'application/json')
   ctx.header('content-type', type === undefined ? 'application/json; charset=utf-8' : withCharset(type))
 
-  const write = ctx.serializerFor(status)
   return write === undefined ? JSON.stringify(payload) : write(payload)
 }
 
 /**
  * A Node or web stream as a stream of bytes. A `Response` reads only `Uint8Array` chunks, and `Readable.from(['a'])`
- * yields strings, which Fastify pipes as they are.
+ * yields strings, which go out encoded as UTF-8.
  */
 export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array> {
   // A Node stream through `Readable.toWeb`, whose cancel destroys it: `ReadableStream.from` would leave one nothing has

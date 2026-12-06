@@ -232,7 +232,7 @@ describe('the signal a store call carries', () => {
     expect(store.signalOf('get')?.aborted).toBe(false)
 
     socket.destroy()
-    // As on Fastify, the request goes on after its client left: the handler runs and the store hook writes. That write
+    // The request goes on after its client left: the handler runs and the store hook writes. That write
     // gets no signal, so a store that hangs on it would hold the shutdown.
     store.hang = false
     await whenAborted(store.signalOf('get')!)

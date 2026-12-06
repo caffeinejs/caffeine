@@ -168,7 +168,7 @@ describe('authentication() on the engine', () => {
     expect((await app.request('/nope')).status).toBe(404)
   })
 
-  // A URL no route matches has no route policy, but the caller is still identified, as on Fastify.
+  // A URL no route matches has no route policy, but the caller is still identified.
   it('authenticates a request no route matches, and authorizes nothing', async () => {
     const seen: boolean[] = []
     const { app } = gated()

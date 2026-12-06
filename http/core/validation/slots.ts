@@ -16,7 +16,7 @@ interface HeadersSchema {
  * honoured.
  *
  * This matters more than it looks, because every validator drops a key an object does not declare where it says
- * `additionalProperties: false`, as Fastify's Ajv does with `removeAdditional: true`. Undeclared properties are
+ * `additionalProperties: false`, as Ajv does with `removeAdditional: true`. Undeclared properties are
  * therefore *stripped*, not rejected:
  *
  * - `headers` is forced open. Requests always carry headers nobody declares (`host`, `user-agent`, `content-type`),

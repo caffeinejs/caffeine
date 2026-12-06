@@ -50,7 +50,7 @@ function dish() {
 }
 
 describe('route constraints on the engine', () => {
-  // A request asking for a version reaches only a versioned route, as on Fastify, once the server versions any.
+  // A request asking for a version reaches only a versioned route once the server versions any.
   it('answers 404 to a version asked of an unversioned route, once a route is versioned', async () => {
     const versioned = createWebApplication().mount(pets(), plain())
     app = versioned

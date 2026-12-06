@@ -143,8 +143,9 @@ and no fingerprinted URL.
 ### OpenAPI
 
 The mount's routes, listings included, stay out of a generated OpenAPI document, since they are served on the
-application's behalf and are not part of its API. `openapi: true` lists them. Fingerprinted URLs, and a URL holding `{`
-or `}`, are never listed.
+application's behalf and are not part of its API. `openapi: true` lists them. Each route documents the statuses,
+media types and headers it answers, and its HEAD beside its GET. Fingerprinted URLs, and a URL holding `{` or `}`, are
+never listed.
 
 ### Listings
 

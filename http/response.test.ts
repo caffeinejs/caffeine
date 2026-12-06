@@ -16,9 +16,9 @@ import {
 } from './index.js'
 import { node } from './platform/node.testkit.js'
 
-// A custom response kind with NO view/Fastify involvement: it renders itself through the platform-neutral
+// A custom response kind with NO view involvement: it renders itself through the platform-neutral
 // Context API alone. Proves the adapter dispatches any ResponseResult subclass, not just ViewResult, and
-// that a result can render without touching Fastify reply specifics.
+// that a result can render without touching platform reply specifics.
 class TextResult extends Responder {
   constructor(readonly body: string) {
     super()

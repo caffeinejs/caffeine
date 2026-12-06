@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { parseQuery } from './query.js'
 
-// Every expected value is what the parser Fastify uses today, fast-querystring 1.1.2, returns for the same input,
-// so a handler reads the same query on either server.
+// Every expected value is what fast-querystring 1.1.2 returns for the same input.
 describe('parseQuery', () => {
   it.each([
     ['a=1&a=2&a=3', { a: ['1', '2', '3'] }],

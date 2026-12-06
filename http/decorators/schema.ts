@@ -6,7 +6,8 @@ import { configureRoute } from './registrar/registrar.js'
  * (one for a response must convert to JSON Schema), and is compiled once, when the route is registered. A `$t` slot is
  * compiled by the server's `schemaCompiler` (TypeBox by default) and its codecs, such as `$t.Duration()`, are decoded;
  * a Standard Schema slot is validated by its own library. A response schema writes declared members only, its codecs
- * encoded first, so `$t.Duration()` sends `"5s"`; a string the handler returns is sent as it is.
+ * encoded first, so `$t.Duration()` sends `"5s"`; a string the handler returns is sent as it is. A status may take a
+ * response object, `{ description, content: { [mediaType]: { schema } }, headers }`, instead of a schema.
  *
  * ```ts
  * @Post('/')

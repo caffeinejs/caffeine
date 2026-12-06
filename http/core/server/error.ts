@@ -21,7 +21,7 @@ import type { Context, ServerShared } from './context.js'
 import type { RouteStore } from './server.js'
 
 /**
- * Answers `err` on `ctx` in the order Fastify's handlers resolve it: the route's `@CatchWith`, the group's
+ * Answers `err` on `ctx` in the order the handlers resolve it: the route's `@CatchWith`, the group's
  * `@CatchWith`, the group's own handler, the global handlers, then the default problem. A throw from a scoped stage
  * goes on to the global handlers; a throw from those is logged and answered with the default problem for it.
  */
@@ -39,7 +39,7 @@ export function answerError(shared: ServerShared, ctx: Context, store: RouteStor
     return globalStage(shared, ctx, asError(failure))
   }
 
-  // A scoped handler that threw hands its own error to the global handlers, as Fastify's parent handler takes it.
+  // A scoped handler that threw hands its own error to the global handlers.
   if (isThenable(handled)) {
     return Promise.resolve(handled).then(
       done => (done ? undefined : globalStage(shared, ctx, err)),
@@ -69,7 +69,7 @@ function scoped(ctx: Context, store: RouteStore, err: Error): boolean | PromiseL
   )
 }
 
-/** The application-wide handlers, then the default problem: Fastify's global error handler. */
+/** The application-wide handlers, then the default problem. */
 function global(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const handler = shared.errors.provide(err)
 
