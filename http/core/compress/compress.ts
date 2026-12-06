@@ -276,7 +276,8 @@ function encode(
       !(ctx.getHeader('content-length') !== undefined && belowThreshold(ctx, null, policy.threshold)) &&
       isCoding(selectEncoding((ctx as unknown as Context).req.wireHeader('accept-encoding'), policy.encodings))
     ) {
-      // The engine closes a 304's body only while it is the payload: the handler's own stream is closed here.
+      // The engine cancels only the stream the onSend hooks were handed: one an earlier hook answered with is closed
+      // here.
       if (payload instanceof ReadableStream) {
         payload.cancel().catch(() => undefined)
       }
@@ -314,7 +315,8 @@ function encode(
 
   // `payload` is `null` for a HEAD alone.
   if (head || payload === null) {
-    // The engine drops what goes out and cancels only that: the handler's own stream is closed here.
+    // The engine cancels only what goes out and the stream the hooks were handed: one an earlier hook answered with is
+    // closed here.
     if (payload instanceof ReadableStream) {
       payload.cancel().catch(() => undefined)
     }

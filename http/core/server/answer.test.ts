@@ -1,25 +1,34 @@
 import { createServer, type Server } from 'node:http'
-import { Readable } from 'node:stream'
+import { Readable, Stream } from 'node:stream'
 import { finished } from 'node:stream/promises'
+import { runInNewContext } from 'node:vm'
 import { gzipSync } from 'node:zlib'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Second } from '@caffeinejs/std/duration'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { createWebApplication } from '../../application.js'
+import { createWebApplication, type WebApplication } from '../../application.js'
+import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { Responder } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
-import { ErrHTTPUnprocessableContent } from '../error/http.js'
-import { Router } from '../routing/programmatic/programmatic.js'
+import type { ErrorHandler } from '../error/handler.js'
+import { ErrHTTPServiceUnavailable, ErrHTTPUnprocessableContent } from '../error/http.js'
+import { type AnyRouter, Router } from '../routing/programmatic/programmatic.js'
 import type { IRoute } from '../routing/route.js'
 import type { SchemaCompiler } from '../validation/validation.js'
 import { compileSerializers, ErrInvalidPayloadType, NO_SERIALIZER } from './answer.js'
-import type { Context } from './context.js'
+import { Context } from './context.js'
 
 const PLAIN = 'region,total\nnorth,12\n'.repeat(40)
+
+const textGen = async function* () {
+  yield 'a'
+  yield 'b'
+}
 
 const routes = new Router('/a')
 routes.get('/text').handler(() => 'hello')
@@ -74,15 +83,242 @@ routes.get('/responder').handler(
       }
     })(),
 )
+// A Responder whose respond() returns another: a plain one, and one that could also be read as rows.
+routes.get('/responder-nested').handler(
+  () =>
+    new (class extends Responder {
+      respond() {
+        return new (class extends Responder {
+          respond() {
+            return 'inner'
+          }
+        })()
+      }
+    })(),
+)
+routes.get('/responder-nested-rows').handler(
+  () =>
+    new (class extends Responder {
+      respond() {
+        return new (class extends Responder {
+          respond() {
+            return 'inner'
+          }
+
+          async *[Symbol.asyncIterator]() {
+            yield 'row'
+          }
+        })()
+      }
+    })(),
+)
+routes.get('/stream-number').handler(
+  () =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(1)
+        controller.close()
+      },
+    }),
+)
 routes.get('/body-then-value').handler(ctx => {
   ctx.body('from ctx')
   return 'from return'
 })
 
+routes.get('/gen-text').handler(textGen)
+routes.get('/gen-bytes').handler(async function* () {
+  yield new Uint8Array([1, 2])
+  yield new Uint8Array([3, 4])
+})
+routes.get('/gen-json').handler(async function* () {
+  yield { n: 1 }
+  yield { n: 2 }
+})
+routes.get('/gen-undefined').handler(async function* () {
+  yield undefined
+  yield { n: 1 }
+})
+routes.get('/gen-empty').handler(async function* () {})
+routes.get('/sync-gen').handler(function* () {
+  yield 'a'
+  yield Promise.resolve('b')
+})
+routes.get('/iterable').handler(() => ({
+  async *[Symbol.asyncIterator]() {
+    yield 'a'
+  },
+}))
+routes.get('/promised-gen').handler(async () => textGen())
+routes.get('/array').handler(() => ['a', 'b'])
+routes.get('/thenable-iterable').handler(() => ({
+  then: (resolve: (v: unknown) => void) => resolve([1, 2]),
+  async *[Symbol.asyncIterator]() {
+    yield 'x'
+  },
+}))
+routes
+  .get('/gen-csv')
+  .produces('text/csv')
+  .handler(async function* () {
+    yield 'a,b\n'
+  })
+routes
+  .get('/gen-schema')
+  .schema({ response: { 200: $t.Object({ n: $t.Number() }) } })
+  .handler(async function* () {
+    yield { n: 1, secret: 's' }
+  })
+// Not a generator: one with no `yield` trips `require-yield`.
+routes.get('/gen-throws-first').handler(() => ({
+  [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(new ErrHTTPUnprocessableContent()) }),
+}))
+routes.get('/gen-blob').handler(async function* () {
+  yield new Blob(['ab'])
+  yield 'c'
+})
+routes.get('/gen-nested').handler(async function* () {
+  yield { n: 0 }
+  yield (async function* () {
+    yield { n: 1 }
+  })()
+  yield { n: 2 }
+})
+routes.get('/gen-web-stream').handler(async function* () {
+  yield new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('xy'))
+      controller.close()
+    },
+  })
+})
+routes.get('/gen-node-stream').handler(async function* () {
+  yield Readable.from([{ n: 1 }, { n: 2 }])
+})
+routes.get('/gen-shared').handler(async function* () {
+  const bytes = new SharedArrayBuffer(2)
+  new Uint8Array(bytes).set([1, 2])
+  yield bytes
+})
+routes.get('/gen-response').handler(async function* () {
+  yield new Response('x')
+})
+routes.get('/gen-function').handler(async function* () {
+  yield () => 1
+})
+routes
+  .get('/gen-object-as-csv')
+  .produces('text/csv')
+  .handler(async function* () {
+    yield { n: 1 }
+  })
+routes.get('/gen-empty-then-object').handler(async function* () {
+  yield ''
+  yield { n: 1 }
+})
+routes.get('/gen-object-then-string').handler(async function* () {
+  yield { n: 1 }
+  yield 'x'
+})
+routes
+  .get('/gen-ndjson-string')
+  .produces('application/x-ndjson')
+  .handler(async function* () {
+    yield 'x'
+  })
+routes
+  .get('/gen-ndjson-bytes')
+  .produces('application/x-ndjson')
+  .handler(async function* () {
+    yield new TextEncoder().encode('{"n":1}\n')
+  })
+routes.get('/ctx-body-gen').handler(ctx => {
+  ctx.body(textGen())
+})
+routes.get('/ctx-body-iterable').handler(ctx => {
+  ctx.body({
+    async *[Symbol.asyncIterator]() {
+      yield 'a'
+    },
+  })
+})
+// The status is set inside the source, before its first chunk: every row is written with that status's schema.
+routes
+  .get('/gen-status-schema')
+  .schema({ response: { 200: $t.Object({ first: $t.Number() }), 201: $t.Object({ second: $t.Number() }) } })
+  .handler(async function* (ctx) {
+    ctx.status(201)
+    yield { first: 1, second: 2 }
+    yield { first: 1, second: 2 }
+  })
+
+// Writing its first row sets the status: every row is still written with the one schema the first was.
+routes
+  .get('/gen-status-getter')
+  .schema({ response: { 200: $t.Object({ first: $t.Number() }), 201: $t.Object({ second: $t.Number() }) } })
+  .handler(async function* (ctx) {
+    const row = {
+      get first() {
+        ctx.status(201)
+        return 1
+      },
+      second: 2,
+    }
+    yield row
+    yield row
+  })
+// A body of JSON lines that opens with bytes already encoded: the rows after them still go through the schema.
+routes
+  .get('/lines-bytes-first')
+  .produces('application/x-ndjson')
+  .schema({ response: { 200: $t.Object({ n: $t.Number() }) } })
+  .handler(async function* () {
+    yield new TextEncoder().encode('{"raw":1}\n')
+    yield { n: 1, secret: 's' }
+  })
+// A stream of the old kind: `pipe` and `data` events, no async iterator.
+routes.get('/gen-legacy-stream').handler(async function* () {
+  const legacy = new Stream()
+  setImmediate(() => {
+    legacy.emit('data', 'x')
+    legacy.emit('end')
+  })
+  yield legacy
+})
+routes.get('/array-async-iterable').handler(() =>
+  Object.assign(['a', 'b'], {
+    async *[Symbol.asyncIterator]() {
+      yield 'x'
+    },
+  }),
+)
+routes.get('/responder-gen').handler(
+  () =>
+    new (class extends Responder {
+      respond() {
+        return textGen()
+      }
+    })(),
+)
+
+class ErrFeedFallback extends Error {}
+
+@Catch(ErrFeedFallback)
+class FeedFallback implements ErrorHandler<ErrFeedFallback> {
+  handle() {
+    return textGen()
+  }
+}
+
+const caught = new Router('/caught').catchBy([FeedFallback])
+caught.get('/gen').handler(() => {
+  throw new ErrFeedFallback()
+})
+
 const logged = vi.fn()
 const app = createWebApplication()
   .logger(b => b.use({ ...newNoopLogger(), error: logged }))
-  .mount(routes)
+  .mount(routes, caught)
 
 let upstream: Server
 let upstreamOrigin: string
@@ -108,6 +344,18 @@ async function get(path: string): Promise<Response> {
 }
 
 describe('answer shaping', () => {
+  it('logs a refused stream chunk under a fixed message', async () => {
+    logged.mockClear()
+
+    const res = await get('/stream-number')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_INVALID_PAYLOAD_TYPE' }) }),
+      'Cannot finish the response body: a chunk was refused',
+    )
+  })
+
   it('sends a string as text/plain', async () => {
     const res = await get('/text')
 
@@ -189,6 +437,26 @@ describe('answer shaping', () => {
     expect(res.headers.get('content-encoding')).toBe(null)
     expect(await res.text()).toBe(PLAIN)
   })
+
+  it.each([['/responder-nested'], ['/responder-nested-rows']])(
+    'refuses the Responder a respond() returns, answering %s with a 500',
+    async path => {
+      logged.mockClear()
+
+      const res = await get(path)
+
+      expect(res.status).toBe(500)
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          err: expect.objectContaining({
+            code: 'ERR_CONFIGURATION',
+            message: expect.stringMatching(/^Cannot send a Responder as a body/),
+          }),
+        }),
+        expect.any(String),
+      )
+    },
+  )
 
   // The class is the package's, so an application can catch it by name.
   it('answers 500 for a Response whose body was read, failing with ErrResponseBodyConsumed', async () => {
@@ -580,5 +848,1514 @@ describe('a Node stream answer an onSend hook is handed', () => {
 
   it('sends what the hook did not read when it read part of it', async () => {
     expect(await (await served.request('/k/partly-read')).text()).toBe('bc')
+  })
+})
+
+/** A cursor that is its own iterator: open from the moment the handler holds it, whether or not it is read. */
+interface SelfCursor extends AsyncIterableIterator<string> {
+  reads: number
+}
+
+function selfCursor(released: PromiseWithResolvers<void>): SelfCursor {
+  const cursor: SelfCursor = {
+    reads: 0,
+    [Symbol.asyncIterator]: () => cursor,
+    next: () => {
+      cursor.reads++
+      return Promise.resolve({ done: false, value: 'row' })
+    },
+    return: () => {
+      released.resolve()
+      return Promise.resolve({ done: true, value: undefined })
+    },
+  }
+  return cursor
+}
+
+/** A cursor whose `return()` fails the read it was waiting on, as a driver closing its socket does. */
+interface ClosingCursor extends AsyncIterableIterator<string> {
+  returns: number
+}
+
+function closingCursor(waiting: PromiseWithResolvers<void>): ClosingCursor {
+  let reads = 0
+  let fail: ((err: Error) => void) | undefined
+  const cursor: ClosingCursor = {
+    returns: 0,
+    [Symbol.asyncIterator]: () => cursor,
+    next: () => {
+      reads++
+      if (reads === 1) {
+        return Promise.resolve({ done: false, value: 'first' })
+      }
+
+      waiting.resolve()
+      return new Promise((_resolve, reject) => (fail = reject))
+    },
+    return: () => {
+      cursor.returns++
+      fail?.(new Error('The cursor was closed'))
+      return Promise.resolve({ done: true, value: undefined })
+    },
+  }
+  return cursor
+}
+
+describe('an iterable answer, sent chunk by chunk', () => {
+  const OCTET = 'application/octet-stream'
+  const TEXT = 'text/plain; charset=utf-8'
+  const NDJSON = 'application/x-ndjson'
+
+  // An application of the test's own, for a route that holds a latch or whose log the test reads.
+  let served: WebApplication<any, any, any> | undefined
+
+  afterEach(async () => {
+    await served?.close()
+    served = undefined
+  })
+
+  async function serve(router: AnyRouter) {
+    const logged = vi.fn()
+    const application = createWebApplication()
+      .logger(b => b.use({ ...newNoopLogger(), error: logged }))
+      .mount(router)
+    await application.bootstrap()
+    served = application
+
+    return {
+      logged,
+      container: application.container,
+      request: (path: string, init?: RequestInit) => application.fetch(new Request(`http://localhost${path}`, init)),
+    }
+  }
+
+  it('sends an async generator of strings as text, without a length', async () => {
+    const res = await get('/gen-text')
+
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    expect(res.headers.get('content-length')).toBe(null)
+    expect(await res.text()).toBe('ab')
+  })
+
+  it('sends the bytes an async generator yields as they are', async () => {
+    const res = await get('/gen-bytes')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([1, 2, 3, 4])
+  })
+
+  it('sends any other value as a line of JSON', async () => {
+    const res = await get('/gen-json')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n{"n":2}\n')
+  })
+
+  it('sends undefined as nothing and lets the next chunk name the type', async () => {
+    const res = await get('/gen-undefined')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n')
+  })
+
+  it('cuts a text body at a chunk that is not text or bytes', async () => {
+    const router = new Router('/s')
+    router.get('/gen-mixed').handler(async function* () {
+      yield 'x'
+      yield { n: 1 }
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/gen-mixed')
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({
+          code: 'ERR_INVALID_PAYLOAD_TYPE',
+          message: expect.stringContaining('under "text/plain; charset=utf-8"'),
+        }),
+      }),
+      expect.any(String),
+    )
+  })
+
+  it('answers a source that ends without a chunk as an empty octet-stream', async () => {
+    const res = await get('/gen-empty')
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('')
+  })
+
+  it('streams a sync generator, awaiting the promises it yields', async () => {
+    const res = await get('/sync-gen')
+
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    expect(await res.text()).toBe('ab')
+  })
+
+  it('streams any object with Symbol.asyncIterator', async () => {
+    expect(await (await get('/iterable')).text()).toBe('a')
+  })
+
+  it('streams the generator a promise settles with', async () => {
+    expect(await (await get('/promised-gen')).text()).toBe('ab')
+  })
+
+  it('keeps an array as JSON', async () => {
+    const res = await get('/array')
+
+    expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    expect(await res.text()).toBe('["a","b"]')
+  })
+
+  it('awaits a thenable that is also async-iterable and sends what it settles with', async () => {
+    expect(await (await get('/thenable-iterable')).text()).toBe('[1,2]')
+  })
+
+  it('keeps the type the route declared and writes a chunk under it', async () => {
+    const res = await get('/gen-csv')
+
+    expect(res.headers.get('content-type')).toMatch(/^text\/csv/)
+    expect(await res.text()).toBe('a,b\n')
+  })
+
+  it("writes each object chunk with the route's response schema", async () => {
+    expect(await (await get('/gen-schema')).text()).toBe('{"n":1}\n')
+  })
+
+  it('answers a throw before the first chunk like any handler error', async () => {
+    expect((await get('/gen-throws-first')).status).toBe(422)
+  })
+
+  it('answers a first chunk that has no JSON form as a 500 and releases the source', async () => {
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/gen-bigint').handler(async function* () {
+      try {
+        yield 10n
+      } finally {
+        released.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/gen-bigint')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    await released.promise
+  })
+
+  it('answers a first chunk that has no JSON form without waiting for the source to finish releasing', async () => {
+    // Its `finally` waits on a pool that the test frees only once the error has been answered.
+    const pool = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/gen-bigint-slow-release').handler(async function* () {
+      try {
+        yield 10n
+      } finally {
+        await pool.promise
+      }
+    })
+    const { request } = await serve(router)
+
+    try {
+      const res = await request('/s/gen-bigint-slow-release')
+
+      expect(res.status).toBe(500)
+    } finally {
+      pool.resolve()
+    }
+  })
+
+  it('cuts the body and logs a later chunk that has no JSON form, releasing the source', async () => {
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/gen-bigint-later').handler(async function* () {
+      try {
+        yield 'a'
+        yield 10n
+      } finally {
+        released.resolve()
+      }
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/gen-bigint-later')
+
+    expect(res.status).toBe(200)
+    await expect(res.text()).rejects.toThrow()
+    await released.promise
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_INVALID_PAYLOAD_TYPE' }) }),
+      expect.any(String),
+    )
+  })
+
+  it('cuts the body when the source throws after the first chunk', async () => {
+    const router = new Router('/s')
+    router.get('/gen-throws-later').handler(async function* () {
+      yield 'a'
+      throw new Error('upstream gone')
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/gen-throws-later')
+
+    expect(res.status).toBe(200)
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ message: 'upstream gone' }) }),
+      'Cannot finish the response body: its source failed',
+    )
+  })
+
+  it('cuts the body and releases the source when a sync generator yields a rejected promise', async () => {
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/sync-gen-rejects-later').handler(function* () {
+      try {
+        yield 'a'
+        yield Promise.reject(new Error('x'))
+      } finally {
+        released.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/sync-gen-rejects-later')
+
+    expect(res.status).toBe(200)
+    await expect(res.text()).rejects.toThrow()
+    await released.promise
+  })
+
+  it('answers a HEAD under the type its GET has, reading the first chunk and releasing the source', async () => {
+    let started = false
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/gen-head').handler(async function* () {
+      started = true
+      try {
+        yield 'a'
+      } finally {
+        released.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/gen-head', { method: 'HEAD' })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    expect(await res.text()).toBe('')
+    expect(started).toBe(true)
+    await released.promise
+  })
+
+  it('releases the source of an answer with status 204', async () => {
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/gen-204').handler(ctx => {
+      ctx.status(204)
+      return (async function* () {
+        try {
+          yield 'a'
+        } finally {
+          released.resolve()
+        }
+      })()
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/gen-204')
+
+    expect(res.status).toBe(204)
+    await released.promise
+  })
+
+  it('releases the source when an onSend hook answers with a value in its place', async () => {
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router
+      .get('/gen-replaced')
+      .onSend(() => 'replaced')
+      .handler(async function* () {
+        try {
+          yield 'a'
+        } finally {
+          released.resolve()
+        }
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/gen-replaced')
+
+    expect(await res.text()).toBe('replaced')
+    await released.promise
+  })
+
+  it('sends a generator given to ctx.body under the declared type, or octet-stream, without reading ahead', async () => {
+    const res = await get('/ctx-body-gen')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('ab')
+  })
+
+  it('sends an async iterable given to ctx.body', async () => {
+    const res = await get('/ctx-body-iterable')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('a')
+  })
+
+  it('streams the generator a Responder returns', async () => {
+    const res = await get('/responder-gen')
+
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    expect(await res.text()).toBe('ab')
+  })
+
+  it('streams the generator a catch handler returns', async () => {
+    const res = await app.fetch(new Request('http://localhost/caught/gen'))
+
+    expect(res.headers.get('content-type')).toBe(TEXT)
+    expect(await res.text()).toBe('ab')
+  })
+
+  it('answers through ctx.body before the source has its first chunk', async () => {
+    // Its first chunk exists only once the test lets it go: a `ctx.body` that read ahead would hold the head until then.
+    const held = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/ctx-body-held').handler(ctx => {
+      ctx.body(
+        (async function* () {
+          await held.promise
+          yield 'a'
+        })(),
+      )
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-held')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    held.resolve()
+    expect(await res.text()).toBe('a')
+  })
+
+  it('writes every row with the schema of the status the source set before its first chunk', async () => {
+    const res = await get('/gen-status-schema')
+
+    expect(res.status).toBe(201)
+    expect(await res.text()).toBe('{"second":2}\n{"second":2}\n')
+  })
+
+  it('releases a cursor that is its own iterator after a HEAD read its first chunk', async () => {
+    const released = Promise.withResolvers<void>()
+    let cursor: SelfCursor | undefined
+    const router = new Router('/s')
+    router.get('/self-cursor-head').handler(() => (cursor = selfCursor(released)))
+    const { request } = await serve(router)
+
+    const res = await request('/s/self-cursor-head', { method: 'HEAD' })
+
+    expect(res.status).toBe(200)
+    await released.promise
+    expect(cursor!.reads).toBe(1)
+  })
+
+  it('releases a cursor given to ctx.body when an onSend hook answers in its place, without reading it', async () => {
+    const released = Promise.withResolvers<void>()
+    let cursor: SelfCursor | undefined
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-cursor-replaced')
+      .onSend(() => 'replaced')
+      .handler(ctx => {
+        ctx.body((cursor = selfCursor(released)))
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-cursor-replaced')
+
+    expect(await res.text()).toBe('replaced')
+    await released.promise
+    expect(cursor!.reads).toBe(0)
+  })
+
+  it('never opens an iterable given to ctx.body when an onSend hook answers in its place', async () => {
+    let opened = 0
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-iterable-replaced')
+      .onSend(() => 'replaced')
+      .handler(ctx => {
+        ctx.body({
+          [Symbol.asyncIterator]() {
+            opened++
+            return { next: () => Promise.resolve({ done: true, value: undefined }) }
+          },
+        })
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-iterable-replaced')
+
+    expect(await res.text()).toBe('replaced')
+    expect(opened).toBe(0)
+  })
+
+  it('closes a stream it waits on for the first chunk when the client leaves', async () => {
+    const reading = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/idle-stream').handler(async function* () {
+      const idle = new Readable({ objectMode: true, read: () => reading.resolve() })
+      idle.on('close', () => closed.resolve())
+      yield idle
+    })
+    const { request } = await serve(router)
+    const client = new AbortController()
+
+    const answered = Promise.resolve(request('/s/idle-stream', { signal: client.signal }))
+    await reading.promise
+    client.abort()
+
+    await closed.promise
+    await answered.catch(() => undefined)
+  })
+
+  it('releases the source once when the client cancels while a read is pending', async () => {
+    const waiting = Promise.withResolvers<void>()
+    let cursor: ClosingCursor | undefined
+    const router = new Router('/s')
+    router.get('/closing-cursor').handler(() => (cursor = closingCursor(waiting)))
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/closing-cursor')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first')
+    await waiting.promise
+    await reader.cancel()
+    expect(cursor!.returns).toBe(1)
+
+    // What must not follow has no event to latch on: one turn drains every reaction the failed read sets off, all of
+    // them microtasks of this in-process request.
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(cursor!.returns).toBe(1)
+    expect(logged).not.toHaveBeenCalled()
+  })
+
+  it('writes every row with one schema even when writing the first sets the status', async () => {
+    const res = await get('/gen-status-getter')
+
+    expect(await res.text()).toBe('{"first":1}\n{"first":1}\n')
+  })
+
+  it("writes the rows after a first chunk of bytes with the route's response schema", async () => {
+    const res = await get('/lines-bytes-first')
+
+    expect(await res.text()).toBe('{"raw":1}\n{"n":1}\n')
+  })
+
+  it('destroys a stream the source yields after the body was let go', async () => {
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const destroyed = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/late-stream').handler(async function* () {
+      yield 'a'
+      waiting.resolve()
+      await held.promise
+      yield new Readable({
+        read() {},
+        destroy(err, callback) {
+          destroyed.resolve()
+          callback(err)
+        },
+      })
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/late-stream')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+    await waiting.promise
+    await reader.cancel()
+    held.resolve()
+
+    await destroyed.promise
+  })
+
+  it.each([
+    [
+      'web stream',
+      (released: PromiseWithResolvers<void>) =>
+        new ReadableStream({
+          cancel() {
+            released.resolve()
+          },
+        }),
+    ],
+    [
+      'Response',
+      (released: PromiseWithResolvers<void>) =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              released.resolve()
+            },
+          }),
+        ),
+    ],
+    ['cursor that is its own iterator', (released: PromiseWithResolvers<void>) => selfCursor(released)],
+  ])('lets go of a %s the source yields after the body was let go', async (_name, make) => {
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/late-chunk').handler(async function* () {
+      yield 'a'
+      waiting.resolve()
+      await held.promise
+      yield make(released)
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/late-chunk')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+    await waiting.promise
+    await reader.cancel()
+    held.resolve()
+
+    await released.promise
+  })
+
+  it('splices a stream of the old kind, with no async iterator', async () => {
+    const res = await get('/gen-legacy-stream')
+
+    expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(await res.text()).toBe('x')
+  })
+
+  it('keeps an array as JSON even when it is also async-iterable', async () => {
+    const res = await get('/array-async-iterable')
+
+    expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8')
+    expect(await res.text()).toBe('["a","b"]')
+  })
+
+  it('sends the bytes of a Blob and goes on with the chunks after it', async () => {
+    const res = await get('/gen-blob')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('abc')
+  })
+
+  it('splices a nested async iterable in place, as its own chunks', async () => {
+    const res = await get('/gen-nested')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":0}\n{"n":1}\n{"n":2}\n')
+  })
+
+  it('splices a web stream in place, as bytes', async () => {
+    const res = await get('/gen-web-stream')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('xy')
+  })
+
+  it('splices a Node stream in place, as its own chunks', async () => {
+    const res = await get('/gen-node-stream')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n{"n":2}\n')
+  })
+
+  it('sends the bytes of a SharedArrayBuffer', async () => {
+    const res = await get('/gen-shared')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([1, 2])
+  })
+
+  it('refuses a Response as the first chunk, answering a 500', async () => {
+    const res = await get('/gen-response')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+  })
+
+  it('refuses a Response without a body as a chunk, answering a 500', async () => {
+    const router = new Router('/s')
+    router.get('/bodiless-response').handler(async function* () {
+      yield new Response(null)
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/bodiless-response')).status).toBe(500)
+  })
+
+  it('cuts the body at a Response chunk and logs why', async () => {
+    const router = new Router('/s')
+    router.get('/gen-response-later').handler(async function* () {
+      yield 'a'
+      yield new Response('x')
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/gen-response-later')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({ message: expect.stringContaining('Cannot send a Response as a chunk') }),
+      }),
+      expect.any(String),
+    )
+  })
+
+  it('refuses a function as a chunk, answering a 500', async () => {
+    expect((await get('/gen-function')).status).toBe(500)
+  })
+
+  it('releases every source spliced into the body when the client cancels', async () => {
+    const inner = Promise.withResolvers<void>()
+    const outer = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/nested-cancel').handler(async function* () {
+      try {
+        yield 'first'
+        yield (async function* () {
+          try {
+            for (;;) {
+              await new Promise(resolve => setImmediate(resolve))
+              yield 'more'
+            }
+          } finally {
+            inner.resolve()
+          }
+        })()
+      } finally {
+        outer.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/nested-cancel')
+    const reader = res.body!.getReader()
+    // The second chunk is the nested source's first: a stream pulls only what is read.
+    await reader.read()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('more')
+    await reader.cancel()
+
+    await inner.promise
+    await outer.promise
+  })
+
+  it("names the route's response schema when it fails to write a chunk", async () => {
+    const router = new Router('/s')
+    router
+      .get('/gen-schema-fails')
+      .schema({ response: { 200: $t.Object({ n: $t.Number() }) } })
+      .handler(async function* () {
+        yield { n: 1 }
+        yield { n: Symbol('x') }
+      })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/gen-schema-fails')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({ message: expect.stringContaining("the route's response schema") }),
+      }),
+      expect.any(String),
+    )
+  })
+
+  it('refuses an object chunk under a type that is not JSON, answering a 500', async () => {
+    expect((await get('/gen-object-as-csv')).status).toBe(500)
+  })
+
+  it('skips an empty first chunk, so the next one names the type', async () => {
+    const res = await get('/gen-empty-then-object')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n')
+  })
+
+  it('writes a string in a body of JSON lines as a JSON string', async () => {
+    const res = await get('/gen-object-then-string')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n"x"\n')
+  })
+
+  it('writes a string under a declared JSON lines type as a JSON string', async () => {
+    const res = await get('/gen-ndjson-string')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('"x"\n')
+  })
+
+  it('sends bytes as they are in a body of JSON lines', async () => {
+    expect(await (await get('/gen-ndjson-bytes')).text()).toBe('{"n":1}\n')
+  })
+
+  it('sends rows given to ctx.body without a declared type as JSON lines under octet-stream', async () => {
+    const router = new Router('/s')
+    router.get('/ctx-body-rows').handler(ctx => {
+      ctx.body(
+        (async function* () {
+          yield { n: 1 }
+        })(),
+      )
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-rows')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('{"n":1}\n')
+  })
+
+  it('sends rows given to ctx.body as JSON lines under a JSON lines type the route declared', async () => {
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-declared-rows')
+      .produces('application/x-ndjson')
+      .handler(ctx => {
+        ctx.body(
+          (async function* () {
+            yield 'a'
+            yield { n: 1 }
+          })(),
+        )
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-declared-rows')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('"a"\n{"n":1}\n')
+  })
+
+  it('never calls destroy() on a row yielded after the body was let go', async () => {
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const done = Promise.withResolvers<void>()
+    let destroyed = false
+    const router = new Router('/s')
+    router.get('/late-row').handler(async function* () {
+      try {
+        yield 'a'
+        waiting.resolve()
+        await held.promise
+        yield {
+          id: 2,
+          destroy: () => {
+            destroyed = true
+          },
+        }
+      } finally {
+        done.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/late-row')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+    await waiting.promise
+    await reader.cancel()
+    held.resolve()
+    await done.promise
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(destroyed).toBe(false)
+  })
+
+  it('cancels a nested web stream that is waiting for data when the client cancels', async () => {
+    const pulled = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/idle-web').handler(async function* () {
+      yield 'first'
+      yield new ReadableStream(
+        {
+          pull() {
+            pulled.resolve()
+            return new Promise(() => {})
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        },
+        { highWaterMark: 0 },
+      )
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/idle-web')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first')
+    // The nested stream opens on the next read, which stays pending: nothing is in the stream to answer it.
+    const pending = reader.read().catch(() => undefined)
+    await pulled.promise
+    await reader.cancel()
+    await pending
+
+    await cancelled.promise
+  })
+
+  it('destroys a nested Node stream that is waiting for data when the client cancels', async () => {
+    const pulled = Promise.withResolvers<void>()
+    const destroyed = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/idle-node').handler(async function* () {
+      yield 'first'
+      yield new Readable({
+        read() {
+          pulled.resolve()
+        },
+        destroy(err, callback) {
+          destroyed.resolve()
+          callback(err)
+        },
+      })
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/idle-node')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first')
+    const pending = reader.read().catch(() => undefined)
+    await pulled.promise
+    await reader.cancel()
+    await pending
+
+    await destroyed.promise
+  })
+
+  it('releases a stream of the old kind after a HEAD read its first chunk', async () => {
+    const destroyed = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/legacy-head').handler(async function* () {
+      const legacy = Object.assign(new Stream(), { destroy: () => destroyed.resolve() })
+      setImmediate(() => legacy.emit('data', 'x'))
+      yield legacy
+    })
+    const { request } = await serve(router)
+
+    await request('/s/legacy-head', { method: 'HEAD' })
+
+    await destroyed.promise
+  })
+
+  it("runs the iterator's finally of a stream subclass after a HEAD read its first chunk", async () => {
+    const done = Promise.withResolvers<void>()
+    class Rows extends Readable {
+      override async *[Symbol.asyncIterator](): AsyncGenerator<string, undefined> {
+        try {
+          yield 'a'
+          yield 'b'
+        } finally {
+          done.resolve()
+        }
+      }
+    }
+    const router = new Router('/s')
+    router.get('/rows-head').handler(async function* () {
+      yield new Rows({ read() {} })
+    })
+    const { request } = await serve(router)
+
+    await request('/s/rows-head', { method: 'HEAD' })
+
+    await done.promise
+  })
+
+  it('releases the sources outside a nested stream whose destroy() throws', async () => {
+    const pulled = Promise.withResolvers<void>()
+    const outer = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/destroy-throws').handler(async function* () {
+      try {
+        yield 'first'
+        yield Object.assign(
+          new Readable({
+            read() {
+              pulled.resolve()
+            },
+          }),
+          {
+            destroy(): never {
+              throw new Error('cannot destroy')
+            },
+          },
+        )
+      } finally {
+        outer.resolve()
+      }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/destroy-throws')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first')
+    const pending = reader.read().catch(() => undefined)
+    await pulled.promise
+    await reader.cancel()
+    await pending
+
+    await outer.promise
+  })
+
+  it("keeps a row getter's error out of the log", async () => {
+    const router = new Router('/s')
+    router.get('/row-getter').handler(async function* () {
+      yield { n: 1 }
+      yield {
+        get n(): number {
+          throw new Error('row-value-marker')
+        },
+      }
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/row-getter')
+
+    await expect(res.text()).rejects.toThrow()
+    const messages = logged.mock.calls.map(([fields]) => (fields as { err?: Error }).err?.message ?? '')
+    expect(messages.some(message => message.includes('JSON.stringify cannot write it'))).toBe(true)
+    expect(messages.some(message => message.includes('row-value-marker'))).toBe(false)
+  })
+
+  it('answers a returned source whose iterator cannot open as an error, releasing it', async () => {
+    const returned = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/returned-no-open').handler(() => ({
+      next: () => Promise.resolve({ done: false, value: 'x' }),
+      return: () => {
+        returned.resolve()
+        return Promise.resolve({ done: true, value: undefined })
+      },
+      [Symbol.asyncIterator]() {
+        throw new Error('closed')
+      },
+    }))
+    const { request } = await serve(router)
+
+    const res = await request('/s/returned-no-open')
+
+    expect(res.status).toBe(500)
+    await returned.promise
+  })
+
+  it('answers a returned iterable whose iterator cannot open as a 500', async () => {
+    const router = new Router('/s')
+    router.get('/returned-plain-no-open').handler(() => ({
+      [Symbol.asyncIterator]() {
+        throw new Error('closed')
+      },
+    }))
+    const { request } = await serve(router)
+
+    expect((await request('/s/returned-plain-no-open')).status).toBe(500)
+  })
+
+  it('releases a source given to ctx.body whose iterator cannot open', async () => {
+    const returned = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/ctx-body-no-open').handler(ctx => {
+      ctx.body({
+        next: () => Promise.resolve({ done: false, value: 'x' }),
+        return: () => {
+          returned.resolve()
+          return Promise.resolve({ done: true, value: undefined })
+        },
+        [Symbol.asyncIterator]() {
+          throw new Error('closed')
+        },
+      })
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-no-open')
+
+    await expect(res.text()).rejects.toThrow()
+    await returned.promise
+  })
+
+  it('sends the bytes of a foreign ArrayBuffer whatever its tag', async () => {
+    const router = new Router('/s')
+    router.get('/tagged-buffer').handler(async function* () {
+      yield runInNewContext(
+        'const b = new Uint8Array([65]).buffer; Object.defineProperty(b, Symbol.toStringTag, { value: "Other" }); b',
+      ) as ArrayBuffer
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/tagged-buffer')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('A')
+  })
+
+  it('writes a row tagged ArrayBuffer as a line of JSON', async () => {
+    const router = new Router('/s')
+    router.get('/tagged-row').handler(async function* () {
+      yield { [Symbol.toStringTag]: 'ArrayBuffer', n: 1 }
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/tagged-row')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('{"n":1}\n')
+  })
+
+  it('refuses a function in a body of JSON lines even under a response schema', async () => {
+    const router = new Router('/s')
+    router
+      .get('/fn-schema')
+      .schema({ response: { 200: $t.Object({}) } })
+      .handler(async function* () {
+        yield () => 1
+      })
+    const { request } = await serve(router)
+
+    expect((await request('/s/fn-schema')).status).toBe(500)
+  })
+
+  it('refuses a function with toJSON', async () => {
+    const router = new Router('/s')
+    router.get('/fn-to-json').handler(async function* () {
+      yield Object.assign(() => 1, { toJSON: () => 'x' })
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/fn-to-json')).status).toBe(500)
+  })
+
+  it('refuses a row whose toJSON gives no JSON form, answering a 500', async () => {
+    const router = new Router('/s')
+    router.get('/to-json-undefined').handler(async function* () {
+      yield { toJSON: () => undefined }
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/to-json-undefined')).status).toBe(500)
+  })
+
+  it("keeps the row's values out of the log when the response schema refuses it", async () => {
+    const router = new Router('/s')
+    router
+      .get('/schema-secret')
+      .schema({ response: { 200: $t.Object({ n: $t.Number() }) } })
+      .handler(async function* () {
+        yield { n: 1 }
+        yield { n: 's3cret-value' }
+      })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/schema-secret')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledTimes(1)
+    const message = (logged.mock.calls[0]![0] as { err: Error }).err.message
+    expect(message).toContain("the route's response schema")
+    expect(message).not.toContain('s3cret-value')
+  })
+
+  it('logs a source given to ctx.body that cannot open', async () => {
+    const router = new Router('/s')
+    router.get('/ctx-body-closed').handler(ctx => {
+      ctx.body({
+        [Symbol.asyncIterator]() {
+          throw new Error('closed')
+        },
+      })
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/ctx-body-closed')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ message: 'closed' }) }),
+      'Cannot finish the response body: its source failed',
+    )
+  })
+
+  it('cancels the body of a Response it refuses as a chunk', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/refused-response').handler(async function* () {
+      yield new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled.resolve()
+          },
+        }),
+      )
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/refused-response')).status).toBe(500)
+
+    await cancelled.promise
+  })
+
+  it('answers a 500 for a Response chunk whose body fails to cancel', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/refused-response-cancel-fails').handler(async function* () {
+      yield new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled.resolve()
+            throw new Error('cancel failed')
+          },
+        }),
+      )
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/refused-response-cancel-fails')).status).toBe(500)
+
+    await cancelled.promise
+  })
+
+  it('sends the bytes of an ArrayBuffer from another realm', async () => {
+    const router = new Router('/s')
+    router.get('/foreign-buffer').handler(async function* () {
+      yield runInNewContext('new Uint8Array([65]).buffer') as ArrayBuffer
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/foreign-buffer')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('A')
+  })
+
+  it('names the type actually sent when it cuts a text body given to ctx.body', async () => {
+    const router = new Router('/s')
+    router.get('/ctx-body-mixed').handler(ctx => {
+      ctx.body(
+        (async function* () {
+          yield 'x'
+          yield { n: 1 }
+        })(),
+      )
+    })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/ctx-body-mixed')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({
+          message: expect.stringMatching(
+            /under "application\/octet-stream"[\s\S]*Return NDJSON\(rows\) from the handler to send the rows as JSON lines/,
+          ),
+        }),
+      }),
+      'Cannot finish the response body: a chunk was refused',
+    )
+  })
+
+  it('names the type it started with when it cuts a text body whose type a hook removed', async () => {
+    const router = new Router('/s')
+    router
+      .get('/untyped-text')
+      .onSend(ctx => {
+        ctx.removeHeader('content-type')
+      })
+      .handler(async function* () {
+        yield 'x'
+        yield { n: 1 }
+      })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/untyped-text')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({ message: expect.stringMatching(/under "text\/plain; charset=utf-8"/) }),
+      }),
+      'Cannot finish the response body: a chunk was refused',
+    )
+  })
+
+  async function readSlowly(res: Response): Promise<string> {
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    for (;;) {
+      await new Promise(resolve => setImmediate(resolve))
+      const step = await reader.read()
+      if (step.done) {
+        return text
+      }
+
+      text += decoder.decode(step.value, { stream: true })
+    }
+  }
+
+  it('keeps the request scope for a returned source read slowly', async () => {
+    const router = new Router('/s')
+    let app: Awaited<ReturnType<typeof serve>> | undefined
+    router.get('/scope-returned').handler(async function* (ctx) {
+      for (let i = 0; i < 3; i++) {
+        yield String(app!.container.get(Context) === (ctx as unknown))
+      }
+    })
+    app = await serve(router)
+
+    const res = await app.request('/s/scope-returned')
+
+    expect(await readSlowly(res)).toBe('truetruetrue')
+  })
+
+  it('keeps the request scope for a source given to ctx.body read slowly', async () => {
+    const router = new Router('/s')
+    let app: Awaited<ReturnType<typeof serve>> | undefined
+    router.get('/scope-body').handler(ctx => {
+      ctx.body(
+        (async function* () {
+          for (let i = 0; i < 3; i++) {
+            yield String(app!.container.get(Context) === (ctx as unknown))
+          }
+        })(),
+      )
+    })
+    app = await serve(router)
+
+    const res = await app.request('/s/scope-body')
+
+    expect(await readSlowly(res)).toBe('truetruetrue')
+  })
+})
+
+// After every other describe: `answer shaping` makes the file's first global fetch, and fake timers come after it.
+describe('an iterable answer whose first chunk comes after the route timed out', () => {
+  let served: WebApplication<any, any, any> | undefined
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    await served?.close()
+    served = undefined
+  })
+
+  it('answers the 503 and releases the source once its first chunk arrives', async () => {
+    const firstHeld = Promise.withResolvers<void>()
+    const errorHeld = Promise.withResolvers<void>()
+    const timedOut = Promise.withResolvers<void>()
+    const late = new Router('/t')
+    late
+      .get('/late')
+      .timeout(1 * Second)
+      .onError(async () => {
+        await errorHeld.promise
+      })
+      .handler(async function* () {
+        try {
+          await firstHeld.promise
+          yield 'late'
+        } finally {
+          timedOut.resolve()
+        }
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = application.fetch(new Request('http://localhost/t/late'))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    firstHeld.resolve()
+    await timedOut.promise
+    errorHeld.resolve()
+
+    expect((await pending).status).toBe(503)
+  })
+
+  it('sends the rows a catch handler answers the timeout with', async () => {
+    const never = Promise.withResolvers<void>()
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutRows implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      handle() {
+        return (async function* () {
+          yield 'late rows'
+        })()
+      }
+    }
+
+    const late = new Router('/t').catchBy([TimeoutRows])
+    late
+      .get('/rows')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await never.promise
+        return 'never'
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = Promise.resolve(application.fetch(new Request('http://localhost/t/rows')))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+
+    expect(await (await pending).text()).toBe('late rows')
+    never.resolve()
+  })
+
+  it('releases unread a source a catch handler answers the timeout with after the client left', async () => {
+    const never = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    // Its own iterator, so a release reaches it before anything reads it; a read would wait forever.
+    const idle: AsyncIterableIterator<unknown> = {
+      [Symbol.asyncIterator]: () => idle,
+      next: () => new Promise<IteratorResult<unknown>>(() => undefined),
+      return: () => {
+        released.resolve()
+        return Promise.resolve({ done: true, value: undefined })
+      },
+    }
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle() {
+        started.resolve()
+        await held.promise
+        return idle
+      }
+    }
+
+    const late = new Router('/t').catchBy([TimeoutSource])
+    late
+      .get('/idle')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await never.promise
+        return 'never'
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const client = new AbortController()
+
+    const pending = Promise.resolve(
+      application.fetch(new Request('http://localhost/t/idle', { signal: client.signal })),
+    )
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await started.promise
+    client.abort()
+    held.resolve()
+
+    await released.promise
+    never.resolve()
+    await pending.catch(() => undefined)
+  })
+})
+
+describe('an iterable answer over a socket', () => {
+  let served: WebApplication<any, any, any> | undefined
+
+  afterEach(async () => {
+    await served?.close()
+    served = undefined
+  })
+
+  async function listen(router: AnyRouter): Promise<string> {
+    const application = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .mount(router)
+    await application.run()
+    served = application
+
+    return application.address!.origin
+  }
+
+  it('the first chunk reaches the client before the generator goes on', async () => {
+    const held = Promise.withResolvers<void>()
+    const live = new Router('/live')
+    live.get('/held').handler(async function* () {
+      yield 'first'
+      await held.promise
+      yield 'second'
+    })
+    const origin = await listen(live)
+
+    const res = await fetch(`${origin}/live/held`)
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+
+    // The second chunk does not exist yet: this read can only complete if the first was sent on its own.
+    const first = await reader.read()
+    expect(decoder.decode(first.value)).toBe('first')
+
+    held.resolve()
+
+    let rest = ''
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+      rest += decoder.decode(chunk.value, { stream: true })
+    }
+    expect(rest).toBe('second')
+  })
+
+  it('a client that leaves stops the generator', async () => {
+    const closed = Promise.withResolvers<void>()
+    const live = new Router('/live')
+    live.get('/endless').handler(async function* () {
+      try {
+        yield 'first'
+        for (;;) {
+          // Each row is one turn of the event loop, as a cursor's is: the client and the server share it.
+          await new Promise(resolve => setImmediate(resolve))
+          yield 'more'
+        }
+      } finally {
+        closed.resolve()
+      }
+    })
+    const origin = await listen(live)
+
+    const controller = new AbortController()
+    const res = await fetch(`${origin}/live/endless`, { signal: controller.signal })
+    const reader = res.body!.getReader()
+
+    await reader.read()
+    controller.abort()
+    await reader.read().catch(() => undefined)
+
+    // The loop never ends by itself: only the cancel's `return()` runs the `finally`.
+    await closed.promise
   })
 })
