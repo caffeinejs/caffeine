@@ -226,7 +226,7 @@ describe('the single-page application', () => {
       expect(res.headers.get('x-content-type-options')).toBe('nosniff')
     })
 
-    // Registered before the authentication gate, which is the only reason they reach a rejected request.
+    // `helmet()` writes them on every answer as it goes out, a rejected request's included.
     it('sets them on a challenge as well as on a page', async () => {
       const res = await app.request('/api/profile', { headers: XHR })
 

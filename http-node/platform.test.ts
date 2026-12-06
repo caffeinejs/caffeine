@@ -580,14 +580,43 @@ describe('the Node platform', () => {
     const error = vi.fn()
     const routes = new Router('/a')
     routes.get('/').handler(() => 'never')
-    const { app } = await serve(routes, { logger: { error } })
+    const { app, origin } = await serve(routes, { logger: { error } })
 
-    // A request scope is already open around the call, so the server cannot open the request's own.
-    const res = await app.container.requestScopeManager.run(() => app.request('/a'))
+    // The server's listener runs inside an open request scope, so the server cannot open the request's own.
+    const server = app.instance as NetServer
+    const listener = server.listeners('request')[0] as (req: IncomingMessage, res: ServerResponse) => void
+    server.removeAllListeners('request')
+    server.on('request', (req: IncomingMessage, res: ServerResponse) => {
+      app.container.requestScopeManager.enter(end => {
+        res.once('close', () => void end())
+        listener(req, res)
+      })
+    })
+    const res = await fetch(`${origin}/a`)
 
     expect(res.status).toBe(500)
     expect(error.mock.calls.map(call => call[1])).toEqual(['Cannot serve the request'])
     expect((error.mock.calls[0]![0] as { err: Error }).err.name).toBe('ErrIllegalScopeState')
+  })
+
+  it("hands a `.body('buffer')` route a Buffer for a request a socket carried", async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/buf')
+      .body('buffer')
+      .handler(ctx => {
+        const body = ctx.req.body() as Buffer
+        return { isBuffer: Buffer.isBuffer(body), text: body.toString() }
+      })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/buf`, {
+      method: 'POST',
+      body: 'raw bytes',
+      headers: { 'content-type': 'text/plain' },
+    })
+
+    expect(await res.json()).toEqual({ isBuffer: true, text: 'raw bytes' })
   })
 
   it('answers 100 Continue before reading a body the client holds back', async () => {

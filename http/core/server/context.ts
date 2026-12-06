@@ -1,11 +1,12 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
+import type { ContextStorage } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
 import type { ContextVars, HeaderOptions, IContext, ServerContext } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
-import type { ResponderKit } from '../../response.js'
+import { Responder, type ResponderKit } from '../../response.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
 import {
@@ -69,6 +70,8 @@ export interface ServerShared extends Pick<
   readonly encodeProblem: ProblemEncoder
   /** `undefined` when the cookie feature is off. */
   readonly cookies: ServerCookies<Context> | undefined
+  /** `undefined` when the container has none: a request then has no scope to keep. */
+  readonly storage: ContextStorage | undefined
   readonly responderKit: ResponderKit
 }
 
@@ -301,6 +304,13 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#store.serializerFor(status, type)
   }
 
+  /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
+  requestFrame(): <R>(fn: () => R) => R {
+    const storage = this.#shared.storage
+    const frame = storage?.getStore()
+    return <R>(fn: () => R): R => (storage === undefined || frame === undefined ? fn() : storage.run(frame, fn))
+  }
+
   /** See {@link IContext.signal}. Aborts when the client leaves and when the request's timeout fires. */
   get signal(): AbortSignal {
     if (this.#signal === undefined) {
@@ -321,6 +331,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
 
     return this.#signal.signal
+  }
+
+  /** The client's own signal: aborts when it leaves, never on a timeout. */
+  get clientSignal(): AbortSignal {
+    return this.#platform.signal(this.#native)
   }
 
   /**
@@ -660,6 +675,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       )
     }
 
+    // Refused before anything is written, as a promise is: `respond()` runs only for what a handler returns.
+    if (body instanceof Responder) {
+      throw configurationError(
+        'Cannot send a Responder as a body: only one a handler returns is unwrapped',
+        'Return the Responder from the handler, or from a @Catch handler to answer an error',
+        'Return the value to send from respond(), not another Responder',
+      )
+    }
+
     if (this.#alreadyAnswered()) {
       return this
     }
@@ -828,8 +852,9 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * The request as a web `Request`, one per request. Once the route has read the body, the one under `node()` serves
-   * the bytes read, and under any other adapter it is the runtime's own `Request`, its body used.
+   * The request as a web `Request`, one per request. Once the route has read the body, the one a socket brought to
+   * `node()` serves the bytes read; any other is the runtime's own `Request`, or the one `request()` handed on, its
+   * body used.
    */
   get raw(): Request {
     return (this.#raw ??= this.#platform.request(this.#native, this.#limit))

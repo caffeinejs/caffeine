@@ -16,7 +16,7 @@ import { SESSION_COOKIE, configuration } from './app.config.js'
 import { createLogger } from './app.log.js'
 import { authRouter } from './auth/index.js'
 import { projectsRouter } from './projects/index.js'
-import { adminPages, apiMisses, memberPages, publicPages, SecurityHeaders, site } from './spa/index.js'
+import { adminPages, apiMisses, memberPages, publicPages, securityHeaders, site } from './spa/index.js'
 
 export interface BuildAppOptions {
   /** The application logger, or `false` for a silent one. Tests pass `false`. */
@@ -82,11 +82,11 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
 
       // --- Middleware and plugins, in the order they run.
       //
-      // Written order decides: both go ahead of the authentication gate on purpose, because what comes after the
-      // gate never runs for a request the gate rejected. This is what puts the security headers on a 401 and refuses
-      // a cross-origin request before it reaches the auth path at all. `csrf()` is the framework's: every unsafe
-      // request is judged by its Fetch Metadata, and the client sends no token.
-      .use(new SecurityHeaders())
+      // `helmet()` writes the security headers on every answer as it goes out, a 401 included, wherever it is
+      // registered. `csrf()` goes ahead of the authentication gate on purpose: what comes after the gate never runs
+      // for a request the gate rejected, so this refuses a cross-origin request before it reaches the auth path at
+      // all. Every unsafe request is judged by its Fetch Metadata, and the client sends no token.
+      .use(securityHeaders)
       .use(csrf())
 
       .use(authentication())

@@ -57,11 +57,11 @@ const VALID: ReadonlyArray<readonly [text: string, nanoseconds: number]> = [
   ['39h9m14.425s', 39 * 3600e9 + 9 * 60e9 + 14.425e9],
   ['52763797000ns', 52763797000],
   // More than 9 digits after the point: the fraction is read as Go reads it, not cut at nanoseconds.
-  ['0.3333333333333333333h', 20 * 60e9],
   ['0.100000000000000000000h', 6 * 60e9],
   ['0.830103483285477580700h', 49 * 60e9 + 48e9 + 372539827],
-  // Go takes a fraction's share in floating point too, so this is one second in Go as well.
-  ['0.9999999999999999999s', 1e9],
+  // Read exactly, then cut at the nanosecond: Go's floating point reads these two as 20m and 1s.
+  ['0.3333333333333333333h', 20 * 60e9 - 1],
+  ['0.9999999999999999999s', 1e9 - 1],
   // The largest span, 2^63 - 1 nanoseconds, which a double holds as 2^63.
   ['9223372036854775807ns', 2 ** 63],
   ['9223372036854775.807us', 2 ** 63],
@@ -123,6 +123,41 @@ describe('parseDuration', () => {
     expect(parseDuration('1.5h')).toBe(5_400_000)
   })
 
+  // A double of nanoseconds rounds past 2^53, about 104 days, and a fraction scaled in floating point or cut short
+  // lands below a whole span: a whole number of seconds must stay whole, as a cookie or HSTS max-age requires.
+  it.each([
+    ['0.05000000000000m', 3_000],
+    ['5000000001s', 5_000_000_001_000],
+    ['4611686019s', 4_611_686_019_000],
+    ['2562047h47m16.854s', 9_223_372_036_854],
+    ['1.000000001s', 1_000.000001],
+    // The last digit carries the span across a whole nanosecond, and a whole second.
+    ['0.16666666666666666667h', 600_000],
+    ['0.9333333333333333334m', 56_000],
+    ['0.33333333333333333334m', 20_000],
+  ])('reads %o exactly', (text, ms) => {
+    expect(parseDuration(text)).toBe(ms)
+  })
+
+  // Read as 0, such text would turn off whatever it configures: a timeout, a lifetime, HSTS.
+  it.each(['0.1ns', '0.9ns', '-0.1ns', '+0.1ns', '0.0000000001s', '.000001us', '0.4ns0.4ns', '0.6ns0.6ns'])(
+    'refuses %o, not zero but read as 0 once each number is cut to whole nanoseconds',
+    text => {
+      expect(() => parseDuration(text)).toThrow(ErrInvalidDuration)
+      expect(() => parseDuration(text)).toThrow(expect.objectContaining({ code: 'ERR_INVALID_DURATION' }))
+      expect(() => parseDuration(text)).toThrow(`Cannot parse duration "${text}": reads as 0`)
+    },
+  )
+
+  it.each(['0ns', '0.0s', '00s', '-0s', '.0h', '0h0m0.000s'])('reads %o as 0', text => {
+    expect(parseDuration(text)).toBe(0)
+  })
+
+  it('drops a fraction of a nanosecond next to a longer span', () => {
+    expect(parseDuration('1.5ns')).toBe(Nanosecond)
+    expect(parseDuration('1s0.1ns')).toBe(Second)
+  })
+
   it('says what is wrong', () => {
     expect(() => parseDuration('1h30')).toThrow('Cannot parse duration "1h30": a number has no unit')
     expect(() => parseDuration('5 hours')).toThrow('Cannot parse duration "5 hours": unknown unit " hours"')
@@ -163,7 +198,7 @@ describe('parseDuration', () => {
   })
 
   it('reads a fraction too long to be finite', () => {
-    expect(parseDuration(`0.${'1'.repeat(400)}h`)).toBe(6 * Minute + 40 * Second)
+    expect(parseDuration(`0.${'1'.repeat(400)}h`)).toBe(399_999.999999)
   })
 
   it('reports the value and the grammar', () => {
@@ -185,6 +220,14 @@ describe('parseDuration', () => {
 
     expect(() => parseDuration(text)).toThrow(ErrInvalidDuration)
     expect(pattern.test(text)).toBe(false)
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
+  // Duration text can arrive in a request a schema decodes, so its cost grows with its length and no faster.
+  it('reads a long run of zeros after the point without slowing down', () => {
+    const started = performance.now()
+
+    expect(parseDuration(`1.${'0'.repeat(1_000_000)}1h`)).toBe(Hour)
     expect(performance.now() - started).toBeLessThan(1_000)
   })
 })

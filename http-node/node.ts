@@ -22,7 +22,7 @@ export type NodeAdapter = ServerAdapter<NodeServerSettings, NodeHTTPServer, List
  *
  * `ctx.req.raw` is a `Request` whose URL follows the socket and the `Host` header, while `ctx.req.host` and
  * `ctx.req.protocol` follow `trustProxy`. Narrow `ctx.platform` on `name === 'node'` to reach Node's request and
- * response.
+ * response. A request `app.request()` sends runs on the fetch platform instead, with no Node request or response.
  */
 export function node(): NodeAdapter {
   return {
@@ -33,7 +33,7 @@ export function node(): NodeAdapter {
         settings: engine,
         serve: async (server, context, customize) => {
           const platform = createNodePlatform(context.logger)
-          const http = createServer((_req, res) => serveNode(server, platform, res, false))
+          const http = createServer((_req, res) => serveNode(server, platform, res))
           // Tracked first: a callback may make the server listen, and every connection it then accepts must be one a
           // close can end.
           const open = trackConnections(http)
@@ -46,7 +46,7 @@ export function node(): NodeAdapter {
             throw err
           }
 
-          return new NodeServer(http, server, platform, listen, open, context.logger)
+          return new NodeServer(http, server, listen, open, context.logger)
         },
       }
     },

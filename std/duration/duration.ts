@@ -6,6 +6,10 @@ import { ErrInvalidDuration } from './errors.js'
  * Write one with the unit constants, `5 * Second` or `90 * Minute`, read one from text with {@link parseDuration} or
  * {@link duration}, and print one with {@link formatDuration}. A span shorter than a millisecond is a fraction:
  * {@link Microsecond} is `0.001`.
+ *
+ * Every whole millisecond up to about 292 years is exact. Nanoseconds stay apart only up to about 99 days, 2^33
+ * milliseconds: past that, a double cannot tell neighbouring nanoseconds apart, so `365 * Day + Nanosecond` is
+ * `365 * Day`.
  */
 export type Duration = number
 
@@ -44,6 +48,10 @@ const LIMIT = 1n << 63n
 const GRAMMAR = 'expected a sequence of decimal numbers, each with a unit: ns, us, µs, ms, s, m, h or d'
 const NO_UNIT = 'a number has no unit: use ns, us, µs, ms, s, m, h or d'
 const OUT_OF_RANGE = 'out of range: a duration spans at most about 292 years'
+const READS_AS_ZERO = 'reads as 0, each number cut to whole nanoseconds: write 0 for no span, or 1ns or more'
+
+// A double holds every whole number of nanoseconds up to here.
+const EXACT_NANOSECONDS = 1n << 53n
 
 /**
  * Reads duration text as a {@link Duration}: `'300ms'`, `'1.5h'`, `'-2h45m'` or `'7d'`, a `d` being exactly 24
@@ -52,7 +60,11 @@ const OUT_OF_RANGE = 'out of range: a duration spans at most about 292 years'
  * A possibly signed sequence of decimal numbers, each with an optional fraction and a unit: `ns`, `us` (or `µs`),
  * `ms`, `s`, `m`, `h` or `d`. `'0'` alone needs no unit. No spaces.
  *
- * @throws {@link ErrInvalidDuration} if the text is outside the grammar, or spans more than about 292 years.
+ * Each number is cut to whole nanoseconds: `'1.5ns'` is one nanosecond. Text that is not zero but reads as 0 that
+ * way, such as `'0.1ns'` or `'0.6ns0.6ns'`, is refused rather than read as no span.
+ *
+ * @throws {@link ErrInvalidDuration} if the text is outside the grammar, spans more than about 292 years, or is not
+ * zero but reads as 0.
  */
 export function parseDuration(text: string): Duration {
   const negative = text.startsWith('-')
@@ -85,7 +97,14 @@ export function parseDuration(text: string): Duration {
     throw new ErrInvalidDuration(text, OUT_OF_RANGE)
   }
 
-  const value = Number(total) / 1e6
+  // A digit other than 0 names a span. Read as none, it would turn off what it configures.
+  if (total === 0n && /[1-9]/.test(text)) {
+    throw new ErrInvalidDuration(text, READS_AS_ZERO)
+  }
+
+  // Past 2^53 the whole milliseconds are converted on their own, so they stay exact, and only the rest rounds.
+  const value =
+    total <= EXACT_NANOSECONDS ? Number(total) / 1e6 : Number(total / 1_000_000n) + Number(total % 1_000_000n) / 1e6
   return negative && total !== 0n ? -value : value
 }
 
@@ -286,23 +305,17 @@ function wholeNumber(digits: string): bigint | undefined {
   return value > LIMIT ? undefined : value
 }
 
-// The fraction's share of the unit, in whole nanoseconds, as Go's `leadingFraction` computes it: a digit is kept
-// while the value before it is at most (2^63 - 1) / 10, the rest ignored, and the share is taken in floating point
-// and truncated.
+// The fraction's share of the unit, in whole nanoseconds, truncated toward zero, every digit counted. Read from the
+// last digit back, each step keeps the share of the digits after it truncated, which truncates to the same result as
+// the exact share, and stays below the unit, so a long fraction costs time in proportion to its length.
 function fractionOf(fraction: string, unit: bigint): bigint {
-  let value = 0n
-  let scale = 1
+  let share = 0n
 
-  for (let at = 0; at < fraction.length; at++) {
-    if (value > (LIMIT - 1n) / 10n) {
-      break
-    }
-
-    value = value * 10n + BigInt(fraction.charAt(at))
-    scale *= 10
+  for (let at = fraction.length - 1; at >= 0; at--) {
+    share = (BigInt(fraction.charAt(at)) * unit + share) / 10n
   }
 
-  return value === 0n ? 0n : BigInt(Math.trunc(Number(value) * (Number(unit) / scale)))
+  return share
 }
 
 // A span under a second, in the unit that keeps its leading digit non-zero.

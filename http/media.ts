@@ -6,6 +6,7 @@ export const MediaType = {
   APPLICATION_XHTML_XML: 'application/xhtml+xml',
   APPLICATION_XHTML_XML_CHARSET_UTF8: 'application/xhtml+xml; charset=utf-8',
   APPLICATION_FORM_URLENCODED: 'application/x-www-form-urlencoded',
+  APPLICATION_NDJSON: 'application/x-ndjson',
   APPLICATION_OCTET_STREAM: 'application/octet-stream',
   APPLICATION_PDF: 'application/pdf',
   APPLICATION_RTF: 'application/rtf',

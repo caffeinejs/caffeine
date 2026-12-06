@@ -241,6 +241,63 @@ describe('HTTPServer', () => {
     expect(handed).toBeInstanceOf(ReadableStream)
   })
 
+  it('cancels the stream an onSend hook answers in place of with a value, so its source stops', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const served = await serve(
+      new Router('/stream').get('/').handler(
+        () =>
+          new ReadableStream<Uint8Array>({
+            pull: controller => controller.enqueue(new TextEncoder().encode('a')),
+            cancel: () => cancelled.resolve(),
+          }),
+      ),
+      a => a.onSend(() => 'replaced'),
+    )
+
+    const res = await fetchOn(served, '/stream')
+
+    expect(await res.text()).toBe('replaced')
+    await cancelled.promise
+  })
+
+  it('leaves a stream to the hook that answers with a stream reading it lazily', async () => {
+    const served = await serve(
+      new Router('/stream').get('/').handler(
+        () =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('a'))
+              controller.enqueue(new TextEncoder().encode('b'))
+              controller.close()
+            },
+          }),
+      ),
+      a =>
+        a.onSend((_ctx, payload) => {
+          // Reads the stream it was handed only once its own is read: unlocked when the hook returns.
+          let chunks: AsyncIterator<Uint8Array> | undefined
+          return new ReadableStream<Uint8Array>(
+            {
+              async pull(controller) {
+                chunks ??= (payload as ReadableStream<Uint8Array>)[Symbol.asyncIterator]()
+                const next = await chunks.next()
+                if (next.done) {
+                  controller.close()
+                } else {
+                  controller.enqueue(next.value)
+                }
+              },
+            },
+            { highWaterMark: 0 },
+          )
+        }),
+    )
+
+    const res = await fetchOn(served, '/stream')
+
+    expect(await res.text()).toBe('ab')
+  })
+
   it('gives a transient controller a fresh request-scoped service per request', async () => {
     app = createWebApplication()
     await app.bootstrap()

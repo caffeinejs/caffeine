@@ -19,7 +19,6 @@
     "@caffeinejs/static": "0.0.0",
     "@caffeinejs/std": "0.0.0",
     "dotenv": "^17.0.0",
-    "helmet": "^8.1.0",
     "pino": "^10.3.1"
   },
   "devDependencies": {

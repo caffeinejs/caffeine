@@ -29,7 +29,7 @@ const GITHUB_EMAILS_URL = 'https://api.github.com/user/emails'
 export const NAVIGATION = { 'sec-fetch-mode': 'navigate' }
 
 /**
- * Stubs GitHub's token/user/emails endpoints. `app.request` drives the app through light-my-request, so only
+ * Stubs GitHub's token/user/emails endpoints. `app.request` drives the app in process, so only
  * the handler's own outbound fetch is replaced here — the request pipeline is untouched.
  *
  * The `/user` body is deliberately realistic: GitHub returns ~30 fields, many of them long `*_url` strings.

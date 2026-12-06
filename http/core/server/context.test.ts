@@ -6,11 +6,11 @@ import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createWebApplication } from '../../application.js'
 import type { ContextVars, IContext, ServerContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
-import type { ActionResult } from '../../response.js'
+import { Responder, type ActionResult } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
-import { ErrHTTPBadRequest } from '../error/http.js'
+import { ErrHTTPBadRequest, ErrHTTPNotFound } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { requestPath, withholdValidators } from './context.js'
 
@@ -39,6 +39,36 @@ routes.get('/promise').handler(ctx => {
     // Refused with nothing sent: the handler can still answer.
   }
   return 'ok'
+})
+
+class Tagged extends Responder {
+  respond(ctx: IContext): ActionResult {
+    ctx.header('x-responder', '1')
+    return 'from responder'
+  }
+}
+
+// Each handler answers with the refusal's first line, so the test reads what was thrown from the response.
+const refusal = (err: unknown): string => `${err instanceof ErrConfiguration}|${(err as Error).message.split('\n')[0]}`
+
+routes.get('/body-responder').handler(ctx => {
+  try {
+    ctx.body(new Tagged())
+  } catch (err) {
+    return refusal(err)
+  }
+  return 'sent'
+})
+routes.get('/not-found-responder').handler(ctx => {
+  try {
+    ctx.notFound(new Tagged())
+  } catch (err) {
+    return refusal(err)
+  }
+  return 'sent'
+})
+routes.get('/err-http-responder').handler(() => {
+  throw new ErrHTTPNotFound('Not Found', { body: new Tagged() })
 })
 routes.get('/status').handler(ctx => ctx.status(101))
 routes.get('/config').handler(ctx => ({ same: ctx.config === ctx.config }))
@@ -162,6 +192,39 @@ describe('Context', () => {
 
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('ok')
+  })
+
+  it('refuses a Responder given to ctx.body before writing anything, and lets the handler answer after', async () => {
+    const res = await get('/body-responder')
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-responder')).toBe(null)
+    expect(await res.text()).toBe('true|Cannot send a Responder as a body: only one a handler returns is unwrapped')
+  })
+
+  it('refuses a Responder given to an error helper', async () => {
+    const res = await get('/not-found-responder')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('true|Cannot send a Responder as a body: only one a handler returns is unwrapped')
+  })
+
+  it('answers a 500 for an ErrHTTP that carries a Responder as its body', async () => {
+    logged.mockClear()
+
+    const res = await get('/err-http-responder')
+
+    expect(res.status).toBe(500)
+    expect(res.headers.get('x-responder')).toBe(null)
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({
+          code: 'ERR_CONFIGURATION',
+          message: expect.stringMatching(/^Cannot send a Responder as a body/),
+        }),
+      }),
+      expect.any(String),
+    )
   })
 
   it.each([['/status', 'ERR_CONFIGURATION', 'Cannot set status "101"']])(
