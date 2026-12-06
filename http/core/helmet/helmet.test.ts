@@ -237,6 +237,11 @@ describe('helmet()', () => {
       ['writes a lifetime in seconds', { maxAge: 90 * Second }, 'max-age=90; includeSubDomains'],
       ['reads duration text', { maxAge: '10s' }, 'max-age=10; includeSubDomains'],
       ['reads duration text of several units', { maxAge: '1h30m' }, 'max-age=5400; includeSubDomains'],
+      [
+        'reads whole seconds written as a long fraction',
+        { maxAge: '0.05000000000000m' },
+        'max-age=3; includeSubDomains',
+      ],
       ['retracts HSTS with zero written as text', { maxAge: '0', includeSubDomains: false }, 'max-age=0'],
       [
         'asks for preload with a year written as text',
@@ -825,7 +830,12 @@ describe('helmet()', () => {
       [
         'duration text past the longest span',
         h => h.strictTransportSecurity({ maxAge: '999999d' }),
-        'maxAge "999999d" is not a duration: duration text is numbers with units, ns to d, spanning at most about 292 years',
+        'maxAge "999999d" is not a duration: duration text is numbers with units, ns to d, spanning a nanosecond to about 292 years, or 0',
+      ],
+      [
+        'duration text that is not zero but reads as 0, which would retract HSTS',
+        h => h.strictTransportSecurity({ maxAge: '0.1ns' }),
+        'maxAge "0.1ns" is not a duration: duration text is numbers with units, ns to d, spanning a nanosecond to about 292 years, or 0',
       ],
       [
         'negative duration text',

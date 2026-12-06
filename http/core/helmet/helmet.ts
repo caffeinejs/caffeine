@@ -790,7 +790,7 @@ function maxAgeOf(value: unknown, where: string): unknown {
     }
     throw refusal(
       where,
-      `Strict-Transport-Security's maxAge "${value}" is not a duration: duration text is numbers with units, ns to d, spanning at most about 292 years`,
+      `Strict-Transport-Security's maxAge "${value}" is not a duration: duration text is numbers with units, ns to d, spanning a nanosecond to about 292 years, or 0`,
       "Write duration text, such as '365d' or '10s'",
       'Write a Duration, such as 365 * Day',
     )
