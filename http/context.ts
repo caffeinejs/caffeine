@@ -216,12 +216,12 @@ export interface IContext<
 
   /**
    * Sends `body` as the answer, shaped as a value the handler returns is: a `Blob`, bytes, a stream or a `Response` go
-   * out as what they hold.
+   * out as what they hold. A `Responder` is not: return it from the handler, which unwraps it.
    *
    * It takes a value, never a promise: await it first, or return the promise from the handler, which waits for it.
    * The error helpers below take a value alike, and send it under their own status, a `Response`'s included.
-   * @throws ErrConfiguration for a promise, or any thenable, which would go out as `{}`. Nothing is sent, so the
-   * handler can still answer.
+   * @throws ErrConfiguration for a promise, or any thenable, which would go out as `{}`, and for a `Responder`. Nothing
+   * is sent, so the handler can still answer.
    */
   body(body?: unknown): this
 

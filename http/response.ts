@@ -13,13 +13,13 @@ import { type IContext } from './context.js'
  * An async iterable or a generator is sent one chunk at a time, read as the response is written, as one body: of text,
  * where strings and bytes go out as they are, or of JSON lines, where each chunk is one JSON value written by the
  * route's response schema when it declares one, and bytes in it go out as they are, with no schema and no newline
- * added. A declared type picks the kind, a JSON one for lines; else the first
- * chunk does, naming the `Content-Type` too (`text/plain; charset=utf-8`, `application/octet-stream` or
- * `application/x-ndjson`). A chunk of another kind in a body of text is refused, and so is a `Response`. A `Blob` sends
- * its bytes, and a stream or another iterable is spliced in as its own chunks. `undefined` and empty chunks send
- * nothing. Returned from a handler, a failure before the first chunk answers as an error; after it, the body is cut. A
- * `HEAD` reads it to its first chunk and releases it, and a body that is not sent to its end stops it through its
- * `return()`, at its next `yield`.
+ * added. A declared type picks the kind, a JSON one for lines; else the first chunk does, naming the `Content-Type` too
+ * (`text/plain; charset=utf-8`, `application/octet-stream` or `application/x-ndjson`). `NDJSON(rows)` declares JSON
+ * lines. A chunk of another kind in a body of text is refused, and so is a `Response`. A `Blob` sends its bytes, and a
+ * stream or another iterable is spliced in as its own chunks. `undefined` and empty chunks send nothing. Returned from
+ * a handler, a failure before the first chunk answers as an error; after it, the body is cut. A `HEAD` reads it to its
+ * first chunk and releases it, and a body that is not sent to its end stops it through its `return()`, at its next
+ * `yield`.
  *
  * A `File` from an upload carries the type its client claimed: answer one with `Attachment(...)`, or set its type,
  * rather than return it as it is.
@@ -46,6 +46,10 @@ export type ActionResultTypes =
 
 export type ActionResult = ActionResultTypes | PromiseLike<ActionResultTypes>
 
+/**
+ * An answer built from the request: `respond(ctx)` writes to the response and returns the body, sent as a value a
+ * handler returns is. Return it from a handler or a `@Catch` handler; `ctx.body(...)` refuses it.
+ */
 export abstract class Responder {
   abstract respond(ctx: IContext): ActionResult
 }

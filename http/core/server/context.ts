@@ -6,6 +6,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import { resolveAppURL } from '../../base_path.js'
 import { ContextState, type HeaderOptions, type IContext, type ServerContext } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
+import { Responder } from '../../response.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
 import {
@@ -314,6 +315,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
 
     return this.#signal.signal
+  }
+
+  /** The client's own signal: aborts when it leaves, never on a timeout. */
+  get clientSignal(): AbortSignal {
+    return this.#platform.signal(this.#native)
   }
 
   /**
@@ -641,6 +647,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         `Cannot send a promise with ctx.${method}(...): it would go out as {}`,
         `Await it first: ctx.${method}(await value)`,
         ...(method === 'body' ? ['Return the promise from the handler instead: the route waits for it'] : []),
+      )
+    }
+
+    // Refused before anything is written, as a promise is: `respond()` runs only for what a handler returns.
+    if (body instanceof Responder) {
+      throw configurationError(
+        'Cannot send a Responder as a body: only one a handler returns is unwrapped',
+        'Return the Responder from the handler, or from a @Catch handler to answer an error',
+        'Return the value to send from respond(), not another Responder',
       )
     }
 

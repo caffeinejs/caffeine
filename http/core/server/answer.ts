@@ -203,7 +203,7 @@ function defaultType(target: AnswerTarget, type: string): void {
 }
 
 /** A Node stream or a web stream: what Fastify pipes rather than serializes. */
-function isStream(value: object): boolean {
+export function isStream(value: object): boolean {
   return typeof (value as { pipe?: unknown }).pipe === 'function' || isWebStream(value)
 }
 
@@ -243,10 +243,10 @@ export class ErrInvalidPayloadType extends ErrCaffeineWebApplication {
 
 const ENCODER = new TextEncoder()
 
-type ChunkSource = AsyncIterable<unknown> | Generator<unknown, unknown, unknown>
+/** What is sent chunk by chunk: an async iterable or a generator. */
+export type ChunkSource = AsyncIterable<unknown> | Generator<unknown, unknown, unknown>
 type ChunkIterator = AsyncIterator<unknown> | Iterator<unknown>
 const TEXT = 'text/plain; charset=utf-8'
-const NDJSON = 'application/x-ndjson'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 const noop = (): void => undefined
 
@@ -314,7 +314,8 @@ export function answer(ctx: Context, result: unknown, unwrapped = false): void |
     return answer(ctx, result.respond(ctx as unknown as IContext), true)
   }
 
-  if (isChunkSource(result)) {
+  // A Responder that `respond()` returned is never read as rows: `ctx.body` refuses it.
+  if (isChunkSource(result) && !(result instanceof Responder)) {
     return primeChunks(ctx, result)
   }
 
@@ -452,7 +453,7 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
               .build(),
           )
           // The head has left already: the log is all that tells why the body was cut.
-          ctx.logger.error({ reqId: ctx.req.id, err }, err.message)
+          ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot finish the response body: a chunk was refused')
           controller.error(err)
         }
       },
@@ -512,6 +513,7 @@ function kindMismatch(chunk: unknown, type: string): ErrInvalidPayloadType {
     )
       .solutions(
         'Yield strings or bytes only, such as JSON.stringify(row) + "\\n"',
+        'Return NDJSON(rows) from the handler to send the rows as JSON lines',
         "Declare a JSON lines type with .produces('application/x-ndjson') and yield rows",
       )
       .reference('@caffeinejs/http', ErrInvalidPayloadType)
@@ -597,7 +599,7 @@ function readerOf(stream: ReadableStream<unknown>): OpenSource {
 }
 
 /** Lets go of a chunk read after the body was let go: a stream or a source it holds would otherwise stay open. */
-function discardChunk(value: unknown): void {
+export function discardChunk(value: unknown): void {
   if (typeof value !== 'object' || value === null) {
     return
   }
@@ -734,7 +736,7 @@ class ChunkCursor {
       this.type = MediaType.APPLICATION_OCTET_STREAM
     } else {
       this.#kind = 'lines'
-      this.type = NDJSON
+      this.type = MediaType.APPLICATION_NDJSON
     }
 
     this.#bodyType = type ?? this.type!
@@ -879,7 +881,9 @@ class ChunkBody {
         // The head has left already: the log is all that tells why the body was cut.
         ctx.logger.error(
           { reqId: ctx.req.id, err },
-          err instanceof ErrInvalidPayloadType ? err.message : 'Cannot finish the response body: its source failed',
+          err instanceof ErrInvalidPayloadType
+            ? 'Cannot finish the response body: a chunk was refused'
+            : 'Cannot finish the response body: its source failed',
         )
       }
       throw err
@@ -942,6 +946,21 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   let picked: { readonly write: CompiledSerializer | undefined } | undefined
   const pick = (): { readonly write: CompiledSerializer | undefined } =>
     (picked ??= { write: ctx.serializerFor(ctx.statusCode) })
+  // What releases the source while it is read to its first chunk, and nothing answers then: the request's signal, which
+  // aborts when the client leaves or a timeout fires, or the client's alone for a catch handler answering a timeout,
+  // which starts with the request's aborted. Aborted already, the source is released unread; during the read, a stream
+  // at once and a generator at its next `yield`.
+  const signal = expired ? ctx.clientSignal : ctx.signal
+  if (signal.aborted) {
+    cursor.release(signal.reason)
+    return
+  }
+  let abandoned = false
+  const abandon = (): void => {
+    abandoned = true
+    cursor.release(signal.reason)
+  }
+  signal.addEventListener('abort', abandon, { once: true })
   try {
     first = await cursor.next(
       () => ctx.getHeader('content-type'),
@@ -949,12 +968,19 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
       () => ctx.getHeader('content-type'),
     )
   } catch (err) {
+    // The read the release ended: nobody is left to answer.
+    if (abandoned) {
+      return
+    }
+
     // Not awaited, as in `ChunkBody`: a source slow to release would hold the error's answer.
     cursor.release(err)
     throw err
+  } finally {
+    signal.removeEventListener('abort', abandon)
   }
 
-  if (ctx.sent || ctx.responded || (ctx.expired && !expired)) {
+  if (abandoned || ctx.sent || ctx.responded || (ctx.expired && !expired)) {
     cursor.release()
     return
   }

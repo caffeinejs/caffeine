@@ -15,7 +15,7 @@ import { ErrResponseBodyConsumed } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { Responder } from '../../response.js'
 import type { ErrorHandler } from '../error/handler.js'
-import { ErrHTTPUnprocessableContent } from '../error/http.js'
+import { ErrHTTPServiceUnavailable, ErrHTTPUnprocessableContent } from '../error/http.js'
 import { type AnyRouter, Router } from '../routing/programmatic/programmatic.js'
 import type { IRoute } from '../routing/route.js'
 import type { SchemaCompiler } from '../validation/validation.js'
@@ -81,6 +81,44 @@ routes.get('/responder').handler(
         return { from: 'responder' }
       }
     })(),
+)
+// A Responder whose respond() returns another: a plain one, and one that could also be read as rows.
+routes.get('/responder-nested').handler(
+  () =>
+    new (class extends Responder {
+      respond() {
+        return new (class extends Responder {
+          respond() {
+            return 'inner'
+          }
+        })()
+      }
+    })(),
+)
+routes.get('/responder-nested-rows').handler(
+  () =>
+    new (class extends Responder {
+      respond() {
+        return new (class extends Responder {
+          respond() {
+            return 'inner'
+          }
+
+          async *[Symbol.asyncIterator]() {
+            yield 'row'
+          }
+        })()
+      }
+    })(),
+)
+routes.get('/stream-number').handler(
+  () =>
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(1)
+        controller.close()
+      },
+    }),
 )
 routes.get('/body-then-value').handler(ctx => {
   ctx.body('from ctx')
@@ -305,6 +343,18 @@ async function get(path: string): Promise<Response> {
 }
 
 describe('answer shaping', () => {
+  it('logs a refused stream chunk under a fixed message', async () => {
+    logged.mockClear()
+
+    const res = await get('/stream-number')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_INVALID_PAYLOAD_TYPE' }) }),
+      'Cannot finish the response body: a chunk was refused',
+    )
+  })
+
   it('sends a string as text/plain', async () => {
     const res = await get('/text')
 
@@ -386,6 +436,26 @@ describe('answer shaping', () => {
     expect(res.headers.get('content-encoding')).toBe(null)
     expect(await res.text()).toBe(PLAIN)
   })
+
+  it.each([['/responder-nested'], ['/responder-nested-rows']])(
+    'refuses the Responder a respond() returns, answering %s with a 500',
+    async path => {
+      logged.mockClear()
+
+      const res = await get(path)
+
+      expect(res.status).toBe(500)
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          err: expect.objectContaining({
+            code: 'ERR_CONFIGURATION',
+            message: expect.stringMatching(/^Cannot send a Responder as a body/),
+          }),
+        }),
+        expect.any(String),
+      )
+    },
+  )
 
   // The class is the package's, so an application can catch it by name.
   it('answers 500 for a Response whose body was read, failing with ErrResponseBodyConsumed', async () => {
@@ -1039,6 +1109,26 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(cursor!.reads).toBe(0)
   })
 
+  it('closes a stream it waits on for the first chunk when the client leaves', async () => {
+    const reading = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/idle-stream').handler(async function* () {
+      const idle = new Readable({ objectMode: true, read: () => reading.resolve() })
+      idle.on('close', () => closed.resolve())
+      yield idle
+    })
+    const { request } = await serve(router)
+    const client = new AbortController()
+
+    const answered = Promise.resolve(request('/s/idle-stream', { signal: client.signal }))
+    await reading.promise
+    client.abort()
+
+    await closed.promise
+    await answered.catch(() => undefined)
+  })
+
   it('releases the source once when the client cancels while a read is pending', async () => {
     const waiting = Promise.withResolvers<void>()
     let cursor: ClosingCursor | undefined
@@ -1051,7 +1141,10 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(new TextDecoder().decode((await reader.read()).value)).toBe('first')
     await waiting.promise
     await reader.cancel()
-    // Every reaction the failed read sets off runs before the next turn of the event loop.
+    expect(cursor!.returns).toBe(1)
+
+    // What must not follow has no event to latch on: one turn drains every reaction the failed read sets off, all of
+    // them microtasks of this in-process request.
     await new Promise(resolve => setImmediate(resolve))
 
     expect(cursor!.returns).toBe(1)
@@ -1655,9 +1748,13 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await expect(res.text()).rejects.toThrow()
     expect(logged).toHaveBeenCalledWith(
       expect.objectContaining({
-        err: expect.objectContaining({ message: expect.stringContaining('under "application/octet-stream"') }),
+        err: expect.objectContaining({
+          message: expect.stringMatching(
+            /under "application\/octet-stream"[\s\S]*Return NDJSON\(rows\) from the handler to send the rows as JSON lines/,
+          ),
+        }),
       }),
-      expect.any(String),
+      'Cannot finish the response body: a chunk was refused',
     )
   })
 
@@ -1754,6 +1851,93 @@ describe('an iterable answer whose first chunk comes after the route timed out',
     errorHeld.resolve()
 
     expect((await pending).status).toBe(503)
+  })
+
+  it('sends the rows a catch handler answers the timeout with', async () => {
+    const never = Promise.withResolvers<void>()
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutRows implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      handle() {
+        return (async function* () {
+          yield 'late rows'
+        })()
+      }
+    }
+
+    const late = new Router('/t').catchBy([TimeoutRows])
+    late
+      .get('/rows')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await never.promise
+        return 'never'
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = Promise.resolve(application.fetch(new Request('http://localhost/t/rows')))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+
+    expect(await (await pending).text()).toBe('late rows')
+    never.resolve()
+  })
+
+  it('releases unread a source a catch handler answers the timeout with after the client left', async () => {
+    const never = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    // Its own iterator, so a release reaches it before anything reads it; a read would wait forever.
+    const idle: AsyncIterableIterator<unknown> = {
+      [Symbol.asyncIterator]: () => idle,
+      next: () => new Promise<IteratorResult<unknown>>(() => undefined),
+      return: () => {
+        released.resolve()
+        return Promise.resolve({ done: true, value: undefined })
+      },
+    }
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle() {
+        started.resolve()
+        await held.promise
+        return idle
+      }
+    }
+
+    const late = new Router('/t').catchBy([TimeoutSource])
+    late
+      .get('/idle')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await never.promise
+        return 'never'
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const client = new AbortController()
+
+    const pending = Promise.resolve(
+      application.fetch(new Request('http://localhost/t/idle', { signal: client.signal })),
+    )
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await started.promise
+    client.abort()
+    held.resolve()
+
+    await released.promise
+    never.resolve()
+    await pending.catch(() => undefined)
   })
 })
 
