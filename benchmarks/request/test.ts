@@ -60,6 +60,20 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
+    name: 'nestjs (fastify, resilience)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'nestjs-resilience', 'nestjs.js')],
+    port: 3034,
+    requiresBuild: true,
+  },
+  {
+    name: 'nestjs (node, observe)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'nestjs-observe', 'nestjs.js')],
+    port: 3035,
+    requiresBuild: true,
+  },
+  {
     name: 'express',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'express', 'express.js')],
@@ -92,6 +106,20 @@ const servers: ServerConfig[] = [
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-web-codec', 'caffeine-web-codec.js')],
     port: 3031,
+    requiresBuild: true,
+  },
+  {
+    name: 'caffeine (o11y)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-o11y', 'caffeine.js')],
+    port: 3032,
+    requiresBuild: true,
+  },
+  {
+    name: 'caffeine (resilience)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-resilience', 'caffeine.js')],
+    port: 3033,
     requiresBuild: true,
   },
   {

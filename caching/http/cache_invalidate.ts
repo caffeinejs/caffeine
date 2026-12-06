@@ -52,5 +52,5 @@ export function attachCacheInvalidateHook(route: RouteDefinition, opts: CacheInv
     }
   }
 
-  route.hook('onSend', ctx => (ctx.statusCode < 200 || ctx.statusCode >= 400 ? undefined : evict(ctx)))
+  route.onSend(ctx => (ctx.statusCode < 200 || ctx.statusCode >= 400 ? undefined : evict(ctx)))
 }

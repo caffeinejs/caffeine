@@ -1,0 +1,4 @@
+# The `telemetry` profile, which `make example:ad-exchange` activates: telemetry on, to the collector docker-compose.yml
+# publishes on the base file's endpoint, http://127.0.0.1:9503.
+telemetry:
+  enabled: true

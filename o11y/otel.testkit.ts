@@ -18,6 +18,8 @@ export interface TelemetryHarness {
   spans(count: number): Promise<readonly ReadableSpan[]>
   /** The data points of one metric, collected now. */
   points(name: string): Promise<Array<{ attributes: Attributes; value: unknown }>>
+  /** What each metric of that name was created with, collected now: more than one when their units differ. */
+  descriptors(name: string): Promise<Array<MetricData['descriptor']>>
   /** Registers `manager` and a W3C trace-context propagator with the OpenTelemetry API. */
   register(manager: ContextManager): void
   /** Shuts both providers down and clears every OpenTelemetry global, whoever registered it. */
@@ -74,6 +76,8 @@ export function telemetryHarness(): TelemetryHarness {
       (await all())
         .filter(metric => metric.descriptor.name === name)
         .flatMap(metric => metric.dataPoints as Array<{ attributes: Attributes; value: unknown }>),
+    descriptors: async name =>
+      (await all()).map(metric => metric.descriptor).filter(descriptor => descriptor.name === name),
     register: manager => {
       context.setGlobalContextManager(manager)
       propagation.setGlobalPropagator(new W3CTraceContextPropagator())

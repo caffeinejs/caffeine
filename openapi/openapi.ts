@@ -143,7 +143,7 @@ class OpenAPIPlugin implements HTTPPlugin {
 
     // A group holds only the routes that registered, in registration order; the HEAD twin of a GET is not listed.
     const groups = new Map<IRouteGroup<unknown>, Set<IRoute<unknown>>>()
-    context.server.hook('onRoute', ({ route, group }) => {
+    context.server.onRoute(({ route, group }) => {
       let routes = groups.get(group as IRouteGroup<unknown>)
       if (routes === undefined) {
         routes = new Set()
@@ -157,7 +157,7 @@ class OpenAPIPlugin implements HTTPPlugin {
     let document!: OpenAPIDocument
     let yaml!: string
 
-    context.server.hook('onReady', () => {
+    context.server.onReady(() => {
       const warnings: string[] = []
       const generated =
         options.source === undefined
@@ -199,12 +199,12 @@ class OpenAPIPlugin implements HTTPPlugin {
       return
     }
 
-    // Under a prefix or a base that matches more than itself, the page's links are relative to where it was opened, so
-    // they keep the path a browser asked for: the values the parameters matched, spelled as the request spelled them.
+    // Under a prefix or a base holding an escaped ":", which the request path spells as ":", the page's links are
+    // relative to where it was opened, so they keep the path a browser asked for, spelled as the request spelled it.
     const root = `${server.basePath}${server.prefix}`
-    const parametric = /[:*]/.test(server.prefix + options.routes.base)
+    const parametric = (server.prefix + options.routes.base).includes(':')
     const docsPage = parametric ? undefined : uiPage(options, paths, root)
-    // Relative to the base: the request path already holds the values it matched.
+    // Relative to the base: the request path already spells it as the request did.
     const docsDepth = paths.docs === undefined ? 0 : segmentsOf(paths.docs)
     const asset = paths.docs === undefined ? undefined : readScalarBundle()
     const authz = options.secure === undefined ? undefined : toRouteAuthz(options.secure)

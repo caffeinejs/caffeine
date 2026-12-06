@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API, GET, Param, Params } from '../decorators/index.js'
+import { newClient } from '../fetchy_builder.js'
 import { fakeJSONResponse, type TestTransport, TestTransportFactory } from '../transport.testkit.js'
 import { ErrFetchyInvalidRetryOptions, Retry, RetryInterceptor } from './index.js'
 

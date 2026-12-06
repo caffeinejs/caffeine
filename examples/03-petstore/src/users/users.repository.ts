@@ -1,4 +1,5 @@
 import { Injectable } from '@caffeinejs/di'
+import { Counted } from '@caffeinejs/o11y/aop'
 
 import type { PrismaClient, User as UserRow } from '../../generated/prisma/client.js'
 import { kPrisma } from '../util/db/prisma.js'
@@ -22,6 +23,11 @@ function toUserDTO(row: UserRow): UserDTO {
 export class UsersRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
+  @Counted({
+    name: 'petstore.user.registrations',
+    description: 'User registrations, failed ones included',
+    unit: '{registration}',
+  })
   async create(dto: CreateUserDTO) {
     // NOTE: passwords are stored in clear text here purely to keep the example small. A real
     // service must hash them (argon2/bcrypt) — never persist raw credentials.

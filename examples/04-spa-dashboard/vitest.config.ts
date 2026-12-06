@@ -34,7 +34,7 @@ export default defineConfig({
       '@caffeinejs/http/compress': fileURLToPath(new URL('../../http/core/compress/index.ts', import.meta.url)),
       '@caffeinejs/http': fileURLToPath(new URL('../../http/index.ts', import.meta.url)),
       '@caffeinejs/openapi': fileURLToPath(new URL('../../openapi/index.ts', import.meta.url)),
-      // Source too: `ErrSendFileUnavailable` extends a class the error pipeline matches on, and a copy
+      // Source too: `ErrStaticFileUnavailable` extends a class the error pipeline matches on, and a copy
       // resolved from dist would extend a different one.
       '@caffeinejs/static': fileURLToPath(new URL('../../static/index.ts', import.meta.url)),
     },

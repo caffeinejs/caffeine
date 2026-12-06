@@ -20,6 +20,9 @@
       "path": "./html/tsconfig.build.json"
     },
     {
+      "path": "./templating/tsconfig.build.json"
+    },
+    {
       "path": "./static/tsconfig.build.json"
     },
     {
@@ -36,6 +39,9 @@
     },
     {
       "path": "./resilience/tsconfig.build.json"
+    },
+    {
+      "path": "./idempotency/tsconfig.build.json"
     },
     {
       "path": "./o11y/tsconfig.build.json"

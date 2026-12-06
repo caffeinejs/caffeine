@@ -14,12 +14,13 @@ import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { Responder } from '../../response.js'
+import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTPServiceUnavailable, ErrHTTPUnprocessableContent } from '../error/http.js'
 import { type AnyRouter, Router } from '../routing/programmatic/programmatic.js'
 import type { IRoute } from '../routing/route.js'
 import type { SchemaCompiler } from '../validation/validation.js'
-import { compileSerializers, NO_SERIALIZER } from './answer.js'
+import { compileSerializers, ErrInvalidPayloadType, NO_SERIALIZER } from './answer.js'
 import { Context } from './context.js'
 
 const PLAIN = 'region,total\nnorth,12\n'.repeat(40)
@@ -379,7 +380,7 @@ describe('answer shaping', () => {
     expect((await get('/hal')).headers.get('content-type')).toBe('application/hal+json; charset=utf-8')
   })
 
-  // Fastify refuses to guess how an object goes out as CSV: the handler's bug, answered as a 500.
+  // How an object goes out as CSV is not guessed: the handler's bug, answered as a 500.
   it('refuses an object under a type that is not JSON', async () => {
     const res = await get('/object-as-csv')
 
@@ -492,7 +493,11 @@ describe('compileSerializers', () => {
     ({ schema: response === undefined ? undefined : { response } }) as unknown as IRoute<Context>
 
   it('picks the exact status, then its class in any case, then default', () => {
-    const lookup = compileSerializers(route({ 201: {}, '4XX': {}, default: {} }), 'GET /x', compiler)
+    const lookup = compileSerializers(
+      route({ 201: $t.Object({}), '4XX': $t.Object({}), default: $t.Object({}) }),
+      'GET /x',
+      compiler,
+    )
 
     expect(lookup(201)?.(null)).toBe('GET /x response 201')
     expect(lookup(404)?.(null)).toBe('GET /x response 4xx')
@@ -500,11 +505,91 @@ describe('compileSerializers', () => {
   })
 
   it('has no serializer for a status no key covers', () => {
-    expect(compileSerializers(route({ 200: {} }), 'GET /x', compiler)(500)).toBe(undefined)
+    expect(compileSerializers(route({ 200: $t.Object({}) }), 'GET /x', compiler)(500)).toBe(undefined)
   })
 
   it('compiles nothing for a route without response schemas', () => {
     expect(compileSerializers(route(undefined), 'GET /x', compiler)).toBe(NO_SERIALIZER)
+  })
+
+  it("picks a response object's schema by the answer's type, ignoring parameters", () => {
+    const lookup = compileSerializers(
+      route({
+        200: {
+          content: {
+            'application/json': { schema: $t.Object({}) },
+            'application/vnd.v1+json': { schema: $t.Object({}) },
+          },
+        },
+      }),
+      'GET /x',
+      compiler,
+    )
+
+    expect(lookup(200, 'application/vnd.v1+json; charset=utf-8')?.(null)).toBe(
+      'GET /x response 200 application/vnd.v1+json',
+    )
+    expect(lookup(200)?.(null)).toBe('GET /x response 200 application/json')
+  })
+
+  it('falls back to */*', () => {
+    const lookup = compileSerializers(
+      route({ 200: { content: { '*/*': { schema: $t.Object({}) } } } }),
+      'GET /x',
+      compiler,
+    )
+
+    expect(lookup(200, 'application/hal+json')?.(null)).toBe('GET /x response 200 */*')
+  })
+
+  it('prefers a listed type without a schema to */*', () => {
+    const lookup = compileSerializers(
+      route({ 200: { content: { 'application/json': {}, '*/*': { schema: $t.Object({}) } } } }),
+      'GET /x',
+      compiler,
+    )
+
+    expect(lookup(200, 'application/json')).toBe(undefined)
+  })
+
+  it('fails closed on an unlisted type where a schema would be bypassed', () => {
+    const lookup = compileSerializers(
+      route({ '2XX': { content: { 'application/json': { schema: $t.Object({}) } } } }),
+      'GET /x',
+      compiler,
+    )
+    const answer = () => lookup(201, 'application/hal+json')
+
+    expect(answer).toThrow(ErrInvalidPayloadType)
+    expect(answer).toThrow(
+      'Cannot send the 201 answer as "application/hal+json": the route\'s response for 2XX does not list it',
+    )
+  })
+
+  it('writes an unlisted type with JSON.stringify where no schema is declared', () => {
+    const lookup = compileSerializers(route({ 200: { content: { 'text/html': {} } } }), 'GET /x', compiler)
+
+    expect(lookup(200, 'application/json')).toBe(undefined)
+  })
+
+  it('checks nothing for a response object without content', () => {
+    expect(compileSerializers(route({ 304: { description: 'x' } }), 'GET /x', compiler)(304)).toBe(undefined)
+    expect(
+      compileSerializers(route({ 200: { description: 'x' }, '2xx': $t.Object({}) }), 'GET /x', compiler)(200),
+    ).toBe(undefined)
+  })
+
+  it('hands an entry not shaped as a response object to the compiler', () => {
+    const lookup = compileSerializers(route({ 200: { type: 'object' } }), 'GET /x', compiler)
+
+    expect(lookup(200)?.(null)).toBe('GET /x response 200')
+  })
+
+  it('refuses a malformed response object at start-up', () => {
+    const compile = () => compileSerializers(route({ 200: { description: 7 } }), 'GET /x', compiler)
+
+    expect(compile).toThrow(ErrConfiguration)
+    expect(compile).toThrow('Cannot compile "GET /x response 200": its description is not a string')
   })
 })
 
@@ -516,6 +601,17 @@ describe("writing an answer with the route's response schema", () => {
     try {
       const res = await served.fetch(new Request('http://localhost/r'))
       return new Response(await res.text(), { status: res.status })
+    } finally {
+      await served.close()
+    }
+  }
+
+  async function statusAndText(router: Router<any, any, any, any, any>): Promise<{ status: number; text: string }> {
+    const served = createWebApplication().mount(router)
+    await served.bootstrap()
+    try {
+      const res = await served.fetch(new Request('http://localhost/r'))
+      return { status: res.status, text: await res.text() }
     } finally {
       await served.close()
     }
@@ -575,6 +671,89 @@ describe("writing an answer with the route's response schema", () => {
       .handler(() => 'plain')
     expect(await (await answerOf(router)).text()).toBe('plain')
   })
+
+  it('writes a JSON answer with the schema its type names', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({
+        response: {
+          200: {
+            content: {
+              'application/json': { schema: $t.Object({ a: $t.Number() }) },
+              'application/vnd.v1+json': { schema: $t.Object({ b: $t.Number() }) },
+            },
+          },
+        },
+      })
+      .handler(ctx => {
+        ctx.header('content-type', 'application/vnd.v1+json')
+        return { a: 1, b: 2 }
+      })
+
+    expect(await (await answerOf(router)).text()).toBe('{"b":2}')
+  })
+
+  it('answers 500 for a JSON answer that would bypass a schema', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { 200: { content: { 'application/json': { schema: $t.Object({ a: $t.Number() }) } } } } })
+      .handler(ctx => {
+        ctx.header('content-type', 'application/hal+json')
+        return { a: 1, b: 2 }
+      })
+
+    expect((await answerOf(router)).status).toBe(500)
+  })
+
+  it('writes an unlisted JSON answer whole where no schema is declared', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { 200: { content: { 'text/html': {} } } } })
+      .handler(() => ({ a: 1 }))
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('{"a":1}')
+  })
+
+  it("writes an ErrHTTP's body with its response object's schema", async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { 422: { content: { 'application/json': { schema: $t.Object({ a: $t.Number() }) } } } } })
+      .handler(() => {
+        throw new ErrHTTPUnprocessableContent('no', { body: { a: 1, extra: 2 } })
+      })
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(422)
+    expect(await res.text()).toBe('{"a":1}')
+  })
+
+  it('takes a JSON type in any case', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { 200: $t.Object({ a: $t.Number() }) } })
+      .handler(ctx => {
+        ctx.header('content-type', 'Application/JSON')
+        return { a: 1, b: 2 }
+      })
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('{"a":1}')
+  })
+
+  it.each([204, 205, 304])('sends no body for %i', async status => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { [status]: { content: { 'application/json': { schema: $t.Object({}) } } } } })
+      .handler(ctx => {
+        ctx.status(status)
+        return { a: 1 }
+      })
+
+    expect(await statusAndText(router)).toEqual({ status, text: '' })
+  })
 })
 
 /**
@@ -593,14 +772,14 @@ describe('a Node stream answer read as web bytes', () => {
   const streams = new Router('/n')
   streams
     .get('/replaced')
-    .hook('onSend', async (_ctx, payload) => {
+    .onSend(async (_ctx, payload) => {
       await (payload as ReadableStream).cancel()
       return 'replaced'
     })
     .handler(() => source())
   streams
     .get('/head')
-    .hook('onSend', () => {})
+    .onSend(() => {})
     .handler(() => source())
 
   const served = createWebApplication()
@@ -640,11 +819,11 @@ describe('a Node stream answer an onSend hook is handed', () => {
   const streams = new Router('/k')
   streams
     .get('/kept')
-    .hook('onSend', () => {})
+    .onSend(() => {})
     .handler(() => Readable.from(['a', 'b', 'c']))
   streams
     .get('/partly-read')
-    .hook('onSend', async (_ctx, payload) => {
+    .onSend(async (_ctx, payload) => {
       const reader = (payload as ReadableStream<Uint8Array>).getReader()
       await reader.read()
       reader.releaseLock()
@@ -1004,7 +1183,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     const router = new Router('/s')
     router
       .get('/gen-replaced')
-      .hook('onSend', () => 'replaced')
+      .onSend(() => 'replaced')
       .handler(async function* () {
         try {
           yield 'a'
@@ -1096,7 +1275,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     const router = new Router('/s')
     router
       .get('/ctx-body-cursor-replaced')
-      .hook('onSend', () => 'replaced')
+      .onSend(() => 'replaced')
       .handler(ctx => {
         ctx.body((cursor = selfCursor(released)))
       })
@@ -1114,7 +1293,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     const router = new Router('/s')
     router
       .get('/ctx-body-iterable-replaced')
-      .hook('onSend', () => 'replaced')
+      .onSend(() => 'replaced')
       .handler(ctx => {
         ctx.body({
           [Symbol.asyncIterator]() {
@@ -1902,7 +2081,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     const router = new Router('/s')
     router
       .get('/untyped-text')
-      .hook('onSend', ctx => {
+      .onSend(ctx => {
         ctx.removeHeader('content-type')
       })
       .handler(async function* () {
@@ -1990,7 +2169,7 @@ describe('an iterable answer whose first chunk comes after the route timed out',
     late
       .get('/late')
       .timeout(1 * Second)
-      .hook('onError', async () => {
+      .onError(async () => {
         await errorHeld.promise
       })
       .handler(async function* () {

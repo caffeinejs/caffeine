@@ -31,3 +31,8 @@ export function isFormDataLike(value: object): value is FormData {
     typeof form.set === 'function'
   )
 }
+
+// A FormData of any implementation, the fast test first.
+export function isAnyFormData(value: unknown): value is FormData {
+  return typeof value === 'object' && value !== null && (isFormData(value) || isFormDataLike(value))
+}

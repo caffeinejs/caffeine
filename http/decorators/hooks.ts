@@ -48,8 +48,9 @@ function hookDecorator<K extends RequestHookName>(point: K, fns: readonly Reques
  * hook for every route of the controller; `@OnRequest(fn)` on the controller or a route installs `fn` there.
  *
  * ```ts
+ * // With `started: number` declared on ContextVariableMap.
  * @Controller('/pets')
- * @OnRequest(ctx => { ctx.state.set('started', performance.now()) })
+ * @OnRequest(ctx => { ctx.vars.set('started', performance.now()) })
  * class PetsController {
  *   @OnRequest()
  *   tenant(ctx: IContext) { ... }
@@ -65,10 +66,10 @@ export function OnRequest(...fns: RequestHook[]): ClassOrMethodDecorator {
 }
 
 /** Runs right before the handler. Forms as {@link OnRequest}. */
-export function PreHandler(): MethodDecorator
-export function PreHandler(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
-export function PreHandler(...fns: RequestHook[]): ClassOrMethodDecorator {
-  return hookDecorator('preHandler', fns)
+export function OnBeforeHandler(): MethodDecorator
+export function OnBeforeHandler(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
+export function OnBeforeHandler(...fns: RequestHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onBeforeHandler', fns)
 }
 
 /**
@@ -81,7 +82,7 @@ export function OnSend(...fns: OnSendHook[]): ClassOrMethodDecorator {
   return hookDecorator('onSend', fns)
 }
 
-/** Runs once the answer has left. Forms as {@link OnRequest}. */
+/** Runs once the answer has left, not for an aborted request. Forms as {@link OnRequest}. */
 export function OnResponse(): MethodDecorator
 export function OnResponse(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
 export function OnResponse(...fns: RequestHook[]): ClassOrMethodDecorator {
@@ -93,4 +94,25 @@ export function OnError(): MethodDecorator
 export function OnError(fn: OnErrorHook, ...fns: OnErrorHook[]): ClassOrMethodDecorator
 export function OnError(...fns: OnErrorHook[]): ClassOrMethodDecorator {
   return hookDecorator('onError', fns)
+}
+
+/**
+ * Runs when a request ends before its answer has left whole, in place of {@link OnResponse}. It runs at once, while the
+ * handler or an `onRequest` hook may still run: release what a request holds in {@link OnRequestEnd}. Forms as
+ * {@link OnRequest}.
+ */
+export function OnRequestAborted(): MethodDecorator
+export function OnRequestAborted(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
+export function OnRequestAborted(...fns: RequestHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onRequestAborted', fns)
+}
+
+/**
+ * Runs last for every request, after {@link OnResponse} or {@link OnRequestAborted}. A handler that timed out, answered
+ * early or was cut may still be running. Forms as {@link OnRequest}.
+ */
+export function OnRequestEnd(): MethodDecorator
+export function OnRequestEnd(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
+export function OnRequestEnd(...fns: RequestHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onRequestEnd', fns)
 }

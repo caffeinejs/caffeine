@@ -13,34 +13,43 @@ import type { CreateOrderDTO, OrderDTO } from './orders.schemas.js'
 /** In-memory stand-in for the Prisma-backed repository, so the feature is tested with no database. */
 class FakeOrdersRepository {
   readonly #orders = new Map<string, OrderDTO>()
+  readonly #owners = new Map<string, string>()
+  // The owner the route handed the last order.
+  owner: string | undefined
 
   reset(): void {
     this.#orders.clear()
+    this.#owners.clear()
+    this.owner = undefined
   }
 
-  async create(dto: CreateOrderDTO): Promise<OrderDTO> {
+  async create(dto: CreateOrderDTO, owner: string): Promise<OrderDTO> {
+    this.owner = owner
     const now = new Date().toISOString()
     const order: OrderDTO = {
       id: randomUUID(),
       petId: dto.petId,
       userId: dto.userId,
-      status: dto.status ?? 'PLACED',
-      totalAmount: dto.totalAmount ?? '100.00',
-      currency: dto.currency ?? 'USD',
+      status: 'PLACED',
+      // Priced from the pet, never from the request.
+      totalAmount: '100.00',
+      currency: 'USD',
       createdAt: now,
       updatedAt: now,
     }
     this.#orders.set(order.id, order)
+    this.#owners.set(order.id, owner)
 
     return order
   }
 
-  async get(id: string): Promise<OrderDTO | undefined> {
-    return this.#orders.get(id)
+  // Another customer's order reads as missing, as the repository's query by owner answers.
+  async get(id: string, owner: string): Promise<OrderDTO | undefined> {
+    return this.#owners.get(id) === owner ? this.#orders.get(id) : undefined
   }
 
-  async remove(id: string): Promise<boolean> {
-    return this.#orders.delete(id)
+  async remove(id: string, owner: string): Promise<boolean> {
+    return this.#owners.get(id) === owner && this.#orders.delete(id)
   }
 }
 
@@ -105,6 +114,19 @@ describe('orders feature (via @caffeinejs/testing and brewer)', () => {
     }
   })
 
+  // Without an owner, any signed-in customer could pay the order: the route records who placed it.
+  it("places an order as the signed-in customer's own", async () => {
+    await placeOrder()
+    const first = fake.owner
+    stubGithub({ id: 7, login: 'another' })
+    const other = await signInWithGithub(client.$app)
+    stubGithub()
+
+    await client.orders.post({ body: { petId }, headers: sessionHeader(other) })
+
+    expect([first, fake.owner]).toEqual(['4242', '7'])
+  })
+
   it('reads an order back by id', async () => {
     const created = await placeOrder()
 
@@ -118,6 +140,20 @@ describe('orders feature (via @caffeinejs/testing and brewer)', () => {
     const response = await client.orders({ id: randomUUID() }).get({ headers: sessionHeader(session) })
 
     expect(response.status).toBe(404)
+  })
+
+  // By ID alone, any signed-in customer could read or cancel another's order: the route hands over the caller.
+  it('answers 404 to another customer reading an order, and keeps it when they cancel it', async () => {
+    const created = await placeOrder()
+    stubGithub({ id: 7, login: 'another' })
+    const other = await signInWithGithub(client.$app)
+    stubGithub()
+
+    const read = await client.orders({ id: created.id }).get({ headers: sessionHeader(other) })
+    await client.orders({ id: created.id }).delete({ headers: sessionHeader(other) })
+
+    expect(read.status).toBe(404)
+    expect((await client.orders({ id: created.id }).get({ headers: sessionHeader(session) })).status).toBe(200)
   })
 
   it('cancels an order with 204 and then 404s on read', async () => {
@@ -157,6 +193,8 @@ describe('orders feature (via @caffeinejs/testing and brewer)', () => {
     void (() => client.invoices.get())
     // @ts-expect-error -- /orders answers POST, not PATCH
     void (() => client.orders.patch({ body: { petId } }))
+    // @ts-expect-error -- an order is placed PLACED: its status is not the client's to send
+    void (() => client.orders.post({ body: { petId, status: 'APPROVED' } }))
     // @ts-expect-error -- /orders/:id answers GET and DELETE, not PUT
     void (() => client.orders({ id: petId }).put())
     // @ts-expect-error -- the body must satisfy CreateOrderSchema; `petId` is required

@@ -17,6 +17,7 @@ import type {
   OperationObject,
   ParameterObject,
   PathItemObject,
+  ResponseObject,
   SchemaObject,
   SecurityRequirementObject,
   SecuritySchemeObject,
@@ -69,6 +70,8 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
   const paths: Record<string, PathItemObject> = {}
   const tags = new Map<string, TagObject>(options.tags.map(tag => [tag.name, tag]))
   const operationIds = new Map<string, string>()
+  const explicitHead = explicitHeadTemplates(input.routeGroups)
+  const pendingHeads: PendingHead[] = []
 
   for (const router of input.routeGroups) {
     const group = router.detail?.openapi
@@ -96,7 +99,44 @@ export function generateDocument(input: GenerateInput): OpenAPIDocument {
         continue
       }
 
-      addRoute({ router, route, group, detail, tagName, paths, registry, operationIds, securitySchemes, input, warn })
+      const pending = addRoute({
+        router,
+        route,
+        group,
+        detail,
+        tagName,
+        paths,
+        registry,
+        operationIds,
+        securitySchemes,
+        input,
+        warn,
+      })
+      if (pending !== undefined) {
+        pendingHeads.push(pending)
+      }
+    }
+  }
+
+  for (const { templates, operation, operationId, site } of pendingHeads) {
+    const free = templates.filter(template => !explicitHead.has(template) && paths[template]?.head === undefined)
+    if (free.length === 0) {
+      continue
+    }
+
+    const headID = `${operationId}_head`
+    const existing = operationIds.get(headID)
+    if (existing !== undefined) {
+      throw new ErrOpenAPIOperationConflict(headID, existing, site)
+    }
+    operationIds.set(headID, site)
+
+    for (const template of free) {
+      paths[template]!.head = {
+        ...operation,
+        operationId: headID,
+        responses: headResponses(operation.responses ?? {}),
+      }
     }
   }
 
@@ -131,7 +171,46 @@ interface AddRouteInput {
   warn: (message: string) => void
 }
 
-function addRoute(ctx: AddRouteInput): void {
+/** A GET route's HEAD, documented after every route so an explicit HEAD keeps its own operation. */
+interface PendingHead {
+  readonly templates: readonly string[]
+  readonly operation: OperationObject
+  readonly operationId: string
+  readonly site: string
+}
+
+/**
+ * The templates an explicit HEAD route answers on, from every group before any is hidden or filtered out. A HEAD
+ * constrained to a host or a version displaces the GET's twin only for that host or version, so it does not count.
+ */
+function explicitHeadTemplates(routeGroups: GenerateInput['routeGroups']): Set<string> {
+  const templates = new Set<string>()
+
+  for (const router of routeGroups) {
+    for (const route of router.routes) {
+      if (!route.method.some(method => method.toUpperCase() === 'HEAD') || (route.options.constraints?.size ?? 0) > 0) {
+        continue
+      }
+
+      for (const template of translatePath(routeURL(router.prefix, router.path, route.path)).templates) {
+        templates.add(template)
+      }
+    }
+  }
+
+  return templates
+}
+
+/** What a HEAD answers of its GET's responses: the headers, never a body, and no range answers. */
+function headResponses(responses: Record<string, ResponseObject>): Record<string, ResponseObject> {
+  return Object.fromEntries(
+    Object.entries(responses)
+      .filter(([status]) => status !== '206' && status !== '416')
+      .map(([status, { content: _content, ...response }]) => [status, response]),
+  )
+}
+
+function addRoute(ctx: AddRouteInput): PendingHead | undefined {
   const { router, route, group, detail, input, warn } = ctx
   const { options } = input
 
@@ -227,6 +306,11 @@ function addRoute(ctx: AddRouteInput): void {
       item.additionalOperations[method.toUpperCase()] = operation
     }
   }
+
+  const methods = route.method.map(method => method.toUpperCase())
+  return route.detail?.http?.head === true && methods.includes('GET') && !methods.includes('HEAD')
+    ? { templates, operation: withoutBody, operationId, site }
+    : undefined
 }
 
 /** The operation's description, with the authorization note appended when the route requires more than auth. */

@@ -1,0 +1,26 @@
+{
+  "name": "@caffeinejs/example-blog",
+  "description": "VitePress blog served as HTML and Markdown, with precompressed assets and a rebuild-on-save dev loop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:site && tsc",
+    "build:site": "vitepress build site && caffeine static build --root site/.vitepress/dist",
+    "dev": "nodemon",
+    "start": "npm run build:site && tsx src/main.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@caffeinejs/http": "0.0.0",
+    "@caffeinejs/http-node": "0.0.0",
+    "@caffeinejs/static": "0.0.0"
+  },
+  "devDependencies": {
+    "@caffeinejs/cli": "0.0.0",
+    "@types/node": "^26.6.6",
+    "nodemon": "^3.1.14",
+    "tsx": "^4.23.15",
+    "vitepress": "^1.6.4",
+    "vitepress-plugin-llms": "^1.15.0"
+  }
+}

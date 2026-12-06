@@ -10,7 +10,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
-import type { RequestHookName, RequestHooks } from '../../lifecycle/lifecycle.js'
+import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
 import type { RouteExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
 import type { BodyMode, RouteAuthzOptions, RouteDetail, RouteValidationSchema } from '../spec.js'
@@ -24,6 +24,8 @@ import type { DeclaredRoute, JoinPath, MergeDeps, RouteHandler } from './types.j
  * Opened by a verb method on a {@link Router} and closed by {@link handler}, which returns the group so the next
  * route can be chained off it. Every call re-types the chain: a `schema` narrows the context, an `inject` widens
  * the dependencies, and the handler is checked against both.
+ *
+ * Its `on…` methods cover this route alone, after its routers' hooks.
  */
 export class RouteChain<
   S extends RouteValidationSchema,
@@ -35,11 +37,12 @@ export class RouteChain<
   GP extends string,
   M extends string,
   R,
-> {
+> extends RequestHookAdder<V, C> {
   readonly #owner: Router<V, C, GD, GP, R>
   readonly #state: RouteState
 
   constructor(owner: Router<V, C, GD, GP, R>, state: RouteState) {
+    super()
     this.#owner = owner
     this.#state = state
   }
@@ -136,7 +139,7 @@ export class RouteChain<
    * server's. It is `undefined` for a request that carries neither a body nor a Content-Type.
    *
    * `'buffer'` reads it whole: a longer body is refused with a 413 before the handler runs. The bytes are a `Buffer`
-   * under `node()`, a `Uint8Array` under any other adapter.
+   * for a request a socket brought to `node()`, and a `Uint8Array` otherwise, from `request()` too.
    *
    * `'stream'` leaves it unread: a body declaring a longer Content-Length is refused with a 413 before the handler
    * runs, and one declaring none fails the stream with a 413 as it passes the limit.
@@ -176,14 +179,8 @@ export class RouteChain<
     return this
   }
 
-  /**
-   * Adds a request hook for this route alone, after its routers' hooks.
-   *
-   * @throws ErrConfiguration for a point that is not a request hook.
-   */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks<V, C>[K]): this {
-    this.#state.builder.hook(name, fn as RequestHooks[K])
-    return this
+  protected override [kAddHook](name: RequestHookName, fn: RequestHooks<V, C>[RequestHookName]): void {
+    this.#state.builder[name](fn as never)
   }
 
   /**

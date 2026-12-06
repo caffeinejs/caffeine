@@ -1,1 +1,1 @@
-export { o11y, telemetry, traceCorrelationID, type O11yHTTPBuilder, type TelemetryRouteConfig } from './http.js'
+export { o11y, RouteTelemetry, traceCorrelationID, type O11yHTTPBuilder, type TelemetryRouteConfig } from './http.js'

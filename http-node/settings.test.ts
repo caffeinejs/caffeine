@@ -59,7 +59,7 @@ describe('resolveNodeServerSettings', () => {
     )
   })
 
-  it("builds an HTTP/1.1 server kept alive for Fastify's 72 seconds", () => {
+  it('builds an HTTP/1.1 server kept alive for 72 seconds', () => {
     const server = resolveNodeServerSettings({}).createServer(noop)
 
     expect(server).toBeInstanceOf(HTTPServer)

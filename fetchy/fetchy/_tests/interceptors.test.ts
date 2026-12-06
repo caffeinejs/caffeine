@@ -1,11 +1,11 @@
 import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Params } from '../decorators/params.js'
 import { Param } from '../decorators/params/param.js'
 import { GET } from '../decorators/verbs.js'
+import { newClient } from '../fetchy_builder.js'
 import type { Interceptor, InterceptorFunction } from '../interceptor.js'
 import { Retry, RetryInterceptor } from '../retry/index.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'

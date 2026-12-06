@@ -36,6 +36,10 @@
       "types": "./dist/retry/index.d.ts",
       "default": "./dist/retry/index.js"
     },
+    "./internals": {
+      "types": "./dist/internal/index.d.ts",
+      "default": "./dist/internal/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

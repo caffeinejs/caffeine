@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TemplatingConfigSchema",
+  "type": "object",
+  "properties": {
+    "cache": {
+      "type": "boolean"
+    },
+    "cacheSize": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  }
+}

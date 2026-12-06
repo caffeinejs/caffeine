@@ -148,7 +148,7 @@ describe('WebApplication.use()', () => {
         trace.push('built')
         return {
           register({ server }) {
-            server.hook('onRequest', () => void trace.push('p'))
+            server.onRequest(() => void trace.push('p'))
           },
         }
       })
@@ -172,7 +172,7 @@ describe('WebApplication.use()', () => {
           const key = server.contextKey
           const store = container.get(ContextStorage)
           storage = store
-          server.hook('onRequest', ctx => {
+          server.onRequest(ctx => {
             seen = store.getStore()?.get(key) === ctx
           })
         },

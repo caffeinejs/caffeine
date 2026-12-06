@@ -1,3 +1,5 @@
+import Negotiator from 'negotiator'
+
 /** The request headers {@link isNavigation} reads, each `undefined` when the request did not send it. */
 export interface NavigationHeaders {
   secFetchMode?: string
@@ -14,8 +16,9 @@ export interface NavigationHeaders {
  * `Sec-Fetch-Mode: cors` next to `Accept: text/html` and is not a navigation. A framed document is one: its
  * mode is `navigate` while its destination is `iframe`. `Accept` is consulted only in its absence, which is
  * real, since browsers omit Fetch Metadata outside secure contexts and plain-http development depends on the
- * fallback; there `text/html` says yes and anything else says no, a bare wildcard included. A request carrying neither
- * header has not said, and the answer is `undefined` for the caller to default as it sees fit.
+ * fallback; there a `text/html` range, in any case and rated above `q=0`, says yes and anything else says no, a
+ * wildcard included. A request carrying neither header has not said, and the answer is `undefined` for the caller to
+ * default as it sees fit.
  *
  * One answer for the whole framework: an authentication scheme deciding between a redirect and a `401`, and
  * a single-page application deciding whether an unmatched URL gets its shell, must agree on what a navigation
@@ -27,8 +30,13 @@ export function isNavigation(headers: NavigationHeaders): boolean | undefined {
   }
 
   if (headers.accept !== undefined) {
-    return headers.accept.includes('text/html')
+    return acceptsHTML(headers.accept)
   }
 
   return undefined
+}
+
+/** Whether an `Accept` header names `text/html` itself at a `q` above zero: a wildcard does not ask for a document. */
+function acceptsHTML(accept: string): boolean {
+  return new Negotiator({ headers: { accept } }).mediaTypes().some(type => type.toLowerCase() === 'text/html')
 }

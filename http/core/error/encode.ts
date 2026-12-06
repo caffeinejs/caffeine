@@ -56,8 +56,8 @@ export function problemEncoder({
   }
 }
 
-// The body is a string, which goes out as UTF-8. Fastify says so only for a JSON type; a Markdown or HTML page needs
-// it too, or a client may decode it as something else.
+// The body is a string, which goes out as UTF-8. The type says so whatever it is, a Markdown or HTML page too, or a
+// client may decode it as something else.
 export function withCharset(mediaType: string): string {
   return /;\s*charset=/i.test(mediaType) ? mediaType : `${mediaType}; charset=utf-8`
 }
@@ -93,8 +93,8 @@ export function hasPublicMessage(err: Error): err is ErrorWithPublicMessage {
   )
 }
 
-// The status Fastify itself would answer with, so a body rendered here lands on the same one its default
-// handler would have chosen: `statusCode`, then `status`, and only a value that is already an error.
+// The status an error answers with: `statusCode`, then `status`, and only a value that is already an error; 500
+// otherwise.
 export function errorStatus(err: Error): number {
   const candidate = err as Partial<{ statusCode: number; status: number }>
   const status = candidate.statusCode ?? candidate.status

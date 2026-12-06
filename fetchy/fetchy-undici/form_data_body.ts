@@ -1,20 +1,7 @@
-import { randomUUID } from 'node:crypto'
-
-import { ErrFetchyInvalidMultipartBody } from '@caffeinejs/fetchy'
+import { encodeMultipart } from '@caffeinejs/fetchy/internals'
 import { errors } from 'undici'
 
 const encoder = new TextEncoder()
-const CRLF = encoder.encode('\r\n')
-
-// The escapes and line breaks of the HTML multipart/form-data encoding, as fetch and undici write them, so a server
-// that takes their uploads takes these.
-function escapeQuoted(value: string): string {
-  return value.replaceAll('\n', '%0A').replaceAll('\r', '%0D').replaceAll('"', '%22')
-}
-
-function normalizeLineBreaks(value: string): string {
-  return value.replace(/\r?\n|\r/g, '\r\n')
-}
 
 export interface FormDataBody {
   readonly contentType: string
@@ -81,47 +68,14 @@ async function* streamParts(
 // undici's encoder reads every part into memory before the first byte goes out. A part that is a Blob of another
 // implementation is refused, as FetchTransport refuses it.
 export function encodeFormData(form: FormData, signal?: AbortSignal): FormDataBody {
-  const boundary = `----fetchy-${randomUUID()}`
-  const chunks: (Uint8Array | Blob)[] = []
-  let length = 0
-
   // The entries are read now rather than as undici asks for them, so a part appended once the request is on its way
   // cannot make the body longer than the length it was sent with.
-  for (const [name, value] of form) {
-    const disposition = `--${boundary}\r\nContent-Disposition: form-data; name="${escapeQuoted(normalizeLineBreaks(name))}"`
-
-    if (typeof value === 'string') {
-      const chunk = encoder.encode(`${disposition}\r\n\r\n${normalizeLineBreaks(value)}\r\n`)
-      chunks.push(chunk)
-      length += chunk.byteLength
-      continue
-    }
-
-    // One of another implementation has neither a size nor a stream to read as a Blob's: the upload would fail once
-    // started.
-    if (!(value instanceof Blob)) {
-      throw new ErrFetchyInvalidMultipartBody(value, name)
-    }
-
-    // FormData names a Blob that is not a File "blob". As undici's encoder does, a File named '' gets no filename, which
-    // makes it a text part.
-    const fileName = value instanceof File ? value.name : 'blob'
-    const filename = fileName ? `; filename="${escapeQuoted(fileName)}"` : ''
-    const head = encoder.encode(
-      `${disposition}${filename}\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`,
-    )
-
-    chunks.push(head, value, CRLF)
-    length += head.byteLength + value.size + CRLF.byteLength
-  }
-
-  const close = encoder.encode(`--${boundary}--\r\n`)
-  chunks.push(close)
-  length += close.byteLength
+  const { contentType, parts } = encodeMultipart(form)
+  const chunks = parts.map(part => (typeof part === 'string' ? encoder.encode(part) : part))
 
   return {
-    contentType: `multipart/form-data; boundary=${boundary}`,
-    length,
+    contentType,
+    length: chunks.reduce((sum, chunk) => sum + (chunk instanceof Uint8Array ? chunk.byteLength : chunk.size), 0),
     // Iterable again, where a generator is not: undici's redirect handling sends every part again on a 307 or a 308.
     body: { [Symbol.asyncIterator]: () => streamParts(chunks, signal) },
   }

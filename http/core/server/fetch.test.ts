@@ -1,7 +1,10 @@
+import { getEventListeners } from 'node:events'
+
 import { Byte } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import type { IContext } from '../../context.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { fetchPlatform } from './fetch.js'
 
@@ -63,6 +66,17 @@ describe('fetchPlatform', () => {
   it('reads the host off the URL when the request sends no Host header', () => {
     expect(fetchPlatform.header(new Request('http://api.example:8080/x'), 'host')).toBe('api.example:8080')
     expect(fetchPlatform.headers(new Request('http://api.example/x')).host).toBe('api.example')
+  })
+
+  // The request target is what a client puts on the wire: the path and query, never the fragment.
+  it('leaves the fragment out of the request target', () => {
+    expect(fetchPlatform.target(new Request('http://x/ok?k=v#part'))).toBe('/ok?k=v')
+    expect(fetchPlatform.target(new Request('http://x#part'))).toBe('/')
+  })
+
+  // A URL with no path after its authority, such as a URN, still names the root.
+  it('takes the root as the request target of a URL with no path', () => {
+    expect(fetchPlatform.target(new Request('urn:x'))).toBe('/')
   })
 
   it('reads a Host header the request sends over its URL', () => {
@@ -134,6 +148,112 @@ describe('fetchPlatform', () => {
     body.release()
     await closing
     app = undefined
+  })
+
+  /** An application answering `/s` with `stream`, recording how its request ends, and what settles once it has. */
+  async function ending(trace: string[], stream: () => ReadableStream<Uint8Array>, watching = true) {
+    const ended = Promise.withResolvers<IContext>()
+    app = createWebApplication().onResponse(() => void trace.push('onResponse'))
+    if (watching) {
+      app.onRequestAborted(() => void trace.push('onRequestAborted'))
+    }
+    app = app
+      .onRequestEnd(ctx => {
+        trace.push('onRequestEnd')
+        ended.resolve(ctx)
+      })
+      .mount(new Router('/s').get('/').handler(stream))
+    await app.bootstrap()
+    return { served: app, ended: ended.promise }
+  }
+
+  const twoChunks = (): ReadableStream<Uint8Array> => {
+    const body = latched()
+    body.release()
+    return body.stream
+  }
+
+  it('runs onResponse for a body read whole', async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks)
+
+    expect(await (await served.fetch(new Request('http://x/s'))).text()).toBe('ab')
+    await ended
+
+    expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+  })
+
+  it('runs onRequestAborted for a cancelled body', async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks)
+
+    await (await served.fetch(new Request('http://x/s'))).body!.cancel()
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // Nothing removes a listener there: a caller that keeps its Request would keep one for each request it made.
+  it("adds no listener to the request's signal when a cancelled body ends the request", async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks, false)
+    const request = new Request('http://x/s')
+
+    await (await served.fetch(request)).body!.cancel()
+    await ended
+
+    expect(trace).toEqual(['onRequestEnd'])
+    expect(getEventListeners(request.signal, 'abort')).toEqual([])
+  })
+
+  it('runs onRequestAborted for a body whose source fails', async () => {
+    const trace: string[] = []
+    const failure = new Error('the source failed')
+    const { served, ended } = await ending(
+      trace,
+      () =>
+        new ReadableStream<Uint8Array>({
+          pull() {
+            throw failure
+          },
+        }),
+    )
+
+    await expect((await served.fetch(new Request('http://x/s'))).text()).rejects.toBe(failure)
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  it("runs onRequestAborted for an aborted request whose body is then read whole, under the caller's reason", async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks)
+    const caller = new AbortController()
+    const reason = new Error('no longer needed')
+
+    const res = await served.fetch(new Request('http://x/s', { signal: caller.signal }))
+    caller.abort(reason)
+    expect(await res.text()).toBe('ab')
+    const ctx = await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+    expect(ctx.signal.reason).toBe(reason)
+  })
+
+  // With no onRequestAborted hook nothing watches the caller: the answer reads the abort as it ends.
+  it("skips onResponse for an aborted request read whole with no onRequestAborted hook, under the caller's reason", async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks, false)
+    const caller = new AbortController()
+    const reason = new Error('no longer needed')
+
+    const res = await served.fetch(new Request('http://x/s', { signal: caller.signal }))
+    caller.abort(reason)
+    expect(await res.text()).toBe('ab')
+    const ctx = await ended
+
+    expect(trace).toEqual(['onRequestEnd'])
+    expect(ctx.signal.reason).toBe(reason)
   })
 })
 

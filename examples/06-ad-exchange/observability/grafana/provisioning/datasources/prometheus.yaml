@@ -1,0 +1,11 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      # The exchange's export interval (src/app.telemetry.ts), rounded up, so $__rate_interval spans at least four samples.
+      timeInterval: 1s

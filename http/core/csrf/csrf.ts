@@ -206,7 +206,7 @@ class CSRFProtection implements HTTPPlugin {
     const asks = options.originChecks.length > 0 || options.siteChecks.length > 0
     const exempt = new WeakSet<RouteDefinition>()
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       route.options[kCSRFCovers] = [...(route.options[kCSRFCovers] ?? []), options.exclude]
 
       // A route's own mark is the more specific word: `csrf: { exempt: false }` keeps it under an excluded prefix.
@@ -216,7 +216,7 @@ class CSRFProtection implements HTTPPlugin {
       }
     })
 
-    context.server.hook('onRequest', ctx => {
+    context.server.onRequest(ctx => {
       const route = ctx.route
       if (SAFE_METHODS.has(ctx.req.method) || route === undefined || exempt.has(route)) {
         return

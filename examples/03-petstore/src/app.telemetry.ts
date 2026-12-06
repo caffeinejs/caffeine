@@ -4,6 +4,7 @@ import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
 import { NodeSDK } from '@opentelemetry/sdk-node'
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace'
 
 import type { Config } from './app.config.js'
 
@@ -21,12 +22,19 @@ export function createTelemetrySDK(config: Config['telemetry'], contextManager: 
   return new NodeSDK({
     serviceName: config.serviceName,
     contextManager,
-    traceExporter: new OTLPTraceExporter({ url: signalURL(config.endpoint, 'v1/traces') }),
+    spanProcessors: [
+      new BatchSpanProcessor({
+        exporter: new OTLPTraceExporter({ url: signalURL(config.endpoint, 'v1/traces') }),
+        // Rather than the SDK's 5 s, so a trace shows soon after its request.
+        scheduledDelayMillis: 1 * Second,
+      }),
+    ],
     metricReaders: [
       new PeriodicExportingMetricReader({
         exporter: new OTLPMetricExporter({ url: signalURL(config.endpoint, 'v1/metrics') }),
-        // Every 15 s rather than the SDK's 60 s, so a dashboard's rates follow the traffic within a minute.
-        exportIntervalMillis: 15 * Second,
+        // Rather than the SDK's 60 s: what is in flight is read at each export, so the dashboard sees only the queries
+        // running at that moment.
+        exportIntervalMillis: 1 * Second,
       }),
     ],
     // Without processors of its own, the SDK builds an OTLP log exporter from the environment.

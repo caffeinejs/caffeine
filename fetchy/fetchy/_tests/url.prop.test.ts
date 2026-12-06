@@ -1,8 +1,8 @@
 import { fc, it } from '@fast-check/vitest'
 import { describe, expect } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API, GET } from '../decorators/index.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 

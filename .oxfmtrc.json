@@ -13,8 +13,6 @@
   },
   "ignorePatterns": [
     "**/dist/**",
-    "view/**",
-    "parked/**",
     ".agents/**",
     ".claude/skills/**",
     "**/*.gen.mod.ts",

@@ -78,6 +78,11 @@ export const ConfigSchema = $t.Object({
     defaults: PresetSchema,
     presets: $t.Record($t.String(), PresetSchema),
   }),
+  telemetry: $t.Object({
+    enabled: $t.Boolean(),
+    serviceName: $t.String(),
+    endpoint: $t.String(),
+  }),
 })
 
 export type Config = InferConfig<typeof ConfigSchema>

@@ -165,8 +165,8 @@ describe('request scope lifetime', () => {
       })
 
     const app = newApp()
-      .hook('onResponse', () => void events.push('response'))
-      .hook('onClose', () => void events.push('closed'))
+      .onResponse(() => void events.push('response'))
+      .onClose(() => void events.push('closed'))
       .mount(router)
     await app.bootstrap()
 

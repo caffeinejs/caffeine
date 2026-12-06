@@ -292,7 +292,7 @@ describe('OAuth2AuthenticationHandler', () => {
       expect((await decodeState(cookiesSetBy(mocks)[name], SESSION_SECRET, SCHEME)).returnTo).toBe(expected)
     })
 
-    // Fastify parses a parameter given twice to an array, whatever the query's type says, and anyone can send one.
+    // A parameter given twice parses to an array, whatever the query's type says, and anyone can send one.
     it('comes back to the default path when returnTo is given twice', async () => {
       const handler = new OAuth2AuthenticationHandler(SCHEME, options({ defaultRedirectPath: '/home' }))
       const mocks = makeCtx({ query: { returnTo: ['/a', '/b'] as unknown as string } })

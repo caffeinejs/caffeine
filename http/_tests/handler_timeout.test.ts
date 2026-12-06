@@ -22,7 +22,7 @@ describe('a handler that outlives its timeout', () => {
     constructor(private readonly runs: { n: number }) {}
 
     register({ server }: HTTPSetupContext): void {
-      server.hook('onSend', async (ctx, payload) => {
+      server.onSend(async (ctx, payload) => {
         this.runs.n++
         if (ctx.req.url.endsWith('/slow')) {
           await sleep(60)
@@ -209,7 +209,7 @@ describe('a Responder that rejects after its handler timed out', () => {
     const statuses: number[] = []
     const plugin = new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
-        server.hook('onSend', async (ctx, payload) => {
+        server.onSend(async (ctx, payload) => {
           statuses.push(ctx.statusCode)
           if (ctx.statusCode === 503) {
             holding.resolve()

@@ -20,7 +20,7 @@ const schema = {
   },
 }
 
-// Coercion writes the typed value back into the validated object, as the Fastify fixture's validation does.
+// Coercion writes the typed value back into the validated object.
 const ajv = new Ajv({ coerceTypes: true })
 const validateParams = ajv.compile<Data>(schema)
 const validateQuery = ajv.compile<Data>(schema)

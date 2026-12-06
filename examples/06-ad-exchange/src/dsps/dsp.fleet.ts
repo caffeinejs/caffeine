@@ -1,8 +1,9 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import { logToken } from '@caffeinejs/application/logger'
 import { Injectable, type OnDestroy } from '@caffeinejs/di'
-import { type FetchyClient, newClient } from '@caffeinejs/fetchy'
+import { type Fetchy, newClient } from '@caffeinejs/fetchy'
 import { UndiciTransportFactory } from '@caffeinejs/fetchy-undici'
+import { InFlightCounted } from '@caffeinejs/o11y/aop'
 import { compose, type Operation, type PolicyLike } from '@caffeinejs/resilience'
 import { ResilienceRegistry } from '@caffeinejs/resilience/aop'
 import { ErrBulkheadFull } from '@caffeinejs/resilience/bulkhead'
@@ -59,7 +60,7 @@ export class DSP {
   readonly tmax: number
   readonly #bids: DSPAPI
   readonly #notices: DSPAPI
-  readonly #clients: readonly FetchyClient[]
+  readonly #clients: readonly Fetchy[]
   readonly #registry: ResilienceRegistry
   readonly #bid: Operation<BidResult, BidRequest>
   readonly #outcomes = Object.fromEntries(OUTCOMES.map(outcome => [outcome, 0])) as Record<Outcome, number>
@@ -72,7 +73,7 @@ export class DSP {
     // One connection per call the bulkhead lets through, so no bid waits for a socket. Win notices pass no bulkhead,
     // so they get connections of their own: a DSP that holds its notices would otherwise hold every bid's socket.
     const connections = registry.bulkhead(config.id).metrics().maxAllowedConcurrentCalls
-    const client = (): FetchyClient =>
+    const client = (): Fetchy =>
       newClient().baseURL(config.url).transportFactory(new UndiciTransportFactory({ connections })).build()
     const bids = client()
     const notices = client()
@@ -165,6 +166,20 @@ export class DSPFleet implements OnDestroy {
   /** The DSP with this id. */
   get(id: string): DSP | undefined {
     return this.dsps.find(dsp => dsp.id === id)
+  }
+
+  /**
+   * The DSP's answer to one auction, as {@link DSP.bid} gives it, counted as in flight until then. Here rather than on
+   * `DSP`: a decorator reaches only classes the container builds, and the fleet builds each `DSP` itself.
+   */
+  @InFlightCounted({
+    name: 'exchange.active_bids',
+    unit: '{bid}',
+    description: 'Bids an auction is waiting for now, by DSP',
+    attributes: dsp => ({ 'exchange.dsp.id': dsp.id }),
+  })
+  bid(dsp: DSP, request: BidRequest, signal: AbortSignal): Promise<BidResult> {
+    return dsp.bid(request, signal)
   }
 
   async onDestroy(): Promise<void> {

@@ -199,7 +199,7 @@ class CORSPolicy implements HTTPPlugin {
 
     // A route's own policy, `null` for one that turned CORS off; a route that set nothing keeps the plugin's. Of two
     // policies over one route, the first registered decides.
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       if (route.options[kCORSPolicy] !== undefined) {
         return
       }
@@ -222,7 +222,7 @@ class CORSPolicy implements HTTPPlugin {
       }
     })
 
-    context.server.hook('onRequest', ctx => {
+    context.server.onRequest(ctx => {
       if (!isPreflight(ctx)) {
         return
       }
@@ -258,7 +258,7 @@ class CORSPolicy implements HTTPPlugin {
       ctx.status(204).body()
     })
 
-    context.server.hook('onSend', ctx => {
+    context.server.onSend(ctx => {
       // A granted preflight has its headers; one not granted gets none.
       if (isPreflight(ctx)) {
         return

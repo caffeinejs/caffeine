@@ -47,7 +47,7 @@ createWebApplication({ config }).listener('a', l => {
   // @ts-expect-error A plugin takes no path
   l.use('/a', probed)
   // @ts-expect-error A plugin takes no hook point
-  l.use(probed, { hook: 'preHandler' })
+  l.use(probed, { hook: 'onBeforeHandler' })
   // @ts-expect-error A function given to use() is a middleware: it may not return a plugin
   l.use(() => new Stamp())
   // @ts-expect-error A register typed for another configuration

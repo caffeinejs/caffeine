@@ -162,7 +162,7 @@ export interface EngineInput {
   readonly routeGroups: IRouteGroup<Context>[]
   /** The server's own context; its `container` and `logger` are the engine's. */
   readonly context: HTTPSetupContext
-  /** What the server's own `use`, `useFn` and `hook` calls run, in the order written. */
+  /** What the server's own `use`, `useFn` and `on…` method calls run, in the order written. */
   readonly root: readonly LevelStep[]
   /** What routers and controllers installed in front of their own routes. */
   readonly scoped: {

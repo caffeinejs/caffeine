@@ -267,7 +267,7 @@ describe('Fetch host background work', () => {
     app = createWebApplication()
       .shutdown(s => s.drainDelay(0))
       .server(() => ({ fetchWaitUntil: resolve }))
-      .hook('onClose', onClose)
+      .onClose(onClose)
       .mount(
         new Router('/').post('/').handler(ctx => {
           ctx.server.waitUntil!(held.promise)
@@ -410,7 +410,7 @@ describe('Fetch host background work', () => {
       .shutdown(s => s.drainDelay(0))
       .logger(b => b.use({ ...newNoopLogger(), error }))
       .server(() => ({ fetchWaitUntil: () => host }))
-      .hook('onClose', onClose)
+      .onClose(onClose)
       .mount(
         new Router('/').get('/').handler(ctx => {
           const register = ctx.server.waitUntil!

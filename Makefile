@@ -168,12 +168,24 @@ redis-up: ## spin up Redis and Valkey locally, standalone and one-node clusters 
 redis-down: ## stop Redis and Valkey
 	@docker compose -f test/services/redis/docker-compose.yml down
 
+.PHONY: postgres-up
+postgres-up: ## spin up PostgreSQL locally (Docker)
+	@docker compose -f test/services/postgres/docker-compose.yml up -d --wait
+	@echo "postgres is up on 5432"
+
+.PHONY: postgres-down
+postgres-down: ## stop PostgreSQL
+	@docker compose -f test/services/postgres/docker-compose.yml down
+
 .PHONY: test-e2e
-test-e2e: oauthserver-up configserver-up redis-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis and Valkey
+test-e2e: oauthserver-up configserver-up redis-up postgres-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey and PostgreSQL
 	@status=0; npm run test:e2e || status=$$?; \
+		POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
+			npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
 		docker compose -f test/services/oauthserver/docker-compose.yml down; \
 		docker compose -f test/services/configserver/docker-compose.yml down; \
 		docker compose -f test/services/redis/docker-compose.yml down; \
+		docker compose -f test/services/postgres/docker-compose.yml down; \
 		exit $$status
 
 .PHONY: kafka-up
@@ -225,11 +237,6 @@ status: ## print GitHub CI status for the current branch
 	  echo "Latest run jobs:"; \
 	  gh run view "$$run_id" --json jobs -q '.jobs[] | "\(.name)\t\(.status)\t\(.conclusion // "-")"'; \
 	fi
-
-.PHONY: graphify
-graphify: ## open the graphify knowledge graph (graphify-out/graph.html) in a browser
-	@test -f graphify-out/graph.html || { echo "Cannot find graphify-out/graph.html: run /graphify in your coding agent to build it"; exit 1; }
-	@if [ "$$(uname -s)" = Darwin ]; then open graphify-out/graph.html; else xdg-open graphify-out/graph.html; fi
 
 .PHONY: help
 help:: ## show help

@@ -1,6 +1,7 @@
 import { ErrHTTPNotFound, Router } from '@caffeinejs/http'
 import { apiGroup, operation } from '@caffeinejs/openapi'
 
+import { customerOf } from '../util/customer/index.js'
 import { APIErrorSchema } from '../util/errors/index.js'
 import { OrdersRepository } from './orders.repository.js'
 import { CreateOrderSchema, OrderIdParamSchema, OrderSchema } from './orders.schemas.js'
@@ -39,7 +40,7 @@ export const ordersRouter = orders
     }),
   )
   // A missing pet throws ErrPetNotFound (an ErrHTTPNotFound) → 404 { code, message } via the global handler.
-  .handler((ctx, deps) => deps.repository.create(ctx.req.body()))
+  .handler((ctx, deps) => deps.repository.create(ctx.req.body(), customerOf(ctx)))
 
   .get('/:id')
   .schema({
@@ -48,7 +49,7 @@ export const ordersRouter = orders
   })
   .extend(operation({ operationId: 'getOrder', summary: 'Get an order by ID' }))
   .handler(async (ctx, deps) => {
-    const order = await deps.repository.get(ctx.req.param().id)
+    const order = await deps.repository.get(ctx.req.param().id, customerOf(ctx))
     if (!order) {
       throw new ErrHTTPNotFound(`The requested order with ID "${ctx.req.param().id}" was not found`)
     }
@@ -61,5 +62,5 @@ export const ordersRouter = orders
   .schema({ params: OrderIdParamSchema })
   .extend(operation({ operationId: 'deleteOrder', summary: 'Cancel an order' }))
   .handler(async (ctx, deps) => {
-    await deps.repository.remove(ctx.req.param().id)
+    await deps.repository.remove(ctx.req.param().id, customerOf(ctx))
   })

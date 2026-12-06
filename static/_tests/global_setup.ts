@@ -17,6 +17,8 @@ export interface BuiltFixtures {
   readonly fixtures: string
   /** A directory holding no `index.html`: `other.txt`. */
   readonly fixtures2: string
+  /** A built blog: each post as HTML and Markdown, an HTML-only and a Markdown-only page, drafts, a hashed stylesheet. */
+  readonly blog: string
 }
 
 declare module 'vitest' {
@@ -25,7 +27,7 @@ declare module 'vitest' {
   }
 }
 
-const NAMES = ['spa', 'admin', 'fixtures', 'fixtures2'] as const
+const NAMES = ['spa', 'admin', 'fixtures', 'fixtures2', 'blog'] as const
 
 /**
  * Copies the committed fixtures into a temporary directory and builds each there, so variants and manifests are never

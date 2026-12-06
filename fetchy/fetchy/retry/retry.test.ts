@@ -3,7 +3,6 @@ import { Readable } from 'node:stream'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { HeaderMap } from '../decorators/header_map.js'
 import { Params } from '../decorators/params.js'
@@ -12,6 +11,7 @@ import { Header } from '../decorators/params/header.js'
 import { Param } from '../decorators/params/param.js'
 import { Signal } from '../decorators/params/signal.js'
 import { RawResponse } from '../decorators/raw_response.js'
+import type { MethodSpec } from '../decorators/registrar/index.js'
 import { UseRequestBodyConverter } from '../decorators/request_body_converter.js'
 import { GET, HTTP, POST, PUT } from '../decorators/verbs.js'
 import {
@@ -22,6 +22,7 @@ import {
   ErrFetchyTransport,
 } from '../errors.js'
 import { FetchTransportFactory } from '../fetch/index.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import type { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
@@ -322,6 +323,27 @@ describe('@Retry() / @NoRetry() / RetryInterceptor', () => {
 
     await expect(api.noRetryField('1')).rejects.toBeInstanceOf(ErrFetchyHTTP)
     expect(transportFactory.transports[0].sendCount).toBe(1)
+  })
+
+  it('shows no retry in chain.meta() of a @NoRetry() operation of a @Retry() class', async () => {
+    const metas: MethodSpec[] = []
+    const transportFactory = new TestTransportFactory()
+    const api = newClient()
+      .baseURL('http://example.test')
+      .transportFactory(transportFactory)
+      .addInterceptor(RetryInterceptor.INSTANCE)
+      .addInterceptor(chain => {
+        metas.push(chain.meta())
+        return chain.proceed(chain.request())
+      })
+      .build()
+      .create(RetryClassDefaultAPI)
+    transportFactory.transports[0].willRespond(fakeJSONResponse(200, { id: '1' }))
+
+    await api.noRetry('1')
+
+    expect(metas[0].retry).toBe(undefined)
+    expect(metas[0].noRetry).toBe(true)
   })
 })
 

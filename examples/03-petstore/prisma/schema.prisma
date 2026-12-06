@@ -87,12 +87,50 @@ model Order {
   id          String      @id @default(uuid()) @db.Uuid
   petId       String      @db.Uuid
   userId      String?     @db.Uuid
+  // The signed-in customer who placed it, and the only one who may pay it. An order placed before owners were
+  // recorded has none, and no one pays it.
+  ownerSub    String?
   status      OrderStatus @default(PLACED)
   totalAmount Decimal     @db.Decimal(10, 2)
   currency    String      @default("USD")
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 
-  pet  Pet   @relation(fields: [petId], references: [id])
-  user User? @relation(fields: [userId], references: [id])
+  pet     Pet      @relation(fields: [petId], references: [id])
+  user    User?    @relation(fields: [userId], references: [id])
+  payment Payment?
+}
+
+enum PaymentMethod {
+  CARD
+  BANK_TRANSFER
+}
+
+// One payment per order: the unique orderId is what refuses a second charge when a retry cannot be recognised as
+// one, such as after the process died between the write and the stored response.
+model Payment {
+  id        String        @id @default(uuid()) @db.Uuid
+  orderId   String        @unique @db.Uuid
+  method    PaymentMethod
+  amount    Decimal       @db.Decimal(10, 2)
+  currency  String
+  payerSub  String
+  createdAt DateTime      @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+}
+
+// The table PostgresIdempotencyStore reads and writes, as PostgresIdempotencyStore.schema() declares it. Mirrored here
+// so Migrate creates it and never drops it; @@ignore keeps it out of the client, since only the store touches it.
+model IdempotencyRecord {
+  key         String   @id
+  fingerprint String
+  owner       String?
+  outcome     Bytes?
+  ttl         Float?
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@index([expiresAt], map: "idempotency_records_expires_at_idx")
+  @@map("idempotency_records")
+  @@ignore
 }

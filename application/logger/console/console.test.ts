@@ -179,7 +179,7 @@ describe('child', () => {
     expect(console_.debug).not.toHaveBeenCalled()
   })
 
-  // Fastify derives its per-request child with the route's `logLevel`, which is `''` unless the route set one.
+  // A host that derives a per-request child passes `''` for a route that set no level.
   // Treating that as a level rather than as "none given" makes every request through a wired server throw.
   it('inherits the parent level when it is handed an empty one', () => {
     const child = new ConsoleLogger({ level: 'warn' }).child({}, { level: '' })

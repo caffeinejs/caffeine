@@ -134,12 +134,12 @@ describe('multipart()', () => {
     expect(((await boundary.json()) as { code: string }).code).toBe('ERR_MULTIPART_MALFORMED')
   })
 
-  it("refuses a bad boundary only after the route's other preHandler hooks", async () => {
+  it("refuses a bad boundary only after the route's other onBeforeHandler hooks", async () => {
     const app = await served(
       undefined,
       new Router('/form')
         .post('/')
-        .hook('preHandler', ctx => void ctx.status(403).body('no'))
+        .onBeforeHandler(ctx => void ctx.status(403).body('no'))
         .handler(formHandler),
     )
     const { path, init } = unbounded()
@@ -154,7 +154,7 @@ describe('multipart()', () => {
       undefined,
       new Router('/form')
         .post('/')
-        .hook('onRequest', ctx => void ctx.status(401).body('no'))
+        .onRequest(ctx => void ctx.status(401).body('no'))
         .handler(formHandler),
     )
     const { path, init } = unbounded()
@@ -259,7 +259,7 @@ describe('multipart()', () => {
     const app = await serve(
       createWebApplication({ adapter: node() })
         .use(multipart())
-        .hook('onRequest', ctx => {
+        .onRequest(ctx => {
           try {
             multipartBody(ctx)
           } catch (err) {

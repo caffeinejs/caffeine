@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { Injectable } from '@caffeinejs/di'
+import { Millisecond } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import type { Guard } from '../guards/guard.js'
 import { HookBatch } from '../lifecycle/batch.js'
 import type { MiddlewareFn } from '../middleware/middleware.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -12,6 +15,7 @@ let app: WebApplication<any, any, any> | undefined
 const trace: string[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   await app?.close()
   app = undefined
   trace.length = 0
@@ -40,7 +44,7 @@ function mw(name: string): MiddlewareFn {
 function hooking(name: string): HTTPPlugin {
   return {
     register({ server }) {
-      server.hook('onRequest', step(name))
+      server.onRequest(step(name))
     },
   }
 }
@@ -53,7 +57,7 @@ describe('composeRouteHooks', () => {
         trace.push('middleware')
         next()
       })
-      .useFn(plugin(({ server: ops }) => ops.hook('onRequest', step('plugin'))))
+      .useFn(plugin(({ server: ops }) => ops.onRequest(step('plugin'))))
       .mount(new Router('/x').get('/').handler(() => 'x'))
     app = a
     await a.bootstrap()
@@ -66,10 +70,10 @@ describe('composeRouteHooks', () => {
   // A miss has no route: only the server's own hooks run, ahead of the not-found answer.
   it('runs the root hooks alone on a miss', async () => {
     const a = createWebApplication()
-      .hook('onRequest', step('root'))
+      .onRequest(step('root'))
       .mount(
         new Router('/x')
-          .hook('onRequest', step('router'))
+          .onRequest(step('router'))
           .get('/')
           .handler(() => 'x'),
       )
@@ -106,6 +110,106 @@ describe('composeRouteHooks', () => {
     // Once per request under each parent, reading the request's whole URL.
     expect(trace).toEqual(['/a/r/jobs', '/b/r/jobs'])
   })
+
+  // The route timeout expires the request while a guard is out, and an async onError hook still holds its 503: the
+  // guard after it must not run on the request meanwhile.
+  it('runs no later guard once the route timeout expired the request', async () => {
+    let releaseGuard!: () => void
+    const guardHeld = new Promise<void>(resolve => {
+      releaseGuard = resolve
+    })
+    let releaseError!: () => void
+    const errorHeld = new Promise<void>(resolve => {
+      releaseError = resolve
+    })
+    let erring!: () => void
+    const errored = new Promise<void>(resolve => {
+      erring = resolve
+    })
+    let checked = 0
+    @Injectable()
+    class HeldGuard implements Guard {
+      async guard(): Promise<boolean> {
+        await guardHeld
+        return true
+      }
+    }
+    @Injectable()
+    class CountingGuard implements Guard {
+      guard(): boolean {
+        checked++
+        return true
+      }
+    }
+    const a = createWebApplication()
+      .onError(async () => {
+        erring()
+        await errorHeld
+      })
+      .mount(
+        new Router('/g')
+          .guards([HeldGuard, CountingGuard])
+          .get('/')
+          .timeout(50 * Millisecond)
+          .handler(() => 'late'),
+      )
+    app = a
+    await a.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = a.request('/g')
+    await vi.advanceTimersByTimeAsync(50)
+    await errored
+    releaseGuard()
+    await vi.advanceTimersByTimeAsync(0)
+    releaseError()
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(checked).toBe(0)
+  })
+})
+
+describe('composeRouteHooks with a hook position', () => {
+  function adding(name: string, position?: 'first' | 'last'): HTTPPlugin {
+    return {
+      register({ server }) {
+        server.onRoute(route => {
+          route.onSend(step(name), position === undefined ? undefined : { position })
+        })
+      },
+    }
+  }
+
+  // A plugin that must see the body before any transform, or settle after every one, cannot rely on the order it was
+  // registered in: what onRoute adds otherwise runs after the server's own hooks.
+  it("runs 'first' before the server's onSend hooks and 'last' after every default one", async () => {
+    const a = createWebApplication()
+      .onSend(step('root'))
+      .use(adding('last', 'last'))
+      .use(adding('first', 'first'))
+      .use(adding('default'))
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+    app = a
+    await a.bootstrap()
+
+    await a.request('/x')
+
+    expect(trace).toEqual(['first', 'root', 'default', 'last'])
+  })
+
+  it("runs a 'last' hook of an earlier plugin after a default hook of a later one", async () => {
+    const a = createWebApplication()
+      .use(adding('early-last', 'last'))
+      .use(adding('late-default'))
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+    app = a
+    await a.bootstrap()
+
+    await a.request('/x')
+
+    expect(trace).toEqual(['late-default', 'early-last'])
+  })
 })
 
 describe('compileLevel', () => {
@@ -129,9 +233,9 @@ describe('compileLevel', () => {
         .use(mw('before'))
         .use({
           register({ server }) {
-            server.hook('onRequest', step('a'))
+            server.onRequest(step('a'))
             server.use(mw('m'))
-            server.hook('onRequest', step('b'))
+            server.onRequest(step('b'))
           },
         })
         .use(mw('after')),
@@ -146,7 +250,7 @@ describe('compileLevel', () => {
         .use(mw('m1'))
         .use({
           register({ server }) {
-            server.hook('onSend', step('send'))
+            server.onSend(step('send'))
           },
         })
         .use(mw('m2')),
@@ -179,7 +283,7 @@ describe('compileLevel', () => {
     )
 
     expect(hooks.onRequest.length).toBe(2)
-    expect([hooks.preHandler.length, hooks.onSend.length, hooks.onResponse.length, hooks.onError.length]).toEqual([
+    expect([hooks.onBeforeHandler.length, hooks.onSend.length, hooks.onResponse.length, hooks.onError.length]).toEqual([
       0, 0, 0, 0,
     ])
   })

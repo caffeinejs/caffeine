@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../../client_builder.js'
 import { ErrFetchyInvalidArgument } from '../../errors.js'
+import { newClient } from '../../fetchy_builder.js'
 import { fakeJSONResponse, TestTransportFactory } from '../../transport.testkit.js'
 import { API } from '../api.js'
 import { Params } from '../params.js'

@@ -108,14 +108,14 @@ class DecompressionPlugin implements HTTPPlugin {
   register(context: HTTPSetupContext): void {
     const own = this.#codings
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 
       const decoding = route.options.decompression
       const codings = decoding === undefined ? own : routeCodings(decoding, own, where)
       // A route that takes no body never decodes one.
       if (codings.length > 0 && route.methods.some(method => BODY_METHODS.has(method))) {
-        route.hook('onRequest', ctx => decodeRequest(ctx, codings))
+        route.onRequest(ctx => decodeRequest(ctx, codings))
       }
     })
   }

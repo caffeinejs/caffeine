@@ -134,8 +134,8 @@ export class ServerSet {
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }
 
-    // Its own `use`, `useFn` and `hook` entries, in the order they were written. The engine installs the framework's
-    // head slots ahead of them.
+    // Its own `use`, `useFn` and `on…` method entries, in the order they were written. The engine installs the
+    // framework's head slots ahead of them.
     const where = definition.name === undefined ? "on the application's own server" : `on listener "${definition.name}"`
     const root: HookBatch[] = []
     const scoped = new ScopedPlugins(slot, identity)

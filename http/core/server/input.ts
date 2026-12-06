@@ -15,7 +15,7 @@ import type { Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
-/** The slots in the order a request is validated: Fastify's. */
+/** The slots in the order a request is validated. */
 const VALIDATION_SLOTS: readonly ValidationSlot[] = ['params', 'body', 'querystring', 'headers']
 
 /** What one route reads of its request, compiled once while it registers. */
@@ -73,7 +73,7 @@ export function compileRouteInput(route: IRoute<Context>, name: string, settings
       continue
     }
 
-    // A GET or HEAD body is never read, so a schema for it would refuse every request, as Fastify refuses it.
+    // A GET or HEAD body is never read, so a schema for it would refuse every request.
     const bodiless = slot === 'body' ? route.method.find(method => !BODY_METHODS.has(method.toUpperCase())) : undefined
     if (bodiless !== undefined) {
       throw configurationError(
@@ -131,8 +131,7 @@ function slotValidator(
   return settings.schemaCompiler.validator({ schema, context: `${name} ${slot}` })
 }
 
-// As Fastify reads it: no `Content-Type` and no body is no body; a `Content-Type` decides the parser before a byte is
-// read.
+// No `Content-Type` and no body is no body; a `Content-Type` decides the parser before a byte is read.
 function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
   const req = ctx.req
   const type = req.header('content-type')
@@ -156,7 +155,7 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
-      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s preHandler hook.
+      // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
       if (ctx.options[kMultipart] !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
         return
       }
@@ -167,11 +166,16 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
   }
 }
 
-// Each slot in turn; a validator that answers with a promise holds the rest until it settles.
+// Each slot in turn; a validator that answers with a promise holds the rest until it settles, and none starts once
+// the route timeout expired the request.
 function validate(ctx: Context, input: RouteInput, from: number): void | PromiseLike<void> {
   const validators = input.validators
 
   for (let i = from; i < validators.length; i++) {
+    if (ctx.expired) {
+      return
+    }
+
     const [slot, schema] = validators[i]
     const result = schema['~standard'].validate(slotValue(ctx, slot))
 
@@ -187,8 +191,7 @@ function validate(ctx: Context, input: RouteInput, from: number): void | Promise
 }
 
 // The value a validator works on: a copy of the params, query and headers, as a validator converts in place, so a
-// failure leaves them as the request carried them. The parsed body is the engine's own and is worked on in place, as
-// Fastify's Ajv works on it.
+// failure leaves them as the request carried them. The parsed body is the engine's own and is worked on in place.
 function slotValue(ctx: Context, slot: ValidationSlot): unknown {
   switch (slot) {
     case 'params':

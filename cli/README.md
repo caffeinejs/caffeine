@@ -27,14 +27,16 @@ Install `@caffeinejs/static` in the project before running `caffeine static buil
 The command loads that project's `@caffeinejs/static/build` implementation.
 
 ```sh
-npx caffeine static build --cwd ./my-app --root web/dist
+npx caffeine static build --cwd ./my-app --root web/dist --exclude 'assets/*.map'
 npx caffeine static verify --cwd ./my-app --root staged/web
 ```
 
 Place `static` immediately after `caffeine`, followed by `build` or `verify`. `--root DIR` is required.
 `--cwd PROJECT` selects the project and defaults to the current working directory. A relative `--root` resolves
-from the selected project directory. Each command reports file count, variant count and bytes. Exit codes are
-0 for success, 1 for a build or verification failure and 2 for invalid arguments.
+from the selected project directory. `--exclude GLOB` leaves out the files a glob on root-relative paths matches and
+may be repeated. It applies to `build` only: `verify` with `--exclude` exits 2. Each command reports file count,
+variant count and bytes. Exit codes are 0 for success, 1 for a build or verification failure and 2 for invalid
+arguments.
 
 ## License
 

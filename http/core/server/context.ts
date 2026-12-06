@@ -4,9 +4,9 @@ import type { ContextStorage } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
-import { ContextState, type HeaderOptions, type IContext, type ServerContext } from '../../context.js'
+import type { ContextVars, HeaderOptions, IContext, ServerContext } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
-import { Responder } from '../../response.js'
+import { Responder, type ResponderKit } from '../../response.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
 import type { CookieOperation } from '../cookie/serialize.js'
 import {
@@ -31,7 +31,7 @@ import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
-import { HeldStream, isHopByHop, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
+import { HeldStream, isHopByHop, kResponderKit, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
 import { contentTooLarge, declaredOver, ErrRequestBodyConsumed, limitStream } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
@@ -72,6 +72,7 @@ export interface ServerShared extends Pick<
   readonly cookies: ServerCookies<Context> | undefined
   /** `undefined` when the container has none: a request then has no scope to keep. */
   readonly storage: ContextStorage | undefined
+  readonly responderKit: ResponderKit
 }
 
 type Params = Readonly<Record<string, string | undefined>>
@@ -98,6 +99,21 @@ function serverView(
   })
 }
 
+// What every `ctx.vars` inherits: its two methods and nothing of `Object`. Defined by descriptor, so neither is
+// enumerable and no entry can replace one.
+const varsMethods = Object.create(null, {
+  get: {
+    value(this: Record<PropertyKey, unknown>, key: PropertyKey): unknown {
+      return Object.hasOwn(this, key) ? this[key] : undefined
+    },
+  },
+  set: {
+    value(this: Record<PropertyKey, unknown>, key: PropertyKey, value: unknown): void {
+      this[key] = value
+    },
+  },
+}) as object
+
 /**
  * The {@link IContext} the engine builds for every request. Also what routes compile against, and what a group's
  * `onRequest` hook is handed as both its request and its reply.
@@ -109,7 +125,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** @see {@link IContext.auth} */
   auth?: AuthenticationState
 
-  /** `null` until authentication writes it, as on Fastify. */
+  /** `null` until authentication writes it. */
   user: Principal = null as unknown as Principal
 
   /** The controller instance a decorated group's `onRequest` resolved. */
@@ -133,7 +149,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #server?: ServerContext
   #serverFailure?: { reason: unknown }
   #context?: ContextPlatform
-  #state?: ContextState
+  #vars?: ContextVars
   #config?: ConfigSnapshot<Record<never, never>>
 
   #status = 200
@@ -240,8 +256,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#server
   }
 
-  get state(): ContextState {
-    return (this.#state ??= new ContextState())
+  get vars(): ContextVars {
+    return (this.#vars ??= Object.create(varsMethods) as ContextVars)
   }
 
   /** The application configuration, as the snapshot current the first time this reads. */
@@ -283,9 +299,9 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#store.definition?.options ?? kNoRouteOptions
   }
 
-  /** The route's serializer for an answer of `status`, when its schema declares one. */
-  serializerFor(status: number): CompiledSerializer | undefined {
-    return this.#store.serializerFor(status)
+  /** The route's serializer for an answer of `status` and media type `type`, when its schema declares one. */
+  serializerFor(status: number, type?: string): CompiledSerializer | undefined {
+    return this.#store.serializerFor(status, type)
   }
 
   /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
@@ -350,8 +366,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
     const name = key.toLowerCase()
 
-    // An append adds a value, and so does a cookie: it is a value of its own, never a replacement for another, as
-    // Fastify's `reply.header` treats it.
+    // An append adds a value, and so does a cookie: it is a value of its own, never a replacement for another.
     if (opts?.append || (name === 'set-cookie' && this.#headers[name] !== undefined)) {
       return this.#append(name, value)
     }
@@ -423,6 +438,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     for (const line of lines) {
       this.#append('set-cookie', line)
     }
+  }
+
+  get [kResponderKit](): ResponderKit {
+    return this.#shared.responderKit
   }
 
   body(body?: unknown): this {
@@ -509,12 +528,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#send('body', body, status)
   }
 
-  /** Whether the request's timeout fired: what its handler settles with later is dropped. */
+  /**
+   * Whether the first pass is over: the timeout fired, a forced close cut the request, or its answer was taken back.
+   * What its hooks, middleware and handler settle with later is dropped, and `waitUntil` is closed.
+   */
   get expired(): boolean {
     return this.#expired
   }
 
-  /** Marks the timeout fired. */
+  /** Ends the first pass. */
   expire(): void {
     this.#expired = true
   }
@@ -538,10 +560,13 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What described
-   * the answer it replaces goes with it; the rest of the head, `Vary` and CORS among it, stays.
+   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What
+   * described the answer it replaces goes with it, its status included: `status` stands again, as when a hook or the
+   * handler throws. The first pass is over. The rest of the head, `Vary` and CORS among it, stays.
    */
-  reopen(): void {
+  reopen(status: number): void {
+    this.#expired = true
+    this.#status = status
     this.#payload = undefined
     this.#answered = false
     for (const name of REPRESENTATION_HEADERS) {
@@ -602,7 +627,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     callback?.()
   }
 
-  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`, as on Fastify.
+  // A write once the request is answered cannot reach the answer: it is final at `ctx.body`.
   #late(method: string): boolean {
     if (!this.#answered || this.#sending) {
       return false
@@ -827,8 +852,9 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * The request as a web `Request`, one per request. Once the route has read the body, the one under `node()` serves
-   * the bytes read, and under any other adapter it is the runtime's own `Request`, its body used.
+   * The request as a web `Request`, one per request. Once the route has read the body, the one a socket brought to
+   * `node()` serves the bytes read; any other is the runtime's own `Request`, or the one `request()` handed on, its
+   * body used.
    */
   get raw(): Request {
     return (this.#raw ??= this.#platform.request(this.#native, this.#limit))
@@ -894,13 +920,13 @@ export class ContextRequest implements IRequest<
     }
   }
 
-  /** The value of the server's `requestIDHeader` when the request carries one, else a number in Fastify's form. */
+  /** The value of the server's `requestIDHeader` when the request carries one, else `req-` and a base 36 number. */
   get id(): string {
     if (this.#requestID === undefined) {
       const name = this.#shared.requestIDHeader
       const given = name === undefined ? undefined : this.#platform.header(this.#native, name)
 
-      // Fastify's default form, so log lines read the same on either server.
+      // The default form, when no header names one.
       this.#requestID = given === undefined || given === '' ? `req-${this.#id.toString(36)}` : given
     }
 
@@ -945,7 +971,7 @@ export class ContextRequest implements IRequest<
   query(key?: string): Record<string, string> | string | undefined {
     const query = (this.#parsedQuery ??= parseQuery(this.#query))
 
-    // A repeated key reads back as its list, as on Fastify: the declared type is the single-value one. Own names only:
+    // A repeated key reads back as its list: the declared type is the single-value one. Own names only:
     // what validation produced has a prototype, whose members are no parameter.
     if (key === undefined) {
       return query as Record<string, string>

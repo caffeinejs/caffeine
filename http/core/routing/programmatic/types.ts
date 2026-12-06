@@ -20,6 +20,41 @@ export type Simplify<T> = { [K in keyof T]: T[K] } & {}
  */
 export type PathParams<P extends string> = string extends P ? Record<string, string> : ParamsOfPath<P>
 
+/**
+ * A router, group, mount, controller or prefix path as the compiler checks it: `P` when it holds literal segments only,
+ * and otherwise a message the call fails to compile on. A path that is not a literal type passes, and start-up checks
+ * it.
+ */
+export type LiteralGroupPath<P extends string> = string extends P
+  ? P
+  : [PatternPaths<P>] extends [never]
+    ? P
+    : `Cannot use "${PatternPaths<P>}" as a router path: it holds a parameter, a wildcard or an optional segment`
+
+// The members of `P` that hold a parameter, a wildcard or an optional segment, each read on its own.
+type PatternPaths<P extends string> = P extends unknown ? (HoldsPattern<P> extends true ? P : never) : never
+
+// A `:` or a `*` outside each `::`, or a last segment the router reads as optional.
+type HoldsPattern<P extends string> = HoldsMarker<P> extends true ? true : IsOptionalSegment<LastSegment<Trimmed<P>>>
+
+// Tail-recursive, chunk by chunk between each `::`, so a long path stays within the compiler's depth.
+type HoldsMarker<P extends string> = P extends `${infer Head}::${infer Tail}`
+  ? Head extends `${string}${':' | '*'}${string}`
+    ? true
+    : HoldsMarker<Tail>
+  : P extends `${string}${':' | '*'}${string}`
+    ? true
+    : false
+
+type LastSegment<P extends string> = P extends `${string}/${infer Rest}` ? LastSegment<Rest> : P
+
+// A segment starting with `:`, holding no constraint and ending in `?`: `::summary?` is optional.
+type IsOptionalSegment<S extends string> = S extends `:${string}?`
+  ? S extends `${string}${'(' | ')'}${string}`
+    ? false
+    : true
+  : false
+
 type ParamsOfPath<P extends string> = P extends `${infer Lead}:${infer Tail}`
   ? Tail extends `:${infer After}`
     ? ParamsOfPath<After>
@@ -219,16 +254,48 @@ export type DeclaredRoute<M extends string, P extends string, S extends RouteVal
  * is nothing to read and `unknown` is the honest answer.
  */
 export type OutputOf<S extends RouteValidationSchema, O> = S extends { response: infer R }
-  ? [SuccessBody<R>] extends [never]
-    ? HandlerOutput<O>
-    : SuccessBody<R>
+  ? R extends { 200: infer E }
+    ? SuccessOf<E, O>
+    : R extends { 201: infer E }
+      ? SuccessOf<E, O>
+      : HandlerOutput<O>
   : HandlerOutput<O>
 
-type SuccessBody<R> = R extends { 200: infer S extends AnySchema }
-  ? InferWire<S, 'output'>
-  : R extends { 201: infer S extends AnySchema }
-    ? InferWire<S, 'output'>
-    : never
+/** Whether a response object leaves its body to no schema: no content, unknown content, or a media type without one. */
+type Unschemed<E> = E extends { readonly content: infer C }
+  ? string extends keyof C
+    ? true
+    : [keyof C] extends [never]
+      ? true
+      : true extends { [T in keyof C]: C[T] extends { readonly schema: AnySchema } ? false : true }[keyof C]
+        ? true
+        : false
+  : true
+
+/** The wire types of a response object's media schemas. */
+type MediaWire<E> = E extends { readonly content: infer C }
+  ? {
+      [T in keyof C]: C[T] extends { readonly schema: infer S extends AnySchema } ? InferWire<S, 'output'> : never
+    }[keyof C]
+  : never
+
+/** What a caller reads at status `K`. */
+type BodyOf<K, E> = E extends AnySchema
+  ? InferWire<E, 'output'>
+  : K extends 204 | 205 | 304
+    ? undefined
+    : Unschemed<E> extends true
+      ? unknown
+      : MediaWire<E>
+
+/** What a route answers with at its success status `E`, its handler returning `O`. */
+type SuccessOf<E, O> = E extends AnySchema
+  ? [InferWire<E, 'output'>] extends [never]
+    ? HandlerOutput<O>
+    : InferWire<E, 'output'>
+  : Unschemed<E> extends true
+    ? HandlerOutput<O>
+    : MediaWire<E>
 
 type HandlerOutput<O> =
   Awaited<O> extends { readonly req: unknown; status: (code: number) => unknown } ? unknown : Awaited<O>
@@ -241,7 +308,7 @@ type HandlerOutput<O> =
  * `number` stops `res.status === 200` narrowing to the 200 body. {@link OutputOf} still reads what it always read.
  */
 export type ResponsesOf<S extends RouteValidationSchema> = S extends { response: infer R }
-  ? { [K in Extract<keyof R, number> as K]: R[K] extends AnySchema ? InferWire<R[K], 'output'> : never }
+  ? { [K in Extract<keyof R, number> as K]: BodyOf<K, R[K]> }
   : unknown
 
 /** Re-bases a set of route descriptors under a prefix, for a router mounted inside another. */
@@ -273,7 +340,7 @@ export type PrefixRoutePaths<R, Prefix extends string> =
 export type RoutesOf<T> = T extends { readonly __routes?: infer R } ? NonNullable<R> : never
 
 /**
- * What `ctx.state` carries under a `Router`, as the router declared it.
+ * What `ctx.vars` carries under a `Router`, as the router declared it.
  *
  * Read back the same way {@link RoutesOf} reads routes, so that combining routers with `blend` keeps the
  * variables typed rather than resetting them to what an undeclared router has.

@@ -8,6 +8,9 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
 - **End-to-end type safety** from those routers to the tests, via `@caffeinejs/brewer` — no codegen and no
   schema file, because the server's type _is_ the client's contract.
 - **Persistence** via **Prisma Client** over **PostgreSQL** (no in-memory store).
+- **Idempotent payments** via `@caffeinejs/idempotency`: `@HTTPIdempotent()` on the payments controller, so a
+  retried `POST /payments` with the same `Idempotency-Key` replays the first response instead of charging again. See
+  [Payments and idempotency](#payments-and-idempotency).
 - **Two layers only**: routes → repository. Repositories own every query and the row → API-DTO mapping; routes
   own validation and status codes.
 - **One schema file per feature**, in the `$t` dialect from `@caffeinejs/application/schema`. A `$t` schema is JSON
@@ -29,7 +32,7 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
   [Devtools](#devtools).
 - **Graceful shutdown** via `.shutdown()`: a drain that refuses readiness before it stops listening.
 - **Dockerised**: `docker-compose` brings up Postgres + the app, runs migrations, seeds demo data, and starts an
-  OpenTelemetry Collector, Prometheus and Grafana with a provisioned Petstore dashboard.
+  OpenTelemetry Collector, Prometheus, Tempo and Grafana with a provisioned Petstore dashboard.
 
 ## Architecture
 
@@ -50,13 +53,16 @@ src/<feature>/<feature>.controller.ts  @Controller(path, [Repository]) — decor
 src/<feature>/<feature>.routes.ts      new Router(path) — programmatic routes
 src/<feature>/html/*.tsx           the feature's JSX components, where it renders pages
 src/util/html/Layout.tsx           the page chrome every rendered page shares
+src/util/customer/                 customerOf(ctx): the signed-in subject that owns orders and payments
 src/util/db/                       the single PrismaClient handle and its @Provides registration
+src/util/idempotency/              the PostgreSQL idempotency store, bound under kIdempotencyStore
 src/util/errors/                   the global @Catch handlers and the error page
 src/util/testing/                  the stubbed GitHub OAuth flow the specs sign in with
-prisma/schema.prisma               Pet / User / Order models + enums
+prisma/schema.prisma               Pet / User / Order / Payment models + enums, and the idempotency table
 prisma/migrations/                 committed migration history (applied with `migrate deploy`)
-observability/otel-collector.yaml  the collector: OTLP in, metrics to Prometheus, traces to its log
-observability/grafana/             the Prometheus datasource and the Petstore dashboard, provisioned at start
+observability/otel-collector.yaml  the collector: OTLP in, metrics to Prometheus, traces to Tempo
+observability/tempo.yaml           Tempo, storing traces on local disk
+observability/grafana/             the Prometheus and Tempo datasources and the Petstore dashboard, provisioned at start
 ```
 
 The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and injected into every repository with
@@ -64,8 +70,22 @@ The shared `PrismaClient` is provided once via `@Provides(PrismaClient)` and inj
 
 Telemetry comes from `@caffeinejs/o11y`. The `O11y` feature starts the SDK built in `src/app.telemetry.ts`, and
 `o11y()`, the first plugin, records one span and one `http.server.request.duration` measurement per request.
-`@Traced()` on `PetsRepository.list` adds a child span for the query, and `telemetry(false)` on the home page leaves
-it unrecorded. A traced answer carries a `traceresponse` header.
+A traced answer carries a `traceresponse` header.
+
+The decorators of `@caffeinejs/o11y` record the rest, on a few methods:
+
+| Decorator                | On                                                      | Records                                           | Reached by                                   |
+| ------------------------ | ------------------------------------------------------- | ------------------------------------------------- | -------------------------------------------- |
+| `@Traced()`              | `PetsRepository.list`, `search`                         | a child span of the request's                     | `GET /pets`, `QUERY /pets`                   |
+| `@Traced({ … })`         | `OrdersRepository.create`                               | the span `orders.place`, with `petstore.pet.id`   | `POST /orders`, signed in                    |
+| `@Timed(...)`            | `PetsRepository.list`, `search`, `get`, `countByStatus` | the histogram `petstore.pet.query.duration`       | the pet reads; `GET /inventories`, signed in |
+| `@InFlightCounted(...)`  | `PetsRepository.list`, `search`                         | the up-down counter `petstore.pet.active_queries` | `GET /pets`, `QUERY /pets`                   |
+| `@Counted(...)`          | `UsersRepository.create`                                | the counter `petstore.user.registrations`         | `POST /users`                                |
+| `@Counted({ … })`        | `OrdersRepository.create`                               | the counter `petstore.orders`                     | `POST /orders`, signed in                    |
+| `@RouteTelemetry(false)` | `HomeController.home`                                   | nothing: the home page is left out                | `GET /`                                      |
+
+A call that fails is recorded too, with `error.type`: an order for a pet that does not exist counts under
+`ErrPetNotFound`. The pet's id is on the span only. On the counter, each pet would make a series of its own.
 
 ## Two ways to declare a route
 
@@ -89,8 +109,15 @@ export const ordersRouter = new Router('/orders')
   .inject({ repository: OrdersRepository })
   .authorize()
   .get('/:id')
-  .schema({ params: OrderIdParamSchema, response: { 200: OrderSchema } })
-  .handler((ctx, deps) => deps.repository.get(ctx.req.param().id))
+  .schema({ params: OrderIdParamSchema, response: { 200: OrderSchema, 404: APIErrorSchema } })
+  .handler(async (ctx, deps) => {
+    // Another customer's order reads as missing.
+    const order = await deps.repository.get(ctx.req.param().id, customerOf(ctx))
+    if (!order) {
+      throw new ErrHTTPNotFound(`The requested order with ID "${ctx.req.param().id}" was not found`)
+    }
+    return order
+  })
 ```
 
 What the chain adds is its **type**: every `.handler()` returns the group re-typed with the route just closed, so
@@ -119,8 +146,8 @@ Postgres comes up, `prisma migrate deploy` applies migrations, the seed adds two
 (`alice` / `wonderland`), and the API listens on **<http://localhost:3000>**. Data survives restarts (named volume
 `petstore-pgdata`).
 
-The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus.
-Every port below but the application's is published on `127.0.0.1` only:
+The `docker` profile turns telemetry on, so the app's metrics reach Grafana through the collector and Prometheus, and its
+traces through the collector and Tempo. Every port below but the application's is published on `127.0.0.1` only:
 
 | Service        | Address                 | What                                                            |
 | -------------- | ----------------------- | --------------------------------------------------------------- |
@@ -129,9 +156,29 @@ Every port below but the application's is published on `127.0.0.1` only:
 | Prometheus     | <http://localhost:9092> | the metrics, queried with PromQL                                |
 | OTel Collector | `localhost:4318`        | OTLP over HTTP, for the app run outside Docker                  |
 
-The dashboard has four panels, from `http.server.request.duration`: requests per second by route, p95 latency by
-route, the share of 5xx responses, and responses by status code. Traces reach the collector too, but only appear in
-its log (`docker compose -f examples/03-petstore/docker-compose.yml logs otel-collector`): nothing here stores them.
+Tempo publishes no port: query it through Grafana. The dashboard has nine panels:
+
+- From `http.server.request.duration`: requests per second by route, p95 latency by route, the share of 5xx responses,
+  and responses by status code.
+- From the decorators: p95 duration of the pet queries by method, pet queries in flight, user registrations and orders
+  since the application started, and the latest traces that hold an `@Traced` span. Opening a trace needs
+  `admin`/`admin`: an anonymous viewer cannot use Grafana's Explore.
+
+To see the panels move, send some traffic (port `9999` outside Docker). Metrics are exported
+and the dashboard refreshes every second, and a trace takes about 3 seconds to show:
+
+```sh
+# The pet query panels. In-flight queries are sampled every second, so they need sustained load to show.
+npx autocannon -c 50 -d 60 http://localhost:3000/pets
+
+# One registration, then a failed one: run it twice, and the username is taken the second time.
+curl -X POST localhost:3000/users -H 'content-type: application/json' \
+  -d '{"username":"bob","email":"bob@example.com","password":"builder-123"}'
+```
+
+`POST /orders` is not public, so the orders panel needs a GitHub sign-in. Run the application with
+`make example:petstore`, with the credentials of a real OAuth app in `.env`, and sign in at <http://localhost:9999>: the
+callback URL names that port, and the container gets no GitHub credentials.
 
 Running it outside Docker (`npm start`) uses the base file's port instead — **<http://localhost:9999>** — because
 the port `3000` above comes from the `docker` profile, which `docker-compose.yml` activates. Substitute it in the
@@ -146,9 +193,9 @@ start. Nothing in the application reads `process.env`.
 
 Telemetry is off by default (`telemetry.enabled: false`). Set it to `true` to send traces and metrics to an OTLP/HTTP
 collector at `telemetry.endpoint` (`http://localhost:4318` unless changed), under the service name
-`telemetry.serviceName`. Metrics are exported every 15 seconds. The `docker` profile turns it on and points it at the
-compose file's collector. `make example:petstore` starts the collector, Prometheus and Grafana beside Postgres and
-runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
+`telemetry.serviceName`. Metrics are exported every second. The `docker` profile turns it on and points it at the
+compose file's collector. `make example:petstore` starts the collector, Prometheus, Tempo and Grafana beside Postgres
+and runs the app with the `telemetry` profile, which turns it on at the default endpoint, the collector's published port.
 
 A profile file beside it, `application-<profile>.yaml`, is layered over the base when `CAFFEINE_PROFILES` names
 the profile: `docker` (port 3000) for `docker-compose.yml`, `telemetry` for `make example:petstore`, `test`
@@ -254,6 +301,47 @@ The GitHub claim mapper grants every signed-in user the `write:pets` role that t
 means **any GitHub account can write** — fine for a demo, and stated here because it is a decision rather than an
 oversight. A real deployment would map the role from org or team membership.
 
+## Payments and idempotency
+
+`POST /payments` pays an order, for the order's amount, and approves it. A client that timed out cannot tell whether
+the order was charged, so it retries, and the retry must answer what the first request did. The controller is marked
+`@HTTPIdempotent()`, `app.ts` installs `Idempotency(...)` and uses the `idempotency()` plugin, and each payment carries
+an `Idempotency-Key` of the client's choosing:
+
+```sh
+curl -i -X POST http://localhost:3000/payments \
+  -H 'cookie: petstore_gh_session=…' -H 'content-type: application/json' \
+  -H 'Idempotency-Key: 6f1c0a52-pay-order-1' \
+  -d '{"orderId":"<order id>","method":"CARD"}'
+```
+
+The first request runs and answers `201`. A retry with the same key and body answers the stored `201` with
+`Idempotent-Replayed: true`, and nothing is charged again. A refusal is stored too: a retry of a `404` answers `404`.
+
+| Status | When                                                             |
+| ------ | ---------------------------------------------------------------- |
+| 400    | The request carries no `Idempotency-Key`                         |
+| 409    | A request with the key is still running; `Retry-After` says when |
+| 404    | The caller placed no order with that ID                          |
+| 409    | The order is already paid, under another key, or is not `PLACED` |
+| 422    | The key was first used for a different body                      |
+
+- **Scope.** Keys are scoped by the signed-in caller's GitHub `sub`, so one caller's key never replays another's
+  payment. The gate sets the caller in its `onRequest` hook, before the plugin claims the key in `onBeforeHandler`.
+- **Receipt and payment commit together.** The controller completes the idempotency record with
+  `executionOf(ctx).complete(payment, { transaction })` inside the payment's Prisma transaction, through
+  `prismaTransaction(tx)`. A process that dies after the commit leaves the receipt a retry replays; one that dies
+  before it leaves neither, and the retry runs. The unique `orderId` still refuses a second payment made under another
+  key.
+- **Payer.** An order records the `sub` of the customer who placed it, and only that customer pays it: anyone else
+  gets the `404` of an order that does not exist. A payment records its payer's `sub`, and `GET /payments/:id`
+  answers `404` to anyone else.
+- **Store.** Records live in the `idempotency_records` table of the same database, created by the Prisma migrations
+  (it is modelled with `@@ignore`, so Migrate keeps it and the client never sees it). Nothing deletes expired records
+  here: a deployment calls `PostgresIdempotencyStore.prune()` on a schedule. The tests swap in
+  `MemoryIdempotencyStore` by overriding `kIdempotencyStore`.
+- `GET /payments/:id` needs no key: a safe method is never protected.
+
 ## Pages
 
 The three rendered pages — the landing page, the post-sign-in dashboard and the error page — are JSX components
@@ -294,6 +382,15 @@ The generated module graph (`src/**/*.gen.mod.ts`) is **committed**, so a clone 
 Re-run `npm run generate -w @caffeinejs/example-petstore` after adding, moving or removing a file that declares an
 injectable, and commit what changes.
 
+The payment tests that need a real PostgreSQL are skipped unless `POSTGRES_URL` names a server. They create a database
+of their own there and drop it after, and never read `DATABASE_URL`. `make test-e2e` runs them too:
+
+```sh
+make postgres-up
+POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine \
+  npm test -w @caffeinejs/example-petstore -- payments.repository.pg
+```
+
 ## Devtools
 
 The devtools listen on a server of their own, `127.0.0.1:9090` by default, and never on the port users reach.
@@ -314,8 +411,9 @@ capabilities. The following are **not** implemented:
 
 - **SSE chat** (`POST /chat/completions`) — caffeine has no response-streaming/Server-Sent-Events helper yet.
 - **Webhooks / callbacks** on orders (`callbackOrder`, `orderProcessed`) — no callback machinery.
-- **Order payment** (`POST /orders/:id/payment`) — relies on polymorphic (`oneOf`/discriminator) payment sources
-  that are not modelled here.
+- **Order payment** as the specification shapes it (`POST /orders/:id/payment`) — it relies on polymorphic
+  (`oneOf`/discriminator) payment sources. `POST /payments` takes a `method` instead (see
+  [Payments and idempotency](#payments-and-idempotency)).
 - **OAuth 2.0 device flow** and the full authorization-code/scopes matrix — auth is simplified to a single GitHub
   OAuth scheme whose claim mapper grants the `write:pets` role.
 - **RFC 9457 problem+json** error bodies — this example's error handler emits `{ code, message, errors? }` (see
@@ -330,5 +428,8 @@ Notes:
 - Passwords are stored in clear text to keep the example small — **never** do this in production; hash with
   argon2/bcrypt.
 - The Order model follows the specification's `#/components/schemas/Order` (id, petId, userId, status,
-  totalAmount, currency, timestamps); `totalAmount`/`currency` default from the referenced pet when omitted on
-  create.
+  totalAmount, currency, timestamps); `totalAmount`/`currency` always come from the referenced pet, never from the
+  request, since a payment charges the order's amount. It also records `ownerSub`, the signed-in customer who placed
+  it, which the API never shows: only that customer reads, cancels or pays it. Every order is placed `PLACED`, and
+  only a payment approves it. An order placed before owners were recorded has none, and no one can read, cancel or pay
+  it.

@@ -59,8 +59,7 @@ export interface LevelMapping<TLevel extends string = EmitLevel> {
 /**
  * The logging contract, independent of whatever library writes the records.
  *
- * The shape is Pino's, so a `pino.Logger` satisfies it as it stands and an implementation of it is accepted
- * wherever Fastify asks for a `FastifyBaseLogger` — `Fastify({ loggerInstance: log })`.
+ * The shape is Pino's, so a `pino.Logger` satisfies it as it stands.
  *
  * `level` is a plain string rather than {@link LogLevel} because an implementation may define levels of its
  * own; {@link LOG_LEVELS} names the seven every implementation here supports. `TLevel` and `TBindings` type

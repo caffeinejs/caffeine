@@ -68,3 +68,10 @@ resilience:
           maxDelay: 1s
       timeLimiter:
         timeoutDuration: 500ms
+
+# OpenTelemetry. Off unless enabled: traces and metrics then go to an OTLP/HTTP collector at `endpoint`, the one
+# docker-compose.yml publishes on the host.
+telemetry:
+  enabled: false
+  serviceName: ad-exchange
+  endpoint: http://127.0.0.1:9503

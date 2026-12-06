@@ -1,15 +1,15 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import {
   ErrConfiguration,
+  RouteOptions,
   type CorrelationIDProvider,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
   type IContext,
   type IRequest,
-  type RouteOptions,
 } from '@caffeinejs/http'
-import { Second } from '@caffeinejs/std/duration'
+import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   diag,
@@ -22,13 +22,22 @@ import {
   trace,
   type Attributes,
   type Context,
+  type MetricOptions,
   type Span,
   type TextMapGetter,
 } from '@opentelemetry/api'
 
 import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
-import { activeTraceID, Telemetry } from '../telemetry.js'
+import {
+  activeTraceID,
+  ascendingBoundaries,
+  DURATION_BUCKETS,
+  errorType,
+  instrument,
+  SCOPE,
+  Telemetry,
+} from '../telemetry.js'
 
 declare module '@caffeinejs/http' {
   interface RouteOptions {
@@ -39,7 +48,7 @@ declare module '@caffeinejs/http' {
   }
 }
 
-/** What `o11y()` records, and what a route's `telemetry(...)` overrides, member by member. */
+/** What `o11y()` records, and what a route's `telemetry` option overrides, member by member. */
 export interface TelemetryRouteConfig {
   /** One server span per request. */
   tracing?: boolean
@@ -47,10 +56,8 @@ export interface TelemetryRouteConfig {
   metrics?: boolean
 }
 
-const SCOPE = '@caffeinejs/o11y'
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
-const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
   'DELETE',
@@ -64,20 +71,23 @@ const METHODS: ReadonlySet<string> = new Set([
   'TRACE',
 ])
 const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics'])
+const PASS_TO_SDK =
+  'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))'
+const TURN_OFF = 'Turn request tracing off with o11y(o => o.tracing(false))'
 
 const HEADERS: TextMapGetter<IRequest> = {
   get: (req, name) => req.header(name),
   keys: req => Object.keys(req.header()),
 }
 
-interface OwnSettings {
-  readonly tracing: boolean
-  readonly metrics: boolean
+type OwnSettings = Readonly<Required<TelemetryRouteConfig>>
+
+interface HTTPSettings {
+  readonly own: OwnSettings
+  readonly durationBuckets: readonly Duration[]
 }
 
-interface RoutePolicy {
-  readonly tracing: boolean
-  readonly metrics: boolean
+interface RoutePolicy extends OwnSettings {
   /** The route template without the base path; `undefined` for a request no route matched. */
   readonly route: string | undefined
   /** The registration that records this route: its own state map. */
@@ -98,6 +108,7 @@ interface RequestState {
 export class O11yHTTPBuilder {
   #tracing = true
   #metrics = true
+  #durationBuckets: readonly Duration[] = DURATION_BUCKETS
 
   /** One server span per request, on unless a route says otherwise. */
   tracing(enabled = true): this {
@@ -111,8 +122,29 @@ export class O11yHTTPBuilder {
     return this
   }
 
-  [kBuild](): OwnSettings {
-    return { tracing: this.#tracing, metrics: this.#metrics }
+  /**
+   * Sets the bucket boundaries of `http.server.request.duration`, in ascending order, such as
+   * `[10 * Millisecond, 1 * Second]`; unset, those of the HTTP semantic conventions, 5 ms to 10 s.
+   *
+   * Give every `o11y()` on one meter provider the same boundaries: they share one histogram, and only one set is used. A
+   * View that sets an aggregation, or a metric reader's own when no View matches, wins over them.
+   *
+   * @throws ErrConfiguration at start-up when a boundary is negative or not finite, or the boundaries are not in ascending
+   * order.
+   */
+  durationBuckets(boundaries: readonly Duration[]): this {
+    if (!ascendingBoundaries(boundaries)) {
+      throw refusal(
+        `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries in ascending order, got [${boundaries.map(boundary => formatDuration(boundary)).join(', ')}]`,
+        'Pass finite, non-negative durations in ascending order, such as durationBuckets([10 * Millisecond, 100 * Millisecond, 1 * Second])',
+      )
+    }
+    this.#durationBuckets = [...boundaries]
+    return this
+  }
+
+  [kBuild](): HTTPSettings {
+    return { own: { tracing: this.#tracing, metrics: this.#metrics }, durationBuckets: this.#durationBuckets }
   }
 }
 
@@ -121,7 +153,11 @@ function attempt(point: string, fn: () => void): void {
   try {
     fn()
   } catch (error) {
-    diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+    try {
+      diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+    } catch {
+      // The application's diagnostics logger may throw.
+    }
   }
 }
 
@@ -129,13 +165,12 @@ function guarded<A extends unknown[]>(point: string, fn: (...args: A) => void): 
   return (...args) => attempt(point, () => fn(...args))
 }
 
-function errorType(err: Error): string {
-  return typeof err.name === 'string' && err.name !== '' ? err.name : '_OTHER'
-}
-
-function refusal(problem: string, solution: string): ErrConfiguration {
+function refusal(problem: string, ...solutions: string[]): ErrConfiguration {
   return new ErrConfiguration(
-    errMessage(problem).solutions(solution).reference('@caffeinejs/http', ErrConfiguration).build(),
+    errMessage(problem)
+      .solutions(...solutions)
+      .reference('@caffeinejs/http', ErrConfiguration)
+      .build(),
   )
 }
 
@@ -164,11 +199,12 @@ function resolveSetting(where: string, value: unknown, own: OwnSettings): OwnSet
 
   throw refusal(
     `Cannot serve "${where}": its telemetry setting must be a boolean or an object of "tracing" and "metrics" booleans`,
-    'Write "telemetry({ tracing: false })" or "telemetry(false)"',
+    'Write .config({ telemetry: false }) or .config({ telemetry: { tracing: false } }) on a route or a router',
+    'Write @RouteTelemetry(false) or @RouteTelemetry({ tracing: false }) on a controller or a method',
   )
 }
 
-function register(own: OwnSettings, context: HTTPSetupContext): void {
+function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupContext): void {
   if (!context.hasFeature('o11y')) {
     throw new ErrFeatureNotInstalled('o11y', 'Install it with .install(O11y(...)) on the application')
   }
@@ -177,12 +213,20 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
   const manager = context.container.get(FrameContextManager)
   const owners = context.container.get(ServerOwners)
   const key = context.server.contextKey
+  // Read here: a hook that captured `context` would keep the whole application reachable from the context manager.
+  const serverName = context.server.name
   const tracer = telemetry.tracer(SCOPE)
-  const duration = telemetry.meter(SCOPE).createHistogram('http.server.request.duration', {
+  const options: MetricOptions = {
     unit: 's',
     description: 'Duration of HTTP server requests',
-    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
-  })
+    advice: { explicitBucketBoundaries: durationBuckets.map(boundary => boundary / Second) },
+  }
+  const duration = instrument(telemetry, meter => meter.createHistogram('http.server.request.duration', options))
+  // With metrics off, made only once a route that turned them on is measured: the first made on a meter provider fixes
+  // the boundaries for every other `o11y()` there.
+  if (own.metrics) {
+    duration()
+  }
   const states = new WeakMap<IContext, RequestState>()
 
   // The server span is the active context of every continuation its request's frame carries.
@@ -202,28 +246,18 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
 
     const { carried, ours } = probeManager(manager)
     if (carried && !ours) {
-      throw new ErrConfiguration(
-        errMessage("Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's")
-          .solutions(
-            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-            'Turn request tracing off with o11y(o => o.tracing(false))',
-          )
-          .reference('@caffeinejs/http', ErrConfiguration)
-          .build(),
+      throw refusal(
+        "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
+        PASS_TO_SDK,
+        TURN_OFF,
       )
     }
     if (!carried && !(tracer instanceof ProxyTracer)) {
-      throw new ErrConfiguration(
-        errMessage(
-          "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
-        )
-          .solutions(
-            'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-            'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
-            'Turn request tracing off with o11y(o => o.tracing(false))',
-          )
-          .reference('@caffeinejs/http', ErrConfiguration)
-          .build(),
+      throw refusal(
+        "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
+        PASS_TO_SDK,
+        'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
+        TURN_OFF,
       )
     }
   }
@@ -233,20 +267,20 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
   }
 
   // Of two registrations over one route, the first registered records it.
-  context.server.hook('onRoute', route => {
+  context.server.onRoute(route => {
     if (route.options[kPolicy] !== undefined) {
       return
     }
 
-    const { tracing, metrics } = resolveSetting(`${route.methods.join('|')} ${route.url}`, route.options.telemetry, own)
-    if (tracing) {
+    const setting = resolveSetting(`${route.methods.join('|')} ${route.url}`, route.options.telemetry, own)
+    if (setting.tracing) {
       requireManager()
     }
-    route.options[kPolicy] = { tracing, metrics, route: route.url, owner: states }
+    route.options[kPolicy] = { ...setting, route: route.url, owner: states }
   })
 
   // A request no route matched has the plugin's own.
-  const ownPolicy: RoutePolicy = { tracing: own.tracing, metrics: own.metrics, route: undefined, owner: states }
+  const ownPolicy: RoutePolicy = { ...own, route: undefined, owner: states }
   const policyOf = (ctx: IContext): RoutePolicy => ctx.options[kPolicy] ?? ownPolicy
 
   const begin = (ctx: IContext, policy: RoutePolicy): RequestState => {
@@ -300,7 +334,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
     }
     // A request no route matched has no route to elect its owner: the first registration on the server owns it, as it
     // would a route, even when it records nothing.
-    if (policy === ownPolicy && !owners.claim(context.server.name, states)) {
+    if (policy === ownPolicy && !owners.claim(serverName, states)) {
       return undefined
     }
     if (!policy.tracing && !policy.metrics) {
@@ -310,25 +344,32 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
   }
 
   // Both signals cover the same interval, taken before either is recorded, and neither one's failure costs the other.
-  const finish = (ctx: IContext): void => {
+  // An aborted request may end before its `onRequest` began it. Its state comes first: the SDK discards a negative
+  // duration.
+  const finish = (ctx: IContext, aborted: boolean): void => {
+    const state = aborted ? stateOf(ctx) : states.get(ctx)
     const end = performance.now()
-    const state = states.get(ctx)
     if (state === undefined) {
       return
     }
 
     const policy = policyOf(ctx)
     const status = ctx.statusCode
+    // An aborted request nobody answered has no status: the context's is only the default.
+    const answered = !aborted || ctx.sent
+    const point = aborted ? 'onRequestAborted' : 'onResponse'
     let type: string | undefined
-    if (status >= 500) {
+    if (aborted) {
+      type = 'aborted'
+    } else if (status >= 500) {
       type = state.error === undefined ? String(status) : errorType(state.error)
     }
 
     if (policy.metrics) {
-      attempt('onResponse', () => {
-        const attributes: Attributes = {
-          'http.request.method': state.method,
-          'http.response.status_code': status,
+      attempt(point, () => {
+        const attributes: Attributes = { 'http.request.method': state.method }
+        if (answered) {
+          attributes['http.response.status_code'] = status
         }
         if (state.route !== undefined) {
           attributes['http.route'] = state.route
@@ -337,16 +378,20 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
         if (type !== undefined) {
           attributes['error.type'] = type
         }
-        duration.record((end - state.start) / Second, attributes)
+        duration().record((end - state.start) / Second, attributes)
       })
     }
 
     const span = state.span
     if (span !== undefined) {
-      attempt('onResponse', () => {
-        span.setAttribute('http.response.status_code', status)
+      attempt(point, () => {
+        if (answered) {
+          span.setAttribute('http.response.status_code', status)
+        }
         if (type !== undefined) {
           span.setAttribute('error.type', type)
+        }
+        if (type !== undefined && !aborted) {
           if (state.error !== undefined) {
             span.recordException(state.error)
           }
@@ -357,14 +402,12 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
     }
   }
 
-  context.server.hook(
-    'onRequest',
+  context.server.onRequest(
     guarded('onRequest', (ctx: IContext) => {
       stateOf(ctx)
     }),
   )
-  context.server.hook(
-    'onError',
+  context.server.onError(
     guarded('onError', (ctx: IContext, err: Error) => {
       const state = stateOf(ctx)
       if (state !== undefined) {
@@ -372,8 +415,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
       }
     }),
   )
-  context.server.hook(
-    'onSend',
+  context.server.onSend(
     guarded('onSend', (ctx: IContext) => {
       const span = states.get(ctx)?.span
       if (span === undefined) {
@@ -389,7 +431,8 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
       }
     }),
   )
-  context.server.hook('onResponse', guarded('onResponse', finish))
+  context.server.onResponse(guarded('onResponse', (ctx: IContext) => finish(ctx, false)))
+  context.server.onRequestAborted(guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true)))
 }
 
 /**
@@ -407,6 +450,9 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
  * a request made inside a span continues it only through its headers. A 5xx sets status `ERROR`, records `error.type`
  * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
  *
+ * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when
+ * it had been answered; its span status stays unset.
+ *
  * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
  * route, or two on one server for a request no route matched, the first registered records it. Register it first, so
  * the span covers the plugins after it. An SDK
@@ -414,7 +460,7 @@ function register(own: OwnSettings, context: HTTPSetupContext): void {
  *
  * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
  * @throws ErrConfiguration at start-up when tracing is on and another context manager is registered, or none is while a
- * tracer provider records, and for a route whose `telemetry` setting is not one.
+ * tracer provider records, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
  */
 export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
   return {
@@ -427,11 +473,14 @@ export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuild
 }
 
 /**
- * Sets what `o11y()` records for a route, or for every route of a group, over the plugin's settings, member by member;
- * `false` records nothing, `true` everything.
+ * Sets what `o11y()` records for a route, or for every route of a controller, over the plugin's settings, member by
+ * member; `false` records nothing, `true` everything.
+ *
+ * On a controller it sets every method; a method's own replaces the controller's whole. Outside every `o11y()` it does
+ * nothing. It is the decorator form of `.config({ telemetry: ... })`.
  */
-export function telemetry(options: TelemetryRouteConfig | boolean): Partial<RouteOptions> {
-  return { telemetry: options }
+export function RouteTelemetry(options: TelemetryRouteConfig | boolean) {
+  return RouteOptions({ telemetry: options })
 }
 
 /**

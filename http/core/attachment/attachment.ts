@@ -230,7 +230,7 @@ function partial(
     const [[start, end]] = ranges
     ctx.status(206).header('content-range', `bytes ${start}-${end}/${size}`)
 
-    // Bytes are not copied for a part of them: Fastify sends the view as it is.
+    // Bytes are not copied for a part of them: the view goes out as it is.
     return sized instanceof NodeBlob ? sized.slice(start, end + 1, sized.type) : sized.subarray(start, end + 1)
   }
 

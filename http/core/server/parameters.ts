@@ -12,16 +12,39 @@ type Picker = (ctx: Context) => unknown
  * each compiled function is re-typed here.
  */
 export const engineCompilers: IRouteCompilers<Context> = {
-  handler: (parameters, fn) =>
-    compileHandlerWith<Context, unknown>(parameters, fn, basePicker) as (req: Context, res: unknown) => unknown,
-  args: parameters =>
-    compileArgsWith<Context, unknown>(parameters, basePicker) as (
+  handler: (parameters, fn) => {
+    if (!parameters.some(p => p.async === true)) {
+      return compileHandlerWith<Context, unknown>(parameters, fn, basePicker) as (req: Context, res: unknown) => unknown
+    }
+
+    // An argument read asynchronously can settle after the route timeout expired the request, while its 503 is still
+    // on its way: the handler does not start then.
+    const args = compileArgsWith<Context, unknown>(parameters, basePicker)
+    return (req: Context, res: unknown) =>
+      Promise.resolve(args(req, res)).then(list => (req.expired ? undefined : fn(...list)))
+  },
+  args: parameters => {
+    const args = compileArgsWith<Context, unknown>(parameters, basePicker) as (
       req: Context,
       res: unknown,
-    ) => unknown[] | Promise<unknown[]>,
+    ) => unknown[] | Promise<unknown[]>
+    if (!parameters.some(p => p.async === true)) {
+      return args
+    }
+
+    // As above, for a dispatch that calls the method itself: it is handed the reason the request ended, not arguments.
+    return (req: Context, res: unknown) =>
+      Promise.resolve(args(req, res)).then(list => {
+        if (req.expired) {
+          throw req.signal.reason
+        }
+
+        return list
+      })
+  },
 }
 
-/** The port `host` names, or `null` when it names none, as Fastify's `request.port` reads it. Handles `[::1]:8080`. */
+/** The port `host` names, or `null` when it names none. Handles `[::1]:8080`. */
 export function portOf(host: string): number | null {
   const colon = host.lastIndexOf(':')
 

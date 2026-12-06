@@ -29,6 +29,10 @@ export default defineConfig({
       '@caffeinejs/http/platform': fileURLToPath(new URL('../../http/platform/index.ts', import.meta.url)),
       '@caffeinejs/http/compress': fileURLToPath(new URL('../../http/core/compress/index.ts', import.meta.url)),
       '@caffeinejs/http': fileURLToPath(new URL('../../http/index.ts', import.meta.url)),
+      // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
+      '@caffeinejs/o11y/http': fileURLToPath(new URL('../../o11y/http/index.ts', import.meta.url)),
+      '@caffeinejs/o11y/aop': fileURLToPath(new URL('../../o11y/aop/index.ts', import.meta.url)),
+      '@caffeinejs/o11y': fileURLToPath(new URL('../../o11y/index.ts', import.meta.url)),
     },
   },
   test: {

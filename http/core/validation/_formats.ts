@@ -4,9 +4,9 @@ import { fullFormats } from 'ajv-formats/dist/formats.js'
 type Check = (value: string) => boolean
 
 /**
- * Registers the string formats Fastify's Ajv checks, `ajv-formats`' full set, for every name nobody registered yet: an
- * application's own `registerFormat` stays. The number formats (`int32`, `double`, …) are left out, as TypeBox checks
- * `format` on strings only.
+ * Registers the string formats of `ajv-formats`' full set for every name nobody registered yet: an application's own
+ * `registerFormat` stays. The number formats (`int32`, `double`, …) are left out, as TypeBox checks `format` on
+ * strings only.
  */
 export function registerDefaultFormats(): void {
   for (const [name, format] of Object.entries(fullFormats)) {

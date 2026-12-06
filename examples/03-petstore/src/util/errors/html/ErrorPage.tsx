@@ -18,7 +18,8 @@ export function ErrorPage(props: {
   errors?: ErrorPageField[]
 }): JSX.Element {
   return (
-    <Layout title={`Error ${props.status}`}>
+    // A request no route matched has no mount for `assetURL` to read, so the error page links the plain URL.
+    <Layout title={`Error ${props.status}`} stylesheet="/static/site.css">
       <h1>Error {props.status}</h1>
       <p class="lead">
         <code safe>{props.code}</code>

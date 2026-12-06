@@ -1,5 +1,6 @@
 import { Injectable } from '@caffeinejs/di'
-import { ErrHTTPNotFound } from '@caffeinejs/http'
+import { ErrHTTPConflict, ErrHTTPNotFound } from '@caffeinejs/http'
+import { Counted, Traced } from '@caffeinejs/o11y/aop'
 
 import { Prisma, type PrismaClient, type Order as OrderRow } from '../../generated/prisma/client.js'
 import { kPrisma } from '../util/db/prisma.js'
@@ -19,6 +20,14 @@ function toOrderDTO(row: OrderRow): OrderDTO {
   }
 }
 
+// A 409: a paid order keeps its payment, so it is not deleted.
+export class ErrOrderPaid extends ErrHTTPConflict {
+  constructor(orderId: string) {
+    super(`Cannot cancel order "${orderId}": it is paid`, { code: 'ERR_ORDER_PAID' })
+    this.name = 'ErrOrderPaid'
+  }
+}
+
 // A 404 ErrHTTP so the global error handler renders it without controller special-casing.
 export class ErrPetNotFound extends ErrHTTPNotFound {
   constructor(petId: string) {
@@ -33,8 +42,11 @@ export class ErrPetNotFound extends ErrHTTPNotFound {
 export class OrdersRepository {
   constructor(private readonly prisma: PrismaClient) {}
 
-  async create(dto: CreateOrderDTO) {
-    // Derive amount/currency from the pet when the caller omits them.
+  /** Places an order for `owner`, the signed-in customer, who alone may pay it. */
+  @Traced({ name: 'orders.place', attributes: dto => ({ 'petstore.pet.id': dto.petId }) })
+  @Counted({ name: 'petstore.orders', description: 'Orders placed, refused ones included', unit: '{order}' })
+  async create(dto: CreateOrderDTO, owner: string) {
+    // Priced from the pet: the amount a payment charges is never one the caller chose.
     const pet = await this.prisma.pet.findUnique({ where: { id: dto.petId } })
     if (!pet) {
       throw new ErrPetNotFound(dto.petId)
@@ -44,24 +56,33 @@ export class OrdersRepository {
       data: {
         petId: dto.petId,
         userId: dto.userId,
-        status: dto.status ?? 'PLACED',
-        totalAmount: dto.totalAmount !== undefined ? new Prisma.Decimal(dto.totalAmount) : pet.price,
-        currency: dto.currency ?? pet.currency,
+        ownerSub: owner,
+        status: 'PLACED',
+        totalAmount: pet.price,
+        currency: pet.currency,
       },
     })
     return toOrderDTO(row)
   }
 
-  async get(id: string) {
-    const row = await this.prisma.order.findUnique({ where: { id } })
+  /** The order, when `owner` placed it: another customer's reads as missing. */
+  async get(id: string, owner: string) {
+    const row = await this.prisma.order.findFirst({ where: { id, ownerSub: owner } })
     return row ? toOrderDTO(row) : undefined
   }
 
-  async remove(id: string): Promise<boolean> {
-    if ((await this.prisma.order.count({ where: { id } })) === 0) {
-      return false
+  /** Cancels the order when `owner` placed it; another customer's is left in place, as though it were missing. */
+  async remove(id: string, owner: string): Promise<boolean> {
+    try {
+      // One statement, with the owner on the delete itself: an order another cancel removed first counts as none.
+      const { count } = await this.prisma.order.deleteMany({ where: { id, ownerSub: owner } })
+      return count !== 0
+    } catch (error) {
+      // The payment's foreign key refuses the delete: the order is paid.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new ErrOrderPaid(id)
+      }
+      throw error
     }
-    await this.prisma.order.delete({ where: { id } })
-    return true
   }
 }

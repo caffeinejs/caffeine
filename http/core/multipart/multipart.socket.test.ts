@@ -144,7 +144,7 @@ describe('multipart() on the socket', () => {
         new Router('/slow')
           .post('/')
           .bodyLimit(64 * MiB)
-          .hook('onRequest', () => started.resolve())
+          .onRequest(() => started.resolve())
           .handler(async ctx => {
             try {
               return [...(await multipartBody(ctx).formData()).keys()]

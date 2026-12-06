@@ -210,12 +210,12 @@ class CompressionPlugin implements HTTPPlugin {
     const own = this.#own
     const options = this.#options
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 
       const policy = routePolicy(route.options.compression, own, options, where)
       if (policy !== undefined) {
-        route.hook('onSend', (ctx, payload) => encode(ctx, payload, policy))
+        route.onSend((ctx, payload) => encode(ctx, payload, policy))
       }
     })
   }

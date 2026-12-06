@@ -2,9 +2,9 @@ import { type Duration, Microsecond, Millisecond, Second } from '@caffeinejs/std
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Chain } from '../chain.js'
-import { newClient } from '../client_builder.js'
 import { API, Body, GET, Params, POST, PUT, RawResponse, Signal, UseRequestBodyConverter } from '../decorators/index.js'
 import type { MethodSpec } from '../decorators/registrar/index.js'
+import { newClient } from '../fetchy_builder.js'
 import { FetchyRequest } from '../request.js'
 import { RawRequestBodyConverter } from '../request_body_converter.js'
 import type { FetchyResponse } from '../response.js'

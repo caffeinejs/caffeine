@@ -36,6 +36,7 @@ export interface MethodSpec {
   readonly requestBodyConverter: RequestBodyConverter | undefined
   readonly responseHandler: ResponseHandler | undefined
   readonly callback: boolean
+  /** Unset in `chain.meta()` on an operation marked `@NoRetry()`. */
   readonly retry: RetryOptions | undefined
   readonly noRetry: boolean
   /**

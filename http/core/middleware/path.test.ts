@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { ErrConfiguration } from '../error/common.js'
 import { requestPath } from '../server/context.js'
 import { placeMiddlewares, prefixMatcher } from './path.js'
 import type { ResolvedMiddleware } from './use_list.js'
@@ -48,8 +47,8 @@ describe('placeMiddlewares', () => {
     expect([matches('/admin', 'jobs', '/admin/jobs'), matches('/admin', 'jobs', '/admin/other')]).toEqual([true, false])
   })
 
-  // A scope's path is a route path: the middleware matches after its segments in every request the router sends to the
-  // scope's routes, whatever its parameters hold, joined to the router's path.
+  // A scope's path is literal, `::` read as `:`: the middleware matches after its segments in every request the router
+  // sends to the scope's routes, joined to the router's path.
   it.each([
     ['/service::name', '/service:name/jobs', '/service:name/other'],
     ['/release(v1)', '/release(v1)/jobs', '/release(v1)/other'],
@@ -57,23 +56,6 @@ describe('placeMiddlewares', () => {
     ['/admin', '/admin/jobs/', '/admin/other/'],
   ])('matches a path under %s after its segments', (base, served, unserved) => {
     expect([matches(base, '/jobs', served), matches(base, '/jobs', unserved)]).toEqual([true, false])
-  })
-
-  it.each([
-    '/at/:hour(^\\d{2})h:minute(^\\d{2})m',
-    '/teams/:$team([a-z]+)',
-    '/d/:p((a|b)/c)',
-    '/tenants/:id',
-    '/v:major(\\d*)',
-    '/' + Array.from({ length: 9 }, (_, i) => `:p${i}`).join('/'),
-  ])('refuses a middleware path under %s, whose path holds a parameter', base => {
-    expect(() => placeMiddlewares(base, [middleware('/jobs')])).toThrow(ErrConfiguration)
-  })
-
-  it('names every path of a path list under a parameter', () => {
-    expect(() => placeMiddlewares('/tenants/:id', [{ path: ['/a', '/b'], hook: undefined, handle: noop }])).toThrow(
-      /^Cannot add a middleware under \["\/a","\/b"\] to the routes at "\/tenants\/:id"/,
-    )
   })
 
   // A middleware at "/" covers the scope's routes, the scope's own path among them; one at a sub-path does not reach

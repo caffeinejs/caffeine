@@ -238,7 +238,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   if (opts === false) {
     // @CacheControl(false): actively disable caching with the full set of no-cache headers. The restrictive
     // form, so it is written over whatever the handler set.
-    route.hook('onSend', ctx => {
+    route.onSend(ctx => {
       ctx.header('Cache-Control', 'no-store, max-age=0, must-revalidate, proxy-revalidate')
       ctx.header('Expires', '0')
       ctx.header('Pragma', 'no-cache')
@@ -821,8 +821,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     return payload
   }
 
-  route.hook('onRequest', onRequest)
-  route.hook('onSend', onSend)
+  route.onRequest(onRequest)
+  route.onSend(onSend)
 }
 
 // The server closes only the stream it sends. A stream the cache answers in place of would keep the file, socket

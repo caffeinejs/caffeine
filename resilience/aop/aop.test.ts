@@ -7,6 +7,7 @@ import {
   type JoinPoint,
   type MethodAspect,
   Profile,
+  reflect,
   Scopes,
   token,
 } from '@caffeinejs/di'
@@ -971,6 +972,39 @@ describe('other aspects', () => {
     }
   }
 
+  class Quote {
+    received: number[] = []
+
+    @Retry('inventory')
+    async price(units: number): Promise<number> {
+      this.received.push(units)
+      if (this.received.length < 2) {
+        throw new Error('stale')
+      }
+      return units
+    }
+  }
+
+  // Rewrites the argument on the way in, as an aspect that normalizes its input may.
+  class RoundUp implements MethodAspect<Quote> {
+    before(jp: JoinPoint<Quote>): void {
+      jp.args[0] = (jp.args[0] as number) + 1
+    }
+  }
+
+  // An aspect inside the retry that rewrites its arguments must start every attempt from the caller's.
+  it('hands every attempt the caller’s arguments, whatever an aspect inside the retry did to its own', async () => {
+    const { di } = await containerWith(di => {
+      di.bind(Quote, t => t.toSelf())
+      di.aspect(RoundUp, s => s.toSelf().pointcuts($aop.forClass(Quote, 'price')))
+    })
+    const quote = di.get(Quote)
+
+    await expect(quote.price(10)).resolves.toBe(11)
+
+    expect(quote.received).toEqual([11, 11])
+  })
+
   // A retry outside a transaction aspect must give each attempt a transaction of its own.
   it('runs an aspect with no order once per attempt, inside the retry', async () => {
     log.length = 0
@@ -1052,14 +1086,15 @@ describe('preparing a class', () => {
   })
 
   class StaticLoader {
-    @Retry('inventory')
     static async load(): Promise<string> {
       return 'ok'
     }
   }
+  // Written past the decorator, which refuses a static method: nothing would ever weave it.
+  reflect.set(StaticLoader, Retry, { preset: 'inventory', repeatable: false }, 'load', { static: true })
 
   // No container builds a static method, so nothing would weave it: refused rather than silently ignored.
-  it('refuses an annotation on a static method', async () => {
+  it('refuses an annotation written on a static method', async () => {
     const { di } = await containerWith(di => di.bind(StaticLoader, t => t.toSelf()))
     const aspect = di.get(ResilienceAspect)
 
@@ -1068,24 +1103,21 @@ describe('preparing a class', () => {
     )
   })
 
-  class PrivateLoader {
-    @Retry('inventory')
-    async #load(): Promise<string> {
+  class NamedLoader {
+    async load(): Promise<string> {
       return 'ok'
     }
-
-    async load(): Promise<string> {
-      return this.#load()
-    }
   }
+  // Written by name for a member the prototype has no method for, as a #-private one is.
+  reflect.set(NamedLoader, Retry, { preset: 'inventory', repeatable: false }, 'missing')
 
   // A private method is called by name inside its class, never through a property, so nothing would weave it.
-  it('refuses an annotation on a private method', async () => {
-    const { di } = await containerWith(di => di.bind(PrivateLoader, t => t.toSelf()))
+  it('refuses an annotation written for a member that is not a method of the prototype', async () => {
+    const { di } = await containerWith(di => di.bind(NamedLoader, t => t.toSelf()))
     const aspect = di.get(ResilienceAspect)
 
-    expect(() => aspect.prepare(PrivateLoader)).toThrow(
-      'Cannot weave "PrivateLoader.#load": @Retry is on a private method, which is never woven',
+    expect(() => aspect.prepare(NamedLoader)).toThrow(
+      'Cannot weave "NamedLoader.missing": @Retry is on a private method, which is never woven',
     )
   })
 

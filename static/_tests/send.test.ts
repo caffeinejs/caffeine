@@ -1,5 +1,4 @@
-import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, open, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -24,7 +23,15 @@ import { Millisecond } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, inject, it, vi } from 'vitest'
 
 import { buildStatic } from '../build/index.js'
-import { ErrSendFileUnavailable, sendFile, staticFiles, type StaticConfigurer } from '../index.js'
+import {
+  assetIntegrity,
+  assetURL,
+  ErrStaticFileUnavailable,
+  sendFile,
+  staticFiles,
+  type StaticConfigurer,
+} from '../index.js'
+import { descriptorsOn, holdThreadpool, within } from './threadpool.js'
 
 const { fixtures, fixtures2: other, spa } = inject('fixtures')
 
@@ -311,7 +318,7 @@ describe('sendFile', () => {
   })
 
   // The 503 goes out while the open still waits, so nothing reads the descriptor it then gets: left open, every timed
-  // out request would hold one until the process exits. A FIFO keeps the open waiting until a writer comes.
+  // out request would hold one until the process exits. The held threadpool keeps the open waiting.
   it.skipIf(process.platform !== 'linux')('closes a file it opened after the handler timed out', async () => {
     const root = await mkdtemp(join(tmpdir(), 'caffeine-send-'))
 
@@ -328,19 +335,20 @@ describe('sendFile', () => {
       >
       app.mount(new Router().get('/pick', ctx => sendFile(ctx, 'slow.txt')))
       await app.bootstrap()
-      const fifo = join(await realpath(root), 'slow.txt')
-      await rm(fifo)
-      execFileSync('mkfifo', [fifo])
+      const file = join(await realpath(root), 'slow.txt')
+      const hold = await holdThreadpool()
 
-      expect((await app.request('/pick')).status).toBe(503)
-
-      // The writer's open completes the server's, and is then the only descriptor left on the FIFO.
-      const writer = await open(fifo, 'w')
       try {
-        await vi.waitFor(async () => expect(await descriptorsOn(fifo)).toBe(1))
+        expect((await within(app.request('/pick'), 'the 503')).status).toBe(503)
+
+        // The server's open runs, and what it does next waits: the file stays open until the threadpool is let go.
+        hold.passOne()
+        await vi.waitFor(() => expect(descriptorsOn(file)).toBe(1))
       } finally {
-        await writer.close()
+        await hold.release()
       }
+
+      await vi.waitFor(() => expect(descriptorsOn(file)).toBe(0))
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -371,7 +379,7 @@ describe('sendFile', () => {
     await app.bootstrap()
 
     expect((await app.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe('Cannot send a file: staticFiles(...) is not installed')
   })
 
@@ -397,7 +405,7 @@ describe('sendFile', () => {
 
     const res = await app.request('/nothing')
 
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe(
       'Cannot send a file: the request matched no route, so no mount can be found',
     )
@@ -421,7 +429,7 @@ describe('sendFile', () => {
     )
 
     expect((await app!.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
     expect((thrown as Error).message.split('\n')[0]).toBe('Cannot send a file: staticFiles(...) serves no root')
   })
 
@@ -440,16 +448,92 @@ describe('sendFile', () => {
     )
 
     expect((await started.request('/pick')).status).toBe(500)
-    expect(thrown).toBeInstanceOf(ErrSendFileUnavailable)
-    expect((thrown as ErrSendFileUnavailable).code).toBe('ERR_SEND_FILE_UNAVAILABLE')
+    expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
+    expect((thrown as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
     expect((thrown as Error).message.split('\n')[0]).toBe(`Cannot send a file from "${other}": no mount serves it`)
   })
+
+  // The live mount is first, so a lookup that takes `mounts[0]` finds it and fails: only the skip answers 200.
+  it('skips a live mount when no root is given', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+
+    try {
+      await writeFile(join(live, 'new.txt'), 'new')
+      const started = await start(
+        s => s.serve(live, { mode: 'live', prefix: '/up' }).serve(fixtures),
+        new Router().get('/pick', ctx => sendFile(ctx, 'hello.txt')),
+      )
+
+      const res = await started.request('/pick')
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('hello static world\n')
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses sendFile without a root when only a live mount is served', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+    let thrown: unknown
+
+    try {
+      await writeFile(join(live, 'a.txt'), 'a')
+      const started = await start(
+        s => s.serve(live, { mode: 'live' }),
+        new Router().get('/pick', ctx => {
+          try {
+            return sendFile(ctx, 'a.txt')
+          } catch (err) {
+            thrown = err
+            throw err
+          }
+        }),
+      )
+
+      expect((await started.request('/pick')).status).toBe(500)
+      expect(thrown).toBeInstanceOf(ErrStaticFileUnavailable)
+      expect((thrown as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
+      expect((thrown as Error).message).toContain('live mode')
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses sendFile, assetURL and assetIntegrity on a live mount named by root', async () => {
+    const live = await mkdtemp(join(tmpdir(), 'caffeine-send-live-'))
+    const thrown: Record<string, unknown> = {}
+    const attempt = (name: string, call: () => unknown) => {
+      try {
+        return call()
+      } catch (err) {
+        thrown[name] = err
+        throw err
+      }
+    }
+
+    try {
+      await writeFile(join(live, 'new.txt'), 'new')
+      const started = await start(
+        s => s.serve(live, { mode: 'live', prefix: '/up' }).serve(fixtures),
+        new Router()
+          .get('/send', ctx => attempt('sendFile', () => sendFile(ctx, 'new.txt', live)))
+          .get('/url', ctx => attempt('assetURL', () => assetURL(ctx, 'new.txt', live)))
+          .get('/integrity', ctx => attempt('assetIntegrity', () => assetIntegrity(ctx, 'new.txt', live))),
+      )
+
+      for (const path of ['/send', '/url', '/integrity']) {
+        expect((await started.request(path)).status).toBe(500)
+      }
+
+      expect(Object.keys(thrown)).toEqual(['sendFile', 'assetURL', 'assetIntegrity'])
+      for (const err of Object.values(thrown)) {
+        expect(err).toBeInstanceOf(ErrStaticFileUnavailable)
+        expect((err as ErrStaticFileUnavailable).code).toBe('ERR_STATIC_FILE_UNAVAILABLE')
+        expect((err as Error).message).toContain('live mode')
+      }
+    } finally {
+      await rm(live, { recursive: true, force: true })
+    }
+  })
 })
-
-/** How many of this process's descriptors are open on `path`. */
-async function descriptorsOn(path: string): Promise<number> {
-  const fds = await readdir('/proc/self/fd')
-  const targets = await Promise.all(fds.map(fd => readlink(`/proc/self/fd/${fd}`).catch(() => '')))
-
-  return targets.filter(target => target === path).length
-}

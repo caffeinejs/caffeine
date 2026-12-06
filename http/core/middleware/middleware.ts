@@ -44,11 +44,11 @@ export interface MiddlewareOptions {
 /**
  * The functional form of a middleware. Call `next` to continue; omit it to short-circuit.
  *
- * `V` names what the middleware reads and writes through `ctx.state`, and `C` what `ctx.config` carries:
+ * `V` names what the middleware reads and writes through `ctx.vars`, and `C` what `ctx.config` carries:
  *
  * ```ts
  * const tenancy: MiddlewareFn<{ tenant: Tenant }> = (ctx, next) => {
- *   ctx.state.set('tenant', resolve(ctx))
+ *   ctx.vars.set('tenant', resolve(ctx))
  *   next()
  * }
  * ```
@@ -64,7 +64,7 @@ export type MiddlewareFn<V = Record<never, never>, C = Record<never, never>> = (
  * ```ts
  * class Tagger implements Middleware {
  *   static get [kMiddlewareHook](): MiddlewareHook {
- *     return 'preHandler'
+ *     return 'onBeforeHandler'
  *   }
  *
  *   handle(ctx: IContext, next: Next) {

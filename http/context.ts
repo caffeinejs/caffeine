@@ -8,6 +8,7 @@ import type { RouteOptions } from './core/routing/options.js'
 import type { AuthenticationState } from './core/security/auth/authentication_state.js'
 import { type Principal } from './core/security/identity.js'
 import type { ContextPlatform } from './core/server/platform.js'
+import type { CompiledSerializer } from './core/validation/validation.js'
 import type { IRequest } from './request.js'
 
 /** The server capabilities available to this request. */
@@ -28,7 +29,8 @@ export interface ServerContext {
    * from graceful shutdown while Caffeine continues to observe the task. If the binding's promise fulfills
    * first, graceful shutdown still waits for the task.
    *
-   * @throws ErrWaitUntilClosed when called after response handoff, request expiry or forced shutdown.
+   * @throws ErrWaitUntilClosed when called after response handoff, the request's timeout, an answer taken back because
+   * an `onSend` hook failed or its cookies could not be signed, or a forced shutdown.
    */
   readonly waitUntil?: (work: Promise<unknown>) => void
 }
@@ -47,30 +49,51 @@ export class ErrWaitUntilClosed extends ErrCaffeineWebApplication {
 }
 
 /**
- * The values a request carries between the middlewares, guards and handler that serve it.
+ * The entries every request's `ctx.vars` may hold, whatever route it matched.
  *
- * `V` names what may be stored, and is declared where the routes are:
+ * Empty here. An application or an extension that writes an entry for any route augments it with its own field:
  *
  * ```ts
- * type Vars = { tenant: Tenant }
+ * import '@caffeinejs/http'
  *
- * const pets = new Router<Vars>('/pets')
- * pets.get('/', ctx => ctx.state.get('tenant'))
+ * declare module '@caffeinejs/http' {
+ *   interface ContextVariableMap {
+ *     requestTag?: string
+ *   }
+ * }
  * ```
  *
- * A key reads back `undefined` until something writes it, because whichever middleware writes it may not be
- * installed on the route being served.
+ * The import keeps the file a module, so the block adds to the package's types instead of replacing them. Every
+ * extension shares these names, so an extension picks one specific to it. An entry only some routes carry is declared
+ * where they are, with `Router.vars`.
+ *
+ * An entry holds `undefined` until something writes it, whatever its declared type: declare it optional when what
+ * writes it may not cover every route that reads it.
  */
-export class ContextState<V = Record<never, never>> {
-  #vars?: Map<string, unknown>
+export interface ContextVariableMap {}
 
-  get<K extends keyof V & string>(key: K): V[K] | undefined {
-    return this.#vars?.get(key) as V[K] | undefined
-  }
+/**
+ * The variables a request carries between the middlewares, hooks, guards and handler that serve it: what
+ * {@link ContextVariableMap} declares for every route, and what `V` adds.
+ *
+ * An entry is read as a property or with `get`, and written with `set`:
+ *
+ * ```ts
+ * ctx.vars.set('tenant', tenant)
+ * ctx.vars.tenant
+ * ```
+ *
+ * `get` and `set` are reserved: no entry can take either name. Nothing else is inherited: test for a key with
+ * `Object.hasOwn`, not `hasOwnProperty`.
+ */
+export type ContextVars<V = Record<never, never>> = Readonly<ContextVariableMap & V> &
+  VarsMethods<ContextVariableMap & V>
 
-  set<K extends keyof V & string>(key: K, value: V[K]): void {
-    ;(this.#vars ??= new Map()).set(key, value)
-  }
+// A class, never constructed, because a spread drops the methods of a class and keeps those of an interface: a copy of
+// `ctx.vars` holds the entries alone.
+declare class VarsMethods<E> {
+  get<K extends keyof E>(key: K): E[K]
+  set<K extends keyof E>(key: K, value: E[K]): void
 }
 
 /** How {@link IContext.header} writes a response header. */
@@ -105,8 +128,11 @@ export interface IContext<
    */
   get platform(): ContextPlatform
 
-  /** The values this request carries between the middlewares, guards and handler serving it. */
-  get state(): ContextState<V>
+  /**
+   * The variables this request carries between the middlewares, guards and handler serving it. One object for the life
+   * of the request.
+   */
+  get vars(): ContextVars<V>
 
   /**
    * The application configuration, as a snapshot: one object for the life of this context, taken the first time
@@ -120,10 +146,28 @@ export interface IContext<
   get statusCode(): number
 
   /**
-   * Aborts when the client leaves before the answer is out, and on a timed route when its handler timeout fires. An
-   * answer sent in full never aborts it, so work a handler started may outlive the answer under it.
+   * Aborts when the client leaves before the answer is out, or the answer could not leave whole, and on a timed route
+   * when its handler timeout fires. An answer sent in full never aborts it, so work a handler started may outlive the
+   * answer under it.
    */
   get signal(): AbortSignal
+
+  /**
+   * Whether the request's first pass is over: the route's handler timeout fired, a forced close cut the request, or its
+   * answer was taken back because an `onSend` hook failed or its cookies could not be signed. Another answer is on its
+   * way, and what the handler settles with later is not sent. Unlike {@link signal}, a client that left does not set
+   * it.
+   */
+  get expired(): boolean
+
+  /**
+   * The route's compiled response serializer for `status` and the answer's media type `type`, `'application/json'` by
+   * default; `undefined` when its schema declares none.
+   *
+   * @throws ErrInvalidPayloadType when the status's response `content` declares a schema and lists neither `type` nor
+   * `'*\/*'`
+   */
+  serializerFor(status: number, type?: string): CompiledSerializer | undefined
 
   /**
    * The request's principal. The authentication hook is the expected writer; a handler that needs a

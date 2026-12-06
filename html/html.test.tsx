@@ -132,7 +132,7 @@ function htmlApp(defaults?: Partial<HTMLDefaults>) {
 }
 
 describe('HTML', () => {
-  // Without a Responder setting it, Fastify answers a returned string with text/plain and a browser shows
+  // Without a Responder setting it, a returned string is answered with text/plain and a browser shows
   // the markup as source. Answering HTML under the right content type is the package's reason to exist.
   it('answers with text/html', async () => {
     const app = htmlApp()
@@ -196,7 +196,7 @@ describe('HTML', () => {
   })
 
   // The plugin's autoDoctype setting only matters if it survives onto the route and back out
-  // in respond() — the only route a Responder has to application state. Content-Type has no app-level
+  // in respond(), through the route's options. Content-Type has no app-level
   // default, so it stays the hardcoded one here.
   it('applies the application defaults', async () => {
     const app = htmlApp({ autoDoctype: false })

@@ -91,7 +91,7 @@ describe('the signal a store call carries', () => {
     }
     close = () => app.close()
     // Ahead of the cache's own store hook: what is counted is every send the server starts.
-    app.hook('onSend', () => {
+    app.onSend(() => {
       sends.n++
     })
     app
@@ -232,7 +232,7 @@ describe('the signal a store call carries', () => {
     expect(store.signalOf('get')?.aborted).toBe(false)
 
     socket.destroy()
-    // As on Fastify, the request goes on after its client left: the handler runs and the store hook writes. That write
+    // The request goes on after its client left: the handler runs and the store hook writes. That write
     // gets no signal, so a store that hangs on it would hold the shutdown.
     store.hang = false
     await whenAborted(store.signalOf('get')!)

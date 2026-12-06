@@ -19,11 +19,11 @@ example\:petstore: export DATABASE_URL ?= postgresql://petstore:petstore@localho
 example\:petstore: export CAFFEINE_PROFILES ?= telemetry
 # Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
 # that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
-example\:petstore: ## run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)
+example\:petstore: ## run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)
 	@$(MAKE) build:cli
 	@docker compose -f examples/03-petstore/docker-compose.yml up -d --wait --wait-timeout 60 \
-		postgres otel-collector prometheus grafana || { \
-		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres otel-collector prometheus grafana; \
+		postgres otel-collector prometheus tempo grafana || { \
+		docker compose -f examples/03-petstore/docker-compose.yml logs --tail 100 postgres otel-collector prometheus tempo grafana; \
 		exit 1; \
 	}
 	@npm run build
@@ -63,23 +63,47 @@ example\:watt: ## run the Watt example (entrypoint at http://127.0.0.1:3042/shop
 	@node_modules/.bin/wattpm start examples/05-watt
 
 .PHONY: example\:ad-exchange
-example\:ad-exchange: ## run the ad exchange example (8 VLatte DSPs in Docker, exchange on host at http://127.0.0.1:9500)
+# config/application-telemetry.yaml: telemetry on, to the collector started below.
+example\:ad-exchange: export CAFFEINE_PROFILES ?= telemetry
+example\:ad-exchange: ## run the ad exchange example (8 VLatte DSPs, Prometheus, Tempo, Grafana in Docker; exchange on host at http://127.0.0.1:9500)
 	@docker compose -f examples/06-ad-exchange/docker-compose.yml up -d --wait --wait-timeout 60 \
-		dsp-alpha dsp-bravo dsp-charlie dsp-delta dsp-echo dsp-dead dsp-slow dsp-flaky || { \
+		dsp-alpha dsp-bravo dsp-charlie dsp-delta dsp-echo dsp-dead dsp-slow dsp-flaky \
+		otel-collector prometheus tempo grafana || { \
 		docker compose -f examples/06-ad-exchange/docker-compose.yml logs --tail 100; \
 		exit 1; \
 	}
 	@npm run build
+# The ports are the ones config/application.yaml and docker-compose.yml set.
+	@printf '\n'
+	@printf '%-16s %s\n' 'Ad exchange' 'http://127.0.0.1:9500' 'Grafana' 'http://localhost:9501' \
+		'Prometheus' 'http://localhost:9502' 'OTel Collector' 'http://localhost:9503 (OTLP over HTTP)' \
+		'Load test' 'make example:ad-exchange-load' 'Traffic' 'make example:ad-exchange-traffic'
+	@printf '\n'
 	@cd examples/06-ad-exchange && ../../node_modules/.bin/tsx src/main.ts
 
 .PHONY: example\:ad-exchange-load
 example\:ad-exchange-load: ## load test a running ad exchange example (fails when p99 or the fill rate miss their budget)
 	@node_modules/.bin/tsx examples/06-ad-exchange/load/load.ts
 
+.PHONY: example\:ad-exchange-traffic
+example\:ad-exchange-traffic: ## send a running ad exchange example steady traffic with bursts, until Ctrl+C
+	@node_modules/.bin/tsx examples/06-ad-exchange/load/traffic.ts
+
+.PHONY: example\:blog
+# Not a prerequisite: make 3.81 keeps the backslash in a prerequisite name, so `build\:cli` there names a target
+# that does not exist and the CLI is never built; `$(MAKE)` resolves the name the way the command line does.
+example\:blog: ## run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)
+	@$(MAKE) build:cli
+	@npm run build
+# nodemon runs here, not through `npm run dev`, so it lacks npm's PATH: its command runs `tsx` from node_modules/.bin.
+	@cd examples/07-blog && PATH="$(CURDIR)/node_modules/.bin:$$PATH" nodemon
+
 help::
-	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Grafana in Docker; app on host at http://localhost:9999)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore" "run the petstore example (Postgres, Prometheus, Tempo, Grafana in Docker; app on host at http://localhost:9999)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:petstore-devtools" "run the devtools UI for a running petstore example (UI at http://127.0.0.1:9091)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:spa-dashboard" "run the SPA dashboard example (app on host at http://127.0.0.1:9010)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:watt" "run the Watt example (entrypoint at http://127.0.0.1:3042/shop, probes at http://127.0.0.1:9090)"
-	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange" "run the ad exchange example (8 VLatte DSPs in Docker, exchange on host at http://127.0.0.1:9500)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange" "run the ad exchange example (8 VLatte DSPs, Prometheus, Tempo, Grafana in Docker; exchange on host at http://127.0.0.1:9500)"
 	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange-load" "load test a running ad exchange example (fails when p99 or the fill rate miss their budget)"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:ad-exchange-traffic" "send a running ad exchange example steady traffic with bursts, until Ctrl+C"
+	@printf "\033[36m%-20s\033[0m %s\n" "example:blog" "run the blog example in dev mode (rebuilds and reloads on every change; http://127.0.0.1:9020)"

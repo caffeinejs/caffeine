@@ -4,7 +4,7 @@ import { ErrFetchy } from '../errors.js'
 
 /**
  * Thrown by `@Retry()`, `exponential()` and the `RetryInterceptor` constructor when their options cannot work, by
- * `FetchyClient.create()` when an `attemptTimeout` is not shorter than its call timeout or an `idempotencyKeyHeader`
+ * `Fetchy.create()` when an `attemptTimeout` is not shorter than its call timeout or an `idempotencyKeyHeader`
  * has a fixed value, all before any request is sent, and by a call whose `backoff` or `shouldRetry` function returns a value the retry cannot use.
  */
 export class ErrFetchyInvalidRetryOptions extends ErrFetchy {
@@ -24,7 +24,7 @@ export class ErrFetchyInvalidRetryOptions extends ErrFetchy {
 }
 
 /**
- * Thrown by `FetchyClient.create()` when an operation carries `@Retry()` and the client has no `RetryInterceptor`,
+ * Thrown by `Fetchy.create()` when an operation carries `@Retry()` and the client has no `RetryInterceptor`,
  * which would leave the retry silently undone.
  */
 export class ErrFetchyRetryNotInstalled extends ErrFetchy {

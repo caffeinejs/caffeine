@@ -1,5 +1,5 @@
 import { CaffeineIoC } from '@caffeinejs/di'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
@@ -7,6 +7,7 @@ import { Args, Controller, Get, Post } from '../../decorators/index.js'
 import { HMACCookieSigner } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
 import { $p } from '../routing/picker.js'
+import type { Context } from './context.js'
 import { engineCompilers, portOf } from './parameters.js'
 
 @Controller('/picks')
@@ -193,5 +194,48 @@ describe('engineCompilers', () => {
     expect(compile).toThrow(ErrConfiguration)
     expect(compile).toThrow(expect.objectContaining({ code: 'ERR_CONFIGURATION' }))
     expect(compile).toThrow('Cannot compile a parameter of type "nope": no picker reads it')
+  })
+})
+
+// An argument read asynchronously can settle after the route timeout expired the request, while its 503 is still on
+// its way: the handler must not start then, through either compiler.
+describe('engine compilers after the route timeout', () => {
+  function expiring(): { ctx: Context; pick: ReturnType<typeof $p.pick>; settle(): void } {
+    const reason = new Error('The request was not answered in time')
+    const ctx = { expired: false, signal: AbortSignal.abort(reason) } as unknown as Context
+    let settle!: () => void
+    const pick = $p.pick(
+      () =>
+        new Promise<string>(resolve => {
+          settle = () => {
+            ;(ctx as { expired: boolean }).expired = true
+            resolve('late')
+          }
+        }),
+      { async: true },
+    )
+    return { ctx, pick, settle: () => settle() }
+  }
+
+  it('starts no handler whose asynchronous argument settled after the request expired', async () => {
+    const { ctx, pick, settle } = expiring()
+    const fn = vi.fn()
+    const handle = engineCompilers.handler([pick], fn)
+
+    const result = handle(ctx, undefined)
+    settle()
+    await result
+
+    expect(fn).toHaveBeenCalledTimes(0)
+  })
+
+  it('hands no arguments to a dispatch once an asynchronous one settled after the request expired', async () => {
+    const { ctx, pick, settle } = expiring()
+    const args = engineCompilers.args([pick])
+
+    const result = args(ctx, undefined)
+    settle()
+
+    await expect(result).rejects.toBe(ctx.signal.reason)
   })
 })

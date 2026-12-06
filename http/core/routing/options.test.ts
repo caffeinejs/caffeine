@@ -391,7 +391,7 @@ describe('route options', () => {
   it('reads empty options when no route matched', async () => {
     const seen: unknown[] = []
     const built = createWebApplication({ adapter: node() })
-      .hook('onRequest', ctx => void seen.push(ctx.options))
+      .onRequest(ctx => void seen.push(ctx.options))
       .mount(new Router('/r').config({ testA: 'a' }).get('/', echo))
     app = built
     await built.bootstrap()

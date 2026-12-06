@@ -26,6 +26,9 @@
       "path": "./html"
     },
     {
+      "path": "./templating"
+    },
+    {
       "path": "./static"
     },
     {
@@ -42,6 +45,9 @@
     },
     {
       "path": "./resilience"
+    },
+    {
+      "path": "./idempotency"
     },
     {
       "path": "./o11y"

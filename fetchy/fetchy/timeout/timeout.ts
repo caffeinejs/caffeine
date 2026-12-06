@@ -2,7 +2,6 @@ import { type Duration, formatDuration, Millisecond, Second } from '@caffeinejs/
 import { errMessage } from '@caffeinejs/std/err'
 
 import { classOrMember } from '../decorators/decorator_util.js'
-import { configureClass, configureMethod } from '../decorators/registrar/registrar.js'
 import { ErrFetchy } from '../errors.js'
 
 // The largest delay `setTimeout` honours; above it, runtimes fire after 1 ms instead.
@@ -76,9 +75,5 @@ export function startTimeout(
 export function Timeout(timeout: Duration) {
   checkTimeout('@Timeout', timeout)
 
-  return classOrMember(
-    'Timeout',
-    (_target, context) => configureClass(context, spec => spec.timeout(timeout)),
-    context => configureMethod(context, spec => spec.timeout(timeout)),
-  )
+  return classOrMember('Timeout', spec => spec.timeout(timeout))
 }

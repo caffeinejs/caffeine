@@ -14,7 +14,7 @@ registerDefaultFormats()
  *
  * A validator reports the first issue a value breaks, its `code` the JSON Schema keyword (`minLength`, `required`).
  * TypeBox checks a `format` by what `registerFormat` from `@caffeinejs/application/schema` registered under its name;
- * loading this registers the formats Fastify's Ajv checks (`email`, `uuid`, `date-time`, …) for every name not
+ * loading this registers the formats `ajv-formats` checks (`email`, `uuid`, `date-time`, …) for every name not
  * registered yet, in the registry configuration validation shares.
  */
 export const typeBoxSchemaCompiler: SchemaCompiler = Object.freeze<SchemaCompiler>({
@@ -29,7 +29,7 @@ export const typeBoxSchemaCompiler: SchemaCompiler = Object.freeze<SchemaCompile
   serializer({ schema, context }) {
     let write: (value: unknown) => string
     try {
-      // The same JSON Schema Fastify hands fast-json-stringify, typed apart by each package.
+      // The JSON Schema fast-json-stringify takes, typed apart by each package.
       write = build(normalizeForAjv(toJSONSchema(schema, 'output', context)) as unknown as Schema)
     } catch (err) {
       throw new ErrConfiguration(

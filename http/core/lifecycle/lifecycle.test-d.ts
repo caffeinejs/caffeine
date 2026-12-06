@@ -2,7 +2,15 @@ import { expectTypeOf } from 'vitest'
 
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { ContextPlatform } from '../server/platform.js'
-import type { HookFn, SendPayload } from './lifecycle.js'
+import type {
+  HookFn,
+  HookName,
+  RequestHookMethods,
+  RequestHookName,
+  SendPayload,
+  ServerHookMethods,
+  ServerHooks,
+} from './lifecycle.js'
 import type { RouteDefinition } from './route_definition.js'
 
 /** What each hook point's function is handed, and that a request hook's context is the engine's. */
@@ -15,3 +23,8 @@ expectTypeOf<Parameters<HookFn<'onRequest'>>[0]['platform']>().toEqualTypeOf<Con
 
 // @ts-expect-error -- preValidation is not a hook point
 type _NotAHook = HookFn<'preValidation'>
+
+/** Every point has a method of its own name, and every point starts with "on". */
+expectTypeOf<keyof RequestHookMethods>().toEqualTypeOf<RequestHookName>()
+expectTypeOf<keyof ServerHookMethods>().toEqualTypeOf<keyof ServerHooks>()
+expectTypeOf<HookName>().toExtend<`on${string}`>()

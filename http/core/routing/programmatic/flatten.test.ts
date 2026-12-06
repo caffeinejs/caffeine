@@ -52,12 +52,6 @@ describe('default route names', () => {
     expect(groups[0].spec.routes[0].name).toBe(name)
   })
 
-  it('names a group after every parameter its path holds', () => {
-    const router = new Router('/geo/:lat-:lng').get('/', () => undefined)
-    const groups = flattenRouter(stateOf(router)!, new CaffeineIoC())
-    expect(groups[0].name).toBe('GeoLat-lng')
-  })
-
   it('keeps apart routes that differ only in the text beside a parameter', () => {
     const router = new Router('/doc').get('/:name.json', () => undefined).get('/:name.xml', () => undefined)
     const groups = flattenRouter(stateOf(router)!, new CaffeineIoC())

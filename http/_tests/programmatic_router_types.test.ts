@@ -100,13 +100,13 @@ describe('handler context', () => {
     })
   })
 
-  it('takes the group path into account', () => {
-    const router = new Router('/pets/:petID')
-
-    router.get('/orders/:orderID').handler(ctx => {
-      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ petID: string; orderID: string }>()
+  it('joins the group path to the route path it declares', () => {
+    const router = new Router('/pets').get('/orders/:orderID', ctx => {
+      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ orderID: string }>()
       return ctx.body()
     })
+
+    expectTypeOf<RoutesOf<typeof router>['path']>().toEqualTypeOf<'/pets/orders/:orderID'>()
   })
 
   it('lets a declared schema win over the path', () => {
@@ -122,10 +122,10 @@ describe('handler context', () => {
   })
 
   it('types every parameter a segment holds, under the group path too', () => {
-    const geo = new Router('/geo/:region')
+    const geo = new Router('/geo')
 
     geo.get('/near/:lat-:lng').handler(ctx => {
-      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ region: string; lat: string; lng: string }>()
+      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ lat: string; lng: string }>()
       expectTypeOf(ctx.req.param().lng).toEqualTypeOf<string>()
       return ctx.body()
     })
@@ -136,18 +136,17 @@ describe('handler context', () => {
       if (params.lat !== undefined) {
         expectTypeOf(params.lng).toEqualTypeOf<string>()
       }
-      expectTypeOf(params.region).toEqualTypeOf<string>()
       return ctx.body()
     })
 
     geo.get('/at/:hour(^\\d{2})h:minute(^\\d{2})m').handler(ctx => {
-      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ region: string; hour: string; minute: string }>()
+      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ hour: string; minute: string }>()
       return ctx.body()
     })
 
     geo
       .get('/near/:lat-:lng')
-      .schema({ params: $t.Object({ region: $t.String(), lat: $t.Number(), lng: $t.Number() }) })
+      .schema({ params: $t.Object({ lat: $t.Number(), lng: $t.Number() }) })
       .handler(ctx => {
         expectTypeOf(ctx.req.param().lat).toEqualTypeOf<number>()
         return ctx.body()
@@ -560,14 +559,17 @@ describe('mount', () => {
 })
 
 describe('request variables', () => {
-  type Vars = { tenant: string; count: number }
+  type Vars = { tenant: string; count: number; trace?: string }
 
-  it('types what the handler reads back, as possibly unwritten', () => {
+  it('types what the handler reads back as the router declared it', () => {
     const router = new Router('/pets').vars<Vars>()
 
     router.get('/').handler(ctx => {
-      expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
-      expectTypeOf(ctx.state.get('count')).toEqualTypeOf<number | undefined>()
+      expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
+      expectTypeOf(ctx.vars.get('count')).toEqualTypeOf<number>()
+      expectTypeOf(ctx.vars.get('trace')).toEqualTypeOf<string | undefined>()
+      expectTypeOf(ctx.vars.tenant).toEqualTypeOf<string>()
+      expectTypeOf(ctx.vars.trace).toEqualTypeOf<string | undefined>()
       return ctx.body()
     })
   })
@@ -577,9 +579,11 @@ describe('request variables', () => {
 
     router.get('/').handler(ctx => {
       // @ts-expect-error 'nope' is not a declared variable
-      ctx.state.get('nope')
+      ctx.vars.get('nope')
+      // @ts-expect-error 'nope' is not a declared variable
+      void ctx.vars.nope
       // @ts-expect-error tenant is a string
-      ctx.state.set('tenant', 1)
+      ctx.vars.set('tenant', 1)
       return ctx.body()
     })
   })
@@ -589,18 +593,15 @@ describe('request variables', () => {
 
     router.get('/').handler(ctx => {
       // @ts-expect-error the router declared no variables, so there is no key to write
-      ctx.state.set('tenant', 'acme')
+      ctx.vars.set('tenant', 'acme')
       return ctx.body()
     })
   })
 
   it('keeps the group path typed, which naming a type argument would not', () => {
-    const router = new Router('/pets/:petID').vars<Vars>()
+    const router = new Router('/pets').vars<Vars>().get('/:id', ctx => ctx.body())
 
-    router.get('/:id').handler(ctx => {
-      expectTypeOf(ctx.req.param()).toEqualTypeOf<{ petID: string; id: string }>()
-      return ctx.body()
-    })
+    expectTypeOf<RoutesOf<typeof router>['path']>().toEqualTypeOf<'/pets/:id'>()
   })
 
   it('survives a schema, an injection, a nested group and a blend', () => {
@@ -611,13 +612,13 @@ describe('request variables', () => {
       .schema({ params: $t.Object({ id: $t.Integer() }) })
       .inject({ greeter: Greeter })
       .handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       })
 
     router.group('/nested', r =>
       r.get('/x').handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       }),
     )
@@ -627,7 +628,7 @@ describe('request variables', () => {
     blend(one)
       .get('/b')
       .handler(ctx => {
-        expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+        expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
         return ctx.body()
       })
   })

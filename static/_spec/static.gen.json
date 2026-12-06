@@ -29,6 +29,10 @@
               {
                 "const": "scan",
                 "type": "string"
+              },
+              {
+                "const": "live",
+                "type": "string"
               }
             ]
           },
@@ -43,11 +47,101 @@
               }
             ]
           },
+          "negotiate": {
+            "type": "object",
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unmatched": {
+                "anyOf": [
+                  {
+                    "const": "preferred",
+                    "type": "string"
+                  },
+                  {
+                    "const": "not-acceptable",
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "trailingSlash": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "anyOf": [
+                  {
+                    "const": "serve",
+                    "type": "string"
+                  },
+                  {
+                    "const": "not-found",
+                    "type": "string"
+                  }
+                ]
+              },
+              "directory": {
+                "anyOf": [
+                  {
+                    "const": "redirect",
+                    "type": "string"
+                  },
+                  {
+                    "const": "serve",
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "dotfiles": {
+            "anyOf": [
+              {
+                "const": "well-known",
+                "type": "string"
+              },
+              {
+                "const": "ignore",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "type": "string"
+              },
+              {
+                "const": "allow",
+                "type": "string"
+              }
+            ]
+          },
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "openapi": {
+            "type": "boolean"
+          },
           "unrouted": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "listing": {
+            "type": "boolean"
+          },
+          "fallback": {
+            "type": "string"
           },
           "cacheControl": {
             "type": "string"

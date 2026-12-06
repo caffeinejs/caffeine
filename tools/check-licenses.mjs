@@ -95,7 +95,7 @@ function resolveDepLockPath(packages, fromLockPath, depName) {
 
 /**
  * Every package installing the workspace brings: its dependencies with all of theirs, and its required peers. A peer
- * is checked alone: it is a host such as vite or fastify that the application installs for itself, and what the host
+ * is checked alone: it is a host such as vite that the application installs for itself, and what the host
  * brings is the application's choice.
  */
 function collectProductionTree(packages, workspaceRel, manifest) {

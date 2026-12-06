@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { newClient } from '../client_builder.js'
 import { API } from '../decorators/api.js'
 import { Callback } from '../decorators/callback.js'
 import { HeaderMap } from '../decorators/header_map.js'
@@ -14,6 +13,7 @@ import {
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
 } from '../errors.js'
+import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { NoRetry } from '../retry/index.js'
 import { TestTransportFactory } from '../transport.testkit.js'
@@ -120,7 +120,7 @@ describe('verb decorators', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyClientNotBuilt)
     expect((error as ErrFetchyClientNotBuilt).message.split('\n')[0]).toBe(
-      'Cannot call "list": "this" is not a client built by FetchyClient.create() that includes it',
+      'Cannot call "list": "this" is not a client built by Fetchy.create() that includes it',
     )
   })
 
@@ -153,7 +153,7 @@ describe('verb decorators', () => {
 
     expect(error).toBeInstanceOf(ErrFetchyClientNotBuilt)
     expect((error as ErrFetchyClientNotBuilt).message.split('\n')[0]).toBe(
-      'Cannot call "list": "this" is not a client built by FetchyClient.create() that includes it',
+      'Cannot call "list": "this" is not a client built by Fetchy.create() that includes it',
     )
   })
 

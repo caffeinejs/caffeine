@@ -7,12 +7,16 @@ import {
   malformedArgument,
 } from './errors.js'
 import { FetchyHeaders } from './headers.js'
-import { isFormData, isFormDataLike } from './internal/form_data.js'
-import type { ParamDescriptor, URLParamDescriptor } from './internal/param_descriptor.js'
+import { isAnyFormData } from './internal/form_data.js'
+import type { ParamDescriptor, PathParamDescriptor, URLParamDescriptor } from './internal/param_descriptor.js'
+import { PLACEHOLDER } from './internal/path_util.js'
 import { FetchyRequest } from './request.js'
-import { appendPart, JSONRequestBodyConverter, type RequestBodyConverter } from './request_body_converter.js'
-
-const PLACEHOLDER = /\{(\w+)\}/g
+import {
+  appendFormValue,
+  appendPart,
+  JSONRequestBodyConverter,
+  type RequestBodyConverter,
+} from './request_body_converter.js'
 
 // A path segment that sends a call to another path: nothing, a dot or two dots, written as such or as `%2e`. A URL
 // parser drops a "." segment and resolves ".." against the segment before it, and many servers merge the slashes around
@@ -34,15 +38,12 @@ const TEXT_PLAIN_UTF8 = 'text/plain;charset=UTF-8'
 const FORM_URL_ENCODED_UTF8 = 'application/x-www-form-urlencoded;charset=UTF-8'
 
 // A parameter the compiled path does not already place. `key` is ready to use as is: a query key is encoded and
-// carries its `=`, a header name is lowercased.
+// carries its `=`, a header name is lowercased. `declared` is the parameter as an error names it.
 interface CompiledParam {
   kind: Exclude<ParamDescriptor['kind'], 'path'>
   key: string
   index: number
-}
-
-function isURLParam(param: ParamDescriptor): param is URLParamDescriptor {
-  return param.kind === 'path' || param.kind === 'query' || param.kind === 'query-map' || param.kind === 'query-name'
+  declared: ParamDescriptor
 }
 
 // A query key or value, percent-encoded so that only RFC 3986's unreserved characters stay as they are.
@@ -58,14 +59,14 @@ function queryKey(key: string): string {
 function compileParam(param: Exclude<ParamDescriptor, { kind: 'path' }>): CompiledParam {
   switch (param.kind) {
     case 'query':
-      return { kind: param.kind, key: queryKey(param.key), index: param.index }
+      return { kind: param.kind, key: queryKey(param.key), index: param.index, declared: param }
     case 'header':
-      return { kind: param.kind, key: param.key.toLowerCase(), index: param.index }
+      return { kind: param.kind, key: param.key.toLowerCase(), index: param.index, declared: param }
     case 'form-field':
     case 'part':
-      return { kind: param.kind, key: param.key, index: param.index }
+      return { kind: param.kind, key: param.key, index: param.index, declared: param }
     default:
-      return { kind: param.kind, key: '', index: param.index }
+      return { kind: param.kind, key: '', index: param.index, declared: param }
   }
 }
 
@@ -75,13 +76,12 @@ function compileParam(param: Exclude<ParamDescriptor, { kind: 'path' }>): Compil
  * @throws TypeError when `baseURL` is not empty and is not an absolute URL.
  */
 export class RequestBuilder {
-  // The path split around its placeholders: `segments[i]` precedes the argument at `slots[i]`, whose placeholder is
-  // `slotKeys[i]` and sits in the query the path writes when `slotInQuery[i]`, and the last segment closes the path.
+  // The path split around its placeholders: `segments[i]` precedes the argument of `slots[i]`, whose placeholder sits
+  // in the query the path writes when `slotInQuery[i]`, and the last segment closes the path.
   private readonly segments: string[] = []
-  private readonly slots: number[] = []
-  private readonly slotKeys: string[] = []
+  private readonly slots: PathParamDescriptor[] = []
   private readonly slotInQuery: boolean[] = []
-  private readonly params: CompiledParam[] = []
+  private readonly params: CompiledParam[]
   private readonly headers: Record<string, string> = {}
   private readonly bodyConverter: RequestBodyConverter
   private readonly origin: string = ''
@@ -109,11 +109,10 @@ export class RequestBuilder {
 
     for (const match of meta.path.matchAll(PLACEHOLDER)) {
       // The client refuses a route with a placeholder no `@Param` fills before it builds any request.
-      const param = meta.params.find(p => p.kind === 'path' && p.key === match[1])!
+      const param = meta.params.find((p): p is PathParamDescriptor => p.kind === 'path' && p.key === match[1])!
 
       this.segments.push(segment + meta.path.slice(last, match.index))
-      this.slots.push(param.index)
-      this.slotKeys.push(match[1])
+      this.slots.push(param)
       this.slotInQuery.push(queryStart !== -1 && match.index > queryStart && match.index < written.length)
       segment = ''
       last = match.index + match[0].length
@@ -128,11 +127,7 @@ export class RequestBuilder {
 
     this.querySeparator = queryStart === -1 ? '?' : /[?&]$/.test(written) ? '' : '&'
 
-    for (const param of meta.params) {
-      if (param.kind !== 'path') {
-        this.params.push(compileParam(param))
-      }
-    }
+    this.params = meta.params.filter(param => param.kind !== 'path').map(param => compileParam(param))
 
     for (const [name, value] of meta.headers) {
       this.headers[name] = value
@@ -154,13 +149,14 @@ export class RequestBuilder {
     let suspects: number[] | undefined
 
     for (let i = 0; i < this.slots.length; i++) {
-      const value = args[this.slots[i]]
+      const slot = this.slots[i]
+      const value = args[slot.index]
 
       if (value === undefined || value === null) {
-        throw new ErrFetchyMissingPathArgument(this.meta.httpMethod, this.meta.path, this.slotKeys[i], value)
+        throw new ErrFetchyMissingPathArgument(this.meta.httpMethod, this.meta.path, slot.key, value)
       }
 
-      const encoded = this.encode(value, this.slotInQuery[i] ? encodeQuery : encodeURIComponent, i)
+      const encoded = this.encode(value, this.slotInQuery[i] ? encodeQuery : encodeURIComponent, slot)
 
       // `encodeURIComponent` leaves a dot alone and encodes `%`, so only these arguments can make such a segment.
       if (encoded.length < 3 && (encoded === '' || encoded === '.' || encoded === '..')) {
@@ -191,14 +187,14 @@ export class RequestBuilder {
 
       switch (param.kind) {
         case 'query':
-          query = this.appendQueryEntry(query, param.key, value, param)
+          query += this.queryEntries(param.key, value, param)
           break
         case 'query-map':
-          query = this.appendQueryArgument(query, value, param)
+          query += this.queryArgument(value, param)
           break
         case 'query-name':
           if (value !== undefined && value !== null) {
-            query += `${query === '' ? '?' : '&'}${this.encode(value, encodeQuery, param)}`
+            query += `&${this.encode(value, encodeQuery, param.declared)}`
           }
           break
         case 'header':
@@ -212,9 +208,7 @@ export class RequestBuilder {
           break
         case 'form-field':
           formFields ??= new URLSearchParams()
-          if (value !== undefined && value !== null) {
-            formFields.append(param.key, String(value))
-          }
+          appendFormValue(formFields, param.key, value)
           break
         case 'signal':
           signal = (value as AbortSignal | null | undefined) ?? undefined
@@ -238,7 +232,7 @@ export class RequestBuilder {
     if (body !== null && body !== undefined) {
       // Except over a FormData, of any implementation: the transport labels it with the boundary it encodes it under, so
       // any type set here would name no boundary, and the server would find no part.
-      if (typeof body === 'object' && (isFormData(body) || isFormDataLike(body))) {
+      if (isAnyFormData(body)) {
         headers.delete('content-type')
       } else if (!headers.has('content-type')) {
         const mediaType =
@@ -260,14 +254,11 @@ export class RequestBuilder {
       body = body.toString()
     }
 
-    // The query was built to open the URL's. After a query the path writes, it continues that one instead.
-    if (query !== '' && this.querySeparator !== '?') {
-      query = this.querySeparator + query.slice(1)
-    }
-
     // Ahead of a fragment the path writes, as in `@GET('/search?type=user#section')`: fetch sends nothing after a `#`.
     // Only the path can hold one: an argument's `#` is encoded.
     if (query !== '') {
+      // Every entry brings its own `&`, and the first one's gives way to what opens the query here.
+      query = this.querySeparator + query.slice(1)
       const fragment = path.indexOf('#')
       path = fragment === -1 ? path + query : path.slice(0, fragment) + query + path.slice(fragment)
     }
@@ -275,54 +266,46 @@ export class RequestBuilder {
     return new FetchyRequest(this.meta.httpMethod, this.origin, path, headers, body, signal)
   }
 
-  // `encode(text)` for an argument. encodeURIComponent throws a URIError for a lone surrogate, and only then.
-  // `at` is the path slot a path argument fills, or the compiled parameter of a query argument: read only on failure, so
-  // the happy path builds nothing for the error.
-  private encode(value: unknown, encode: (text: string) => string, at: number | CompiledParam): string {
+  // `encode(text)` for an argument. encodeURIComponent throws a URIError for a lone surrogate, and only then. `parameter`
+  // is the one the argument is bound to, which goes into the URL: only the error names it.
+  private encode(value: unknown, encode: (text: string) => string, parameter: ParamDescriptor): string {
     const text = String(value)
 
     try {
       return encode(text)
     } catch (error) {
       if (error instanceof URIError) {
-        const parameter: URLParamDescriptor =
-          typeof at === 'number'
-            ? { kind: 'path', key: this.slotKeys[at], index: this.slots[at] }
-            : this.parameterOf(at)
-        throw malformedArgument(this.meta.httpMethod, this.meta.path, parameter)
+        throw malformedArgument(this.meta.httpMethod, this.meta.path, parameter as URLParamDescriptor)
       }
       throw error
     }
   }
 
-  // The parameter as an error names it. Read on the error path only, from the declaration, since `param.key` is encoded.
-  private parameterOf(param: CompiledParam): URLParamDescriptor {
-    return this.meta.params.find(
-      (p): p is URLParamDescriptor => isURLParam(p) && p.index === param.index && p.kind === param.kind,
-    )!
-  }
-
-  private appendQueryEntry(query: string, key: string, value: unknown, param: CompiledParam): string {
+  // What a query argument adds to the query, each entry led by its `&`.
+  private queryEntries(key: string, value: unknown, param: CompiledParam): string {
     if (value === undefined || value === null) {
-      return query
+      return ''
     }
 
     if (Array.isArray(value)) {
+      let entries = ''
+
       for (const element of value) {
         if (element !== undefined && element !== null) {
-          query += `${query === '' ? '?' : '&'}${key}${this.encode(element, encodeQuery, param)}`
+          entries += `&${key}${this.encode(element, encodeQuery, param.declared)}`
         }
       }
-      return query
+
+      return entries
     }
 
-    return `${query}${query === '' ? '?' : '&'}${key}${this.encode(value, encodeQuery, param)}`
+    return `&${key}${this.encode(value, encodeQuery, param.declared)}`
   }
 
-  // A keyless Query() argument: a whole query, appended after the entries before it.
-  private appendQueryArgument(query: string, value: unknown, param: CompiledParam): string {
+  // What a keyless Query() argument, a whole query, adds to the query, led by `&`.
+  private queryArgument(value: unknown, param: CompiledParam): string {
     if (value === undefined || value === null) {
-      return query
+      return ''
     }
 
     if (typeof (value as Partial<QueryString>)[kQueryString] === 'function') {
@@ -337,15 +320,17 @@ export class RequestBuilder {
         throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, param.index, problem)
       }
 
-      return result === '' ? query : `${query}${query === '' ? '?' : '&'}${result}`
+      return result === '' ? '' : `&${result}`
     }
 
     if (value instanceof Map || value instanceof URLSearchParams) {
+      let entries = ''
+
       for (const [key, entry] of value) {
-        query = this.appendQueryEntry(query, this.encode(key, queryKey, param), entry, param)
+        entries += this.queryEntries(this.encode(key, queryKey, param.declared), entry, param)
       }
 
-      return query
+      return entries
     }
 
     throw invalidQueryArgument(this.meta.httpMethod, this.meta.path, param.index, 'type', value)
@@ -371,7 +356,7 @@ export class RequestBuilder {
         throw new ErrFetchyInvalidPathArgument(
           this.meta.httpMethod,
           this.meta.path,
-          this.slotKeys[suspects[k]],
+          this.slots[suspects[k]].key,
           segment,
         )
       }

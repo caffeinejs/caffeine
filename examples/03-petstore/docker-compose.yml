@@ -37,7 +37,7 @@ services:
   # Every port below is published on loopback only: Grafana lets anonymous visitors view, and none of these is meant
   # to be reached from the network.
 
-  # Receives the app's OTLP: metrics go on to Prometheus, traces are only logged, since nothing here stores them.
+  # Receives the app's OTLP: metrics go on to Prometheus, traces to Tempo.
   # Published on the host too, so the app run outside Docker (`make example:petstore`) can send to it.
   otel-collector:
     image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
@@ -46,6 +46,7 @@ services:
       - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
     depends_on:
       - prometheus
+      - tempo
     ports:
       - '127.0.0.1:4318:4318'
 
@@ -56,18 +57,31 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
       - '--web.enable-otlp-receiver'
+      # Five exports. With the default of 5 minutes, an app that stopped would keep its last in-flight counts.
+      - '--query.lookback-delta=5s'
     # 9090 and 9091 are the devtools and their UI on the host.
     ports:
       - '127.0.0.1:9092:9090'
 
-  # The petstore dashboard, provisioned with its datasource. Anonymous visitors may view; sign in as admin/admin to edit.
+  # Stores the traces the collector pushes. Only the collector and Grafana reach it, so it publishes no port.
+  tempo:
+    image: grafana/tempo:3.1.0@sha256:3076b8dcdfb32fd6bc5ccef85e7b7313e6199b9cb84366257fc17ecb696db5fd
+    command: ['-target=all', '-config.file=/etc/tempo.yaml']
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - petstore-tempo:/var/tempo
+
+  # The petstore dashboard, provisioned with its datasources. Anonymous visitors may view; sign in as admin/admin to edit.
   grafana:
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     depends_on:
       - prometheus
+      - tempo
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: 'true'
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      # The dashboard refreshes every second; Grafana refuses less than 5 by default.
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/petstore.json
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -78,3 +92,4 @@ services:
 
 volumes:
   petstore-pgdata:
+  petstore-tempo:

@@ -101,7 +101,7 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
   }))
   const named = new Set<string>()
 
-  context.server.hook('onRoute', route => {
+  context.server.onRoute(route => {
     if (route.options.oidcRoute === OIDC_ROUTE) {
       return
     }
@@ -124,7 +124,7 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
     }
   })
 
-  context.server.hook('onReady', () => {
+  context.server.onReady(() => {
     // A gate on a router or a controller sees that one's routes alone: a route elsewhere may name a scheme it cannot
     // see, so only a gate that sees every route of its server warns.
     if (!isServerScope(context.server)) {

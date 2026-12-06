@@ -122,7 +122,7 @@ describe('reading the body', () => {
     await expect(app.bootstrap()).rejects.toThrow('is not a whole number of bytes above 0')
   })
 
-  // A GET or HEAD body is never read, so a schema for it would refuse every request: refused where Fastify refuses it.
+  // A GET or HEAD body is never read, so a schema for it would refuse every request: refused at bootstrap.
   it('fails bootstrap() for a body schema on a route whose method carries no body', async () => {
     const router = new Router('/g')
       .get('/')
@@ -310,7 +310,7 @@ describe('validating the request', () => {
     expect((await problem(res)).detail).toBe('Invalid query string')
   })
 
-  // Fastify's order: params, body, querystring, headers.
+  // The order: params, body, querystring, headers.
   it('names the path parameters when both they and the body fail', async () => {
     const served = await serve(pets)
 
@@ -331,7 +331,7 @@ describe('validating the request', () => {
           additionalProperties: false,
         },
       })
-      .hook('onError', ctx => void (seen = { ...ctx.req.query() }))
+      .onError(ctx => void (seen = { ...ctx.req.query() }))
       .handler(() => 'ok')
     const served = await serve(router)
 
@@ -379,6 +379,54 @@ describe('validating the request', () => {
     const served = await serve(router)
 
     expect(await (await json(served, '/a', {})).json()).toEqual({ ok: true })
+  })
+
+  // The timeout expires the request while a validator is still out: no slot after it runs on a request whose 503 is
+  // still on its way.
+  it('runs no later validator once the route timeout expired the request', async () => {
+    let releaseParams!: () => void
+    const paramsHeld = new Promise<void>(resolve => {
+      releaseParams = resolve
+    })
+    let releaseError!: () => void
+    const errorHeld = new Promise<void>(resolve => {
+      releaseError = resolve
+    })
+    let erring!: () => void
+    const errored = new Promise<void>(resolve => {
+      erring = resolve
+    })
+    const headersValidate = vi.fn(() => ({ value: {} }))
+    const params: StandardSchemaV1<unknown, unknown> = {
+      '~standard': { version: 1, vendor: 'test', validate: value => paramsHeld.then(() => ({ value })) },
+    }
+    const headers: StandardSchemaV1<unknown, unknown> = {
+      '~standard': { version: 1, vendor: 'test', validate: headersValidate },
+    }
+    const router = new Router('/v')
+      .get('/:id')
+      .timeout(1 * Second)
+      .schema({ params, headers })
+      .handler(() => 'late')
+    app = createWebApplication()
+      .onError(async () => {
+        erring()
+        await errorHeld
+      })
+      .mount(router)
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = app.fetch(new Request('http://localhost/v/1'))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await errored
+    releaseParams()
+    await vi.advanceTimersByTimeAsync(0)
+    releaseError()
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(headersValidate).toHaveBeenCalledTimes(0)
   })
 
   it('keeps the headers a Zod headers slot does not declare', async () => {

@@ -2,7 +2,7 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 
 import { configuration } from '../../app.config.js'
 import { createContainer } from '../../app.container.js'
-import { type AdExchangeApp, buildApp } from '../../app.js'
+import { type AdExchangeApp, buildApp, type BuildAppOptions } from '../../app.js'
 import type { AdRequest } from '../../auction/auction.schemas.js'
 import type { DSPStatus } from '../../dsps/dsp.schemas.js'
 import { rootModule } from '../../root.gen.mod.js'
@@ -23,11 +23,13 @@ export interface Exchange {
 
 /**
  * Starts the whole application on a real socket, `test` profile, calling `dsps` and nothing else. `overrides` is
- * layered over the configuration last, as any later source would be.
+ * layered over the configuration last, as any later source would be. `telemetry` gives the SDK to run on; without it,
+ * telemetry is off.
  */
 export async function startExchange(
   dsps: readonly TestDSP[],
   overrides: Record<string, unknown> = {},
+  telemetry?: BuildAppOptions['telemetry'],
 ): Promise<Exchange> {
   const source = new InlineConfigSource({
     dsps: dsps.map(({ id, dsp, qps }) => (qps === undefined ? { id, url: dsp.origin } : { id, url: dsp.origin, qps })),
@@ -36,6 +38,7 @@ export async function startExchange(
   const app = buildApp(createContainer(rootModule), {
     logger: false,
     config: { ...configuration, sources: [...configuration.sources, source] },
+    telemetry,
   })
   const { address } = await app.run()
   return { app, origin: address.origin }

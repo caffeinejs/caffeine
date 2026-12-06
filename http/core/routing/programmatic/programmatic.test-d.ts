@@ -36,21 +36,21 @@ const _list: AnyRouter = [typed]
 // the engine's.
 new Router('/hooks')
   .vars<{ tenant: string }>()
-  .hook('onSend', (ctx, payload) => {
+  .onSend((ctx, payload) => {
     expectTypeOf(payload).toEqualTypeOf<SendPayload>()
-    expectTypeOf(ctx.state.get('tenant')).toEqualTypeOf<string | undefined>()
+    expectTypeOf(ctx.vars.get('tenant')).toEqualTypeOf<string>()
   })
-  .hook('onRequest', ctx => {
+  .onRequest(ctx => {
     expectTypeOf(ctx.platform).toEqualTypeOf<ContextPlatform>()
   })
   .get('/')
-  .hook('onError', (_ctx, err) => {
+  .onError((_ctx, err) => {
     expectTypeOf(err).toEqualTypeOf<Error>()
   })
   .handler(() => 'ok')
 
 // @ts-expect-error -- onRoute is a server hook: it is added on an application, a listener or a plugin
-new Router('/hooks').hook('onRoute', () => undefined)
+new Router('/hooks').onRoute(() => undefined)
 
 // @ts-expect-error A function given to use() takes (ctx, next)
 new Router('/u').use((_context: HTTPSetupContext) => undefined)
@@ -99,3 +99,48 @@ new Router('/raw').post('/').body('stream')
 new Router('/raw').post('/').body()
 // @ts-expect-error Not a mode
 new Router('/raw').post('/').body('bytes')
+
+// A router, group or mount path holds literal segments only: the routes under it hold the parameters.
+new Router('/users')
+new Router('/a::b')
+declare const runtimePath: string
+new Router(runtimePath)
+// @ts-expect-error A router path holds no parameter
+new Router('/user/:id')
+// @ts-expect-error A router path holds no wildcard
+new Router('/files/*')
+// @ts-expect-error A router path holds no optional segment
+new Router('/pets/:id?')
+// @ts-expect-error A wildcard before an escaped ":" is still a wildcard
+new Router('/files/*/a::b')
+// @ts-expect-error A last segment starting with an escaped ":" and ending in "?" is optional
+new Router('/::summary?')
+// @ts-expect-error Read rooted, as the router reads it
+new Router('::summary?')
+// @ts-expect-error Read without its trailing "/"
+new Router('/::summary?//')
+new Router('/a::b?c')
+// Each `::` is read on its own, however many the path holds.
+new Router(
+  '/a::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b::b',
+)
+// @ts-expect-error A group path holds no parameter
+new Router('/users').group('/:id', router => router)
+// @ts-expect-error A mount path holds no parameter
+new Router('/users').mount('/:id', new Router())
+declare const eitherPattern: '/users/:id' | '/teams/:team'
+// @ts-expect-error Every path a union names is checked
+new Router(eitherPattern)
+declare const oneOfTwo: '/users' | '/teams/:team'
+// @ts-expect-error Every path a union names is checked
+new Router(oneOfTwo)
+declare const literalUnion: '/users' | '/teams'
+new Router(literalUnion)
+// A plugin's group prefix is a router path too.
+new Router().extend(group => {
+  group.prefix('/tenants')
+  // @ts-expect-error A group prefix holds no parameter
+  group.prefix('/tenants/:id')
+  // @ts-expect-error A group path holds no parameter
+  group.path('/tenants/:id')
+})

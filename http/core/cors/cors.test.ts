@@ -739,32 +739,12 @@ describe('cors() on a router', () => {
     expect([under.status, outside.status, await outside.text()]).toEqual([404, 200, 'app'])
   })
 
-  // A "?" inside a segment is no optional parameter, and a "*" after a parameter is text, not a wildcard: the path keeps
-  // its children.
-  it.each([
-    ['/item-:id?', '/data', ['/item-123/data']],
-    ['/download/:id-file*name', '/child', ['/download/7-file*name/child']],
-  ])('answers preflights under a router at %s', async (path, route, urls) => {
-    const built = createWebApplication().mount(
-      new Router(path)
-        .use(cors(c => c.origins(A)))
-        .get(route)
-        .handler(() => 'ok'),
-    )
-    app = built
-    await built.bootstrap()
-
-    const statuses = await Promise.all(urls.map(async url => (await built.request(url, preflight(A, 'GET'))).status))
-
-    expect(statuses).toEqual(urls.map(() => 204))
-  })
-
   // A trailing slash never makes another route: the policy's `OPTIONS` answers a prefixed router's root at both forms.
   it.each(['/tenants/r', '/tenants/r/'])("answers a preflight to a prefixed router's root at %s", async url => {
     const built = createWebApplication().mount(
       new Router()
         .extend((group: { prefix(prefix: string): unknown }) => {
-          group.prefix('/tenants/:id')
+          group.prefix('/tenants/r')
         })
         .use(cors(c => c.origins(A)))
         .get('/', () => 'root'),

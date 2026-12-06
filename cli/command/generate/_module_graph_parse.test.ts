@@ -67,7 +67,7 @@ describe('module graph parse', () => {
     expect(parseDecoratedClasses(text)).toEqual({ exported: [], unexported: [], foreign: [] })
   })
 
-  // fetchy's @API only records a declaration; FetchyClient.create() implements it, so a binding would
+  // fetchy's @API only records a declaration; Fetchy.create() implements it, so a binding would
   // hand callers a class the container cannot build.
   it('leaves a fetchy API declaration alone', () => {
     const text = [

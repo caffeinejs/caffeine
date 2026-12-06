@@ -16,8 +16,8 @@ A single-page application and the API it talks to, on one origin, with one authe
 - **CSRF protection by Fetch Metadata** — the framework's `csrf()`, which judges every unsafe request by
   `Sec-Fetch-Site` and `Origin`, so the client sends no token — and **security headers** with `helmet`, written by a
   middleware (`SecurityHeaders`) used ahead of the authentication gate, so they reach a 401 too. `@caffeinejs/http` ships no wrapper for it.
-- **A real front-end build**: esbuild, content-hashed asset names, then `buildStatic()`, which writes `br` and
-  `gzip` variants of each file worth compressing to `.static-variants/`, and the manifest the static mount serves
+- **A real front-end build**: esbuild, content-hashed asset names, then `buildStatic()`, which writes `br`, `gzip` and
+  `zstd` variants of each file worth compressing to `.static-variants/`, and the manifest the static mount serves
   from.
 - **OpenAPI** for the API, with the client routes deliberately absent from it.
 

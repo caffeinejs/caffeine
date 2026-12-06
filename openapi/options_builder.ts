@@ -229,7 +229,7 @@ export class OpenAPIOptionsBuilder {
    * .use(openapi('admin', o => o.include((group, route, path) => path.startsWith('/admin'))))
    * ```
    *
-   * `path` is the route's path as the document lists it, without the base path and in Fastify syntax
+   * `path` is the route's path as the document lists it, without the base path and in route path syntax
    * (`/admin/orders/:id`). Match on it rather than on `group.path`, which leaves out a `@Prefix`.
    *
    * `@Operation({ hidden: true })`, `@APIGroup({ hidden: true })` and `@Schema({ hide: true })` still apply to what

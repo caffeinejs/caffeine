@@ -20,8 +20,8 @@ class AgentTransport extends UndiciTransport {
 
 /**
  * `TransportFactory` that dispatches through an `undici` `Agent`, one per `provide()` call, that is one
- * per `FetchyClient`, which holds a connection-pooling `Pool` for each origin it reaches, built with
- * these options. `FetchyClient.close()` closes them all, once the requests already sent complete.
+ * per `Fetchy`, which holds a connection-pooling `Pool` for each origin it reaches, built with
+ * these options. `Fetchy.close()` closes them all, once the requests already sent complete.
  *
  * It follows redirects as `fetch` does: up to 20, to any origin. A POST answered 301 or 302, and any
  * method answered 303, is sent again as a GET without its body, and a redirect to another origin drops

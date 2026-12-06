@@ -1,9 +1,10 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
+import { Millisecond } from '@caffeinejs/std/duration'
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import type { IContext, ServerContext } from '../../context.js'
+import type { ContextVars, IContext, ServerContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { Responder, type ActionResult } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
@@ -71,6 +72,22 @@ routes.get('/err-http-responder').handler(() => {
 })
 routes.get('/status').handler(ctx => ctx.status(101))
 routes.get('/config').handler(ctx => ({ same: ctx.config === ctx.config }))
+routes.get('/vars-inherited').handler(ctx => ({ inherited: 'constructor' in ctx.vars }))
+routes.get('/vars-reserved').handler(ctx => {
+  const vars = ctx.vars as ContextVars<Record<string, unknown>>
+  const refuses = (key: string) => {
+    try {
+      vars.set(key, 1)
+      return false
+    } catch (err) {
+      return err instanceof TypeError
+    }
+  }
+  return {
+    read: [typeof vars.get('get'), typeof vars.get('set')],
+    refused: [refuses('get'), refuses('set')],
+  }
+})
 routes.get('/plain-fetch').handler(() => 'ok')
 routes.get('/fetch-peer').handler(ctx => ctx.server.remoteAddress ?? 'no peer')
 
@@ -87,24 +104,24 @@ const rawOf = (ctx: { req: { raw: unknown } }): Request => ctx.req.raw as Reques
 let seenRaw: Request | undefined
 routes
   .post('/raw-headers')
-  .hook('onRequest', ctx => void rawOf(ctx).headers)
+  .onRequest(ctx => void rawOf(ctx).headers)
   .handler(ctx => {
     seenRaw = rawOf(ctx)
     return { body: ctx.req.body() }
   })
 routes
   .post('/raw-read')
-  .hook('onRequest', async ctx => void (await rawOf(ctx).text()))
+  .onRequest(async ctx => void (await rawOf(ctx).text()))
   .handler(() => 'never')
 routes
   .post('/raw-read-stream')
   .body('stream')
-  .hook('onRequest', async ctx => void (await rawOf(ctx).text()))
+  .onRequest(async ctx => void (await rawOf(ctx).text()))
   .handler(() => 'never')
 routes
   .post('/raw-locked-stream')
   .body('stream')
-  .hook('onRequest', ctx => void rawOf(ctx).body?.getReader())
+  .onRequest(ctx => void rawOf(ctx).body?.getReader())
   .handler(() => 'never')
 
 const logged = vi.fn()
@@ -226,8 +243,8 @@ describe('Context', () => {
     },
   )
 
-  // Log lines carry the id, so they read the same on either server.
-  it('numbers request ids as Fastify does', async () => {
+  // Log lines carry the id.
+  it('returns req-b for the eleventh request', async () => {
     const counted = createWebApplication().mount(new Router('/id').get('/').handler(ctx => ctx.req.id))
     await counted.bootstrap()
 
@@ -297,6 +314,17 @@ describe('Context', () => {
     const [server, repeated] = inspectServer.mock.calls[0]!
     expect(server).toBe(repeated)
     expect(typeof server.waitUntil).toBe('function')
+  })
+
+  it('holds no Object member in its vars', async () => {
+    expect(await (await get('/vars-inherited')).json()).toEqual({ inherited: false })
+  })
+
+  it('reads no method as a variable, and refuses to write one named get or set', async () => {
+    expect(await (await get('/vars-reserved')).json()).toEqual({
+      read: ['undefined', 'undefined'],
+      refused: [true, true],
+    })
   })
 })
 
@@ -392,7 +420,7 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
 
 describe('Context while onSend runs', () => {
   const sending = createWebApplication()
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.status(201)
       ctx.body('replaced')
     })
@@ -562,7 +590,7 @@ describe('cookies', () => {
         return 'ok'
       }),
       app =>
-        app.hook('onSend', ctx => {
+        app.onSend(ctx => {
           seen = ctx.getHeader('set-cookie')
         }),
     )
@@ -576,7 +604,7 @@ describe('cookies', () => {
     const served = await serve(
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
-        app.hook('onRequest', ctx => {
+        app.onRequest(ctx => {
           ctx.cookie('m', '1')
         }),
     )
@@ -591,7 +619,7 @@ describe('cookies', () => {
     const served = await serve(
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
-        app.hook('onSend', ctx => {
+        app.onSend(ctx => {
           ctx.cookie('late', '1')
         }),
     )
@@ -607,7 +635,7 @@ describe('cookies', () => {
       app =>
         app
           .cookie(k => k.secret(S))
-          .hook('onSend', ctx => {
+          .onSend(ctx => {
             ctx.cookie('late', '1', { signed: true })
           }),
     )
@@ -649,7 +677,7 @@ describe('cookies', () => {
       )
     })
 
-    // As on Fastify: the read is a promise, and it rejects rather than throws.
+    // The read is a promise, and it rejects rather than throws.
     it('rejects a signed read', async () => {
       const served = await serve(
         new Router('/k').get('/').handler(async ctx =>
@@ -720,7 +748,7 @@ describe('cookies', () => {
     it('hands the failure to the error chain, whose answer goes out with its own cookies', async () => {
       const onError = vi.fn()
       const served = await serve(new Router('/k').catchBy([Recovering]).get('/').handler(signing), app =>
-        app.cookie(k => k.signer(new Failing())).hook('onError', onError),
+        app.cookie(k => k.signer(new Failing())).onError(onError),
       )
 
       const res = await served.request('/k')
@@ -749,7 +777,7 @@ describe('cookies', () => {
     it("answers a plain 500 when the error answer's own cookies cannot be signed either", async () => {
       const onError = vi.fn()
       const served = await serve(new Router('/k').catchBy([SigningAgain]).get('/').handler(signing), app =>
-        app.cookie(k => k.signer(new Failing())).hook('onError', onError),
+        app.cookie(k => k.signer(new Failing())).onError(onError),
       )
 
       const res = await served.request('/k')
@@ -763,6 +791,40 @@ describe('cookies', () => {
         'Cannot write the response cookies',
       )
     })
+
+    // The refusal is taken back while its failure is answered: the hook that made it, settling then, must not let the
+    // request through.
+    it('never runs the handler of a refused request whose cookies could not be signed', async () => {
+      const failing = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const handler = vi.fn(() => 'secret')
+      const served = await serve(new Router('/k').get('/').handler(handler), app =>
+        app
+          .cookie(k => k.signer(new Failing()))
+          .onRequest(async ctx => {
+            ctx.cookie('s', 'v', { signed: true })
+            ctx.status(401).body('no')
+            await gate.promise
+          })
+          .onError(() => {
+            failing.resolve()
+            return held.promise
+          }),
+      )
+
+      const answering = served.request('/k')
+      await failing.promise
+      gate.resolve()
+      await new Promise(resolve => setImmediate(resolve))
+      const ranBeforeTheAnswer = handler.mock.calls.length
+      held.resolve()
+      const res = await answering
+
+      expect({ ranBeforeTheAnswer, calls: handler.mock.calls.length }).toEqual({ ranBeforeTheAnswer: 0, calls: 0 })
+      expect(res.status).toBe(500)
+      expect(await res.text()).not.toContain('secret')
+    })
   })
 
   it('refuses a cookie once the answer has gone out', async () => {
@@ -774,10 +836,10 @@ describe('cookies', () => {
       new Router('/k').get('/').handler(() => 'ok'),
       app =>
         app
-          .hook('onResponse', ctx => {
+          .onResponse(ctx => {
             ctx.cookie('late', '1')
           })
-          .hook('onResponse', () => done()),
+          .onResponse(() => done()),
     )
 
     await (await served.request('/k')).text()
@@ -825,7 +887,7 @@ describe('response headers', () => {
   const headers = new Router('/h')
   headers
     .get('/listed')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       captured = ctx.getHeaders()
     })
     .handler(ctx => {
@@ -835,7 +897,7 @@ describe('response headers', () => {
     })
   headers
     .get('/copied')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.getHeaders()['x-a'] = 'changed'
     })
     .handler(ctx => {
@@ -844,7 +906,7 @@ describe('response headers', () => {
     })
   headers
     .get('/removed')
-    .hook('onSend', ctx => {
+    .onSend(ctx => {
       ctx.removeHeader('X-Gone')
     })
     .handler(ctx => {
@@ -853,7 +915,7 @@ describe('response headers', () => {
     })
   headers
     .get('/late')
-    .hook('onResponse', ctx => {
+    .onResponse(ctx => {
       ctx.removeHeader('x-a')
       afterSent = ctx.getHeader('x-a')
       sent()
@@ -914,10 +976,10 @@ describe('withholdValidators', () => {
   ] as const) {
     const route = validators
       .get(path)
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         restores.set(path, withholdValidators(ctx))
       })
-      .hook('onSend', ctx => {
+      .onSend(ctx => {
         restores.get(path)?.()
         restored = ctx.req.header('if-none-match')
       })
@@ -933,7 +995,7 @@ describe('withholdValidators', () => {
   // refuse the request.
   validators
     .get('/required')
-    .hook('onRequest', ctx => void withholdValidators(ctx))
+    .onRequest(ctx => void withholdValidators(ctx))
     .schema({ headers: $t.Object({ 'if-none-match': $t.String() }) })
     .handler(() => 'ok')
 
@@ -1017,5 +1079,81 @@ describe('requestPath', () => {
 
   it.each(['/%E0%A4%A', 'http:///x'])('fails %s with a 400', target => {
     expect(() => requestPath(target)).toThrow(ErrHTTPBadRequest)
+  })
+})
+
+describe('IContext.expired and IContext.serializerFor', () => {
+  // What a handler reads off its own context once its timeout fired, or what the route's serializer writes.
+  let seen: IContext | undefined
+  let release!: () => void
+  const held = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let entered!: () => void
+  const started = new Promise<void>(resolve => {
+    entered = resolve
+  })
+  const timed = new Router('/t')
+  timed
+    .get('/late')
+    .timeout(100 * Millisecond)
+    .handler(async ctx => {
+      seen = ctx
+      entered()
+      await held
+      return 'late'
+    })
+  timed
+    .post('/schema')
+    .status(201)
+    .schema({ response: { 201: $t.Object({ id: $t.Number() }) } })
+    .handler(ctx => {
+      seen = ctx
+      return { id: 1 }
+    })
+  timed
+    .post('/typed')
+    .status(201)
+    .schema({
+      response: { 201: { content: { 'application/vnd.v1+json': { schema: $t.Object({ id: $t.Number() }) } } } },
+    })
+    .handler(ctx => {
+      ctx.header('content-type', 'application/vnd.v1+json')
+      seen = ctx
+      return { id: 1 }
+    })
+  const served = createWebApplication().mount(timed)
+
+  beforeAll(async () => {
+    await served.bootstrap()
+  })
+
+  afterAll(async () => {
+    release()
+    await served.close()
+  })
+
+  it('reads expired once the handler timeout answered the request, so late work knows it is not sent', async () => {
+    const pending = served.request('/t/late')
+    await started
+    const before = seen!.expired
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(before).toBe(false)
+    expect(seen!.expired).toBe(true)
+  })
+
+  it("hands out the route's compiled serializer per status, so a plugin writes what the route would send", async () => {
+    await served.request('/t/schema', { method: 'POST' })
+
+    expect(seen!.serializerFor(201)!({ id: 1, x: 2 })).toBe('{"id":1}')
+    expect(seen!.serializerFor(404)).toBe(undefined)
+  })
+
+  it("hands out the serializer of the answer's media type", async () => {
+    await served.request('/t/typed', { method: 'POST' })
+
+    expect(seen!.serializerFor(201, 'application/vnd.v1+json')!({ id: 1, x: 2 })).toBe('{"id":1}')
   })
 })

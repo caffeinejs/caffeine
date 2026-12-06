@@ -7,6 +7,7 @@ import { ErrResilience } from '../errors.js'
 import { Options } from '../options.js'
 import type { Operation, Wrapper } from '../policy.js'
 import { clampDelay, type Clock } from '../timers.js'
+import { type Waiter, Waiters } from '../waiters.js'
 
 /**
  * The rest of the chain ran past the time limit. The operation was told through its signal, which aborted with
@@ -61,6 +62,15 @@ export interface TimeLimiterEvents {
   timeout: { readonly name: string; readonly timeoutDuration: Duration }
 }
 
+// A call the time limiter is timing. Every call has the same limit, so the line is in deadline order. `expire` times
+// the call out on a later microtask, in the async context the call was made in; `due` says, from the moment the timer
+// fires, that the time-out is the call's outcome, whatever reaches the call before that microtask.
+interface TimedCall extends Waiter {
+  readonly deadline: number
+  readonly expire: () => void
+  due: boolean
+}
+
 /**
  * Bounds how long the rest of the chain may run.
  *
@@ -87,6 +97,14 @@ export class TimeLimiter implements Wrapper {
   readonly #discard: ((value: unknown) => unknown) | undefined
   readonly #clock: Clock
   readonly #emitter = new Emitter<TimeLimiterEvents>()
+  // The calls in flight, oldest deadline first, and the one timer, armed for a deadline at or before the first one's
+  // while any call is in flight. Not unref'd: it is what settles a call whose operation ignores its signal.
+  readonly #timing = new Waiters<TimedCall>()
+  // Kept apart from the handle: a clock may hand back any value as one, `undefined` included.
+  #armed = false
+  #timer: unknown
+  #armedFor = 0
+  readonly #onTimer = (): void => this.#expire()
   #successful = 0
   #failed = 0
   #timedOut = 0
@@ -140,31 +158,45 @@ export class TimeLimiter implements Wrapper {
       const clock = this.#clock
       const limit = this.#timeoutMs
       const start = clock.now()
+      // The shared timer settles `expired`; the call's reaction to it, added below in this call's async context, times
+      // the call out there rather than in the context of whichever call armed the timer.
+      let expire!: () => void
+      const expired = new Promise<void>(settle => {
+        expire = settle
+      })
+      // In line before the operation runs: one that calls this time limiter again before it returns joins after it,
+      // so the line stays in deadline order.
+      const timed: TimedCall = {
+        deadline: start + limit,
+        expire,
+        due: false,
+        prev: undefined,
+        next: undefined,
+        queued: false,
+      }
+      this.#timing.push(timed)
       const pending = inner({ ...ctx, signal }, input)
       // No timer fires while the operation runs before it returns, so that time is taken off the limit here.
-      const elapsed = clock.now() - start
+      const now = clock.now()
 
       return new Promise<T>((resolve, reject) => {
         let done = false
-        let timer: unknown
-        let timing = false
         const finish = (): boolean => {
           if (done) {
             return false
           }
           done = true
-          if (timing) {
-            clock.clearTimeout(timer)
-          }
+          this.#untime(timed)
           if (parent !== undefined) {
             signal.removeEventListener('abort', onAbort)
           }
           return true
         }
 
-        // The combined signal aborts with the caller's reason; listening there leaves the caller's signal alone.
+        // The combined signal aborts with the caller's reason; listening there leaves the caller's signal alone. A call
+        // the timer has made due is left to its time-out.
         const onAbort = (): void => {
-          if (finish()) {
+          if (!timed.due && finish()) {
             reject(signal.reason)
           }
         }
@@ -181,6 +213,8 @@ export class TimeLimiter implements Wrapper {
           }
         }
 
+        void expired.then(timeOut)
+
         if (parent !== undefined) {
           signal.addEventListener('abort', onAbort, { once: true })
           // An operation may abort the caller's signal while it starts, before there was a listener to hear it.
@@ -189,13 +223,10 @@ export class TimeLimiter implements Wrapper {
           }
         }
 
-        if (elapsed > limit) {
+        if (timed.due || now - start > limit) {
           timeOut()
         } else if (!done) {
-          // Not unref'd: it is what settles a call whose operation ignores its signal. Rounded up, so a runtime that
-          // truncates delays never fires it early.
-          timer = clock.setTimeout(timeOut, clampDelay(Math.ceil(limit - elapsed), this.#delayLabel))
-          timing = true
+          this.#schedule(now)
         }
 
         // An outcome past the limit times out even before the timer fires, which a busy event loop delays: a settled
@@ -203,7 +234,7 @@ export class TimeLimiter implements Wrapper {
         pending.then(
           value => {
             const now = clock.now()
-            if (now - start > limit) {
+            if (timed.due || now - start > limit) {
               timeOut()
             }
             if (finish()) {
@@ -218,7 +249,7 @@ export class TimeLimiter implements Wrapper {
           },
           error => {
             const now = clock.now()
-            if (now - start > limit) {
+            if (timed.due || now - start > limit) {
               timeOut()
             }
             if (finish()) {
@@ -232,6 +263,42 @@ export class TimeLimiter implements Wrapper {
         )
       })
     })
+  }
+
+  // Takes a call out of line; the last one out clears the timer, so an idle time limiter holds none.
+  #untime(call: TimedCall): void {
+    this.#timing.remove(call)
+    if (this.#timing.size === 0 && this.#armed) {
+      this.#armed = false
+      this.#clock.clearTimeout(this.#timer)
+    }
+  }
+
+  // Arms the timer for the first call in line, unless it is armed already: it then is for that call or one that left
+  // before it, whose deadline is no later. Rounded up, so a runtime that truncates delays never fires it early.
+  #schedule(now: number): void {
+    const first = this.#timing.first
+    if (first === undefined || this.#armed) {
+      return
+    }
+    this.#armed = true
+    this.#armedFor = first.deadline
+    this.#timer = this.#clock.setTimeout(this.#onTimer, clampDelay(Math.ceil(first.deadline - now), this.#delayLabel))
+  }
+
+  // Takes every call whose deadline passed out of line and sets off its time-out, then arms the timer for the next
+  // one. The time-outs run on later microtasks, so their listeners take no time from this. A call that settled since
+  // the timer was armed already left the line, so the timer may find none due. The timer firing means the deadline it
+  // was armed for passed, even on a clock whose time its timers do not follow.
+  #expire(): void {
+    this.#armed = false
+    const now = Math.max(this.#clock.now(), this.#armedFor)
+    for (let first = this.#timing.first; first !== undefined && first.deadline <= now; first = this.#timing.first) {
+      this.#timing.remove(first)
+      first.due = true
+      first.expire()
+    }
+    this.#schedule(now)
   }
 }
 

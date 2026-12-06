@@ -8,8 +8,7 @@ import { discard } from '../internal/discard.js'
 import { isReplayable } from '../internal/replayable.js'
 import type { FetchyRequest } from '../request.js'
 import type { FetchyResponse } from '../response.js'
-import { MAX_TIMER_DELAY } from '../timeout/timeout.js'
-import { attemptRequest, backoffDelay, pastDeadline } from './_attempt.js'
+import { attemptRequest, nextWait } from './_attempt.js'
 import { RetryBudget } from './_budget.js'
 import { resumable } from './_resume.js'
 import { rateLimitReset, retryAfter } from './_retry_after.js'
@@ -82,7 +81,7 @@ interface Call {
 /**
  * Retries a request per its operation's `@Retry()`: on a response that is not ok whose status is in `statusCodes`, or a
  * network failure (an `ErrFetchyNetwork`, or an error whose code names one), for a method in `methods`, waiting
- * `backoff` between attempts. Every `@Retry()` operation needs it: `FetchyClient.create()` throws
+ * `backoff` between attempts. Every `@Retry()` operation needs it: `Fetchy.create()` throws
  * {@link ErrFetchyRetryNotInstalled} otherwise. Add it with `FetchyBuilder.addInterceptor(RetryInterceptor.INSTANCE)`,
  * or a `new RetryInterceptor({ budget })`.
  *
@@ -124,7 +123,7 @@ export class RetryInterceptor implements Interceptor {
   async intercept(chain: Chain): Promise<FetchyResponse> {
     const meta = chain.meta()
 
-    if (meta.noRetry || !meta.retry) {
+    if (meta.retry === undefined) {
       return chain.proceed(chain.request())
     }
 
@@ -196,44 +195,22 @@ export class RetryInterceptor implements Interceptor {
 
   // The wait before the next attempt, or undefined when the call ends with this outcome.
   private nextDelay(call: Call, outcome: RetryOutcome, timedOut: boolean): Duration | undefined {
-    const { options } = call
-    const budget = this.#budget
-    const attempt = outcome.request.attempt
-
     // An aborted call ends with its reason: no hook hears of a retry it will never send.
     if (call.base.signal?.aborted) {
       return undefined
     }
-    const wait = outcome.response === undefined ? undefined : serverDelay(outcome.response, options)
+
+    const attempt = outcome.request.attempt
+    const wait = outcome.response === undefined ? undefined : serverDelay(outcome.response, call.options)
 
     if (!this.isRetryable(call, outcome, timedOut, wait)) {
       if (outcome.response !== undefined) {
-        budget?.success()
+        this.#budget?.success()
       }
       return undefined
     }
 
-    budget?.failure()
-
-    if (attempt >= options.maxAttempts || budget?.allows() === false) {
-      return undefined
-    }
-
-    // Without a cap, the call's deadline below bounds the wait.
-    if (
-      wait !== undefined &&
-      (wait > MAX_TIMER_DELAY || (options.maxRetryAfter !== undefined && wait > options.maxRetryAfter))
-    ) {
-      return undefined
-    }
-
-    const delay = Math.max(backoffDelay(options, attempt), wait ?? 0)
-
-    if (pastDeadline(call.base, delay)) {
-      return undefined
-    }
-
-    return delay
+    return nextWait(call.base, attempt, call.options, this.#budget, wait)
   }
 
   private isRetryable(call: Call, outcome: RetryOutcome, timedOut: boolean, wait: Duration | undefined): boolean {
@@ -297,8 +274,12 @@ export class RetryInterceptor implements Interceptor {
 
 // Checks, when a client creates an operation, that its retry can run: the client carries a RetryInterceptor, no fixed
 // header stands in for a per-call idempotency key, and an attempt timeout leaves room for a retry within the timeout.
-export function checkRetry(label: string, meta: MethodSpec, interceptors: readonly Interceptor[]): void {
-  if (meta.retry === undefined || meta.noRetry) {
+export function checkRetry(
+  label: string,
+  meta: MethodSpec & { readonly timeout: Duration },
+  interceptors: readonly Interceptor[],
+): void {
+  if (meta.retry === undefined) {
     return
   }
 
@@ -321,7 +302,7 @@ export function checkRetry(label: string, meta: MethodSpec, interceptors: readon
   const attemptTimeout = meta.retry.attemptTimeout
   const timeout = meta.timeout
 
-  if (attemptTimeout !== undefined && timeout !== undefined && attemptTimeout >= timeout) {
+  if (attemptTimeout !== undefined && attemptTimeout >= timeout) {
     throw new ErrFetchyInvalidRetryOptions(
       '@Retry',
       `attemptTimeout ${formatDuration(attemptTimeout)} of "${label}" is not shorter than its call timeout ${formatDuration(timeout)}`,

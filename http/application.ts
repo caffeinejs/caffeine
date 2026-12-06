@@ -13,7 +13,7 @@ import { CookieBuilder } from './core/cookie/cookie.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { ErrorHandlingBuilder } from './core/error/error.js'
 import { HookRegistration } from './core/lifecycle/batch.js'
-import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import {
@@ -98,7 +98,7 @@ export interface WebApplicationOptions<
  */
 export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends AnyServerAdapter = AnyServerAdapter>
   extends Application<C>
-  implements IServer<AdapterInstance<A>>
+  implements IServer<AdapterInstance<A>>, RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C>
 {
   /** Phantom — names the routes mounted on this application, for `RoutesOf`. Never assigned, never read. */
   declare readonly __routes?: ROUTES
@@ -234,9 +234,9 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a middleware or a plugin to the application's own server. Everything `use`, `useFn` and `hook` add runs in
-   * the order these calls are written, middleware and plugins alike, at each hook point, after the framework's own
-   * head slots (error handling, cookies).
+   * Adds a middleware or a plugin to the application's own server. Everything `use`, `useFn` and the `on…` methods add
+   * runs in the order these calls are written, middleware and plugins alike, at each hook point, after the framework's
+   * own head slots (error handling, cookies).
    *
    * A function is always a middleware, `(ctx, next)`: answer the request with `ctx.body()` and do not call `next`. An
    * object is read by its members: `handle(ctx, next)` makes it a middleware, and an object, a class or a resolved key
@@ -249,12 +249,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * (`string` or `string[]`) is a literal prefix on whole segments, matched case-sensitively, so `/admin` covers
    * `/admin` and `/admin/users`, not `/adminx` or `/ADMIN`; a parameter, `*`, a regex, `?` or `#` is refused.
    * The path only decides whether the middleware runs: it is compared with `ctx.req.path`. `{ hook }` is a request hook
-   * point (`onRequest`, `preHandler`, `onSend`, `onResponse`, `onError`); `onRequest` by default. A middleware may hint
-   * a different hook with {@link kMiddlewareHook}; `{ hook }` on this call overrides that hint.
+   * point (`onRequest`, `onBeforeHandler`, `onSend`, `onResponse`, `onError`, `onRequestAborted`, `onRequestEnd`);
+   * `onRequest` by default. A middleware may hint a different hook with {@link kMiddlewareHook}; `{ hook }` on this call
+   * overrides that hint.
    *
    * ```ts
    * app.use(RequestLogger)
-   * app.use('/admin', kRateLimiter, { hook: 'preHandler' })
+   * app.use('/admin', kRateLimiter, { hook: 'onBeforeHandler' })
    * app.use(authentication())
    * ```
    *
@@ -324,27 +325,112 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Adds a hook to the application's own server, at its place among the `.use(...)` calls: a request hook covers
-   * every route the server serves, a server hook runs once. A listener takes its own, `.listener(name, l =>
-   * l.hook(...))`. Unlike {@link use}'s middleware, a hook has no path and no `next`: it runs at its point, answers
-   * with `ctx.body(...)`, and fails by throwing.
+   * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
+   * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
+   * request hook covers every route the server serves, and a server hook runs at its point, `onRoute` once for each
+   * route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. Unlike
+   * {@link use}'s middleware, a hook has no path and no `next`: it runs at its point, answers with `ctx.body(...)`, and
+   * fails by throwing.
    *
    * ```ts
+   * // With `started: number` declared on ContextVariableMap.
    * createWebApplication()
-   *   .hook('onRequest', ctx => { ctx.state.set('started', performance.now()) })
-   *   .hook('onResponse', ctx => metrics.observe(ctx))
-   *   .hook('onReady', ({ logger }) => logger.info('ready'))
+   *   .onRequest(ctx => { ctx.vars.set('started', performance.now()) })
+   *   .onResponse(ctx => metrics.observe(ctx))
+   *   .onReady(({ logger }) => logger.info('ready'))
    * ```
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
-   * @throws ErrConfiguration for a point that is not a hook.
    */
-  hook<K extends HookName>(name: K, fn: HookFn<K, C>): this {
-    this.assertConfigurable()
-    assertHookName(name, HOOK_NAMES, 'with app.hook')
+  onRequest(fn: HookFn<'onRequest', C>): this {
+    return this.#hook('onRequest', fn)
+  }
 
-    this.#own.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
-    return this
+  /**
+   * Adds a hook to the application's own server that runs right before the handler, once the request is validated.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onBeforeHandler(fn: HookFn<'onBeforeHandler', C>): this {
+    return this.#hook('onBeforeHandler', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs before the answer goes out, and may replace its body.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onSend(fn: HookFn<'onSend', C>): this {
+    return this.#hook('onSend', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs once the answer has left. It does not run for an aborted
+   * request.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onResponse(fn: HookFn<'onResponse', C>): this {
+    return this.#hook('onResponse', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that observes a failure, and cannot handle it. Answer a failure with
+   * {@link errorHandling}.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onError(fn: HookFn<'onError', C>): this {
+    return this.#hook('onError', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs when a request ends before its answer has left whole, in
+   * place of `onResponse`. It runs at once, while the handler or an `onRequest` hook may still run: release what a
+   * request holds in `onRequestEnd`.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onRequestAborted(fn: HookFn<'onRequestAborted', C>): this {
+    return this.#hook('onRequestAborted', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs last for every request, after `onResponse` or
+   * `onRequestAborted`. A handler that timed out, answered early or was cut may still be running.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onRequestEnd(fn: HookFn<'onRequestEnd', C>): this {
+    return this.#hook('onRequestEnd', fn)
+  }
+
+  /**
+   * Adds a synchronous hook to the application's own server that runs once for each route, before it serves.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onRoute(fn: HookFn<'onRoute', C>): this {
+    return this.#hook('onRoute', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs once it is built, before it serves a request.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onReady(fn: HookFn<'onReady', C>): this {
+    return this.#hook('onReady', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs once it has stopped serving and answered every request in
+   * flight.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onClose(fn: HookFn<'onClose', C>): this {
+    return this.#hook('onClose', fn)
   }
 
   /**
@@ -651,6 +737,12 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     }
 
     return server
+  }
+
+  #hook(name: HookName, fn: HookFn<HookName, C>): this {
+    this.assertConfigurable()
+    this.#own.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
+    return this
   }
 }
 
