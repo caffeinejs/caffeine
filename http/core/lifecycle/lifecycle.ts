@@ -16,6 +16,10 @@ export type RequestHook<V = Record<never, never>, C = Record<never, never>> = (
 /**
  * Runs once the request is answered, before the answer goes out: may write the status and headers, and replace the
  * body. Returning `undefined` keeps the payload; returning `null` sends no body.
+ *
+ * When the hooks answer with a value that is not a stream, the stream the first hook was handed is cancelled, unless a
+ * hook locked it by piping it or taking a reader. Any other stream a hook is handed and answers in place of, and one it
+ * locked, is the hook's to cancel or read.
  */
 export type OnSendHook<V = Record<never, never>, C = Record<never, never>> = (
   ctx: IContext<V, C>,

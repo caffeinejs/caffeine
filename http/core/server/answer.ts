@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream'
+import { types } from 'node:util'
 import * as zlib from 'node:zlib'
 
 import { errMessage } from '@caffeinejs/std/err'
@@ -74,7 +75,7 @@ export class ErrResponseBodyConsumed extends ErrCaffeineWebApplication {
  * since one can be a file on disk. A stream is labelled as the bytes Fastify labels a typed array, unless the
  * route or the handler named a type. A `Response` is taken apart here rather than handed on: its status and
  * headers reach the reply before the `onSend` hooks run, so they see what goes out, and Fastify's HEAD route, which
- * cannot measure a `Response`, gets a body it can drop.
+ * cannot measure a `Response`, gets a body it can drop. An async iterable or a generator is sent chunk by chunk.
  */
 export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = false): unknown {
   if (typeof value !== 'object' || value === null) {
@@ -84,10 +85,9 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
   // The common answers need nothing here: a plain object or an array is JSON, and Fastify sends a view of bytes.
   const prototype: unknown = Object.getPrototypeOf(value)
   if (
-    prototype === Object.prototype ||
     prototype === Array.prototype ||
-    prototype === null ||
-    ArrayBuffer.isView(value)
+    ArrayBuffer.isView(value) ||
+    ((prototype === Object.prototype || prototype === null) && !(Symbol.asyncIterator in value))
   ) {
     return value
   }
@@ -108,9 +108,19 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
     return value
   }
 
-  // Branded, as Fastify itself tells one apart, so a Response from another realm is one too.
-  if (Object.prototype.toString.call(value) === '[object Response]') {
+  if (isResponse(value)) {
     return unwrap(reply, value as Response, keepStatus)
+  }
+
+  if (value instanceof ChunkBody) {
+    defaultType(reply, value.type ?? MediaType.APPLICATION_OCTET_STREAM)
+    return value
+  }
+
+  if (isChunkSource(value)) {
+    const declared = reply.hasHeader('content-type')
+    defaultType(reply, MediaType.APPLICATION_OCTET_STREAM)
+    return ChunkBody.of(value, declared)
   }
 
   return value
@@ -201,6 +211,28 @@ function isWebStream(value: object): boolean {
   return typeof (value as { getReader?: unknown }).getReader === 'function'
 }
 
+/** Branded, as Fastify itself tells one apart, so a `Response` from another realm is one too. */
+function isResponse(value: object): boolean {
+  return Object.prototype.toString.call(value) === '[object Response]'
+}
+
+function isJSONType(type: string): boolean {
+  return type.includes('json')
+}
+
+type Bytes = ArrayBufferView | ArrayBuffer | SharedArrayBuffer
+
+/** Checked by internal slot, so a buffer from another realm, which `instanceof` misses, is bytes too, whatever its tag. */
+function isBytes(chunk: unknown): chunk is Bytes {
+  return ArrayBuffer.isView(chunk) || types.isAnyArrayBuffer(chunk)
+}
+
+function toBytes(chunk: Bytes): Uint8Array {
+  return ArrayBuffer.isView(chunk)
+    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+    : new Uint8Array(chunk as ArrayBufferLike)
+}
+
 /** What a server cannot send under the content type the answer carries. Answers as a 500. */
 export class ErrInvalidPayloadType extends ErrCaffeineWebApplication {
   constructor(message: string) {
@@ -210,6 +242,13 @@ export class ErrInvalidPayloadType extends ErrCaffeineWebApplication {
 }
 
 const ENCODER = new TextEncoder()
+
+type ChunkSource = AsyncIterable<unknown> | Generator<unknown, unknown, unknown>
+type ChunkIterator = AsyncIterator<unknown> | Iterator<unknown>
+const TEXT = 'text/plain; charset=utf-8'
+const NDJSON = 'application/x-ndjson'
+const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
+const noop = (): void => undefined
 
 /** The serializer lookup of a route that declares no response schema, and of a request no route matched. */
 export const NO_SERIALIZER = (_status: number): CompiledSerializer | undefined => undefined
@@ -275,6 +314,10 @@ export function answer(ctx: Context, result: unknown, unwrapped = false): void |
     return answer(ctx, result.respond(ctx as unknown as IContext), true)
   }
 
+  if (isChunkSource(result)) {
+    return primeChunks(ctx, result)
+  }
+
   ctx.body(result)
 }
 
@@ -334,7 +377,7 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
   }
 
   const type = ctx.getHeader('content-type')
-  const json = type === undefined || type.includes('json')
+  const json = type === undefined || isJSONType(type)
 
   if (typeof payload === 'string') {
     if (type === undefined) {
@@ -349,6 +392,10 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
   if (ArrayBuffer.isView(payload)) {
     defaultType(ctx, MediaType.APPLICATION_OCTET_STREAM)
     return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+  }
+
+  if (payload instanceof ChunkBody) {
+    return payload.stream(ctx, status)
   }
 
   if (typeof payload === 'object' && payload !== null && isStream(payload)) {
@@ -411,4 +458,506 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
       },
     }),
   )
+}
+
+function isChunkSource(value: unknown): value is ChunkSource {
+  // An array is JSON, whatever else it is.
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+
+  const candidate = value as { [Symbol.asyncIterator]?: unknown; next?: unknown }
+
+  return (
+    (typeof candidate[Symbol.asyncIterator] === 'function' && !isStream(value)) ||
+    (typeof candidate.next === 'function' && Object.prototype.toString.call(value) === '[object Generator]')
+  )
+}
+
+function openChunks(source: ChunkSource): ChunkIterator {
+  return Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source
+}
+
+/** A source that is its own iterator, a generator or a cursor: open already, so released even when nothing read it. */
+function ownIterator(source: ChunkSource | undefined): ChunkIterator | undefined {
+  return typeof (source as Partial<ChunkIterator> | undefined)?.next === 'function'
+    ? (source as ChunkIterator)
+    : undefined
+}
+
+async function releaseChunks(iterator: ChunkIterator, reason?: unknown): Promise<void> {
+  try {
+    await iterator.return?.(reason)
+  } catch {
+    // A source being dropped has no one left to answer for it.
+  }
+}
+
+function invalidChunk(chunk: unknown, reason: string, bySchema: boolean): ErrInvalidPayloadType {
+  return new ErrInvalidPayloadType(
+    errMessage(`Cannot send a chunk of type ${typeof chunk} as a line of JSON: ${reason}`)
+      .solutions(
+        ...(bySchema ? ["Yield a value the route's response schema describes for this status"] : []),
+        'Yield a string, bytes or a value JSON.stringify accepts',
+      )
+      .reference('@caffeinejs/http', ErrInvalidPayloadType)
+      .build(),
+  )
+}
+
+function kindMismatch(chunk: unknown, type: string): ErrInvalidPayloadType {
+  return new ErrInvalidPayloadType(
+    errMessage(
+      `Cannot send a chunk of type ${typeof chunk} under "${type}": a body of text takes strings and bytes only`,
+    )
+      .solutions(
+        'Yield strings or bytes only, such as JSON.stringify(row) + "\\n"',
+        "Declare a JSON lines type with .produces('application/x-ndjson') and yield rows",
+      )
+      .reference('@caffeinejs/http', ErrInvalidPayloadType)
+      .build(),
+  )
+}
+
+function responseChunk(): ErrInvalidPayloadType {
+  return new ErrInvalidPayloadType(
+    errMessage('Cannot send a Response as a chunk: a Response is a whole answer, not part of one')
+      .solutions('Yield its body instead: yield response.body', 'Return the Response from the handler to send it whole')
+      .reference('@caffeinejs/http', ErrInvalidPayloadType)
+      .build(),
+  )
+}
+
+/** A source the cursor reads, and how it lets go of it where `return()` on its iterator would not. */
+interface OpenSource {
+  readonly iterator: ChunkIterator
+  readonly close?: (reason?: unknown) => void
+}
+
+/** The source a chunk opens in place, as `yield*` would; `undefined` for a chunk that is a value. */
+function openNested(value: unknown): OpenSource | undefined {
+  if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) {
+    return undefined
+  }
+
+  if (isResponse(value)) {
+    // Refused whole: its body would stay open with nothing to read it.
+    const body = (value as Response).body
+    if (body !== null && !body.locked) {
+      void body.cancel().catch(noop)
+    }
+
+    throw responseChunk()
+  }
+
+  if (value instanceof Blob) {
+    return readerOf(value.stream())
+  }
+
+  if (typeof (value as { pipe?: unknown }).pipe === 'function') {
+    const stream = value as { destroy?: () => void }
+    // A stream of the old kind, with `pipe` and `data` events and no async iterator, is read through a Readable, which
+    // `wrap()` does not tie to the stream's destruction.
+    if (!(Symbol.asyncIterator in value)) {
+      const wrapper = new Readable({ objectMode: true }).wrap(value as NodeJS.ReadableStream)
+      return {
+        iterator: wrapper[Symbol.asyncIterator](),
+        close: () => {
+          wrapper.destroy()
+          stream.destroy?.()
+        },
+      }
+    }
+
+    // `return()` on a stream's iterator waits for the read it has pending: destroyed instead, which ends that read.
+    return { iterator: openChunks(value as ChunkSource), close: () => stream.destroy?.() }
+  }
+
+  if (isWebStream(value)) {
+    return readerOf(value as ReadableStream<unknown>)
+  }
+
+  if (isChunkSource(value)) {
+    return { iterator: openChunks(value) }
+  }
+
+  return undefined
+}
+
+/** A web stream read through its own reader: cancelling it settles the read it has pending and releases the source. */
+function readerOf(stream: ReadableStream<unknown>): OpenSource {
+  const reader = stream.getReader()
+  return {
+    iterator: {
+      next: () => reader.read(),
+      return: reason => reader.cancel(reason).then(() => DONE),
+    },
+    close: reason => void reader.cancel(reason).catch(noop),
+  }
+}
+
+/** Lets go of a chunk read after the body was let go: a stream or a source it holds would otherwise stay open. */
+function discardChunk(value: unknown): void {
+  if (typeof value !== 'object' || value === null) {
+    return
+  }
+
+  if (isResponse(value)) {
+    void (value as Response).body?.cancel().catch(noop)
+    return
+  }
+
+  // Only a stream is closed, and directly: its own iterator, never started, would close nothing on `return()`. Another
+  // object is a row, whose methods are not this body's to call.
+  if (isStream(value)) {
+    if (typeof (value as { pipe?: unknown }).pipe === 'function') {
+      ;(value as { destroy?: () => void }).destroy?.()
+    } else {
+      void (value as ReadableStream).cancel().catch(noop)
+    }
+
+    return
+  }
+
+  const own = isChunkSource(value) ? ownIterator(value) : undefined
+  if (own !== undefined) {
+    void releaseChunks(own)
+  }
+}
+
+type BodyKind = 'text' | 'lines'
+
+/** Runs a call into a source in the frame of the request it answers. */
+type Enter = <R>(fn: () => R) => R
+
+const inPlace: Enter = fn => fn()
+
+/**
+ * A source and the sources spliced into it, read one chunk at a time from the innermost open one, as one body: of
+ * text, or of JSON lines.
+ */
+class ChunkCursor {
+  readonly #stack: OpenSource[]
+  readonly #enter: Enter
+  #released = false
+  #kind: BodyKind | undefined
+  #bodyType = ''
+  /** The default type the first chunk names; `undefined` while none was read, or when a type was declared. */
+  type: string | undefined
+
+  constructor(root: ChunkIterator, enter: Enter) {
+    this.#stack = [{ iterator: root }]
+    this.#enter = enter
+  }
+
+  /**
+   * The next chunk's bytes, `undefined` at the end of the outermost source. Empty chunks and `undefined` are skipped.
+   * `declared` gives the type the route or the handler declared, asked once, at the first chunk. `writeFor` gives the
+   * serializer of a row, asked once its value is known. `sent` gives the type the response carries, asked when a chunk
+   * is refused.
+   */
+  async next(
+    declared: () => string | undefined,
+    writeFor: () => CompiledSerializer | undefined,
+    sent: () => string | undefined,
+  ): Promise<Uint8Array | undefined> {
+    for (;;) {
+      const top = this.#stack.at(-1)
+      if (top === undefined) {
+        return undefined
+      }
+
+      const step = await this.#enter(() => top.iterator.next())
+      if (step.done) {
+        this.#stack.pop()
+        continue
+      }
+
+      const value = isThenable(step.value) ? await step.value : step.value
+      // Released while the read was pending: what it yielded is let go too, or a stream it holds stays open.
+      if (this.#released) {
+        discardChunk(value)
+        return undefined
+      }
+
+      const nested = this.#enter(() => openNested(value))
+      if (nested !== undefined) {
+        this.#stack.push(nested)
+        continue
+      }
+
+      if (value === undefined || value === '' || (isBytes(value) && toBytes(value).byteLength === 0)) {
+        continue
+      }
+
+      this.#fixKind(value, declared)
+      return this.#encode(value, writeFor, sent)
+    }
+  }
+
+  get released(): boolean {
+    return this.#released
+  }
+
+  /** Releases every source still open, innermost first, once. Not awaited, so a paused source holds no caller. */
+  release(reason?: unknown): void {
+    if (this.#released) {
+      return
+    }
+
+    this.#released = true
+    // Each entry on its own: one that fails to close must not keep the others, or its own iterator, from being released.
+    for (const entry of this.#stack.splice(0).reverse()) {
+      try {
+        this.#enter(() => entry.close?.(reason))
+      } catch {
+        // The source is dropped; nothing can answer for it.
+      }
+
+      void this.#enter(() => releaseChunks(entry.iterator, reason))
+    }
+  }
+
+  #fixKind(first: unknown, declared: () => string | undefined): void {
+    if (this.#kind !== undefined) {
+      return
+    }
+
+    const type = declared()
+    if (type !== undefined) {
+      this.#kind = isJSONType(type) ? 'lines' : 'text'
+    } else if (typeof first === 'string') {
+      this.#kind = 'text'
+      this.type = TEXT
+    } else if (isBytes(first)) {
+      this.#kind = 'text'
+      this.type = MediaType.APPLICATION_OCTET_STREAM
+    } else {
+      this.#kind = 'lines'
+      this.type = NDJSON
+    }
+
+    this.#bodyType = type ?? this.type!
+  }
+
+  #encode(value: unknown, writeFor: () => CompiledSerializer | undefined, sent: () => string | undefined): Uint8Array {
+    if (isBytes(value)) {
+      return toBytes(value)
+    }
+
+    if (this.#kind === 'text') {
+      if (typeof value === 'string') {
+        return ENCODER.encode(value)
+      }
+
+      throw kindMismatch(value, sent() ?? this.#bodyType)
+    }
+
+    // Refused before any serializer runs: one may write a function that has a `toJSON`, or as an empty object.
+    if (typeof value === 'function' || typeof value === 'symbol') {
+      throw invalidChunk(value, 'it has no JSON form', false)
+    }
+
+    const write = writeFor()
+    let line: string | undefined
+    try {
+      line = write === undefined ? JSON.stringify(value) : write(value)
+    } catch {
+      // A thrown message can quote the row's values, a serializer's or a getter's: a log keeps none of them.
+      throw invalidChunk(
+        value,
+        write !== undefined ? "the route's response schema does not describe it" : 'JSON.stringify cannot write it',
+        write !== undefined,
+      )
+    }
+
+    if (line === undefined) {
+      throw invalidChunk(value, 'it has no JSON form', false)
+    }
+
+    return ENCODER.encode(`${line}\n`)
+  }
+}
+
+/**
+ * What an iterable answer goes out as: the source read as the response is written, from the first chunk `answer()` read
+ * ahead, when it did. Private: `payloadOf` and `serialize` are its only users.
+ */
+class ChunkBody {
+  #cursor: ChunkCursor | undefined
+  #source: ChunkSource | undefined
+  #first: Uint8Array | undefined
+  #ended: boolean
+  // Whether the route or the handler declared a type when the body was shaped.
+  readonly #declared: boolean
+  // The serializer the read-ahead wrote the first row with, which writes every row after it.
+  readonly #write: { readonly write: CompiledSerializer | undefined } | undefined
+  // The request's frame, taken when the body is turned into bytes; none before that.
+  #enter: Enter = inPlace
+
+  private constructor(
+    cursor: ChunkCursor | undefined,
+    source: ChunkSource | undefined,
+    first: Uint8Array | undefined,
+    ended: boolean,
+    declared: boolean,
+    write?: { readonly write: CompiledSerializer | undefined },
+  ) {
+    this.#cursor = cursor
+    this.#source = source
+    this.#first = first
+    this.#ended = ended
+    this.#declared = declared
+    this.#write = write
+  }
+
+  /** A source nothing has read: opened on the first pull, never started when the body is dropped first. */
+  static of(source: ChunkSource, declared: boolean): ChunkBody {
+    return new ChunkBody(undefined, source, undefined, false, declared)
+  }
+
+  /** A source read up to `first`, written with `write`, or to its end when `first` is undefined. */
+  static primed(cursor: ChunkCursor, first: Uint8Array | undefined, write: CompiledSerializer | undefined): ChunkBody {
+    return new ChunkBody(cursor, undefined, first, first === undefined, true, { write })
+  }
+
+  /** The default type the first chunk names; `undefined` when none was read ahead. */
+  get type(): string | undefined {
+    return this.#cursor?.type
+  }
+
+  /** The body as bytes, its rows written with `status`'s serializer unless the read-ahead chose one already. */
+  stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
+    const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
+    this.#enter = ctx.requestFrame()
+    return ReadableStream.from<Uint8Array>({
+      [Symbol.asyncIterator]: () => ({
+        next: () => this.#next(ctx, write),
+        return: (reason?: unknown) => this.#release(reason),
+      }),
+    })
+  }
+
+  async #next(ctx: Context, write: CompiledSerializer | undefined): Promise<IteratorResult<Uint8Array>> {
+    const first = this.#first
+    if (first !== undefined) {
+      this.#first = undefined
+      return { done: false, value: first }
+    }
+
+    if (this.#ended) {
+      return DONE
+    }
+
+    let cursor: ChunkCursor | undefined
+    let chunk: Uint8Array | undefined
+    try {
+      cursor = this.#cursor ??= new ChunkCursor(
+        this.#enter(() => openChunks(this.#source!)),
+        this.#enter,
+      )
+      chunk = await cursor.next(
+        () => (this.#declared ? ctx.getHeader('content-type') : undefined),
+        () => write,
+        () => ctx.getHeader('content-type'),
+      )
+    } catch (err) {
+      // A failure after the release is the cancel's own: the read it was waiting on, failed.
+      const cut = cursor === undefined || !cursor.released
+      // A generator that yielded a rejected promise is still paused, and `return()` on a finished one does nothing.
+      if (cursor === undefined) {
+        // The source did not open: one that is its own iterator is open already, and is let go.
+        const own = ownIterator(this.#source)
+        if (own !== undefined) {
+          void this.#enter(() => releaseChunks(own, err))
+        }
+      } else {
+        cursor.release(err)
+      }
+      this.#ended = true
+      if (cut) {
+        // The head has left already: the log is all that tells why the body was cut.
+        ctx.logger.error(
+          { reqId: ctx.req.id, err },
+          err instanceof ErrInvalidPayloadType ? err.message : 'Cannot finish the response body: its source failed',
+        )
+      }
+      throw err
+    }
+
+    if (chunk === undefined) {
+      this.#ended = true
+      return DONE
+    }
+
+    return { done: false, value: chunk }
+  }
+
+  #release(reason: unknown): Promise<IteratorResult<Uint8Array>> {
+    this.#releaseOnce(reason)
+    return Promise.resolve(DONE)
+  }
+
+  // Not awaited: a source paused at an `await` would hold the cancel until that `await` settles.
+  #releaseOnce(reason: unknown): void {
+    this.#ended = true
+    if (this.#cursor === undefined) {
+      const own = ownIterator(this.#source)
+      if (own === undefined) {
+        return
+      }
+
+      this.#cursor = new ChunkCursor(own, this.#enter)
+    }
+
+    this.#cursor.release(reason)
+  }
+}
+
+/**
+ * Reads `source` up to its first chunk and answers `ctx` with it, so a failure before that chunk answers as an error.
+ * The source is released when the answer cannot carry it.
+ */
+async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
+  // A timeout firing during the read answers 503 instead; a catch handler answering that timeout starts expired.
+  const expired = ctx.expired
+  const enter = ctx.requestFrame()
+  let cursor: ChunkCursor
+  try {
+    cursor = new ChunkCursor(
+      enter(() => openChunks(source)),
+      enter,
+    )
+  } catch (err) {
+    // A source that is its own iterator is open already, though it would not hand one out.
+    const own = ownIterator(source)
+    if (own !== undefined) {
+      enter(() => void releaseChunks(own, err))
+    }
+    throw err
+  }
+  let first: Uint8Array | undefined
+  // The serializer of the status the source may have set before its first chunk, picked once: by the first row when
+  // the first chunk is one, else as soon as the first chunk is read, so rows after a chunk of bytes still have it.
+  let picked: { readonly write: CompiledSerializer | undefined } | undefined
+  const pick = (): { readonly write: CompiledSerializer | undefined } =>
+    (picked ??= { write: ctx.serializerFor(ctx.statusCode) })
+  try {
+    first = await cursor.next(
+      () => ctx.getHeader('content-type'),
+      () => pick().write,
+      () => ctx.getHeader('content-type'),
+    )
+  } catch (err) {
+    // Not awaited, as in `ChunkBody`: a source slow to release would hold the error's answer.
+    cursor.release(err)
+    throw err
+  }
+
+  if (ctx.sent || ctx.responded || (ctx.expired && !expired)) {
+    cursor.release()
+    return
+  }
+
+  ctx.body(ChunkBody.primed(cursor, first, pick().write))
 }

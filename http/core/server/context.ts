@@ -1,5 +1,6 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
+import type { ContextStorage } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
@@ -68,6 +69,8 @@ export interface ServerShared extends Pick<
   readonly encodeProblem: ProblemEncoder
   /** `undefined` when the cookie feature is off. */
   readonly cookies: ServerCookies<Context> | undefined
+  /** `undefined` when the container has none: a request then has no scope to keep. */
+  readonly storage: ContextStorage | undefined
 }
 
 type Params = Readonly<Record<string, string | undefined>>
@@ -282,6 +285,13 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** The route's serializer for an answer of `status`, when its schema declares one. */
   serializerFor(status: number): CompiledSerializer | undefined {
     return this.#store.serializerFor(status)
+  }
+
+  /** Runs `fn` in the request's frame as it is now: for what the answer runs after the handler, such as an iterable's reads. */
+  requestFrame(): <R>(fn: () => R) => R {
+    const storage = this.#shared.storage
+    const frame = storage?.getStore()
+    return <R>(fn: () => R): R => (storage === undefined || frame === undefined ? fn() : storage.run(frame, fn))
   }
 
   /** See {@link IContext.signal}. Aborts when the client leaves and when the request's timeout fires. */
