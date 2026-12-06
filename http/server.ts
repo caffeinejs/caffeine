@@ -66,10 +66,13 @@ export interface IServer<I = unknown> {
    * connection drops it: the answer never waits on it.
    *
    * What `fetch` would refuse to send is refused with a `TypeError`, as `fetch` refuses it: a `Content-Length` that is
-   * not a count of bytes, or one beside `Transfer-Encoding`; a body found longer than its `Content-Length`, which is
-   * never sent past it, or ending short of it; and a body whose stream fails, its failure the `cause`. The call rejects
-   * with it, or the answer's body fails with it once the answer is handed over. A body is checked only as far as it is
-   * sent: what is let go unread is not checked.
+   * not a count of bytes, or one beside `Transfer-Encoding`, and a body whose stream fails, its failure the `cause`. The
+   * call rejects with it, or the answer's body fails with it once the answer is handed over.
+   *
+   * A body its `Content-Length` does not describe reaches the server as one a socket brought: its read fails with a
+   * 400 Bad Request, longer or shorter, and never yields a byte past that length. A body is checked only as far as it is
+   * read: what is let go unread is not checked. A request with a body leaves out `keepalive` and the `no-cors` mode,
+   * which a request a server received never carries.
    *
    * An abort rejects the call, or fails the body being read, with the signal's reason, and the handler sees its request
    * close (`ctx.signal`).
@@ -78,7 +81,8 @@ export interface IServer<I = unknown> {
    * `trustProxy` that trusts loopback, its `X-Forwarded-*` headers decide both, so a runtime handing on the requests it
    * received must not leave a client's own in them.
    *
-   * It runs on the fetch platform under every adapter: `ctx.platform.name` is `'fetch'`, under `node()` too.
+   * It runs on the fetch platform under every adapter: `ctx.platform.name` is `'fetch'`, under `node()` too. Its
+   * `ctx.req.raw` is held to the route's body limit, as one a socket brought is.
    *
    * A runtime that calls its handler with a second argument of its own hands on the request alone, or that argument is
    * read as `options`: `Bun.serve({ fetch: request => app.request(request) })`.

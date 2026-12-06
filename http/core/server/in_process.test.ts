@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream'
 
 import { CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,6 +58,11 @@ function readAll(release: () => void) {
     }
     return text
   }
+}
+
+/** The `detail` of a problem answer. */
+async function detailOf(res: Response): Promise<string> {
+  return ((await res.json()) as { detail: string }).detail
 }
 
 function streamOf(text: string): ReadableStream<Uint8Array> {
@@ -263,33 +269,29 @@ describe('requestInProcess', () => {
     expect(ran).toBe(0)
   })
 
-  it('refuses a body longer than its Content-Length, and hands the server no byte past it', async () => {
+  it('answers 400 to a body longer than its Content-Length, and hands the server no byte past it', async () => {
     const chunks: number[] = []
     const served = await serve(
       new Router('/e')
         .post('/')
         .body('stream')
         .handler(async ctx => {
-          try {
-            const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
-            for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-              chunks.push(chunk.value.byteLength)
-            }
-          } catch {
-            // The read fails once the call is refused: what it got before is what the test counts.
+          const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            chunks.push(chunk.value.byteLength)
           }
           return 'read'
         }),
     )
 
-    const call = served.request('/e', { method: 'POST', body: 'abcd', headers: { 'content-length': '2' } })
+    const res = await served.request('/e', { method: 'POST', body: 'abcd', headers: { 'content-length': '2' } })
 
-    await expect(call).rejects.toThrow(TypeError)
-    await expect(call).rejects.toThrow('Cannot send the request body: it is longer than its Content-Length of 2 bytes')
+    expect(res.status).toBe(400)
+    expect(await detailOf(res)).toBe('The request body does not match its Content-Length')
     expect(chunks.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(2)
   })
 
-  it('refuses a body shorter than its Content-Length', async () => {
+  it('answers 400 to a body shorter than its Content-Length', async () => {
     const served = await serve(
       new Router('/e')
         .post('/')
@@ -297,16 +299,36 @@ describe('requestInProcess', () => {
         .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text()),
     )
 
-    const call = served.request('/e', {
+    const res = await served.request('/e', {
       method: 'POST',
       body: streamOf('ab'),
       headers: { 'content-length': '4' },
       duplex: 'half',
     } as RequestInit)
 
+    expect(res.status).toBe(400)
+    expect(await detailOf(res)).toBe('The request body does not match its Content-Length')
+  })
+
+  it('rejects with a TypeError a body whose stream yields a chunk that is not bytes, as fetch does', async () => {
+    const served = await serve(
+      new Router('/e')
+        .post('/')
+        .body('stream')
+        .handler(async ctx => new Response(ctx.req.body() as ReadableStream<Uint8Array>).text()),
+    )
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue([112, 105, 110, 103])
+        controller.close()
+      },
+    })
+
+    const call = served.request('/e', { method: 'POST', body, duplex: 'half' } as RequestInit)
+
     await expect(call).rejects.toThrow(TypeError)
     await expect(call).rejects.toThrow(
-      'Cannot send the request body: it ended at 2 bytes, short of its Content-Length of 4 bytes',
+      'Cannot send the request body: its stream yielded a chunk that is not a Uint8Array',
     )
   })
 
@@ -396,25 +418,34 @@ describe('requestInProcess', () => {
   })
 
   it.each([
-    ['keepalive', { keepalive: true }, 'keepalive', true],
-    ['no-cors', { mode: 'no-cors' }, 'mode', 'no-cors'],
-  ] as const)('sends a body under its own length with %s, which takes no stream', async (_, option, field, value) => {
-    const served = await serve(
-      new Router('/e')
-        .post('/')
-        .body('stream')
-        .handler(async ctx => ({
-          text: await new Response(ctx.req.body() as ReadableStream<Uint8Array>).text(),
-          option: ctx.req.raw[field],
-        })),
-    )
+    // A request a socket brought carries neither, and the body reaches the server as a stream, which they refuse.
+    ['keepalive', { keepalive: true }, 'keepalive', false],
+    ['no-cors', { mode: 'no-cors' }, 'mode', 'cors'],
+  ] as const)(
+    'sends a body under its own length with %s, which takes no stream, and leaves it off ctx.req.raw',
+    async (_, option, field, value) => {
+      const served = await serve(
+        new Router('/e')
+          .post('/')
+          .body('stream')
+          .handler(async ctx => ({
+            text: await new Response(ctx.req.body() as ReadableStream<Uint8Array>).text(),
+            option: ctx.req.raw[field],
+          })),
+      )
 
-    const res = await served.request(
-      new Request('http://localhost/e', { method: 'POST', body: 'abc', headers: { 'content-length': '3' }, ...option }),
-    )
+      const res = await served.request(
+        new Request('http://localhost/e', {
+          method: 'POST',
+          body: 'abc',
+          headers: { 'content-length': '3' },
+          ...option,
+        }),
+      )
 
-    expect(await res.json()).toEqual({ text: 'abc', option: value })
-  })
+      expect(await res.json()).toEqual({ text: 'abc', option: value })
+    },
+  )
 
   it('streams a body handed over as an async iterable, before it ends', async () => {
     let release!: () => void
@@ -593,5 +624,200 @@ describe('requestInProcess', () => {
     const res = await served.request('/len', { method: 'POST', body: 'abcd' })
 
     expect(await res.text()).toBe('4')
+  })
+})
+
+describe('ctx.req.raw under request()', () => {
+  /** A route held to 10 bytes, whose `onRequest` hook answers with what it read of `ctx.req.raw`. */
+  function readsRaw(read: (raw: Request) => Promise<string> = raw => raw.text()): AnyRouter {
+    return new Router('/r')
+      .onRequest(async ctx => {
+        ctx.status(200).body(`raw: ${await read(ctx.req.raw)}`)
+      })
+      .post('/')
+      .bodyLimit(10 * Byte)
+      .handler(() => 'route')
+  }
+
+  /** `count` chunks of ten bytes, with no length: `request()` streams it. */
+  function chunks(count: number): ReadableStream<Uint8Array> {
+    let sent = 0
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent++ === count) {
+          controller.close()
+        } else {
+          controller.enqueue(new TextEncoder().encode('x'.repeat(10)))
+        }
+      },
+    })
+  }
+
+  /** A route that reads its text body and answers with it, after `hook` has run on `ctx.req.raw`. */
+  function afterHook(hook: (raw: Request) => unknown): AnyRouter {
+    return new Router('/r')
+      .onRequest(async ctx => {
+        await hook(ctx.req.raw)
+      })
+      .post('/')
+      .handler(ctx => ({
+        body: ctx.req.body() as unknown,
+        used: ctx.req.raw.bodyUsed,
+        user: ctx.req.header('x-user') ?? null,
+      }))
+  }
+
+  const ping = { method: 'POST', body: 'ping', headers: { 'content-type': 'text/plain', 'x-user': 'client' } }
+
+  it("holds ctx.req.raw to the route's body limit, failing a read past it with a 413 as a socket's does", async () => {
+    const served = await serve(readsRaw())
+
+    const res = await served.request('/r', { method: 'POST', body: chunks(10), duplex: 'half' } as RequestInit)
+
+    expect(res.status).toBe(413)
+    expect(await detailOf(res)).toBe('The request body is larger than 10b')
+  })
+
+  it('refuses a read of ctx.req.raw declaring more than the limit before reading what it declares', async () => {
+    const served = await serve(readsRaw())
+
+    // One byte of the hundred declared: counted alone, it would end short of its length, a 400.
+    const res = await served.request('/r', {
+      method: 'POST',
+      body: streamOf('x'),
+      headers: { 'content-length': '100' },
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(res.status).toBe(413)
+    expect(await detailOf(res)).toBe('The request body is larger than 10b')
+  })
+
+  it.each([
+    ['keepalive', { keepalive: true }],
+    ['no-cors', { mode: 'no-cors' }],
+  ] as const)('holds ctx.req.raw of a request sent with %s to the limit too', async (_, option) => {
+    const served = await serve(readsRaw())
+
+    const over = await served.request('/r', { method: 'POST', body: 'x'.repeat(100), ...option })
+    const within = await served.request('/r', { method: 'POST', body: 'hello', ...option })
+
+    expect(over.status).toBe(413)
+    expect(await within.text()).toBe('raw: hello')
+  })
+
+  it('hands ctx.req.raw a body within the limit whole', async () => {
+    const served = await serve(readsRaw())
+
+    const res = await served.request('/r', { method: 'POST', body: chunks(1), duplex: 'half' } as RequestInit)
+
+    expect(await res.text()).toBe('raw: xxxxxxxxxx')
+  })
+
+  it('reads ctx.req.raw with a BYOB reader, to its end', async () => {
+    const served = await serve(
+      readsRaw(async raw => {
+        const reader = raw.body!.getReader({ mode: 'byob' })
+        const { value } = await reader.read(new Uint8Array(16))
+        const last = await reader.read(new Uint8Array(16))
+        return `${new TextDecoder().decode(value)} ${String(last.done)}`
+      }),
+    )
+
+    const res = await served.request('/r', { method: 'POST', body: 'ping' })
+
+    expect(await res.text()).toBe('raw: ping true')
+  })
+
+  it('reads past an empty chunk of the upload', async () => {
+    const served = await serve(readsRaw())
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(0))
+        controller.enqueue(new TextEncoder().encode('ping'))
+        controller.close()
+      },
+    })
+
+    const res = await served.request('/r', { method: 'POST', body, duplex: 'half' } as RequestInit)
+
+    expect(await res.text()).toBe('raw: ping')
+  })
+
+  it("cancels the caller's upload as soon as ctx.req.raw passes the limit, as a socket closes", async () => {
+    let onCancel!: () => void
+    const released = new Promise<void>(resolve => (onCancel = resolve))
+    // Open past its ten bytes: only a cancel ends it.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('x'.repeat(11)))
+      },
+      cancel: () => onCancel(),
+    })
+    // The hook answers only once the upload has been cancelled: sending the answer would release it anyway.
+    const served = await serve(
+      readsRaw(async raw => {
+        const failure = await raw.text().then(
+          () => 'read',
+          (err: unknown) => (err as Error).message,
+        )
+        await released
+        return failure
+      }),
+    )
+
+    const res = await served.request('/r', { method: 'POST', body, duplex: 'half' } as RequestInit)
+
+    expect(await res.text()).toBe('raw: The request body is larger than 10b')
+  })
+
+  it('leaves the body to the route when a hook reads only the headers of ctx.req.raw, then waits', async () => {
+    const served = await serve(
+      afterHook(async raw => {
+        void raw.headers
+        await Promise.resolve()
+        await Promise.resolve()
+      }),
+    )
+
+    const res = await served.request('/r', ping)
+
+    expect(await res.json()).toEqual({ body: 'ping', used: true, user: 'client' })
+  })
+
+  it('leaves the body to the route when a hook reads a clone of ctx.req.raw', async () => {
+    let seen: string | undefined
+    const served = await serve(afterHook(async raw => (seen = await raw.clone().text())))
+
+    const res = await served.request('/r', ping)
+
+    expect(await res.json()).toEqual({ body: 'ping', used: true, user: 'client' })
+    expect(seen).toBe('ping')
+  })
+
+  it('shows the route a header a hook removed through ctx.req.raw as gone', async () => {
+    const served = await serve(afterHook(raw => raw.headers.delete('x-user')))
+
+    const res = await served.request('/r', ping)
+
+    expect(await res.json()).toEqual({ body: 'ping', used: true, user: null })
+  })
+
+  it("cancels the caller's upload when a hook cancels the body of ctx.req.raw", async () => {
+    let onCancel!: () => void
+    const released = new Promise<void>(resolve => (onCancel = resolve))
+    const body = new ReadableStream<Uint8Array>({ cancel: () => onCancel() })
+    // The hook answers only once the upload has been cancelled: sending the answer would release it anyway.
+    const served = await serve(
+      readsRaw(async raw => {
+        await raw.body!.cancel()
+        await released
+        return 'cancelled'
+      }),
+    )
+
+    const res = await served.request('/r', { method: 'POST', body, duplex: 'half' } as RequestInit)
+
+    expect(await res.text()).toBe('raw: cancelled')
   })
 })

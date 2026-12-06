@@ -1,5 +1,8 @@
+import type { ByteSize } from '@caffeinejs/std/bytes'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { ErrHTTPBadRequest } from '../error/http.js'
+import { contentTooLarge } from './body.js'
 import { inProcessPlatform } from './fetch.js'
 import type { HTTPServer } from './server.js'
 
@@ -10,8 +13,9 @@ const FIX_LENGTH = 'Set Content-Length to the length of the body in bytes, or le
 
 /**
  * `IServer.request` for the engine: the request as `fetch(input, init)` describes it, answered with no socket. What
- * `fetch` would refuse to send rejects with its `TypeError`; an abort, or a body that fails once sent, rejects the call
- * while it is pending and fails the body being read once it has been handed over.
+ * `fetch` would refuse to send rejects with its `TypeError`; an abort, or a body whose stream fails once sent, rejects
+ * the call while it is pending and fails the body being read once it has been handed over. A body its `Content-Length`
+ * does not describe, or larger than the route's limit, fails the server's read as one a socket brought does.
  */
 export function requestInProcess(
   server: HTTPServer,
@@ -34,7 +38,9 @@ export function requestInProcess(
     const call = new AbortController()
     const signal = AbortSignal.any([given.signal, call.signal])
 
-    const upload = given.body === null ? undefined : framed(given.body, length, signal, error => call.abort(error))
+    const fail = (error: TypeError): void => call.abort(error)
+    // The body the engine reads: the caller's, or the bytes of one measured first.
+    let upload = given.body === null ? undefined : framed(given.body, length, signal, fail)
     // The upload is let go once the answer has been sent, as a socket stops carrying it, whether the server read it or
     // not. Until then a route answering from it, such as an echo, still reads it.
     const platform: typeof inProcessPlatform =
@@ -42,10 +48,15 @@ export function requestInProcess(
         ? inProcessPlatform
         : {
             ...inProcessPlatform,
+            // `ctx.req.raw` is the request itself, its body held to the route's limit, as a socket's is.
+            request: (request, limit) => {
+              upload?.holdTo(limit)
+              return request
+            },
             respond: (request, head, payload, hooks) =>
               inProcessPlatform.respond(request, head, payload, {
                 sent: whole => {
-                  upload.release()
+                  upload?.release()
                   hooks.sent(whole)
                 },
                 cancelWith: cancel => hooks.cancelWith(cancel),
@@ -68,7 +79,11 @@ export function requestInProcess(
         }
       }
 
-      const prepared = outgoing(given, chunked, measures(init?.body), length, upload?.stream, signal)
+      const prepared = outgoing(given, chunked, measures(init?.body), length, upload?.stream, signal, whole => {
+        upload?.release()
+        upload = framed(new Response(whole).body!, whole.byteLength, signal, fail)
+        return upload.stream
+      })
 
       if (prepared instanceof Request) {
         serve(prepared)
@@ -103,9 +118,9 @@ function measures(body: RequestInit['body'] | undefined): boolean {
 
 // The request the engine is handed: `given`, with the caller's fetch options, under the call's signal. A chunked body,
 // or one under a length of its own, as a request a server received carries, streams, and so does any body `fetch`
-// cannot measure. One it measures is read whole first and sent under its length, and so is one declared empty: a server
-// never reads that one, so it is found empty or not before it is sent. So is any body of a request whose `keepalive` or
-// `no-cors` mode takes no stream.
+// cannot measure. One it measures is read whole first and sent under its length, from the stream `resend` makes of its
+// bytes. A request with a body leaves out `keepalive` and the `no-cors` mode, which take no stream and which no request
+// a server received carries.
 function outgoing(
   given: Request,
   chunked: boolean,
@@ -113,6 +128,7 @@ function outgoing(
   length: number | undefined,
   body: ReadableStream<Uint8Array> | undefined,
   signal: AbortSignal,
+  resend: (whole: ArrayBuffer) => ReadableStream<Uint8Array>,
 ): Request | Promise<Request> {
   const headers = new Headers(given.headers)
   // A `Request` built from another drops these two unless they are given again.
@@ -128,15 +144,19 @@ function outgoing(
     return new Request(given, options)
   }
 
-  const takesStream = !given.keepalive && given.mode !== 'no-cors'
-  if (takesStream && (chunked || (length === undefined ? !measured : length > 0))) {
-    return new Request(given, { ...options, body, duplex: 'half' } as RequestInit)
+  const streamed = {
+    ...options,
+    duplex: 'half',
+    ...(given.keepalive ? { keepalive: false } : {}),
+    ...(given.mode === 'no-cors' ? { mode: 'cors' } : {}),
+  }
+  if (chunked || length !== undefined || !measured) {
+    return new Request(given, { ...streamed, body } as RequestInit)
   }
 
   return new Response(body).arrayBuffer().then(whole => {
-    headers.delete('transfer-encoding')
     headers.set('content-length', String(whole.byteLength))
-    return new Request(given, { ...options, body: whole })
+    return new Request(given, { ...streamed, body: resend(whole) } as RequestInit)
   })
 }
 
@@ -168,36 +188,30 @@ function lengthOf(request: Request, chunked: boolean): number | undefined {
   return Number(declared)
 }
 
-function longer(length: number): TypeError {
-  return new TypeError(
-    errMessage(`Cannot send the request body: it is longer than its Content-Length of ${length} bytes`)
-      .solutions(FIX_LENGTH)
-      .build(),
-  )
+/** A request body as the engine reads it. */
+interface Upload {
+  readonly stream: ReadableStream<Uint8Array>
+  /** Cancels what is left of the caller's body and unlocks it: once, and a no-op on a body read to the end. */
+  release(reason?: unknown): void
+  /** Holds what is read from now on to `limit`, as `ctx.req.raw` is: the engine's own reads hold it themselves. */
+  holdTo(limit: ByteSize): void
 }
 
-function shorter(sent: number, length: number): TypeError {
-  return new TypeError(
-    errMessage(
-      `Cannot send the request body: it ended at ${sent} bytes, short of its Content-Length of ${length} bytes`,
-    )
-      .solutions(FIX_LENGTH)
-      .build(),
-  )
-}
-
-// The caller's body, framed at `length` when there is one: a byte past it, or an end short of it, fails the call rather
-// than reaching the server, which never reads more than the request declared. The call fails first, so it rejects with
-// the reason rather than with what the server answers to a body that broke off. Hanging up releases the caller's body,
-// as `fetch` cancels it.
+// The caller's body as the engine reads it: a byte stream that reads `body` only as the engine reads, and copies each
+// chunk, so that no buffer of the caller's is handed on. Framed at `length` when there is one: a byte past it, or an end
+// short of it, fails the server's read with a 400 and never reaches it, as a body a socket brought does. Once held to a
+// limit, a length declaring more, or a byte past it, fails the read with a 413. Either lets the caller's body go, as a
+// socket closes after such an answer. A body whose stream fails rejects the call instead, as `fetch` fails it, and
+// hanging up releases the caller's body, as `fetch` cancels it.
 function framed(
   body: ReadableStream<Uint8Array>,
   length: number | undefined,
   signal: AbortSignal,
   fail: (error: TypeError) => void,
-): { stream: ReadableStream<Uint8Array>; release: (reason?: unknown) => void } {
+): Upload {
   const reader = body.getReader()
   let sent = 0
+  let limit: ByteSize | undefined
   let released = false
 
   // Cancels the caller's body, which runs its own cancel, and unlocks it: once, and a no-op on a body read to the end.
@@ -211,49 +225,89 @@ function framed(
   }
   signal.addEventListener('abort', () => release(signal.reason), { once: true })
 
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      let chunk: Awaited<ReturnType<typeof reader.read>>
-      try {
-        chunk = await reader.read()
-      } catch (error) {
-        // A read the release settled: what the server still reads ends there, its client gone, not failed.
-        if (released) {
-          controller.close()
+  // Fails what the server reads with `error`, and lets the caller's body go.
+  const refuse = (controller: ReadableByteStreamController, error: Error): void => {
+    controller.error(error)
+    release(error)
+  }
+
+  const stream = new ReadableStream(
+    {
+      type: 'bytes',
+      async pull(controller) {
+        if (limit !== undefined && length !== undefined && length > limit) {
+          refuse(controller, contentTooLarge(limit))
           return
         }
-        const failure = new TypeError('Cannot send the request body: its stream failed', { cause: error })
-        fail(failure)
-        controller.error(failure)
-        return
-      }
 
-      if (chunk.done) {
-        if (released) {
-          controller.close()
-        } else if (length !== undefined && sent < length) {
-          const failure = shorter(sent, length)
+        let chunk: Awaited<ReturnType<typeof reader.read>>
+        try {
+          // An empty chunk carries nothing, and a byte stream takes none: the read goes on to the next.
+          do {
+            chunk = await reader.read()
+          } while (!chunk.done && chunk.value instanceof Uint8Array && chunk.value.byteLength === 0)
+        } catch (error) {
+          // A read the release settled: what the server still reads ends there, its client gone, not failed.
+          if (released) {
+            end(controller)
+            return
+          }
+          const failure = new TypeError('Cannot send the request body: its stream failed', { cause: error })
           fail(failure)
           controller.error(failure)
-        } else {
-          controller.close()
+          return
         }
-        return
-      }
 
-      sent += chunk.value.byteLength
-      if (length !== undefined && sent > length) {
-        const failure = longer(length)
-        fail(failure)
-        controller.error(failure)
-        release(failure)
-        return
-      }
+        if (chunk.done) {
+          if (!released && length !== undefined && sent < length) {
+            refuse(controller, mismatch())
+          } else {
+            end(controller)
+          }
+          return
+        }
 
-      controller.enqueue(chunk.value)
+        // Unknown to the caller's types, but a stream can yield anything: `fetch` refuses what is not bytes.
+        if (!(chunk.value instanceof Uint8Array)) {
+          const failure = new TypeError(
+            'Cannot send the request body: its stream yielded a chunk that is not a Uint8Array',
+          )
+          fail(failure)
+          refuse(controller, failure)
+          return
+        }
+
+        sent += chunk.value.byteLength
+        if (length !== undefined && sent > length) {
+          refuse(controller, mismatch())
+        } else if (limit !== undefined && sent > limit) {
+          refuse(controller, contentTooLarge(limit))
+        } else {
+          // A copy: a byte stream takes over the buffer it is handed, and a `Buffer` may share Node's pool.
+          controller.enqueue(new Uint8Array(chunk.value))
+        }
+      },
+      cancel: release,
     },
-    cancel: release,
-  })
+    // Nothing is read before the engine asks: building the request, or taking `ctx.req.raw`, reads no byte.
+    { highWaterMark: 0 },
+  )
 
-  return { stream, release }
+  return {
+    stream,
+    release,
+    holdTo: held => {
+      limit = held
+    },
+  }
+}
+
+// Closes `controller`, and settles a BYOB read waiting on it.
+function end(controller: ReadableByteStreamController): void {
+  controller.close()
+  controller.byobRequest?.respond(0)
+}
+
+function mismatch(): ErrHTTPBadRequest {
+  return new ErrHTTPBadRequest('The request body does not match its Content-Length')
 }
