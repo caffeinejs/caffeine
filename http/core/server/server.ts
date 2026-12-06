@@ -153,6 +153,8 @@ export class HTTPServer {
     const { container, settings } = input
     const options = container.get(kErrorHandlingOptions)
     const cookieSettings = container.get(kCookieSettings)
+    // Absent, the request scope fails each request at `enter`, as it did before hooks existed.
+    const storage = container.getOptional(ContextStorage)
 
     this.#shared = {
       store: container.get(ConfigStore),
@@ -166,13 +168,13 @@ export class HTTPServer {
       requestIDHeader: settings.requestIDHeader,
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
+      storage,
       responderKit: Object.freeze({ container }),
     }
     this.#basePath = input.basePath
     this.#container = container
     this.#contextKey = input.contextKey
-    // Absent, the request scope fails each request at `enter`, as it did before hooks existed.
-    this.#storage = container.getOptional(ContextStorage)
+    this.#storage = storage
     this.#settings = settings
     this.#input = input
     this.#constraints = compileConstraints(input.routeGroups, settings.constraints)
@@ -1119,26 +1121,33 @@ class Pipeline<N, R> {
 
     ctx.openSending()
 
+    const origin = ctx.payload ?? null
     let sent: SendPayload | Promise<SendPayload>
     try {
-      sent = runSendHooks(onSend, ctx, ctx.payload ?? null)
+      sent = runSendHooks(onSend, ctx, origin)
     } catch (err) {
       return this.#sendFailed(err)
     }
 
     if (isThenable(sent)) {
       return Promise.resolve(sent).then(
-        payload => this.#sendWith(payload),
+        payload => this.#sendWith(payload, origin),
         (err: unknown) => this.#sendFailed(err),
       )
     }
 
-    return this.#sendWith(sent)
+    return this.#sendWith(sent, origin)
   }
 
-  #sendWith(payload: SendPayload): R {
+  #sendWith(payload: SendPayload, origin: SendPayload): R {
     const ctx = this.#ctx
     ctx.closeSending()
+
+    // The stream the first hook was handed, answered in place of with a value that cannot read it: cancelled, so its
+    // source stops. A stream a hook answers with may read it still, and one a hook locked is its own: both left to it.
+    if (origin instanceof ReadableStream && origin !== payload && !(payload instanceof ReadableStream)) {
+      dropped(origin)
+    }
 
     // A forced close cut the request while `onSend` ran.
     if (ctx.responded) {

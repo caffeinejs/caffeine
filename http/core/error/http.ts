@@ -5,7 +5,8 @@ export interface ErrHTTPOptions {
   cause?: unknown
   /**
    * The body to send in place of the error's {@link Problem}, unchanged and under the media type the reply
-   * already has. The other problem options here are then not sent.
+   * already has. The other problem options here are then not sent. Not a `Responder`: return one from a `@Catch`
+   * handler instead.
    */
   body?: unknown
   headers?: Record<string, string>

@@ -88,6 +88,10 @@
       "types": "./dist/core/multipart/index.d.ts",
       "default": "./dist/core/multipart/index.js"
     },
+    "./ndjson": {
+      "types": "./dist/core/ndjson/index.d.ts",
+      "default": "./dist/core/ndjson/index.js"
+    },
     "./platform": {
       "types": "./dist/platform/index.d.ts",
       "default": "./dist/platform/index.js"
