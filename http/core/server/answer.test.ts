@@ -1109,6 +1109,28 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(cursor!.reads).toBe(0)
   })
 
+  it('never opens an iterable given to ctx.body when an onSend hook answers in its place', async () => {
+    let opened = 0
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-iterable-replaced')
+      .hook('onSend', () => 'replaced')
+      .handler(ctx => {
+        ctx.body({
+          [Symbol.asyncIterator]() {
+            opened++
+            return { next: () => Promise.resolve({ done: true, value: undefined }) }
+          },
+        })
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-iterable-replaced')
+
+    expect(await res.text()).toBe('replaced')
+    expect(opened).toBe(0)
+  })
+
   it('closes a stream it waits on for the first chunk when the client leaves', async () => {
     const reading = Promise.withResolvers<void>()
     const closed = Promise.withResolvers<void>()
@@ -1192,6 +1214,51 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await destroyed.promise
   })
 
+  it.each([
+    [
+      'web stream',
+      (released: PromiseWithResolvers<void>) =>
+        new ReadableStream({
+          cancel() {
+            released.resolve()
+          },
+        }),
+    ],
+    [
+      'Response',
+      (released: PromiseWithResolvers<void>) =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              released.resolve()
+            },
+          }),
+        ),
+    ],
+    ['cursor that is its own iterator', (released: PromiseWithResolvers<void>) => selfCursor(released)],
+  ])('lets go of a %s the source yields after the body was let go', async (_name, make) => {
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/late-chunk').handler(async function* () {
+      yield 'a'
+      waiting.resolve()
+      await held.promise
+      yield make(released)
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/late-chunk')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+    await waiting.promise
+    await reader.cancel()
+    held.resolve()
+
+    await released.promise
+  })
+
   it('splices a stream of the old kind, with no async iterator', async () => {
     const res = await get('/gen-legacy-stream')
 
@@ -1246,6 +1313,16 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     expect(res.status).toBe(500)
     expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+  })
+
+  it('refuses a Response without a body as a chunk, answering a 500', async () => {
+    const router = new Router('/s')
+    router.get('/bodiless-response').handler(async function* () {
+      yield new Response(null)
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/bodiless-response')).status).toBe(500)
   })
 
   it('cuts the body at a Response chunk and logs why', async () => {
@@ -1371,6 +1448,27 @@ describe('an iterable answer, sent chunk by chunk', () => {
 
     expect(res.headers.get('content-type')).toBe(OCTET)
     expect(await res.text()).toBe('{"n":1}\n')
+  })
+
+  it('sends rows given to ctx.body as JSON lines under a JSON lines type the route declared', async () => {
+    const router = new Router('/s')
+    router
+      .get('/ctx-body-declared-rows')
+      .produces('application/x-ndjson')
+      .handler(ctx => {
+        ctx.body(
+          (async function* () {
+            yield 'a'
+            yield { n: 1 }
+          })(),
+        )
+      })
+    const { request } = await serve(router)
+
+    const res = await request('/s/ctx-body-declared-rows')
+
+    expect(res.headers.get('content-type')).toBe(NDJSON)
+    expect(await res.text()).toBe('"a"\n{"n":1}\n')
   })
 
   it('never calls destroy() on a row yielded after the body was let go', async () => {
@@ -1585,6 +1683,18 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await returned.promise
   })
 
+  it('answers a returned iterable whose iterator cannot open as a 500', async () => {
+    const router = new Router('/s')
+    router.get('/returned-plain-no-open').handler(() => ({
+      [Symbol.asyncIterator]() {
+        throw new Error('closed')
+      },
+    }))
+    const { request } = await serve(router)
+
+    expect((await request('/s/returned-plain-no-open')).status).toBe(500)
+  })
+
   it('releases a source given to ctx.body whose iterator cannot open', async () => {
     const returned = Promise.withResolvers<void>()
     const router = new Router('/s')
@@ -1659,6 +1769,16 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect((await request('/s/fn-to-json')).status).toBe(500)
   })
 
+  it('refuses a row whose toJSON gives no JSON form, answering a 500', async () => {
+    const router = new Router('/s')
+    router.get('/to-json-undefined').handler(async function* () {
+      yield { toJSON: () => undefined }
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/to-json-undefined')).status).toBe(500)
+  })
+
   it("keeps the row's values out of the log when the response schema refuses it", async () => {
     const router = new Router('/s')
     router
@@ -1718,6 +1838,26 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await cancelled.promise
   })
 
+  it('answers a 500 for a Response chunk whose body fails to cancel', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const router = new Router('/s')
+    router.get('/refused-response-cancel-fails').handler(async function* () {
+      yield new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled.resolve()
+            throw new Error('cancel failed')
+          },
+        }),
+      )
+    })
+    const { request } = await serve(router)
+
+    expect((await request('/s/refused-response-cancel-fails')).status).toBe(500)
+
+    await cancelled.promise
+  })
+
   it('sends the bytes of an ArrayBuffer from another realm', async () => {
     const router = new Router('/s')
     router.get('/foreign-buffer').handler(async function* () {
@@ -1753,6 +1893,30 @@ describe('an iterable answer, sent chunk by chunk', () => {
             /under "application\/octet-stream"[\s\S]*Return NDJSON\(rows\) from the handler to send the rows as JSON lines/,
           ),
         }),
+      }),
+      'Cannot finish the response body: a chunk was refused',
+    )
+  })
+
+  it('names the type it started with when it cuts a text body whose type a hook removed', async () => {
+    const router = new Router('/s')
+    router
+      .get('/untyped-text')
+      .hook('onSend', ctx => {
+        ctx.removeHeader('content-type')
+      })
+      .handler(async function* () {
+        yield 'x'
+        yield { n: 1 }
+      })
+    const { request, logged } = await serve(router)
+
+    const res = await request('/s/untyped-text')
+
+    await expect(res.text()).rejects.toThrow()
+    expect(logged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        err: expect.objectContaining({ message: expect.stringMatching(/under "text\/plain; charset=utf-8"/) }),
       }),
       'Cannot finish the response body: a chunk was refused',
     )

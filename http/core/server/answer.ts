@@ -293,7 +293,8 @@ export function shapeAnswer(
   keepStatus: boolean,
   status: number,
 ): SendPayload | HeldStream {
-  return serialize(ctx, payloadOf(ctx, value, keepStatus), status)
+  const payload = payloadOf(ctx, value, keepStatus)
+  return payload instanceof ChunkBody ? payload.stream(ctx, status) : serialize(ctx, payload, status)
 }
 
 /**
@@ -393,10 +394,6 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
   if (ArrayBuffer.isView(payload)) {
     defaultType(ctx, MediaType.APPLICATION_OCTET_STREAM)
     return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
-  }
-
-  if (payload instanceof ChunkBody) {
-    return payload.stream(ctx, status)
   }
 
   if (typeof payload === 'object' && payload !== null && isStream(payload)) {
@@ -512,7 +509,7 @@ function kindMismatch(chunk: unknown, type: string): ErrInvalidPayloadType {
       `Cannot send a chunk of type ${typeof chunk} under "${type}": a body of text takes strings and bytes only`,
     )
       .solutions(
-        'Yield strings or bytes only, such as JSON.stringify(row) + "\\n"',
+        String.raw`Yield strings or bytes only, such as JSON.stringify(row) + "\n"`,
         'Return NDJSON(rows) from the handler to send the rows as JSON lines',
         "Declare a JSON lines type with .produces('application/x-ndjson') and yield rows",
       )
@@ -631,8 +628,6 @@ type BodyKind = 'text' | 'lines'
 
 /** Runs a call into a source in the frame of the request it answers. */
 type Enter = <R>(fn: () => R) => R
-
-const inPlace: Enter = fn => fn()
 
 /**
  * A source and the sources spliced into it, read one chunk at a time from the innermost open one, as one body: of
@@ -783,19 +778,17 @@ class ChunkCursor {
 
 /**
  * What an iterable answer goes out as: the source read as the response is written, from the first chunk `answer()` read
- * ahead, when it did. Private: `payloadOf` and `serialize` are its only users.
+ * ahead, when it did.
  */
 class ChunkBody {
   #cursor: ChunkCursor | undefined
-  #source: ChunkSource | undefined
+  readonly #source: ChunkSource | undefined
   #first: Uint8Array | undefined
   #ended: boolean
   // Whether the route or the handler declared a type when the body was shaped.
   readonly #declared: boolean
   // The serializer the read-ahead wrote the first row with, which writes every row after it.
   readonly #write: { readonly write: CompiledSerializer | undefined } | undefined
-  // The request's frame, taken when the body is turned into bytes; none before that.
-  #enter: Enter = inPlace
 
   private constructor(
     cursor: ChunkCursor | undefined,
@@ -831,16 +824,16 @@ class ChunkBody {
   /** The body as bytes, its rows written with `status`'s serializer unless the read-ahead chose one already. */
   stream(ctx: Context, status: number): ReadableStream<Uint8Array> {
     const write = this.#write === undefined ? ctx.serializerFor(status) : this.#write.write
-    this.#enter = ctx.requestFrame()
+    const enter = ctx.requestFrame()
     return ReadableStream.from<Uint8Array>({
       [Symbol.asyncIterator]: () => ({
-        next: () => this.#next(ctx, write),
-        return: (reason?: unknown) => this.#release(reason),
+        next: () => this.#next(ctx, write, enter),
+        return: (reason?: unknown) => this.#release(reason, enter),
       }),
     })
   }
 
-  async #next(ctx: Context, write: CompiledSerializer | undefined): Promise<IteratorResult<Uint8Array>> {
+  async #next(ctx: Context, write: CompiledSerializer | undefined, enter: Enter): Promise<IteratorResult<Uint8Array>> {
     const first = this.#first
     if (first !== undefined) {
       this.#first = undefined
@@ -855,8 +848,8 @@ class ChunkBody {
     let chunk: Uint8Array | undefined
     try {
       cursor = this.#cursor ??= new ChunkCursor(
-        this.#enter(() => openChunks(this.#source!)),
-        this.#enter,
+        enter(() => openChunks(this.#source!)),
+        enter,
       )
       chunk = await cursor.next(
         () => (this.#declared ? ctx.getHeader('content-type') : undefined),
@@ -865,13 +858,13 @@ class ChunkBody {
       )
     } catch (err) {
       // A failure after the release is the cancel's own: the read it was waiting on, failed.
-      const cut = cursor === undefined || !cursor.released
+      const cut = cursor?.released !== true
       // A generator that yielded a rejected promise is still paused, and `return()` on a finished one does nothing.
       if (cursor === undefined) {
         // The source did not open: one that is its own iterator is open already, and is let go.
         const own = ownIterator(this.#source)
         if (own !== undefined) {
-          void this.#enter(() => releaseChunks(own, err))
+          void enter(() => releaseChunks(own, err))
         }
       } else {
         cursor.release(err)
@@ -897,13 +890,13 @@ class ChunkBody {
     return { done: false, value: chunk }
   }
 
-  #release(reason: unknown): Promise<IteratorResult<Uint8Array>> {
-    this.#releaseOnce(reason)
+  #release(reason: unknown, enter: Enter): Promise<IteratorResult<Uint8Array>> {
+    this.#releaseOnce(reason, enter)
     return Promise.resolve(DONE)
   }
 
   // Not awaited: a source paused at an `await` would hold the cancel until that `await` settles.
-  #releaseOnce(reason: unknown): void {
+  #releaseOnce(reason: unknown, enter: Enter): void {
     this.#ended = true
     if (this.#cursor === undefined) {
       const own = ownIterator(this.#source)
@@ -911,7 +904,7 @@ class ChunkBody {
         return
       }
 
-      this.#cursor = new ChunkCursor(own, this.#enter)
+      this.#cursor = new ChunkCursor(own, enter)
     }
 
     this.#cursor.release(reason)

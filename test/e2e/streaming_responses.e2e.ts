@@ -1,9 +1,17 @@
-import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http'
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+} from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
 
 import { $t } from '@caffeinejs/application/schema'
 import { CaffeineIoC, Profile } from '@caffeinejs/di'
-import { Controller, ErrHTTPNotFound, Get, Router } from '@caffeinejs/http'
+import { Controller, ErrHTTPNotFound, Get, NDJSON, Router } from '@caffeinejs/http'
 import { compression, isCompressible } from '@caffeinejs/http/compress'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -15,6 +23,24 @@ import { startApp } from './internal/app.js'
  */
 
 const encoder = new TextEncoder()
+
+// An upstream model registry's pull progress, as it is on the wire.
+const PULL_FEED =
+  '{"status":"pulling manifest"}\n{"status":"downloading","completed":512,"total":1024}\n{"status":"success"}\n'
+
+// Log rows whose text JSON must escape to keep one row per line.
+const LOG_ROWS = [
+  { level: 'error', message: 'Request failed\n    at handler (app.ts:12:5)\n    at run (server.ts:40:9)' },
+  { level: 'info', message: 'Café ☕ 注文 "#42" shipped\ttoday' },
+  { level: 'warn', message: 'path C:\\temp\\out and a \r carriage return' },
+]
+
+// A table read through a driver's object-mode stream: `cost` is internal, and the response schema leaves it out.
+function* orderRows(count: number) {
+  for (let id = 0; id < count; id++) {
+    yield { id, total: id * 10, cost: id * 7 }
+  }
+}
 
 // A producer waits on `wait()` before it writes what follows what the client has read, and the client calls `open()`
 // once it has read the chunk before. An `open()` that comes before the producer waits is kept, so neither side depends
@@ -130,6 +156,8 @@ async function startFileServer(fileGate: PromiseWithResolvers<void>): Promise<Fi
     } else if (req.url === '/cut') {
       // Destroyed once the first part is out: the head and the part reach the client, then the body is cut.
       res.write(encoder.encode('part-1|'), () => res.socket!.destroy())
+    } else if (req.url === '/pull.ndjson') {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' }).end(PULL_FEED)
     } else {
       res.writeHead(404).end()
     }
@@ -157,7 +185,12 @@ class ReportsController {
 }
 void ReportsController
 
-function routes(fileOrigin: string, gate: Gate, stats: CursorStats): Router<any, any, any, any, any>[] {
+function routes(
+  fileOrigin: string,
+  gate: Gate,
+  stats: CursorStats,
+  feedClosed: PromiseWithResolvers<void>,
+): Router<any, any, any, any, any>[] {
   return [
     new Router('/chat').get('/').handler(ctx => new ModelStub(gate).tokens(ctx.req.query('prompt') ?? 'there')),
     new Router('/users')
@@ -184,6 +217,55 @@ function routes(fileOrigin: string, gate: Gate, stats: CursorStats): Router<any,
         yield chunk
       }
     }),
+    new Router('/audit').get('/tail').handler(() =>
+      NDJSON(
+        (async function* () {
+          for (let seq = 1; seq <= 3; seq++) {
+            // The next event happens only once the client parsed the one before.
+            if (seq > 1) {
+              await gate.wait()
+            }
+            yield { seq, action: `login-${seq}` }
+          }
+        })(),
+      ),
+    ),
+    new Router('/orders')
+      .get('/export')
+      .schema({ response: { 200: $t.Object({ id: $t.Number(), total: $t.Number() }) } })
+      .handler(() => NDJSON(Readable.from(orderRows(1_000)))),
+    new Router('/logs').get('/recent').handler(() =>
+      NDJSON(
+        (function* () {
+          yield* LOG_ROWS
+        })(),
+      ),
+    ),
+    new Router('/feed').get('/live').handler(() => {
+      let tick = 0
+      // Endless, as a change feed is: only the client leaving ends it. Each row is one turn of the event loop, as a
+      // feed's is: the client shares it, and a source that never lets it turn starves the client reading the answer.
+      const feed = new Readable({
+        objectMode: true,
+        read: () => void setImmediate(() => feed.push({ tick: tick++ })),
+      })
+      feed.on('close', () => feedClosed.resolve())
+      return NDJSON(feed)
+    }),
+    new Router('/jobs').get('/:id/progress').handler(ctx => {
+      const id = ctx.req.param('id')
+      return NDJSON(
+        (async function* () {
+          if (id !== 'job-1') {
+            throw new ErrHTTPNotFound()
+          }
+          yield { pct: 0 }
+          yield { pct: 50 }
+          yield { pct: 100, done: true }
+        })(),
+      )
+    }),
+    new Router('/models').get('/pull', async () => NDJSON((await fetch(`${fileOrigin}/pull.ndjson`)).body!)),
     new Router('/health').get('/', () => 'ok'),
   ]
 }
@@ -216,6 +298,7 @@ interface Fixture {
   readonly gate: Gate
   readonly stats: CursorStats
   readonly fileGate: PromiseWithResolvers<void>
+  readonly feedClosed: PromiseWithResolvers<void>
   close(): Promise<void>
 }
 
@@ -224,12 +307,13 @@ async function startFixture(): Promise<Fixture> {
   const gate = new Gate()
   const stats: CursorStats = { opened: 0, reads: 0, closed: Promise.withResolvers() }
   const fileGate = Promise.withResolvers<void>()
+  const feedClosed = Promise.withResolvers<void>()
   const files = await startFileServer(fileGate)
   const running = await startApp(
     app =>
       app
         .use(compression(c => c.compressible(t => isCompressible(t) || t.startsWith('application/x-ndjson'))))
-        .mount(...routes(files.origin, gate, stats)),
+        .mount(...routes(files.origin, gate, stats, feedClosed)),
     { container: new CaffeineIoC({ profiles: ['e2e-streaming'] }) },
   )
 
@@ -238,6 +322,7 @@ async function startFixture(): Promise<Fixture> {
     gate,
     stats,
     fileGate,
+    feedClosed,
     close: async () => {
       await running.close()
       await files.close()
@@ -413,5 +498,118 @@ describe('streaming responses over HTTP/1.1', () => {
 
     expect(res.headers.get('content-type')).toBe('application/x-ndjson')
     expect(await res.text()).toBe('{"day":1,"total":10}\n{"day":2,"total":12}\n')
+  })
+
+  it('tails an audit log as NDJSON over gzip: the client parses each event before the next one exists', async () => {
+    const res = await fetch(`${fixture.origin}/audit/tail`, { headers: { 'accept-encoding': 'gzip' } })
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+    const events: unknown[] = []
+    let pending = ''
+
+    expect(res.headers.get('content-type')).toBe('application/x-ndjson')
+    expect(res.headers.get('content-encoding')).toBe('gzip')
+
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      const lines = (pending + next.value).split('\n')
+      pending = lines.pop()!
+      for (const line of lines) {
+        events.push(JSON.parse(line))
+        // The audit log writes the next event only now: the test finishes only if each one was sent on its own.
+        fixture.gate.open()
+      }
+    }
+
+    expect(pending).toBe('')
+    expect(events).toEqual([
+      { seq: 1, action: 'login-1' },
+      { seq: 2, action: 'login-2' },
+      { seq: 3, action: 'login-3' },
+    ])
+  })
+
+  it("exports orders from a driver's object-mode stream, read line by line with readline, without the column the schema leaves out", async () => {
+    const url = new URL('/orders/export', fixture.origin)
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+      httpRequest({ host: '127.0.0.1', port: url.port, path: url.pathname }, resolve).on('error', reject).end()
+    })
+    const rows: unknown[] = []
+    for await (const line of createInterface({ input: res, crlfDelay: Infinity })) {
+      rows.push(JSON.parse(line))
+    }
+
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toBe('application/x-ndjson')
+    expect(res.headers['transfer-encoding']).toBe('chunked')
+    // Every row, so a `cost` that leaks into any of them fails.
+    expect(rows).toEqual(Array.from({ length: 1_000 }, (_, id) => ({ id, total: id * 10 })))
+  })
+
+  it('keeps one row per line when log messages hold newlines, quotes and multi-byte characters', async () => {
+    const res = await fetch(`${fixture.origin}/logs/recent`)
+    const lines = (await res.text()).split('\n')
+
+    expect(lines.pop()).toBe('')
+    expect(lines).toHaveLength(LOG_ROWS.length)
+    expect(lines.map(line => JSON.parse(line) as unknown)).toEqual(LOG_ROWS)
+  })
+
+  it("destroys a live feed's stream when the client drops it, and keeps serving", async () => {
+    const url = new URL('/feed/live', fixture.origin)
+    let closed = false
+    void fixture.feedClosed.promise.then(() => {
+      closed = true
+    })
+    let openAtDrop: boolean | undefined
+
+    await new Promise<void>((resolve, reject) => {
+      const req = httpRequest({ host: '127.0.0.1', port: url.port, path: url.pathname }, res => {
+        let received = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk: string) => {
+          received += chunk
+          // Three rows in, the feed is still producing: only the drop below may close it.
+          if (openAtDrop === undefined && received.split('\n').length > 3) {
+            openAtDrop = !closed
+            req.destroy()
+            resolve()
+          }
+        })
+      })
+      req.on('error', err => ((err as NodeJS.ErrnoException).code === 'ECONNRESET' ? undefined : reject(err)))
+      req.end()
+    })
+
+    // The feed never ends: only the release can close it.
+    await fixture.feedClosed.promise
+    const next = await fetch(`${fixture.origin}/health`)
+
+    expect(openAtDrop).toBe(true)
+    expect(next.status).toBe(200)
+    expect(await next.text()).toBe('ok')
+  })
+
+  it("answers an unknown job with a problem before any row, and streams a known job's progress", async () => {
+    const missing = await fetch(`${fixture.origin}/jobs/job-9/progress`, {
+      headers: { accept: 'application/problem+json' },
+    })
+
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get('content-type')).toBe('application/problem+json; charset=utf-8')
+    expect(await missing.json()).toEqual(expect.objectContaining({ status: 404 }))
+
+    const known = await fetch(`${fixture.origin}/jobs/job-1/progress`)
+
+    expect(known.status).toBe(200)
+    expect(known.headers.get('content-type')).toBe('application/x-ndjson')
+    expect(await known.text()).toBe('{"pct":0}\n{"pct":50}\n{"pct":100,"done":true}\n')
+  })
+
+  it('relays an upstream NDJSON feed byte for byte', async () => {
+    const res = await fetch(`${fixture.origin}/models/pull`)
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/x-ndjson')
+    // Bytes, not text: `text()` would drop a byte order mark the relay added.
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(encoder.encode(PULL_FEED))
   })
 })
