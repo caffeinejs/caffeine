@@ -2,10 +2,13 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
+import type { IContext } from '../../context.js'
+import { Args } from '../../decorators/args.js'
 import { Controller } from '../../decorators/controller.js'
 import { Get } from '../../decorators/verbs.js'
+import { $p } from '../routing/picker.js'
 import { Helmet } from './decorators.js'
-import { helmet } from './helmet.js'
+import { cspNonce, helmet, type HelmetBuilder } from './helmet.js'
 
 let app: { close(): Promise<void> } | undefined
 
@@ -14,8 +17,8 @@ afterEach(async () => {
   app = undefined
 })
 
-async function serve() {
-  const built = createWebApplication({ container: new CaffeineIoC() }).use(helmet())
+async function serve(configure?: (h: HelmetBuilder) => void) {
+  const built = createWebApplication({ container: new CaffeineIoC() }).use(helmet(configure))
   app = built
   await built.bootstrap()
   return built
@@ -72,5 +75,25 @@ describe('@Helmet', () => {
     expect(framed.headers.get('x-frame-options')).toBe('DENY')
     expect(bare.headers.get('x-frame-options')).toBe(null)
     expect(bare.headers.get('content-security-policy')).toBe(null)
+  })
+
+  it("keeps the plugin's directives under a decorator that turns on nonces", async () => {
+    @Controller('/z-helmet-nonce')
+    class Pages {
+      @Helmet({ contentSecurityPolicy: { nonceDirectives: ['script-src'] } })
+      @Get('/')
+      @Args([$p.context()])
+      page(ctx: IContext): string {
+        return cspNonce(ctx)
+      }
+    }
+    void Pages
+
+    const built = await serve(h => void h.contentSecurityPolicy({ directives: { workerSrc: ["'self'"] } }))
+    const res = await built.request('/z-helmet-nonce')
+    const csp = res.headers.get('content-security-policy')
+
+    expect(csp).toContain("worker-src 'self'")
+    expect(csp).toContain(`script-src 'self' 'nonce-${await res.text()}'`)
   })
 })

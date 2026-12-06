@@ -12,4 +12,8 @@ describe('HelmetConfigSchema', () => {
 
     expect(result).toEqual({ ok: true, value: { contentSecurityPolicy: { nonceDirectives } } })
   })
+
+  it('refuses a global that is not a boolean', () => {
+    expect(validateSchema(HelmetConfigSchema, { global: 'maybe' }, { decode: true }).ok).toBe(false)
+  })
 })

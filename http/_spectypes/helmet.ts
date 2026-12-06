@@ -2,7 +2,7 @@ import type { InferConfig, SchemaSatisfies } from '@caffeinejs/application/confi
 import { $t } from '@caffeinejs/application/schema'
 
 import type { ContentSecurityPolicyConfig } from '../core/helmet/csp.js'
-import type { HelmetConfig, StrictTransportSecurityConfig } from '../core/helmet/helmet.js'
+import type { HelmetPluginConfig, StrictTransportSecurityConfig } from '../core/helmet/helmet.js'
 
 const Token = <const T extends readonly string[]>(tokens: T) =>
   $t.Optional($t.Union([$t.UnionEnum(tokens), $t.Boolean()]))
@@ -47,6 +47,7 @@ const StrictTransportSecurity = $t.Object({
 
 /** The `helmet()` plugin's block. */
 export const HelmetConfigSchema = $t.Object({
+  global: $t.Optional($t.Boolean()),
   contentSecurityPolicy: $t.Optional($t.Union([ContentSecurityPolicy, $t.Boolean()])),
   crossOriginEmbedderPolicy: Token(['require-corp', 'credentialless', 'unsafe-none']),
   crossOriginOpenerPolicy: Token(['same-origin', 'same-origin-allow-popups', 'noopener-allow-popups', 'unsafe-none']),
@@ -65,12 +66,12 @@ export const HelmetConfigSchema = $t.Object({
 })
 
 type Inferred = InferConfig<typeof HelmetConfigSchema>
-type _Satisfies = SchemaSatisfies<HelmetConfig, Inferred>
+type _Satisfies = SchemaSatisfies<HelmetPluginConfig, Inferred>
 
 // `SchemaSatisfies` lets an optional member go missing: these fail the check when the schema leaves one out.
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
 type Assert<T extends true> = T
-type _Members = Assert<Equal<keyof HelmetConfig, keyof Inferred>>
+type _Members = Assert<Equal<keyof HelmetPluginConfig, keyof Inferred>>
 type _CSPMembers = Assert<
   Equal<keyof ContentSecurityPolicyConfig, keyof Extract<NonNullable<Inferred['contentSecurityPolicy']>, object>>
 >

@@ -1,4 +1,4 @@
-export type { ContentSecurityPolicyConfig, NonceDirective } from './csp.js'
+export { defaultCSPDirectives, type ContentSecurityPolicyConfig, type NonceDirective } from './csp.js'
 export { Helmet } from './decorators.js'
 export {
   cspNonce,
@@ -8,6 +8,7 @@ export {
   type CrossOriginOpenerPolicy,
   type CrossOriginResourcePolicy,
   type HelmetConfig,
+  type HelmetPluginConfig,
   type ReferrerPolicy,
   type StrictTransportSecurityConfig,
   type XFrameOptions,

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { ErrConfiguration } from '../error/common.js'
-import { contentSecurityPolicyValue, resolveContentSecurityPolicy, type ContentSecurityPolicyConfig } from './csp.js'
+import {
+  contentSecurityPolicyValue,
+  defaultCSPDirectives,
+  mergeContentSecurityPolicy,
+  resolveContentSecurityPolicy,
+  type ContentSecurityPolicyConfig,
+} from './csp.js'
 
 const WHERE = 'build helmet()'
 
@@ -260,5 +266,117 @@ describe('contentSecurityPolicyValue', () => {
   it('writes the policy as resolved for a request that took no nonce', () => {
     expect(contentSecurityPolicyValue(csp, undefined)).toBe(csp.value)
     expect(csp.value).toBe(DEFAULT_CSP)
+  })
+})
+
+describe('defaultCSPDirectives', () => {
+  it("gives helmet's default directives, dash-case, in its order", () => {
+    const directives = defaultCSPDirectives()
+
+    expect(Object.keys(directives)).toEqual([
+      'default-src',
+      'base-uri',
+      'font-src',
+      'form-action',
+      'frame-ancestors',
+      'img-src',
+      'object-src',
+      'script-src',
+      'script-src-attr',
+      'style-src',
+      'upgrade-insecure-requests',
+    ])
+    expect(resolve({ useDefaults: false, directives }).value).toBe(DEFAULT_CSP)
+  })
+
+  it('gives a copy each call, which the defaults do not share', () => {
+    const first = defaultCSPDirectives()
+    first['script-src']!.push('https://x.example')
+    delete first['object-src']
+
+    expect(defaultCSPDirectives()['script-src']).toEqual(["'self'"])
+    expect(defaultCSPDirectives()['object-src']).toEqual(["'none'"])
+    expect(resolve(true).value).toBe(DEFAULT_CSP)
+  })
+})
+
+describe('mergeContentSecurityPolicy', () => {
+  it("overlays a route's policy on the plugin's, member by member and directive by directive", () => {
+    const merged = mergeContentSecurityPolicy(
+      { reportOnly: true, directives: { scriptSrc: ["'self'"], workerSrc: ["'self'"] } },
+      {
+        nonceDirectives: ['script-src'],
+        directives: { 'script-src': ["'self'", 'https://cdn.example'], workerSrc: null },
+      },
+    )
+
+    expect(merged).toEqual({
+      reportOnly: true,
+      nonceDirectives: ['script-src'],
+      directives: { 'script-src': ["'self'", 'https://cdn.example'], 'worker-src': null },
+    })
+  })
+
+  it("takes a route's policy that starts from nothing as it is", () => {
+    const over: ContentSecurityPolicyConfig = { useDefaults: false, directives: { defaultSrc: ["'none'"] } }
+
+    expect(resolve(mergeContentSecurityPolicy({ directives: { workerSrc: ["'self'"] } }, over)).value).toBe(
+      "default-src 'none'",
+    )
+  })
+
+  it("reads each member as the resolver does, a getter's included", () => {
+    class Plugin {
+      get reportOnly(): boolean {
+        return true
+      }
+      get directives() {
+        return { workerSrc: ["'self'"] }
+      }
+    }
+    class Route {
+      get reportOnly(): boolean {
+        return false
+      }
+    }
+
+    const csp = resolve(mergeContentSecurityPolicy(new Plugin(), new Route()))
+
+    expect(csp.name).toBe('content-security-policy')
+    expect(csp.value).toBe(`${DEFAULT_CSP}; worker-src 'self'`)
+  })
+
+  it("keeps the plugin's directives when the route's are null", () => {
+    const merged = mergeContentSecurityPolicy(
+      { directives: { workerSrc: ["'self'"] } },
+      { directives: null as never, reportOnly: true },
+    )
+
+    expect(merged).toEqual({ reportOnly: true, directives: { workerSrc: ["'self'"] } })
+  })
+
+  it("adds a route directive the plugin's policy does not have", () => {
+    const merged = mergeContentSecurityPolicy(
+      { directives: { workerSrc: ["'self'"] } },
+      { directives: { mediaSrc: ["'self'"] } },
+    )
+
+    expect(resolve(merged).value).toBe(`${DEFAULT_CSP}; worker-src 'self'; media-src 'self'`)
+  })
+
+  it.each([
+    ['camelCase first', { scriptSrc: ["'self'"], 'script-src': ["'self'"] }],
+    ['dash-case first', { 'script-src': ["'self'"], scriptSrc: ["'self'"] }],
+  ])('still refuses one directive written twice in the route, %s', (_, directives) => {
+    // The plugin names the directive too: merged under one name, the two spellings would no longer be seen.
+    const err = refusalOf(mergeContentSecurityPolicy({ directives: { scriptSrc: ["'self'"] } }, { directives }))
+
+    expect(err.message).toContain('directive "script-src" is written twice')
+  })
+
+  it("still refuses a route's directives that are not an object", () => {
+    const err = refusalOf(mergeContentSecurityPolicy({ directives: { workerSrc: [] } }, { directives: [] as never }))
+
+    expect(err.message).toContain('"directives" must be an object')
   })
 })

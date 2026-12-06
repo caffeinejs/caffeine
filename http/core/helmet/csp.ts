@@ -22,10 +22,11 @@ export interface ContentSecurityPolicyConfig {
   /**
    * Each directive's value, its name written as on the wire (`script-src`) or in camelCase (`scriptSrc`, the spelling
    * an environment variable folds to). A keyword is quoted, as on the wire: `"'self'"`. `[]` writes the directive
-   * alone, such as `upgrade-insecure-requests`; `null` drops a default one. A nonce is never written here: name the
-   * directive in {@link nonceDirectives}, and each request gets its own.
+   * alone, such as `upgrade-insecure-requests`; `null` drops a default one. `directives: null` on a route that
+   * overlays the plugin's policy keeps the plugin's directives. A nonce is never written here: name the directive in
+   * {@link nonceDirectives}, and each request gets its own.
    */
-  directives?: Readonly<Record<string, readonly string[] | null>>
+  directives?: Readonly<Record<string, readonly string[] | null>> | null
   /** Writes `Content-Security-Policy-Report-Only` instead: the browser reports what the policy refuses, and allows it. */
   reportOnly?: boolean
   /**
@@ -226,6 +227,78 @@ export function resolveContentSecurityPolicy(
     directives,
     nonceAt: nonceIndexes(csp.nonceDirectives, resolved, indexes, where),
   }
+}
+
+/**
+ * helmet's default directives, dash-case, in its order: a fresh copy each call, to build a policy from with
+ * `useDefaults: false`.
+ */
+export function defaultCSPDirectives(): Record<string, string[]> {
+  return Object.fromEntries(DEFAULT_DIRECTIVES.map(([name, sources]) => [name, [...sources]]))
+}
+
+/**
+ * A route's policy over the plugin's: `over`'s members that are set win, and its directives overlay `base`'s directive
+ * by directive, a key that names one of `base`'s replacing it under that name. A policy that sets `useDefaults: false`
+ * starts from nothing, so it is taken as it is. Two keys of `over` naming one directive, or directives that are not an
+ * object, are left as written for {@link resolveContentSecurityPolicy} to refuse.
+ */
+export function mergeContentSecurityPolicy(
+  base: ContentSecurityPolicyConfig,
+  over: ContentSecurityPolicyConfig,
+): ContentSecurityPolicyConfig {
+  if (over.useDefaults === false) {
+    return over
+  }
+
+  // Own keys first, an unknown one included, for resolution to refuse; then each member read as resolution reads it,
+  // so one a getter holds counts too.
+  const merged: Record<string, unknown> = {
+    ...base,
+    ...Object.fromEntries(Object.entries(over).filter(([, value]) => value !== undefined)),
+  }
+  for (const key of ['useDefaults', 'reportOnly', 'nonceDirectives'] as const) {
+    const value = over[key] ?? base[key]
+    if (value !== undefined) {
+      merged[key] = value
+    }
+  }
+  delete merged.directives
+
+  const below = base.directives
+  const above = over.directives
+  if (above === undefined || above === null) {
+    return below === undefined || below === null ? merged : { ...merged, directives: below }
+  }
+  if (!isPlainObject(below) || !isPlainObject(above) || writesOneTwice(above)) {
+    return { ...merged, directives: above }
+  }
+
+  const directives: Record<string, readonly string[] | null> = {}
+  for (const [key, sources] of Object.entries(below)) {
+    directives[normalized(key)] = sources
+  }
+  for (const [key, sources] of Object.entries(above)) {
+    const name = normalized(key)
+    directives[Object.hasOwn(directives, name) ? name : key] = sources
+  }
+
+  return { ...merged, directives }
+}
+
+// A directive key's wire name, or the key itself when it is no directive key, for resolution to refuse as written.
+function normalized(key: string): string {
+  return DIRECTIVE_KEY.test(key) ? dashCase(key) : key
+}
+
+function writesOneTwice(directives: object): boolean {
+  const names = Object.keys(directives).map(normalized)
+  return new Set(names).size !== names.length
+}
+
+/** Whether `value` is an object that is not an array: what a member holding named settings must be. */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /** The header value, with `'nonce-…'` added to each nonce directive when the request has a nonce. */

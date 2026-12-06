@@ -3,6 +3,9 @@
   "title": "HelmetConfigSchema",
   "type": "object",
   "properties": {
+    "global": {
+      "type": "boolean"
+    },
     "contentSecurityPolicy": {
       "anyOf": [
         {

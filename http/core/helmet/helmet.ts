@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
-import { Day, formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
+import { Day, ErrInvalidDuration, formatDuration, parseDuration, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
@@ -9,6 +9,8 @@ import type { ErrConfiguration } from '../error/common.js'
 import { configurationError } from '../server/error.js'
 import {
   contentSecurityPolicyValue,
+  isPlainObject,
+  mergeContentSecurityPolicy,
   resolveContentSecurityPolicy,
   type ContentSecurityPolicyConfig,
   type ResolvedContentSecurityPolicy,
@@ -24,7 +26,8 @@ declare module '../routing/options.js' {
   interface RouteOptions {
     /**
      * Read by `helmet()`: this route's security headers over the policy's, member by member, or `false` to write none
-     * on its answers. A `contentSecurityPolicy` object here replaces the policy's whole CSP.
+     * on its answers. A `contentSecurityPolicy` object here overlays the policy's, directive by directive, unless it
+     * sets `useDefaults: false`. Under `global(false)`, `true` or an object is what opts the route in.
      */
     helmet?: HelmetConfig | boolean
     /** Written by `helmet()`: the headers this route's answers carry, `null` where it writes none. */
@@ -68,8 +71,11 @@ export type XPermittedCrossDomainPolicies = 'none' | 'master-only' | 'by-content
 
 /** `Strict-Transport-Security`, which `helmet()` writes on HTTPS answers only. */
 export interface StrictTransportSecurityConfig {
-  /** How long a browser keeps to HTTPS for this host, in whole seconds. `0` tells it to forget. Defaults to `365 * Day`. */
-  maxAge?: Duration
+  /**
+   * How long a browser keeps to HTTPS for this host, in whole seconds: a `Duration`, such as `365 * Day`, or duration
+   * text, such as `'365d'` or `'10s'`. `0` tells it to forget. Defaults to `365 * Day`.
+   */
+  maxAge?: Duration | string
   /** Covers every subdomain too. Defaults to `true`. */
   includeSubDomains?: boolean
   /** Asks to be listed in the browsers' preload list: needs `includeSubDomains` and a `maxAge` of a year or more. */
@@ -113,6 +119,15 @@ export interface HelmetConfig {
   reportingEndpoints?: ReportingEndpointsConfig | false
 }
 
+/** One `helmet()`'s settings: its headers, and where it writes them. */
+export interface HelmetPluginConfig extends HelmetConfig {
+  /**
+   * Writes the headers on every route it covers and, installed on the server, on a request no route matched. `false`
+   * writes them only on a route whose `helmet` option is `true` or an object. Defaults to `true`.
+   */
+  global?: boolean
+}
+
 /**
  * Authors one `helmet()`'s headers. The callback runs while the plugin registers, handed the same `HTTPSetupContext`
  * the plugin gets, so a setting can come from the configuration.
@@ -120,12 +135,21 @@ export interface HelmetConfig {
  * What a fluent method sets replaces the same member of what {@link HelmetBuilder.config} handed over.
  */
 export class HelmetBuilder {
-  #config: HelmetConfig | undefined
-  readonly #set: HelmetConfig = {}
+  #config: HelmetPluginConfig | undefined
+  readonly #set: HelmetPluginConfig = {}
 
   /** Reads the headers from a node of the configuration tree, e.g. `config.app.helmet`, once, as the plugin is built. */
-  config(config: HelmetConfig): this {
+  config(config: HelmetPluginConfig): this {
     this.#config = config
+    return this
+  }
+
+  /**
+   * Writes the headers on every route the plugin covers, the default, and, installed on the server, on a request no
+   * route matched. `false` writes them only on a route whose `helmet` option is `true` or an object.
+   */
+  global(apply = true): this {
+    this.#set.global = apply
     return this
   }
 
@@ -219,7 +243,7 @@ export class HelmetBuilder {
     return this
   }
 
-  [kBuild](): HelmetConfig {
+  [kBuild](): HelmetPluginConfig {
     return overlay(this.#config ?? {}, this.#set)
   }
 }
@@ -232,16 +256,19 @@ export class HelmetBuilder {
  * `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-DNS-Prefetch-Control: off`,
  * `X-Download-Options`, `X-Frame-Options: SAMEORIGIN`, `X-Permitted-Cross-Domain-Policies: none` and
  * `X-XSS-Protection: 0`. `Strict-Transport-Security` goes out on HTTPS answers only, as RFC 6797 requires: those whose
- * `ctx.req.protocol` is `https`, which behind a proxy that ends TLS takes `trustProxy`. While it is on, a cleartext
- * answer never carries one, even one a handler or a response cache put there.
+ * `ctx.req.protocol` is `https`, which behind a proxy that ends TLS takes `trustProxy`. A cleartext answer carries one
+ * only when something else wrote it.
  *
  * The headers are written as an answer goes out, a refusal or an error included, from a send hook at position `'last'`:
  * after the route's own hooks and a response cache's, and before the `'last'` hooks of plugins registered after it, so
  * register it after any plugin whose `'last'` hook changes the status or renders the body. A header the answer
- * already carries is left as it is. The plain 500 the server falls back to when a send hook fails twice carries none. On a server it covers every answer, a 404 included; on a router or a controller, the answers
- * of its routes. A route's `helmet` option or `@Helmet(...)` overrides the plugin's members one by one, and `false`
- * writes nothing; a `contentSecurityPolicy` object there replaces the plugin's whole CSP. Across levels, a route's
- * `helmet` value replaces its router's or controller's whole value, as route options do.
+ * already carries is left as it is. The plain 500 the server falls back to when a send hook fails twice carries none.
+ * On a server it covers every answer, a 404 included; on a router or a controller, the answers of its routes. With
+ * `global(false)` it writes only on routes whose `helmet` option is `true` or an object, and leaves the others to any
+ * other `helmet()` over them. A route's `helmet` option or `@Helmet(...)` overrides the plugin's members one by one,
+ * and `false` writes nothing; a `contentSecurityPolicy` object there overlays the plugin's, directive by directive,
+ * unless it sets `useDefaults: false`. Across levels, a route's `helmet` value replaces its router's or controller's
+ * whole value, as route options do.
  *
  * A request that calls `cspNonce(ctx)` gets its nonce in the directives `nonceDirectives` names, and `Cache-Control:
  * no-store` unless the answer sets its own, so no cache hands the nonce to another visitor. A 304 on such a route
@@ -249,8 +276,9 @@ export class HelmetBuilder {
  * `idempotency()`, which stores the body, nor revalidated when its answer sets a `Cache-Control` that allows it.
  *
  * @throws ErrConfiguration at start-up for a member, a token or a directive it does not know, a CSP without
- * `default-src` or with a source that is not one, an HSTS `maxAge` that is not whole seconds or a `preload` the preload
- * list refuses, and a route covered by two `helmet()` policies.
+ * `default-src` or with a source that is not one, an HSTS `maxAge` that is not a duration or not whole seconds or a
+ * `preload` the preload list refuses, a route covered by two `helmet()` policies, and a `global` that is not true or
+ * false.
  */
 export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuilder, C>): HTTPPlugin<C> {
   return {
@@ -258,12 +286,25 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
       const builder = new HelmetBuilder()
       configure?.(builder, context)
 
-      const config = builder[kBuild]()
+      const { global = true, ...config } = builder[kBuild]()
+      if (typeof global !== 'boolean') {
+        throw refusal(
+          'build helmet()',
+          '"global" must be true or false',
+          'Write "global: false" to cover only the routes that set helmet',
+        )
+      }
       // Resolved as the plugin registers: a bad setting fails start-up where it was written.
       const own = resolve(config, 'build helmet()')
 
       context.server.onRoute(route => {
         const where = `serve "${route.methods.join('|')} ${route.url}"`
+        const value = route.options.helmet
+        // A route that did not opt in is not this policy's: another one over it may cover it.
+        if (!global && (value === undefined || value === false)) {
+          return
+        }
+
         if (route.options[kHelmetPolicy] !== undefined) {
           throw refusal(
             where,
@@ -272,14 +313,13 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
           )
         }
 
-        const value = route.options.helmet
         let policy: ResolvedHelmet | null
         if (value === undefined || value === true) {
           policy = own
         } else if (value === false) {
           policy = null
         } else if (isPlainObject(value)) {
-          policy = resolve(overlay(config, value), where)
+          policy = resolve(overlayRoute(config, value), where)
         } else {
           throw refusal(
             where,
@@ -304,7 +344,7 @@ export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuild
 
       // A request no route matches runs the server's own hooks alone. The policy is told to it as early as it can be,
       // for `cspNonce`, and its answer is written from the policy itself, whatever hook ran or did not.
-      if (isServerScope(context.server)) {
+      if (global && isServerScope(context.server)) {
         context.server.onRequest(ctx => {
           if (ctx.route === undefined) {
             ctx.vars.set(kUnmatchedPolicy, own)
@@ -369,13 +409,8 @@ function writeHeaders(ctx: IContext, policy: ResolvedHelmet): void {
     }
   }
 
-  if (policy.hsts !== undefined) {
-    // RFC 6797 §7.2: never over cleartext, a header an earlier hook restored from a stored answer included.
-    if (ctx.req.protocol !== 'https') {
-      ctx.removeHeader('strict-transport-security')
-    } else if (!ctx.hasHeader('strict-transport-security')) {
-      ctx.header('strict-transport-security', policy.hsts)
-    }
+  if (policy.hsts !== undefined && ctx.req.protocol === 'https' && !ctx.hasHeader('strict-transport-security')) {
+    ctx.header('strict-transport-security', policy.hsts)
   }
 
   const csp = policy.csp
@@ -419,6 +454,8 @@ interface TokenMember {
   readonly on: string
   /** How a token is written on the wire. */
   readonly wire?: (token: string) => string
+  /** The key of helmet's object for this member, `{ policy: 'same-origin' }`, pointed at the token it holds. */
+  readonly helmetShape?: 'policy' | 'action' | 'allow' | 'permittedPolicies'
 }
 
 const COEP: readonly CrossOriginEmbedderPolicy[] = ['require-corp', 'credentialless', 'unsafe-none']
@@ -450,6 +487,7 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     tokens: COEP,
     unset: undefined,
     on: 'require-corp',
+    helmetShape: 'policy',
   },
   {
     key: 'crossOriginOpenerPolicy',
@@ -457,6 +495,7 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     tokens: COOP,
     unset: 'same-origin',
     on: 'same-origin',
+    helmetShape: 'policy',
   },
   {
     key: 'crossOriginResourcePolicy',
@@ -464,12 +503,20 @@ const BEFORE_REFERRER: readonly TokenMember[] = [
     tokens: CORP,
     unset: 'same-origin',
     on: 'same-origin',
+    helmetShape: 'policy',
   },
   { key: 'originAgentCluster', header: 'origin-agent-cluster', tokens: [], unset: '?1', on: '?1' },
 ]
 const AFTER_REFERRER: readonly TokenMember[] = [
   { key: 'xContentTypeOptions', header: 'x-content-type-options', tokens: [], unset: 'nosniff', on: 'nosniff' },
-  { key: 'xDnsPrefetchControl', header: 'x-dns-prefetch-control', tokens: ['on', 'off'], unset: 'off', on: 'off' },
+  {
+    key: 'xDnsPrefetchControl',
+    header: 'x-dns-prefetch-control',
+    tokens: ['on', 'off'],
+    unset: 'off',
+    on: 'off',
+    helmetShape: 'allow',
+  },
   { key: 'xDownloadOptions', header: 'x-download-options', tokens: [], unset: 'noopen', on: 'noopen' },
   {
     key: 'xFrameOptions',
@@ -478,6 +525,7 @@ const AFTER_REFERRER: readonly TokenMember[] = [
     unset: 'SAMEORIGIN',
     on: 'SAMEORIGIN',
     wire: token => token.toUpperCase(),
+    helmetShape: 'action',
   },
   {
     key: 'xPermittedCrossDomainPolicies',
@@ -485,6 +533,7 @@ const AFTER_REFERRER: readonly TokenMember[] = [
     tokens: CROSS_DOMAIN,
     unset: 'none',
     on: 'none',
+    helmetShape: 'permittedPolicies',
   },
   { key: 'xXssProtection', header: 'x-xss-protection', tokens: [], unset: '0', on: '0' },
 ]
@@ -519,11 +568,7 @@ const PRELOAD_MAX_AGE: Duration = 365 * Day
 function resolve(config: HelmetConfig, where: string): ResolvedHelmet {
   for (const key of Object.keys(config)) {
     if (!MEMBERS.has(key)) {
-      throw refusal(
-        where,
-        `"${key}" is not a helmet() setting`,
-        'Use one of the HelmetConfig members, such as xFrameOptions',
-      )
+      throw unknownMember(key, where)
     }
   }
 
@@ -585,6 +630,15 @@ function tokenOf(config: HelmetConfig, member: TokenMember, where: string): stri
     return member.wire === undefined ? value : member.wire(value)
   }
 
+  const wrapped = member.helmetShape === undefined ? undefined : helmetToken(value, member.helmetShape)
+  if (wrapped !== undefined && member.tokens.includes(wrapped)) {
+    throw refusal(
+      where,
+      `"${member.key}" takes the token itself, not helmet's { ${member.helmetShape} } object`,
+      `Write "${member.key}: '${wrapped}'"`,
+    )
+  }
+
   const allowed = member.tokens.length === 0 ? 'true or false' : `one of ${member.tokens.join(', ')}, true or false`
   throw refusal(
     where,
@@ -599,6 +653,20 @@ function referrerPolicyOf(value: HelmetConfig['referrerPolicy'], where: string):
   }
   if (value === false) {
     return undefined
+  }
+
+  if (isPlainObject(value) && Object.keys(value).length === 1 && 'policy' in value) {
+    const wrapped: unknown = value.policy
+    const list = typeof wrapped === 'string' ? [wrapped] : Array.isArray(wrapped) ? wrapped : []
+    if (list.length > 0 && list.every(token => (REFERRER as readonly unknown[]).includes(token))) {
+      throw refusal(
+        where,
+        `"referrerPolicy" takes the token itself, not helmet's { policy } object`,
+        typeof wrapped === 'string'
+          ? `Write "referrerPolicy: '${wrapped}'"`
+          : `Write "referrerPolicy: [${list.map(token => `'${String(token)}'`).join(', ')}]"`,
+      )
+    }
   }
 
   const tokens: unknown[] = typeof value === 'string' ? [value] : Array.isArray(value) ? [...value] : [value]
@@ -655,12 +723,12 @@ function strictTransportSecurityOf(value: HelmetConfig['strictTransportSecurity'
     }
   }
 
-  const maxAge = hsts.maxAge ?? DEFAULT_MAX_AGE
+  const maxAge = maxAgeOf(hsts.maxAge ?? DEFAULT_MAX_AGE, where)
   if (typeof maxAge !== 'number' || !Number.isFinite(maxAge) || maxAge < 0) {
     throw refusal(
       where,
       'Strict-Transport-Security\'s "maxAge" must be a duration of zero or more',
-      'Write a duration, such as 365 * Day',
+      "Write a duration, such as 365 * Day or '365d'",
     )
   }
   if (maxAge % Second !== 0) {
@@ -697,13 +765,88 @@ function strictTransportSecurityOf(value: HelmetConfig['strictTransportSecurity'
   )
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+// Duration text read as a Duration; anything else is left for the caller to check.
+function maxAgeOf(value: unknown, where: string): unknown {
+  if (typeof value !== 'string') {
+    return value
+  }
+
+  try {
+    return parseDuration(value)
+  } catch (error) {
+    if (!(error instanceof ErrInvalidDuration)) {
+      throw error
+    }
+    throw refusal(
+      where,
+      `Strict-Transport-Security's maxAge "${value}" is not a duration: duration text is numbers with units, ns to d, spanning at most about 292 years`,
+      "Write duration text, such as '365d' or '10s'",
+      'Write a Duration, such as 365 * Day',
+    )
+  }
 }
 
 /** `base` with every member of `over` that is not `undefined` written over it. */
-function overlay(base: HelmetConfig, over: object): HelmetConfig {
+function overlay<T extends HelmetConfig>(base: T, over: object): T {
   return { ...base, ...Object.fromEntries(Object.entries(over).filter(([, value]) => value !== undefined)) }
+}
+
+/** A route's `helmet` object over the plugin's: {@link overlay}, its CSP overlaying the plugin's directive by directive. */
+function overlayRoute(base: HelmetConfig, over: Record<string, unknown>): HelmetConfig {
+  const merged = overlay(base, over)
+  const below = base.contentSecurityPolicy
+  const above = over.contentSecurityPolicy
+  if (isPlainObject(below) && isPlainObject(above)) {
+    merged.contentSecurityPolicy = mergeContentSecurityPolicy(below, above)
+  }
+  return merged
+}
+
+// helmet's own names for the members, which a config copied from it carries.
+const LEGACY: ReadonlyMap<string, keyof HelmetConfig> = new Map([
+  ['hsts', 'strictTransportSecurity'],
+  ['frameguard', 'xFrameOptions'],
+  ['noSniff', 'xContentTypeOptions'],
+  ['dnsPrefetchControl', 'xDnsPrefetchControl'],
+  ['ieNoOpen', 'xDownloadOptions'],
+  ['permittedCrossDomainPolicies', 'xPermittedCrossDomainPolicies'],
+  ['xssFilter', 'xXssProtection'],
+])
+
+function unknownMember(key: string, where: string): ErrConfiguration {
+  const now = LEGACY.get(key)
+  if (now !== undefined) {
+    const solutions = [`Write "${now}"`]
+    if (key === 'hsts') {
+      solutions.push(
+        "Write maxAge as a Duration: maxAge is a Duration in milliseconds, such as 365 * Day, or duration text, such as '365d'",
+      )
+    }
+    return refusal(where, `"${key}" is helmet's older name for "${now}"`, ...solutions)
+  }
+
+  if (key === 'xPoweredBy' || key === 'hidePoweredBy') {
+    return refusal(where, `Caffeine sends no X-Powered-By, so helmet() has none to remove`, `Leave "${key}" out`)
+  }
+
+  return refusal(
+    where,
+    `"${key}" is not a helmet() setting`,
+    'Use one of the HelmetConfig members, such as xFrameOptions',
+  )
+}
+
+// The token helmet's `{ <shape>: … }` object holds, as this plugin spells it, or `undefined` when it is not one.
+function helmetToken(value: unknown, shape: NonNullable<TokenMember['helmetShape']>): string | undefined {
+  if (!isPlainObject(value) || Object.keys(value).length !== 1 || !(shape in value)) {
+    return undefined
+  }
+
+  const held: unknown = value[shape]
+  if (shape === 'allow') {
+    return held === true ? 'on' : held === false ? 'off' : undefined
+  }
+  return typeof held === 'string' ? held.toLowerCase() : undefined
 }
 
 function refusal(where: string, reason: string, ...solutions: string[]): ErrConfiguration {
