@@ -2,6 +2,7 @@ import { jwtDecrypt } from 'jose'
 import { describe, it, expect } from 'vitest'
 
 import { Claim } from '../../../index.js'
+import { nowSeconds } from '../series_token.js'
 import { keyFor } from './_sealed_cookie.js'
 import type { OIDCTokenPurpose } from './_sealed_cookie.js'
 import { claimsToSession, decodeSession, encodeSession } from './session_store.js'
@@ -25,7 +26,7 @@ describe('session cookie confidentiality', () => {
   // claim was readable by anyone holding the cookie, with no key at all.
   it('exposes no claim value anywhere in the token', async () => {
     const session = claimsToSession(PII_CLAIMS, 'Google')
-    const token = await encodeSession(session, SECRET, SCHEME, 3600)
+    const token = await encodeSession(session, SECRET, SCHEME, nowSeconds() + 3600)
 
     for (const claim of PII_CLAIMS) {
       expect(token).not.toContain(String(claim.value))
@@ -39,7 +40,7 @@ describe('session cookie confidentiality', () => {
   })
 
   it('is a five-segment JWE using dir + A256GCM', async () => {
-    const token = await encodeSession(claimsToSession(PII_CLAIMS, 'Google'), SECRET, SCHEME, 3600)
+    const token = await encodeSession(claimsToSession(PII_CLAIMS, 'Google'), SECRET, SCHEME, nowSeconds() + 3600)
     const [header, encryptedKey] = token.split('.')
 
     expect(token.split('.')).toHaveLength(5)
@@ -54,7 +55,11 @@ describe('session cookie confidentiality', () => {
 
   it('still round-trips the claims it hides', async () => {
     const session = claimsToSession(PII_CLAIMS, 'Google')
-    const decoded = await decodeSession(await encodeSession(session, SECRET, SCHEME, 3600), SECRET, SCHEME)
+    const decoded = await decodeSession(
+      await encodeSession(session, SECRET, SCHEME, nowSeconds() + 3600),
+      SECRET,
+      SCHEME,
+    )
 
     expect(decoded.scheme).toBe('Google')
     expect(decoded.claims).toEqual(session.claims)
@@ -67,7 +72,7 @@ describe('cookie key separation', () => {
   const key = (purpose: OIDCTokenPurpose, scheme = SCHEME) => keyFor(SECRET, purpose, scheme)
 
   it('seals the session under a key the state purpose cannot open', async () => {
-    const token = await encodeSession(claimsToSession(PII_CLAIMS, 'Google'), SECRET, SCHEME, 3600)
+    const token = await encodeSession(claimsToSession(PII_CLAIMS, 'Google'), SECRET, SCHEME, nowSeconds() + 3600)
 
     await expect(jwtDecrypt(token, await key('oidc-state+jwt'))).rejects.toThrow()
     await expect(jwtDecrypt(token, await key('oidc-session+jwt'))).resolves.toBeDefined()

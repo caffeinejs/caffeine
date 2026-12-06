@@ -80,18 +80,19 @@ function forBytes(secret: Uint8Array): Map<string, Promise<CryptoKey>> {
  *
  * @param typ - The token's purpose, written to the `typ` header and demanded back by {@link unsealJWT}.
  * @param info - The key derivation label. Tokens sealed under different labels cannot open one another.
+ * @param exp - When the token expires, in seconds since the epoch.
  */
 export async function sealJWT(
   payload: Record<string, unknown>,
   typ: string,
   secret: SealingSecrets,
   info: string,
-  ttlSeconds: number,
+  exp: number,
 ): Promise<string> {
   return new EncryptJWT(payload)
     .setProtectedHeader({ alg: ALG, enc: ENC, typ })
     .setIssuedAt()
-    .setExpirationTime(`${ttlSeconds}s`)
+    .setExpirationTime(exp)
     .encrypt(await sealingKey(firstOf(sealingSecrets(secret)), info))
 }
 

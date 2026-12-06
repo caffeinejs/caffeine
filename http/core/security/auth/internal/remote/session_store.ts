@@ -42,9 +42,9 @@ export async function encodeSession(
   value: RemoteAuthenticationSession,
   secret: CookieSecret,
   scheme: string,
-  ttlSeconds: number,
+  exp: number,
 ): Promise<string> {
-  return sealCookie(value as unknown as Record<string, unknown>, 'oidc-session+jwt', secret, scheme, ttlSeconds)
+  return sealCookie(value as unknown as Record<string, unknown>, 'oidc-session+jwt', secret, scheme, exp)
 }
 
 export async function decodeSession(
@@ -73,13 +73,8 @@ export async function openSessionCookie(
  * independent key, so an inline session cookie cannot be replayed as a reference, or the
  * reverse, and neither crosses between strategies.
  */
-export async function encodeTicketRef(
-  key: string,
-  secret: CookieSecret,
-  scheme: string,
-  ttlSeconds: number,
-): Promise<string> {
-  return sealCookie({ key }, 'oidc-ticket+jwt', secret, scheme, ttlSeconds)
+export async function encodeTicketRef(key: string, secret: CookieSecret, scheme: string, exp: number): Promise<string> {
+  return sealCookie({ key }, 'oidc-ticket+jwt', secret, scheme, exp)
 }
 
 export async function decodeTicketRef(cookie: string, secret: CookieSecret, scheme: string): Promise<string> {

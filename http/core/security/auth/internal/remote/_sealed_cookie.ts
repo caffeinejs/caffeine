@@ -23,9 +23,9 @@ export function sealCookie(
   purpose: OIDCTokenPurpose,
   secret: CookieSecret,
   scheme: string,
-  ttlSeconds: number,
+  exp: number,
 ): Promise<string> {
-  return sealJWT(payload, purpose, secret, info(purpose, scheme), ttlSeconds)
+  return sealJWT(payload, purpose, secret, info(purpose, scheme), exp)
 }
 
 export function unsealCookie<T>(

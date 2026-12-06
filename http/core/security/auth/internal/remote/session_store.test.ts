@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 
 import { Claim } from '../../../index.js'
+import { nowSeconds } from '../series_token.js'
 import { sealCookie } from './_sealed_cookie.js'
 import { encodeSession, decodeSession, claimsToSession, decodeTicketRef, encodeTicketRef } from './session_store.js'
 import type { RemoteAuthenticationSession } from './session_store.js'
@@ -22,7 +23,7 @@ const SESSION: RemoteAuthenticationSession = {
 
 describe('session_store', () => {
   it('encode then decode preserves claims and scheme', async () => {
-    const token = await encodeSession(SESSION, SECRET, SCHEME, 3600)
+    const token = await encodeSession(SESSION, SECRET, SCHEME, nowSeconds() + 3600)
     const decoded = await decodeSession(token, SECRET, SCHEME)
 
     expect(decoded.scheme).toBe(SESSION.scheme)
@@ -33,13 +34,13 @@ describe('session_store', () => {
   })
 
   it('decode throws on tampered token', async () => {
-    const token = await encodeSession(SESSION, SECRET, SCHEME, 3600)
+    const token = await encodeSession(SESSION, SECRET, SCHEME, nowSeconds() + 3600)
     const tampered = token.slice(0, -5) + 'XXXXX'
     await expect(decodeSession(tampered, SECRET, SCHEME)).rejects.toThrow()
   })
 
   it('decode throws when signed with wrong secret', async () => {
-    const token = await encodeSession(SESSION, SECRET, SCHEME, 3600)
+    const token = await encodeSession(SESSION, SECRET, SCHEME, nowSeconds() + 3600)
     await expect(decodeSession(token, 'wrong-secret-at-least-32-chars!!', SCHEME)).rejects.toThrow()
   })
 
@@ -55,14 +56,14 @@ describe('session_store', () => {
   })
 
   it('decode rejects a session token presented as state', async () => {
-    const token = await encodeSession(SESSION, SECRET, SCHEME, 3600)
+    const token = await encodeSession(SESSION, SECRET, SCHEME, nowSeconds() + 3600)
     await expect(decodeState(token, SECRET, SCHEME)).rejects.toThrow()
   })
 })
 
 describe('ticket references', () => {
   it('carry the key of the ticket they stand for', async () => {
-    const ref = await encodeTicketRef('ticket-1', SECRET, SCHEME, 3600)
+    const ref = await encodeTicketRef('ticket-1', SECRET, SCHEME, nowSeconds() + 3600)
 
     await expect(decodeTicketRef(ref, SECRET, SCHEME)).resolves.toBe('ticket-1')
   })
@@ -73,7 +74,7 @@ describe('ticket references', () => {
     ['with an empty key', { key: '' }],
     ['with a key that is not a string', { key: 42 }],
   ])('are refused %s', async (_what, payload) => {
-    const ref = await sealCookie(payload, 'oidc-ticket+jwt', SECRET, SCHEME, 3600)
+    const ref = await sealCookie(payload, 'oidc-ticket+jwt', SECRET, SCHEME, nowSeconds() + 3600)
 
     await expect(decodeTicketRef(ref, SECRET, SCHEME)).rejects.toThrow('Ticket reference cookie is missing its key')
   })

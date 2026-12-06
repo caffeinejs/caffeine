@@ -21,6 +21,7 @@ import type { HTTPPluginConfigurer } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
 import { encodeSession, claimsToSession } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
+import { nowSeconds } from '../internal/series_token.js'
 
 const SESSION_SECRET = 'oidc-integration-test-secret-32ch!!'
 const CLIENT_ID = 'oidc-test-client-id'
@@ -80,7 +81,7 @@ async function makeStateCookie(nonce: string, state = 'oidc-st', returnTo = '/da
 
 async function makeSessionCookie(claims: Claim[]) {
   const session = claimsToSession(claims, 'Google')
-  return encodeSession(session, SESSION_SECRET, SCHEME, 3600)
+  return encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
 }
 
 describe('OIDC integration', () => {

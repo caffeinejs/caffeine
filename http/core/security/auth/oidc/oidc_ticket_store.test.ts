@@ -1,4 +1,4 @@
-import { Hour, Second } from '@caffeinejs/std/duration'
+import { Hour, Minute, Second } from '@caffeinejs/std/duration'
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose'
 import type { JWTVerifyGetKey, CryptoKey } from 'jose'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -8,6 +8,7 @@ import { Claim } from '../../index.js'
 import { claimsToSession, encodeSession, encodeTicketRef, openTicketRef } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
 import type { RemoteAuthenticationTicket, RemoteAuthenticationTicketStore } from '../internal/remote/ticket_store.js'
+import { nowSeconds } from '../internal/series_token.js'
 import { OIDCAuthenticationHandler } from './oidc.js'
 import type { OIDCAuthenticationOptions } from './options.js'
 
@@ -204,6 +205,29 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
       expect(result.ticket!.principal.findFirst('email')?.value).toBe(EMAIL)
     })
 
+    // The reference's lifetime starts once the ticket is stored: a store slower than it must not hand out a dead cookie.
+    it('authenticates from a reference whose ticket took longer than sessionCookieTTL to store', async () => {
+      class SlowTicketStore extends FakeTicketStore {
+        override async store(key: string, ticket: RemoteAuthenticationTicket): Promise<void> {
+          vi.setSystemTime(Date.now() + 2 * Hour)
+          await super.store(key, ticket)
+        }
+      }
+      const slow = new SlowTicketStore()
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.now())
+
+      try {
+        const handler = handlerWith(slow)
+        const sessionCookie = await signIn(handler)
+
+        const { ctx } = makeCtx({ cookies: { __oidc_session: sessionCookie } })
+        expect((await handler.authenticate(ctx)).succeeded).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('persists exactly one ticket per sign-in', async () => {
       await signIn(handlerWith(store))
       expect(store.tickets.size).toBe(1)
@@ -221,7 +245,7 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
         claimsToSession([new Claim('sub', SUBJECT, ISSUER), new Claim('email', EMAIL, ISSUER)], 'OIDC'),
         SESSION_SECRET,
         SCHEME,
-        3600,
+        nowSeconds() + 3600,
       )
       expect(sessionCookie.length).toBeLessThan(inline.length)
     })
@@ -269,6 +293,29 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
       // What is left of the hour, in milliseconds: a count of seconds here would expire the cookie at once.
       expect(opts.maxAge).toBeGreaterThan(1 * Hour - 5 * Second)
       expect(opts.maxAge).toBeLessThanOrEqual(1 * Hour)
+    })
+
+    // Ten minutes on, `Date.now` still reads the second before the one `new Date()` reads: what was sealed is copied,
+    // not recomputed.
+    it("keeps a reference's expiry to the second when the clock turns over a second as it is sealed again", async () => {
+      const sessionCookie = await signIn(handlerWith(store))
+      const { ctx, cookie } = makeCtx({ cookies: { __oidc_session: sessionCookie } })
+      const next = Math.ceil(Date.now() / 1000) * 1000 + 10 * Minute
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(next)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(next - 1)
+
+      try {
+        await rotated(store).authenticate(ctx)
+      } finally {
+        now.mockRestore()
+        vi.useRealTimers()
+      }
+
+      const resealed = cookie.mock.calls[0]![1] as string
+      expect((await openTicketRef(resealed, NEWER, SCHEME)).exp).toBe(
+        (await openTicketRef(sessionCookie, SESSION_SECRET, SCHEME)).exp,
+      )
     })
 
     it('revoke() drops a ticket whose reference an older secret sealed', async () => {
@@ -382,7 +429,7 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
     })
 
     it('fails when the reference cookie points at an unknown key', async () => {
-      const orphan = await encodeTicketRef('never-stored', SESSION_SECRET, SCHEME, 3600)
+      const orphan = await encodeTicketRef('never-stored', SESSION_SECRET, SCHEME, nowSeconds() + 3600)
       const result = await handlerWith(store).authenticate(makeCtx({ cookies: { __oidc_session: orphan } }).ctx)
 
       expect(result.succeeded).toBe(false)
@@ -391,7 +438,9 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
 
     it('never leaks the failure reason to the client', async () => {
       const result = await handlerWith(store).authenticate(
-        makeCtx({ cookies: { __oidc_session: await encodeTicketRef('gone', SESSION_SECRET, SCHEME, 3600) } }).ctx,
+        makeCtx({
+          cookies: { __oidc_session: await encodeTicketRef('gone', SESSION_SECRET, SCHEME, nowSeconds() + 3600) },
+        }).ctx,
       )
 
       const error = result.error as { publicMessage?: string; message: string }
@@ -412,7 +461,7 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
         claimsToSession([new Claim('sub', SUBJECT, ISSUER)], 'OIDC'),
         SESSION_SECRET,
         SCHEME,
-        3600,
+        nowSeconds() + 3600,
       )
 
       const result = await handlerWith(store).authenticate(makeCtx({ cookies: { __oidc_session: inline } }).ctx)
@@ -420,7 +469,7 @@ describe('OIDCAuthenticationHandler with a ticket store', () => {
     })
 
     it('does not accept a ticket reference when no store is configured', async () => {
-      const ref = await encodeTicketRef('some-key', SESSION_SECRET, SCHEME, 3600)
+      const ref = await encodeTicketRef('some-key', SESSION_SECRET, SCHEME, nowSeconds() + 3600)
 
       const result = await handlerWith(undefined).authenticate(makeCtx({ cookies: { __oidc_session: ref } }).ctx)
       expect(result.succeeded).toBe(false)
