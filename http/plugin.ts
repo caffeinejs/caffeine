@@ -2,7 +2,7 @@ import type { BootstrapKit } from '@caffeinejs/application'
 import type { Container, ContextKey, InjectionToken } from '@caffeinejs/di'
 
 import type { IContext } from './context.js'
-import type { HookFn, HookName } from './core/lifecycle/lifecycle.js'
+import type { RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type {
   MiddlewareFactory,
@@ -22,12 +22,16 @@ import type { ServerAddress } from './server.js'
  * a `useFn` factory runs. Its scope is the server, one place a router is mounted at, or one controller: what the plugin
  * mounts, adds and hooks covers that scope's routes and everything nested in it, never a sibling's.
  *
+ * An `on…` method adds at this plugin's position: a request hook covers the scope's routes, and a server hook runs at
+ * its point, handed the context the plugin registered with: `onRoute` once for each route of the scope, `onReady` and
+ * `onClose` once per server.
+ *
  * Its operations work only while that plugin's `register` or that `useFn` factory runs, and are refused after; its
  * identity stays readable.
  *
  * @throws ErrConfiguration from every operation called outside that registration, a context kept past it included.
  */
-export interface ScopedServer<C = unknown> {
+export interface ScopedServer<C = unknown> extends RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C> {
   /** The listener's name, as `.listener(name, ...)` added it; `undefined` for the application's own server. */
   readonly name: string | undefined
 
@@ -100,14 +104,6 @@ export interface ScopedServer<C = unknown> {
   useFn(target: HTTPPluginFactory<C>): this
   useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
   useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
-
-  /**
-   * Adds a hook at this plugin's position. A request hook covers the scope's routes; a server hook runs once per
-   * server, handed the context the plugin registered with.
-   *
-   * @throws ErrConfiguration for a point that is not a hook.
-   */
-  hook<K extends HookName>(name: K, fn: HookFn<K, C>): this
 }
 
 /**

@@ -1,3 +1,5 @@
+import { connect, type Socket } from 'node:net'
+
 import { CaffeineIoC, ContextStorage, ExecutionContext, type Ctor } from '@caffeinejs/di'
 import {
   Controller,
@@ -396,11 +398,11 @@ describe('o11y()', () => {
       routers: [
         new Router('/a')
           .get('/')
-          .hook('onResponse', before.resolve)
+          .onResponse(before.resolve)
           .handler(() => 'a'),
         new Router('/b')
           .get('/')
-          .hook('onResponse', after.resolve)
+          .onResponse(after.resolve)
           .handler(() => 'b'),
       ],
     })
@@ -464,11 +466,11 @@ describe('o11y()', () => {
         new Router('/on')
           .config({ telemetry: { metrics: true } })
           .get('/')
-          .hook('onResponse', on.resolve)
+          .onResponse(on.resolve)
           .handler(() => 'on'),
         new Router('/off')
           .get('/')
-          .hook('onResponse', off.resolve)
+          .onResponse(off.resolve)
           .handler(() => 'off'),
       ],
     })
@@ -500,7 +502,7 @@ describe('o11y()', () => {
           new Router('/on')
             .config({ telemetry: { metrics: true } })
             .get('/')
-            .hook('onResponse', resolve)
+            .onResponse(resolve)
             .handler(() => 'on'),
         ],
       })
@@ -549,6 +551,125 @@ describe('o11y()', () => {
     } finally {
       diag.disable()
     }
+  })
+
+  describe('a request aborted by its client', () => {
+    /** A client that sent `GET path` to `served` over a socket of its own. */
+    async function connected(served: TestApp, path: string): Promise<Socket> {
+      const { address } = await served.run({ host: '127.0.0.1', port: 0 })
+      const socket = connect(address.port, '127.0.0.1')
+      socket.on('error', () => undefined)
+      socket.write(`GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n`)
+      return socket
+    }
+
+    it('records one span and one duration, with no status, when nothing had answered', async () => {
+      const started = Promise.withResolvers<void>()
+      const ended = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const booted = build({
+        routers: [
+          new Router('/slow')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(async () => {
+              started.resolve()
+              await held.promise
+              return 'late'
+            }),
+        ],
+      })
+
+      const socket = await connected(booted, '/slow')
+      await started.promise
+      socket.destroy()
+      const [span] = await h.spans(1)
+      held.resolve()
+      await ended.promise
+
+      expect(h.ended).toHaveLength(1)
+      expect(span?.attributes).toEqual({
+        'http.request.method': 'GET',
+        'http.route': '/slow',
+        'url.path': '/slow',
+        'url.scheme': 'http',
+        'error.type': 'aborted',
+      })
+      expect(span?.status.code).toBe(SpanStatusCode.UNSET)
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.value).toMatchObject({ count: 1 })
+      expect(points[0]?.attributes).toEqual({
+        'http.request.method': 'GET',
+        'http.route': '/slow',
+        'url.scheme': 'http',
+        'error.type': 'aborted',
+      })
+    })
+
+    it('records the status of an answer its client leaves mid-stream', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        routers: [
+          new Router('/endless')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(
+              () =>
+                new ReadableStream<Uint8Array>({
+                  pull(controller) {
+                    controller.enqueue(new Uint8Array(16 * 1024))
+                  },
+                }),
+            ),
+        ],
+      })
+
+      const socket = await connected(booted, '/endless')
+      await new Promise(resolve => socket.once('data', resolve))
+      socket.destroy()
+      await ended.promise
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+      expect(h.ended[0]?.status.code).toBe(SpanStatusCode.UNSET)
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+    })
+
+    // An earlier hook still runs when the client leaves: the plugin's own onRequest has not begun the request yet.
+    it('records a request aborted before its onRequest ran, once', async () => {
+      const started = Promise.withResolvers<void>()
+      const ended = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a =>
+          a.onRequest(() => {
+            started.resolve()
+            return held.promise
+          }) as TestApp,
+        routers: [
+          new Router('/slow')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'late'),
+        ],
+      })
+
+      const socket = await connected(booted, '/slow')
+      await started.promise
+      socket.destroy()
+      await h.spans(1)
+      held.resolve()
+      await ended.promise
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.value).toMatchObject({ count: 1 })
+    })
   })
 
   describe('durationBuckets()', () => {
@@ -647,7 +768,7 @@ describe('o11y()', () => {
         routers: [
           new Router('/x')
             .get('/')
-            .hook('onResponse', resolve)
+            .onResponse(resolve)
             .handler(() => 'ok'),
         ],
       })
@@ -673,7 +794,7 @@ describe('o11y()', () => {
         routers: [
           new Router('/x')
             .get('/')
-            .hook('onResponse', resolve)
+            .onResponse(resolve)
             .handler(() => 'ok'),
         ],
       })
@@ -696,7 +817,7 @@ describe('o11y()', () => {
         new Router('/x')
           .config({ telemetry: false })
           .get('/')
-          .hook('onResponse', resolve)
+          .onResponse(resolve)
           .handler(() => String(trace.getActiveSpan() === undefined)),
       ],
     })
@@ -718,7 +839,7 @@ describe('o11y()', () => {
         new Router('/x')
           .config({ telemetry: { tracing: false } })
           .get('/')
-          .hook('onResponse', resolve)
+          .onResponse(resolve)
           .handler(() => 'ok'),
       ],
     })
@@ -757,7 +878,7 @@ describe('o11y()', () => {
       routers: [
         new Router('/a')
           .get('/')
-          .hook('onResponse', resolve)
+          .onResponse(resolve)
           .handler(() => 'a'),
         new Router('/b')
           .config({ telemetry: { tracing: true } })
@@ -873,7 +994,7 @@ describe('o11y()', () => {
     const router = new Router('/x')
       .use(o11y())
       .get('/')
-      .hook('onResponse', resolve)
+      .onResponse(resolve)
       .handler(() => 'ok')
     const booted = build({ routers: [router] })
     await booted.bootstrap()
@@ -1113,7 +1234,7 @@ describe('o11y()', () => {
         routers: [
           new Router('/x')
             .get('/')
-            .hook('onResponse', resolve)
+            .onResponse(resolve)
             .handler(() => 'body'),
         ],
       })
@@ -1137,7 +1258,7 @@ describe('o11y()', () => {
       routers: [
         new Router('/x')
           .get('/')
-          .hook('onSend', ctx => {
+          .onSend(ctx => {
             ctx.status(202)
           })
           .handler(() => 'ok'),

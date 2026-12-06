@@ -42,11 +42,11 @@ describe('the lifecycle of a listener', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .hook('onClose', () => void events.push('admin closed'))
+          .onClose(() => void events.push('admin closed'))
           .mount(jobs()),
       )
       .server(() => ({ listen: listener }))
-      .hook('onClose', () => void events.push('main closed')) as WebApplication<never, never, unknown, NodeAdapter>
+      .onClose(() => void events.push('main closed')) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.bootstrap()
     app.instance.once('listening', () => events.push('main listening'))
@@ -70,7 +70,7 @@ describe('the lifecycle of a listener', () => {
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
-          .hook('onClose', () => void events.push('admin closed'))
+          .onClose(() => void events.push('admin closed'))
           .mount(
             jobs(),
             new Router('/background').get('/').handler(ctx => {
@@ -81,7 +81,7 @@ describe('the lifecycle of a listener', () => {
       )
       .server(() => ({ listen: listener }))
       .shutdown(s => s.drainDelay(0).shutdownTimeout(5 * Second))
-      .hook('onClose', () => void events.push('main closed'))
+      .onClose(() => void events.push('main closed'))
       .mount(
         new Router('/background').get('/').handler(ctx => {
           ctx.server.waitUntil!(mainWork.promise)
@@ -230,7 +230,7 @@ describe('the lifecycle of a listener', () => {
     const failingToClose = (failure: Error) => () =>
       new (class implements HTTPPlugin {
         register({ server }: HTTPSetupContext): void {
-          server.hook('onClose', () => {
+          server.onClose(() => {
             throw failure
           })
         }

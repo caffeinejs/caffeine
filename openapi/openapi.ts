@@ -143,7 +143,7 @@ class OpenAPIPlugin implements HTTPPlugin {
 
     // A group holds only the routes that registered, in registration order; the HEAD twin of a GET is not listed.
     const groups = new Map<IRouteGroup<unknown>, Set<IRoute<unknown>>>()
-    context.server.hook('onRoute', ({ route, group }) => {
+    context.server.onRoute(({ route, group }) => {
       let routes = groups.get(group as IRouteGroup<unknown>)
       if (routes === undefined) {
         routes = new Set()
@@ -157,7 +157,7 @@ class OpenAPIPlugin implements HTTPPlugin {
     let document!: OpenAPIDocument
     let yaml!: string
 
-    context.server.hook('onReady', () => {
+    context.server.onReady(() => {
       const warnings: string[] = []
       const generated =
         options.source === undefined

@@ -9,9 +9,9 @@ export interface FetchContextPlatform {
   readonly runtime: readonly unknown[]
 }
 
-/** A streamed body being sent: settles when it has left, and can be cut. */
+/** A streamed body being sent: settles when it is over, with whether it was read to its end, and can be cut. */
 interface Tracked {
-  readonly ended: Promise<void>
+  readonly ended: Promise<boolean>
   abort(reason: Error): void
 }
 
@@ -44,7 +44,7 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
   signal: request => request.signal,
   remoteAddress: () => undefined,
   context: (_request, extra) => ({ name: 'fetch', runtime: (extra as readonly unknown[] | undefined) ?? [] }),
-  respond: (_request, head, payload, hooks) => {
+  respond: (request, head, payload, hooks) => {
     const tracked = payload instanceof ReadableStream ? trackEnd(payload) : undefined
     const answer = new Response(tracked?.stream ?? (payload as Exclude<SendPayload, ReadableStream>), {
       status: head.status,
@@ -53,10 +53,10 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
 
     // Registered once the `Response` exists, so one that refuses its head leaves nothing to cut.
     if (tracked === undefined) {
-      hooks.sent()
+      hooks.sent(!request.signal.aborted)
     } else {
       hooks.cancelWith(reason => tracked.abort(reason))
-      void tracked.ended.then(hooks.sent)
+      void tracked.ended.then(whole => hooks.sent(whole && !request.signal.aborted))
     }
 
     return answer
@@ -84,11 +84,11 @@ function linkedTo(signal: AbortSignal, hooks: SendHooks): SendHooks {
   let onAbort: (() => void) | undefined
 
   return {
-    sent: () => {
+    sent: whole => {
       if (onAbort !== undefined) {
         signal.removeEventListener('abort', onAbort)
       }
-      hooks.sent()
+      hooks.sent(whole)
     },
     cancelWith(cancel) {
       hooks.cancelWith(cancel)
@@ -122,14 +122,14 @@ function headersOf(head: ResponseHead): Headers {
 }
 
 /**
- * `source` as a stream whose end is known: `ended` settles once it has been read to the end, failed, or been
- * cancelled by its reader. `abort` errors it, so a pending read on a locked stream fails too, which `cancel()` on the
- * stream could not do.
+ * `source` as a stream whose end is known: `ended` settles once it has been read to the end, with `true`, or failed or
+ * been cancelled by its reader, with `false`. `abort` errors it, so a pending read on a locked stream fails too, which
+ * `cancel()` on the stream could not do.
  */
 function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array> } & Tracked {
   const reader = source.getReader()
-  let end!: () => void
-  const ended = new Promise<void>(resolve => {
+  let end!: (whole: boolean) => void
+  const ended = new Promise<boolean>(resolve => {
     end = resolve
   })
   let controller!: ReadableStreamDefaultController<Uint8Array>
@@ -144,17 +144,17 @@ function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<
 
         if (done) {
           c.close()
-          end()
+          end(true)
         } else {
           c.enqueue(value)
         }
       } catch (err) {
         c.error(err)
-        end()
+        end(false)
       }
     },
     cancel(reason) {
-      end()
+      end(false)
       return reader.cancel(reason)
     },
   })
@@ -169,7 +169,7 @@ function trackEnd(source: ReadableStream<Uint8Array>): { stream: ReadableStream<
         // Already closed or errored: nothing is being sent.
       }
       void reader.cancel(reason).catch(() => undefined)
-      end()
+      end(false)
     },
   }
 }

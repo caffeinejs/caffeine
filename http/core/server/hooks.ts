@@ -22,10 +22,12 @@ import type { ResolvedServerSettings } from './settings.js'
 /** One flat array per request point: what a route runs. */
 export interface StoreHooks {
   readonly onRequest: readonly HookEntry<Context>[]
-  readonly preHandler: readonly HookEntry<Context>[]
+  readonly onBeforeHandler: readonly HookEntry<Context>[]
   readonly onSend: readonly SendEntry<Context>[]
   readonly onResponse: readonly HookEntry<Context>[]
   readonly onError: readonly ErrorEntry<Context>[]
+  readonly onRequestAborted: readonly HookEntry<Context>[]
+  readonly onRequestEnd: readonly HookEntry<Context>[]
 }
 
 /** What a level runs, in the order written: a batch of hooks a plugin added, or one middleware. */
@@ -196,7 +198,15 @@ function ownsNoHooks(input: Parameters<typeof composeRouteHooks>[0]): boolean {
 type Mutable = { [K in keyof StoreHooks]: StoreHooks[K] extends readonly (infer E)[] ? E[] : never }
 
 function empty(): Mutable {
-  return { onRequest: [], preHandler: [], onSend: [], onResponse: [], onError: [] }
+  return {
+    onRequest: [],
+    onBeforeHandler: [],
+    onSend: [],
+    onResponse: [],
+    onError: [],
+    onRequestAborted: [],
+    onRequestEnd: [],
+  }
 }
 
 // Hooks written against `IContext`, called with the engine's context.

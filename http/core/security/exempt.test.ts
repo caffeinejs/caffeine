@@ -28,7 +28,7 @@ describe('accessControlExempt', () => {
         () =>
           new (class implements HTTPPlugin {
             register({ server }: HTTPSetupContext): void {
-              server.hook('onRoute', route => {
+              server.onRoute(route => {
                 seen.push(isAccessControlExempt(route.options))
               })
             }

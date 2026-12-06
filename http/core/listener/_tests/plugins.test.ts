@@ -29,7 +29,7 @@ class Marking implements HTTPPlugin {
   }
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onRequest', ctx => {
+    server.onRequest(ctx => {
       const previous = ctx.getHeader(this.#header)
       ctx.header(this.#header, previous === undefined ? this.#value : `${String(previous)},${this.#value}`)
     })
@@ -143,10 +143,10 @@ describe("a listener's own plugins and middleware", () => {
         })
         .use({
           register({ server }) {
-            server.hook('onRequest', () => void trace.push('p'))
+            server.onRequest(() => void trace.push('p'))
           },
         })
-        .hook('onRequest', () => void trace.push('h'))
+        .onRequest(() => void trace.push('h'))
         .mount(new Router('/x').get('/', () => 'x')),
     ) as WebApplication
     await app.bootstrap()

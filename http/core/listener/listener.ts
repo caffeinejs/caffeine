@@ -7,7 +7,7 @@ import type { ServerConfigurer } from '../../server.js'
 import { ServerDefinition } from '../../server_definition.js'
 import { ErrConfiguration } from '../error/common.js'
 import { HookRegistration } from '../lifecycle/batch.js'
-import { assertHookName, HOOK_NAMES, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
+import { HookAdder, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
 import {
   parseUse,
   type MiddlewareFactory,
@@ -28,7 +28,7 @@ import type { ServerSettings } from '../server/settings.js'
  *
  * The application builds it the way it builds its own server — the same request context, error handling, cookies
  * and start-up checks — and starts it after its own, closing it after its own. Its plugins and middleware are
- * its own, added here with `use(...)`, `useFn(...)` and `hook(...)`: nothing the application registers on its
+ * its own, added here with `use(...)`, `useFn(...)` and the `on…` methods: nothing the application registers on its
  * own server reaches it, an authentication gate included, and neither do the base path and the server callbacks. A
  * router's own plugins and guards, `router.use(...)` or `@Use(...)` and `router.guards(...)` or
  * `@UseGuards(...)`, go wherever the router does.
@@ -36,11 +36,16 @@ import type { ServerSettings } from '../server/settings.js'
  * What a route on it requires is what its router or controller declares, `router.authorize(...)` or
  * `@Authorize(...)`, exactly as on the application's own server. Authenticating takes a gate registered here,
  * `use(authentication())`.
+ *
+ * Its `on…` methods add to this listener's server, at their place among the `.use(...)` calls, as the application's
+ * `on…` methods add to its own: nothing the application adds there reaches this server. They throw `ErrPipelineSealed`
+ * once this server is built.
  */
-export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
+export class ListenerBuilder<C = unknown, S extends object = ServerSettings> extends HookAdder<C> {
   readonly #definition: ServerDefinition<C>
 
   constructor(definition: ServerDefinition<C>) {
+    super()
     this.#definition = definition
   }
 
@@ -75,19 +80,6 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
   }
 
   /**
-   * Adds a hook to this server, at its place among its `.use(...)` calls, as the application's `.hook(...)` adds one
-   * to its own: nothing the application adds there reaches this server.
-   *
-   * @throws ErrConfiguration for a point that is not a hook.
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  hook<K extends HookName>(name: K, fn: HookFn<K, C>): this {
-    assertHookName(name, HOOK_NAMES, 'with listener.hook')
-    this.#definition.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
-    return this
-  }
-
-  /**
    * Adds a middleware or a plugin to this server, taking what `app.use(...)` takes, and runs it in the order these
    * calls are written, middleware and plugins alike, after the framework's head slots (error handling, cookies). A
    * function is always a middleware; an object, a class or a resolved key with a `register` method has it called at
@@ -96,7 +88,10 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
    * server's own: a listener has no base path.
    *
    * ```ts
-   * .listener('admin', l => l.use(authentication()).use(AuditLog).use('/jobs', kRateLimiter, { hook: 'preHandler' }))
+   * .listener('admin', l => l
+   *   .use(authentication())
+   *   .use(AuditLog)
+   *   .use('/jobs', kRateLimiter, { hook: 'onBeforeHandler' }))
    * ```
    *
    * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
@@ -147,6 +142,10 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> {
     const parsed = parseUse(pathOrTarget, targetOrOptions, options)
     this.#definition.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
     return this
+  }
+
+  protected override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void {
+    this.#definition.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
   }
 }
 

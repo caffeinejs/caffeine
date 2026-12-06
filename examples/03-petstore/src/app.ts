@@ -182,7 +182,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .use(authentication())
       // Claims the Idempotency-Key of every route that declares @HTTPIdempotent (POST /payments) before its handler
       // runs, and stores the response as it goes out. The scope is the signed-in caller, whom the gate sets in its
-      // onRequest hook, before this plugin claims in preHandler: a key is one caller's, so a retry never replays
+      // onRequest hook, before this plugin claims in onBeforeHandler: a key is one caller's, so a retry never replays
       // another caller's payment. Nothing here compresses responses, which would keep them from being stored. A
       // claim's value is untyped; the claim mapper above writes `sub` as a string.
       .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))

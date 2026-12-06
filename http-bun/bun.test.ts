@@ -74,6 +74,7 @@ interface FixtureFlags {
   readonly listener?: boolean
   readonly failCallback?: boolean
   readonly backgroundWork?: boolean
+  readonly aborts?: boolean
 }
 
 /** Starts the fixture with `settings`, `run(options)` and `flags`. */
@@ -356,6 +357,33 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ drained: true })
     expect(await exited(child)).toBe(0)
+  })
+
+  it('runs onRequestAborted when the client leaves before the answer', async () => {
+    const { origin, line, before } = await serve({ listen: { host: '127.0.0.1', port: 0 } }, {}, { aborts: true })
+    const client = new AbortController()
+    const answer = fetch(`${origin}/wait`, { signal: client.signal }).catch(() => undefined)
+    await line(printed => printed.waiting === true)
+
+    client.abort()
+    await answer
+    const ended = (printed: Line): boolean => printed.hook === 'onRequestEnd'
+    await line(ended)
+
+    expect(before(ended).filter(printed => 'hook' in printed)).toEqual([{ hook: 'onRequestAborted', path: '/wait' }])
+  })
+
+  it('runs onRequestAborted when the client leaves mid-stream', async () => {
+    const { origin, line, before } = await serve({ listen: { host: '127.0.0.1', port: 0 } }, {}, { aborts: true })
+    const client = new AbortController()
+    const res = await fetch(`${origin}/endless`, { signal: client.signal })
+    await res.body!.getReader().read()
+
+    client.abort()
+    const ended = (printed: Line): boolean => printed.hook === 'onRequestEnd'
+    await line(ended)
+
+    expect(before(ended).filter(printed => 'hook' in printed)).toEqual([{ hook: 'onRequestAborted', path: '/endless' }])
   })
 
   // An idle keep-alive connection must not hold the exit until Bun's 72 s idle cut, past this suite's budget.

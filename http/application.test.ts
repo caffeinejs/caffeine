@@ -175,26 +175,83 @@ describe('createWebApplication({ adapter })', () => {
   })
 })
 
-describe('WebApplication.hook()', () => {
+describe('WebApplication on… methods', () => {
   // A hook added once the server is built would never be installed: refused so the caller finds out.
   it('refuses a hook once bootstrap has started', async () => {
     const fetchApp = createWebApplication()
     await fetchApp.bootstrap()
 
     try {
-      expect(() => fetchApp.hook('onRequest', () => undefined)).toThrow(ErrApplicationStarted)
+      expect(() => fetchApp.onRequest(() => undefined)).toThrow(ErrApplicationStarted)
     } finally {
       await fetchApp.close()
     }
   })
 
-  it('refuses a point that is not a hook, for a caller the types did not stop', () => {
-    expect(() => createWebApplication().hook('preValidation' as 'onRequest', () => undefined)).toThrow(ErrConfiguration)
+  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
+  // compile. Each hook pushes its method's name, and they are added in reverse, so a wrong point changes the trace. The
+  // second request ends aborted: its caller cancels the body.
+  it('runs each hook at the point its method names', async () => {
+    const trace: string[] = []
+    let ended = Promise.withResolvers<void>()
+    let calls = 0
+    const failing = new Router().get('/fail', (): ReadableStream<Uint8Array> => {
+      if (++calls === 1) {
+        throw new Error('boom')
+      }
+      // Never ends: the caller cancels it.
+      return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
+    })
+    const fetchApp = createWebApplication({ adapter: node() })
+      .onClose(() => void trace.push('onClose'))
+      .onReady(() => void trace.push('onReady'))
+      .onRoute(() => void trace.push('onRoute'))
+      .onRequestEnd(() => {
+        trace.push('onRequestEnd')
+        ended.resolve()
+      })
+      .onRequestAborted(() => void trace.push('onRequestAborted'))
+      .onResponse(() => void trace.push('onResponse'))
+      .onSend(() => void trace.push('onSend'))
+      .onError(() => void trace.push('onError'))
+      .onBeforeHandler(() => void trace.push('onBeforeHandler'))
+      .onRequest(() => void trace.push('onRequest'))
+      .mount(failing)
+
+    try {
+      await fetchApp.bootstrap()
+
+      expect((await fetchApp.request('/fail')).status).toBe(500)
+      await ended.promise
+
+      ended = Promise.withResolvers<void>()
+      await (await fetchApp.request('/fail')).body!.cancel()
+      await ended.promise
+    } finally {
+      await fetchApp.close()
+    }
+
+    expect(trace).toEqual([
+      'onRoute',
+      'onReady',
+      'onRequest',
+      'onBeforeHandler',
+      'onError',
+      'onSend',
+      'onResponse',
+      'onRequestEnd',
+      'onRequest',
+      'onBeforeHandler',
+      'onSend',
+      'onRequestAborted',
+      'onRequestEnd',
+      'onClose',
+    ])
   })
 })
 
 describe('WebApplication.use()', () => {
-  // Refused from the moment bootstrap begins, as hook() is, not only once the server is built.
+  // Refused from the moment bootstrap begins, as the `on…` methods are, not only once the server is built.
   it('refuses use() and useFn() once bootstrap has started', async () => {
     const fetchApp = createWebApplication()
     const booting = fetchApp.bootstrap()

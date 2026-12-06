@@ -33,7 +33,7 @@ function collectURLs(urls: string[]) {
   return () =>
     new (class implements HTTPPlugin {
       register({ server }: HTTPSetupContext): void {
-        server.hook('onRoute', r => void urls.push(r.url))
+        server.onRoute(r => void urls.push(r.url))
       }
     })()
 }

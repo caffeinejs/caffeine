@@ -4,6 +4,7 @@ import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { CaffeineIoC, ContextStorage, Injectable, Lifetime, Scopes } from '@caffeinejs/di'
 import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
+import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
@@ -177,7 +178,7 @@ describe('HTTPServer', () => {
   it('gives a refused request its path without the query', async () => {
     const served = await serve(
       new Router().get('/a').handler(() => 'a'),
-      a => a.hook('onSend', ctx => void ctx.header('x-path', ctx.req.path)),
+      a => a.onSend(ctx => void ctx.header('x-path', ctx.req.path)),
     )
 
     const res = await fetchOn(served, '/%E0%A4%A?q=1')
@@ -228,7 +229,7 @@ describe('HTTPServer', () => {
     const served = await serve(
       new Router('/stream').get('/').handler(() => Readable.from(['a', 'b'])),
       a =>
-        a.hook('onSend', (_ctx, payload) => {
+        a.onSend((_ctx, payload) => {
           handed = payload
           return new Response('replaced').body
         }),
@@ -379,7 +380,7 @@ describe('HTTPServer', () => {
   // waiting meanwhile must not start the handler, nor let a synchronous answer replace the 503.
   for (const kind of ['async', 'sync'] as const) {
     it(`starts no ${kind} handler after the timeout while a catch handler still answers it`, async () => {
-      const preHandlerHeld = latch()
+      const beforeHandlerHeld = latch()
       const catching = latch()
       const catchHeld = latch()
       const handler = vi.fn((): string | Promise<string> => (kind === 'async' ? Promise.resolve('late') : 'late'))
@@ -395,7 +396,7 @@ describe('HTTPServer', () => {
         new Router('/s')
           .get('/slow')
           .timeout(50 * Millisecond)
-          .hook('preHandler', () => preHandlerHeld.promise)
+          .onBeforeHandler(() => beforeHandlerHeld.promise)
           .handler(handler),
         a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
       )
@@ -404,7 +405,7 @@ describe('HTTPServer', () => {
       const pending = fetchOn(served, '/s/slow')
       await vi.advanceTimersByTimeAsync(50)
       await catching.promise
-      preHandlerHeld.release()
+      beforeHandlerHeld.release()
       await vi.advanceTimersByTimeAsync(0)
       catchHeld.release()
       const res = await pending
@@ -415,11 +416,11 @@ describe('HTTPServer', () => {
     })
   }
 
-  it('runs no preHandler after the timeout while a catch handler still answers it', async () => {
+  it('runs no onBeforeHandler hook after the timeout while a catch handler still answers it', async () => {
     const onRequestHeld = latch()
     const catching = latch()
     const catchHeld = latch()
-    const preHandler = vi.fn()
+    const beforeHandler = vi.fn()
     @Catch(ErrHTTPServiceUnavailable)
     class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
       async handle(ctx: IContext): Promise<unknown> {
@@ -432,8 +433,8 @@ describe('HTTPServer', () => {
       new Router('/s')
         .get('/slow')
         .timeout(50 * Millisecond)
-        .hook('onRequest', () => onRequestHeld.promise)
-        .hook('preHandler', preHandler)
+        .onRequest(() => onRequestHeld.promise)
+        .onBeforeHandler(beforeHandler)
         .handler(() => 'late'),
       a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
     )
@@ -448,7 +449,7 @@ describe('HTTPServer', () => {
     const res = await pending
 
     expect(res.status).toBe(503)
-    expect(preHandler).toHaveBeenCalledTimes(0)
+    expect(beforeHandler).toHaveBeenCalledTimes(0)
   })
 
   // Within one hook point too: an entry still waiting when the timeout fired must not hand on to the next one.
@@ -467,8 +468,7 @@ describe('HTTPServer', () => {
         }
       }
       const router = new Router('/s').get('/slow').timeout(50 * Millisecond)
-      const route =
-        kind === 'hook' ? router.hook('onRequest', () => firstHeld.promise).hook('onRequest', later) : router
+      const route = kind === 'hook' ? router.onRequest(() => firstHeld.promise).onRequest(later) : router
       const served = await serve(
         route.handler(() => 'late'),
         a => {
@@ -500,6 +500,54 @@ describe('HTTPServer', () => {
       expect(later).toHaveBeenCalledTimes(0)
     })
   }
+
+  // The timeout is being answered, not answered yet: what it cut off must not let the request through meanwhile.
+  it.each(['the handler', 'a later onRequest hook', 'the request validation'] as const)(
+    'never runs %s when a hook settles while a catch handler answers the timeout',
+    async what => {
+      const hookHeld = latch()
+      const catchHeld = latch()
+      const handler = vi.fn(() => 'late')
+      const laterHook = vi.fn()
+      const validate = vi.fn((value: unknown) => ({ value }))
+      const query: StandardSchemaV1 = { '~standard': { version: 1, vendor: 'test', validate } }
+      @Catch(ErrHTTPServiceUnavailable)
+      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext): Promise<unknown> {
+          await catchHeld.promise
+          return ctx.status(503).body({ caught: true })
+        }
+      }
+      const route = new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .onRequest(() => hookHeld.promise)
+      const configured =
+        what === 'a later onRequest hook'
+          ? route.onRequest(laterHook)
+          : what === 'the request validation'
+            ? route.schema({ querystring: query })
+            : route
+      const served = await serve(configured.handler(handler), a =>
+        a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+      )
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = fetchOn(served, '/s')
+      await vi.advanceTimersByTimeAsync(50)
+      hookHeld.release()
+      await vi.advanceTimersByTimeAsync(0)
+      catchHeld.release()
+      const res = await pending
+
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual({ caught: true })
+      expect(handler).toHaveBeenCalledTimes(0)
+      if (what !== 'the handler') {
+        expect(what === 'a later onRequest hook' ? laterHook : validate).toHaveBeenCalledTimes(0)
+      }
+    },
+  )
 
   it("answers 503 under the server's handlerTimeout", async () => {
     const held = latch()
@@ -821,11 +869,11 @@ describe('HTTPServer', () => {
         a
           .logger(b => b.use(logger))
           .shutdown(s => s.drainDelay(0))
-          .hook('onSend', ctx => {
+          .onSend(ctx => {
             waitUntil = ctx.server.waitUntil!
             waitUntil(accepted.promise)
           })
-          .hook('onResponse', () => {
+          .onResponse(() => {
             try {
               waitUntil!(refused.promise)
             } catch (err) {
@@ -833,7 +881,7 @@ describe('HTTPServer', () => {
             }
             responded.release()
           })
-          .hook('onClose', onClose),
+          .onClose(onClose),
     )
 
     try {
@@ -884,7 +932,7 @@ describe('HTTPServer', () => {
         a
           .logger(b => b.use(logger))
           .shutdown(s => s.drainDelay(0))
-          .hook('onClose', onClose),
+          .onClose(onClose),
     )
 
     try {
@@ -918,7 +966,7 @@ describe('HTTPServer', () => {
         ctx.server.waitUntil!(work.promise)
         return 'ok'
       }),
-      a => a.shutdown(s => s.drainDelay(0)).hook('onError', onError),
+      a => a.shutdown(s => s.drainDelay(0)).onError(onError),
     )
 
     try {
@@ -952,7 +1000,7 @@ describe('HTTPServer', () => {
     app = createWebApplication({ container })
       .logger(b => b.use(logger))
       .shutdown(s => s.drainDelay(0))
-      .hook('onClose', onClose)
+      .onClose(onClose)
       .mount(
         new Router('/s').get('/').handler(ctx => {
           ctx.server.waitUntil!(work.promise)
@@ -1016,7 +1064,7 @@ describe('HTTPServer', () => {
       return 'sent'
     })
     const served = await serve(router, a =>
-      a.shutdown(s => s.drainDelay(0)).hook('onResponse', ctx => (ctx.signal === signal ? held.promise : undefined)),
+      a.shutdown(s => s.drainDelay(0)).onResponse(ctx => (ctx.signal === signal ? held.promise : undefined)),
     )
 
     try {
@@ -1117,7 +1165,7 @@ describe('HTTPServer', () => {
         ctx.server.waitUntil!(held.promise)
         return new ReadableStream<Uint8Array>({ cancel })
       }),
-      a => a.shutdown(s => s.drainDelay(0)).hook('onClose', onClose),
+      a => a.shutdown(s => s.drainDelay(0)).onClose(onClose),
     )
     const controller = new AbortController()
     const reason = new Error('caller disconnected')
@@ -1163,7 +1211,7 @@ describe('HTTPServer', () => {
         a
           .errorHandling(e => e.globalHandlers(StreamClosingResponse))
           .shutdown(s => s.drainDelay(0).shutdownTimeout(0))
-          .hook('onClose', onClose),
+          .onClose(onClose),
     )
 
     let admitted: Response | undefined
@@ -1229,6 +1277,42 @@ describe('HTTPServer', () => {
     }
   })
 
+  it('refuses work registered by the error handler that answers a failed onSend', async () => {
+    let refusal: unknown
+    let failed = false
+    @Catch(Error)
+    class RegisteringHandler implements ErrorHandler<Error> {
+      async handle(ctx: IContext): Promise<unknown> {
+        try {
+          ctx.server.waitUntil!(Promise.resolve())
+        } catch (err) {
+          refusal = err
+        }
+        return ctx.status(418).body('caught')
+      }
+    }
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(newNoopLogger()))
+          .errorHandling(e => e.globalHandlers(RegisteringHandler))
+          .onSend(() => {
+            if (!failed) {
+              failed = true
+              throw new Error('onSend failed')
+            }
+          }),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('caught')
+    expect(refusal).toBeInstanceOf(ErrWaitUntilClosed)
+    expect(refusal).toMatchObject({ code: 'ERR_WAIT_UNTIL_CLOSED' })
+  })
+
   it('forces shutdown at its deadline and observes work that rejects after close', async () => {
     const registered = Promise.withResolvers<void>()
     const refused = Promise.withResolvers<void>()
@@ -1260,7 +1344,7 @@ describe('HTTPServer', () => {
         a
           .logger(b => b.use(logger))
           .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
-          .hook('onClose', onClose),
+          .onClose(onClose),
     )
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
@@ -1293,6 +1377,95 @@ describe('HTTPServer', () => {
       registered.resolve()
       refused.resolve()
       await vi.runOnlyPendingTimersAsync()
+    }
+  })
+
+  // The container may be disposed by then: an error handler would run on what it can no longer reach.
+  it('never starts an error handler for a request a forced close cut while its onError hook ran', async () => {
+    const observing = latch()
+    const held = latch()
+    const handled = vi.fn()
+
+    @Catch(Error)
+    class Recovering implements ErrorHandler<Error> {
+      handle(): string {
+        handled()
+        return 'recovered'
+      }
+    }
+
+    let failed = false
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Recovering))
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+          .onError(() => {
+            observing.release()
+            return held.promise
+          })
+          .onSend(() => {
+            if (!failed) {
+              failed = true
+              throw new Error('send')
+            }
+          }),
+    )
+
+    try {
+      const pending = served.request('/s').catch((err: unknown) => err)
+      await observing.promise
+      await served.close().catch(() => undefined)
+      expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+
+      held.release()
+      await tick()
+      expect(handled).not.toHaveBeenCalled()
+    } finally {
+      held.release()
+    }
+  })
+
+  // As with onError above: the container may be disposed by then.
+  it('never answers again a request a forced close cut while its failing onSend hook ran', async () => {
+    const sending = latch()
+    const held = latch()
+    const failed = latch()
+    const onError = vi.fn()
+    const logger = capturing()
+
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+          .onError(onError)
+          .onSend(async () => {
+            sending.release()
+            await held.promise
+            failed.release()
+            throw new Error('send')
+          }),
+    )
+
+    try {
+      const pending = served.request('/s').catch((err: unknown) => err)
+      await sending.promise
+      await served.close().catch(() => undefined)
+      held.release()
+      await failed.promise
+      await tick()
+
+      expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error) }),
+        'onSend hook failed',
+      )
+      expect(onError).toHaveBeenCalledTimes(0)
+    } finally {
+      held.release()
     }
   })
 
@@ -1388,6 +1561,55 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  // The answer never left: a hook that reports a delivered response must not run for it.
+  for (const kind of ['sync', 'async'] as const) {
+    it(`runs onRequestAborted, not onResponse, when a ${kind} answer cannot be sent`, async () => {
+      const trace: string[] = []
+      const served = await serve(
+        new Router('/s').get('/').handler(ctx => {
+          ctx.header('x-a', 'a\r\nb')
+          return kind === 'async' ? Promise.resolve('x') : 'x'
+        }),
+        a =>
+          a
+            .onResponse(() => void trace.push('onResponse'))
+            .onRequestAborted(() => void trace.push('onRequestAborted'))
+            .onRequestEnd(() => void trace.push('onRequestEnd')),
+      )
+
+      // A synchronous answer throws from the call itself.
+      await expect((async () => fetchOn(served, '/s'))()).rejects.toBeInstanceOf(TypeError)
+      await served.close()
+      app = undefined
+
+      expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+    })
+  }
+
+  it('runs onRequestAborted at once, not onResponse, for a request whose signal aborted before it was served', async () => {
+    const trace: string[] = []
+    const ended = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        trace.push('handler')
+        return 'ok'
+      }),
+      a =>
+        a
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .onResponse(() => void trace.push('onResponse'))
+          .onRequestEnd(() => {
+            trace.push('onRequestEnd')
+            ended.release()
+          }),
+    )
+
+    await Promise.resolve(fetchOn(served, '/s', { signal: AbortSignal.abort() })).catch(() => undefined)
+    await ended.promise
+
+    expect(trace).toEqual(['onRequestAborted', 'handler', 'onRequestEnd'])
+  })
+
   it('throws from app.fetch called inside a request of the same application, logs it, and close() still resolves', async () => {
     const error = vi.fn()
     let inner: unknown
@@ -1426,7 +1648,7 @@ describe('HTTPServer hooks', () => {
         .get('/')
         .config({ testGreeting: 'hello' })
         .handler(() => 'ok'),
-      a => a.hook('onSend', ctx => void ctx.header('x-greeting', String(ctx.route?.options.testGreeting))),
+      a => a.onSend(ctx => void ctx.header('x-greeting', String(ctx.route?.options.testGreeting))),
     )
 
     const res = await fetchOn(served, '/s')
@@ -1442,7 +1664,7 @@ describe('HTTPServer hooks', () => {
         .get('/')
         .handler(() => 'ok'),
       a =>
-        a.hook('onRoute', route => {
+        a.onRoute(route => {
           ;(route.route as { guards?: unknown[] }).guards = []
         }),
     )
@@ -1453,15 +1675,15 @@ describe('HTTPServer hooks', () => {
   })
 
   // Once the timeout answered 503, the request is over: a later point must not act on it.
-  it('runs no preHandler after the timeout answered', async () => {
+  it('runs no onBeforeHandler after the timeout answered', async () => {
     const held = latch()
-    const preHandler = vi.fn()
+    const onBeforeHandler = vi.fn()
     const served = await serve(
       new Router('/s')
         .get('/')
         .timeout(50 * Millisecond)
-        .hook('onRequest', () => held.promise)
-        .hook('preHandler', preHandler)
+        .onRequest(() => held.promise)
+        .onBeforeHandler(onBeforeHandler)
         .handler(() => 'late'),
     )
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -1474,7 +1696,131 @@ describe('HTTPServer hooks', () => {
     await tick()
 
     expect(res.status).toBe(503)
-    expect(preHandler).toHaveBeenCalledTimes(0)
+    expect(onBeforeHandler).toHaveBeenCalledTimes(0)
+  })
+
+  /** Serves `/s`, answered once `held` is released, to a caller that has aborted by the time this resolves. */
+  async function abandoned(configure: (app: FetchApp) => FetchApp): Promise<() => void> {
+    const started = latch()
+    const held = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(async () => {
+        started.release()
+        await held.promise
+        return 'late'
+      }),
+      configure,
+    )
+    const caller = new AbortController()
+
+    void Promise.resolve(fetchOn(served, '/s', { signal: caller.signal })).catch(() => undefined)
+    await started.promise
+    caller.abort()
+    return held.release
+  }
+
+  it('runs every onRequestAborted hook though one throws, and logs it', async () => {
+    const trace: string[] = []
+    const logger = capturing()
+    const ended = latch()
+    const failure = new Error('observer')
+    const release = await abandoned(a =>
+      a
+        .logger(b => b.use(logger))
+        .onRequestAborted(() => {
+          trace.push('first')
+          throw failure
+        })
+        .onRequestAborted(() => void trace.push('second'))
+        .onRequestEnd(ended.release),
+    )
+    release()
+    await ended.promise
+
+    expect(trace).toEqual(['first', 'second'])
+    expect(logger.error).toHaveBeenCalledWith(
+      { reqId: expect.any(String), err: failure },
+      'onRequestAborted hook failed',
+    )
+  })
+
+  it('ends the request after an asynchronous onRequestAborted', async () => {
+    const trace: string[] = []
+    const observing = latch()
+    const ended = latch()
+    const release = await abandoned(a =>
+      a
+        .onRequestAborted(async () => {
+          await observing.promise
+          trace.push('onRequestAborted')
+        })
+        .onRequestEnd(() => {
+          trace.push('onRequestEnd')
+          ended.release()
+        }),
+    )
+    release()
+    await tick()
+    observing.release()
+    await ended.promise
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // Answering in the hook ends the request while its own hooks still run.
+  it('runs onRequestEnd after every onRequestAborted hook, though one answers', async () => {
+    const trace: string[] = []
+    const ended = latch()
+    const release = await abandoned(a =>
+      a
+        .onRequestAborted(ctx => {
+          trace.push('first')
+          ctx.body('to no one')
+        })
+        .onRequestAborted(() => void trace.push('second'))
+        .onResponse(() => void trace.push('onResponse'))
+        .onRequestEnd(() => {
+          trace.push('onRequestEnd')
+          ended.release()
+        }),
+    )
+    release()
+    await ended.promise
+
+    expect(trace).toEqual(['first', 'second', 'onRequestEnd'])
+  })
+
+  // Its answer has left whole: a forced close while the hooks of its end still run cuts nothing of it.
+  it('leaves ctx.signal unaborted for an answered request whose onRequestEnd a forced close outlasts', async () => {
+    const ending = latch()
+    const held = latch()
+    let ctx: IContext | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+          .onRequestEnd(seen => {
+            ctx = seen
+            ending.release()
+            return held.promise
+          }),
+    )
+
+    try {
+      expect(await (await fetchOn(served, '/s')).text()).toBe('ok')
+      await ending.promise
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const closing = served.close().catch((err: unknown) => err)
+      await vi.advanceTimersByTimeAsync(50)
+
+      const error = await closing
+      expect(error).toBeInstanceOf(AggregateError)
+      expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+      expect(ctx?.signal.aborted).toBe(false)
+    } finally {
+      held.release()
+    }
   })
 
   // onResponse runs inside the request: what the request resolved is still there to read.
@@ -1488,8 +1834,8 @@ describe('HTTPServer hooks', () => {
     container.bind(Session, t => t.toSelf().lifetime(Scopes.REQUEST))
 
     app = createWebApplication({ container })
-      .hook('onRequest', () => void ids.push(container.get(Session).id))
-      .hook('onResponse', () => {
+      .onRequest(() => void ids.push(container.get(Session).id))
+      .onResponse(() => {
         ids.push(container.get(Session).id)
         ran.release()
       })
@@ -1512,7 +1858,7 @@ describe('HTTPServer hooks', () => {
         await held.promise
         return 'ok'
       }),
-      a => a.hook('onClose', closed),
+      a => a.onClose(closed),
     )
 
     const pending = fetchOn(served, '/s')

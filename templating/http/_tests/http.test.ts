@@ -131,7 +131,7 @@ describe('View()', () => {
 
   it('gives the model priority over the locals, and the locals over the default context', async () => {
     const app = viewApp(t => t.add(e => hbs(e).defaultContext({ site: 'Default' })))
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         viewLocals(ctx).site = 'Local'
       })
       .mount(
@@ -149,10 +149,10 @@ describe('View()', () => {
 
   it('hands every viewLocals() call in one request the same locals', async () => {
     const app = viewApp()
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         viewLocals(ctx).name = 'Ada'
       })
-      .hook('onRequest', ctx => {
+      .onRequest(ctx => {
         const locals = viewLocals(ctx)
         locals.name = `${String(locals.name)} Lovelace`
       })

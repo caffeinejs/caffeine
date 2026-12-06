@@ -56,7 +56,7 @@ class SlowSend implements HTTPPlugin {
   constructor(private readonly runs: { n: number }) {}
 
   register({ server }: HTTPSetupContext): void {
-    server.hook('onSend', async (_ctx, payload) => {
+    server.onSend(async (_ctx, payload) => {
       this.runs.n++
       await sleep(20)
       return payload

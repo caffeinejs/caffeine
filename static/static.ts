@@ -647,13 +647,13 @@ class StaticFiles implements HTTPPlugin {
       })),
     }
 
-    context.server.hook('onRoute', route => {
+    context.server.onRoute(route => {
       // A second `staticFiles(...)` over the route adds its mounts: a static helper finds either by its root.
       const prior = route.options[kServedMounts]
       route.options[kServedMounts] = prior === undefined ? served : { mounts: [...prior.mounts, ...served.mounts] }
     })
 
-    context.server.hook('onReady', () => checkRoutes(server.matcher<RouteTarget>([]), mounts, routes, atServer))
+    context.server.onReady(() => checkRoutes(server.matcher<RouteTarget>([]), mounts, routes, atServer))
 
     // One router per kind of route, made when a route needs it: a router has one config and one visibility.
     const routers = new Map<string, Router>()

@@ -102,6 +102,8 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     remoteAddress: res => socketField(res, 'remoteAddress'),
     context: res => ({ name: 'node', incoming: res.req, outgoing: res }),
     respond: (res, head, payload, hooks) => {
+      // Read before the head is written: `end()` is taken from a response whose client has left, too.
+      const gone = destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
       keepWhileRead(res)
       writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
 
@@ -113,7 +115,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         end(res, payload ?? undefined)
         // A body already whole needs nothing of its request once Node holds it, as on the fetch platform: released at
         // once, so a slow reader keeps none of its request alive.
-        hooks.sent()
+        hooks.sent(!gone)
       }
     },
     respondStream: (res, head, stream, hooks) => {
@@ -128,22 +130,28 @@ export function createNodePlatform(logger: Logger): NodePlatform {
 
 /** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
 function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
-  hooks.cancelWith(() => destroy(res))
-
-  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, err => {
+  const failed = (err: Error | null | undefined): void => {
     // A response closed early is the client leaving, a reset HTTP/2 stream included: nothing failed here.
     if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       // The platform never sees the request ID, so the method and URL stand in for it.
       logger.error({ err, method: res.req.method, url: res.req.url }, 'Cannot send the streamed answer')
     }
-  })
-
-  // A stream may still read from the scope until it ends. A response already closed will not close again.
-  if (destroyed(res)) {
-    hooks.sent()
-  } else {
-    onceClose(res, hooks.sent)
   }
+
+  // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
+  if (destroyed(res)) {
+    source.once('error', failed)
+    ;(source as { destroy?: () => void }).destroy?.()
+    hooks.sent(false)
+    return
+  }
+
+  hooks.cancelWith(() => destroy(res))
+
+  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, failed)
+
+  // A stream may still read from the scope until it ends.
+  onceClose(res, () => hooks.sent(!cutShort(res)))
 }
 
 /**
@@ -854,15 +862,20 @@ function restoreKeepAlive(res: NodeResponse): void {
   }
 }
 
-/**
- * Aborts once the client has left: the response closed before its end was written, or its connection failed. Not
- * `writableFinished` nor the `finish` event: Node reports an HTTP/2 stream the client cancelled as finished, and an
- * in-process response closes before it reports itself finished.
- */
+// Closed before it was sent whole, or its connection failed. On its own socket, an HTTP/1 response is sent once it has
+// finished: its end may be written while the bytes before it still wait in Node's buffer. Elsewhere, once its end is
+// written: Node reports an HTTP/2 stream the client cancelled as finished, and an in-process response closes before it
+// reports itself finished.
+function cutShort(res: NodeResponse): boolean {
+  const sent = lingers(res) ? res.writableFinished : res.writableEnded
+  return !sent || (socketField(res, 'errored') ?? null) !== null
+}
+
+/** Aborts once the client has left: the response closed before it was sent whole, or its connection failed. */
 function signalOf(res: NodeResponse): AbortSignal {
   const controller = new AbortController()
   const onClose = (): void => {
-    if (!res.writableEnded || (socketField(res, 'errored') ?? null) !== null) {
+    if (cutShort(res)) {
       controller.abort()
     }
   }

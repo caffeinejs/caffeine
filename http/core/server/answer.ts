@@ -261,21 +261,23 @@ export function shapeAnswer(
 }
 
 /**
- * Answers `ctx` with what a handler or a catch handler returned, unless `ctx` was answered already. A `Responder` is
- * unwrapped once; a thenable is waited on.
+ * Answers `ctx` with what a handler or a catch handler returned, unless `ctx` was answered already, or, for the
+ * handler's result (`firstPass`), its first pass is over. A `Responder` is unwrapped once; a thenable is waited on.
  */
-export function answer(ctx: Context, result: unknown, unwrapped = false): void | Promise<void> {
+export function answer(ctx: Context, result: unknown, unwrapped = false, firstPass = false): void | Promise<void> {
   // Waited on even once `ctx` has answered, so a handler that answered and then failed is seen failing.
   if (isThenable(result)) {
-    return Promise.resolve(result).then(settled => answer(ctx, settled, unwrapped))
+    return Promise.resolve(result).then(settled => answer(ctx, settled, unwrapped, firstPass))
   }
 
-  if (ctx.sent) {
+  // Answered already, or a late result of a first pass that is over: the timeout's or the error handlers' answer
+  // stands.
+  if (ctx.sent || (firstPass && ctx.expired)) {
     return
   }
 
   if (!unwrapped && result instanceof Responder) {
-    return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true)
+    return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true, firstPass)
   }
 
   ctx.body(result)

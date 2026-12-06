@@ -4,7 +4,7 @@ import { ErrConfiguration } from '../error/common.js'
 import type { RouteOptions } from '../routing/options.js'
 import type { IRoute, IRouteGroup } from '../routing/route.js'
 import type { HookBatch } from './batch.js'
-import { assertHookName, isThenable, REQUEST_HOOK_NAMES, type RequestHookName, type RequestHooks } from './lifecycle.js'
+import { isThenable, type RequestHookMethods, type RequestHookName, type RequestHooks } from './lifecycle.js'
 
 /** Request hooks as written, by point, in the order they were added. */
 export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly RequestHooks[K][] }
@@ -16,10 +16,16 @@ export type AuthoredHooks = { readonly [K in RequestHookName]?: readonly Request
  * server does; `route.detail` may be enriched for readers that come later, such as a generated document. What the
  * server itself reads off the options, such as access-control exemption and constraints, it read when the route
  * compiled, before any hook writes. The limits `multipart()` writes are the exception: the server reads them as it
- * serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through {@link hook},
- * and what it records for it through {@link options}.
+ * serves a request, to leave a multipart body unread. What a hook adds for this route alone goes through its `on…`
+ * methods, such as `route.onRequest(...)`: without a position it runs after the server's, the scopes' and the route's
+ * own hooks of that point, in the order `onRoute` hooks add them, and {@link RouteHookOptions} places it elsewhere.
+ * What a hook records for the route goes through {@link options}.
+ *
+ * @throws ErrConfiguration from an `on…` method once the last `onRoute` hook for this route has returned, and for
+ * position `'first'` on a point other than `onSend`. Until then, a hook may add through a definition an earlier hook
+ * kept.
  */
-export interface RouteDefinition<R = unknown> {
+export interface RouteDefinition<R = unknown> extends RequestHookMethods {
   /** Upper-case, as declared. The automatic HEAD route of a GET is not listed. */
   readonly methods: readonly string[]
   /** The first path the route serves: the group's prefix included, the application's base path not. */
@@ -29,19 +35,18 @@ export interface RouteDefinition<R = unknown> {
   /**
    * What the route and its groups declared with `config(...)` or `@RouteOptions(...)`, and what `onRoute` hooks wrote
    * for this route on this server. A plugin writes keys of its own, and a later hook sees what an earlier one wrote.
-   * Frozen once `onRoute` returns, and read at request time as `ctx.options`. Replace a nested value, never mutate one:
-   * a declared value is shared by every route it covers.
+   * Frozen once the last `onRoute` hook for this route returns, and read at request time as `ctx.options`. Replace a
+   * nested value, never mutate one: a declared value is shared by every route it covers.
    */
   readonly options: Partial<RouteOptions>
-
-  /**
-   * Adds a hook to this route alone. Without a position it runs after the server's, the scopes' and the route's own
-   * hooks of that point, in the order `onRoute` hooks add them; `options.position` places it elsewhere.
-   *
-   * @throws ErrConfiguration once `onRoute` has returned, for a point that is not a request hook, and for position
-   * `'first'` on a point other than `onSend`.
-   */
-  hook<K extends RequestHookName>(name: K, fn: RequestHooks[K], options?: RouteHookOptions): this
+  // Each takes `options` on top of the method it overrides: a route's own hook may be placed among the others.
+  onRequest(fn: RequestHooks['onRequest'], options?: RouteHookOptions): this
+  onBeforeHandler(fn: RequestHooks['onBeforeHandler'], options?: RouteHookOptions): this
+  onSend(fn: RequestHooks['onSend'], options?: RouteHookOptions): this
+  onResponse(fn: RequestHooks['onResponse'], options?: RouteHookOptions): this
+  onError(fn: RequestHooks['onError'], options?: RouteHookOptions): this
+  onRequestAborted(fn: RequestHooks['onRequestAborted'], options?: RouteHookOptions): this
+  onRequestEnd(fn: RequestHooks['onRequestEnd'], options?: RouteHookOptions): this
 }
 
 /** Where a hook a {@link RouteDefinition} adds runs among the others of its point. */
@@ -66,7 +71,7 @@ export interface OpenDefinition<R> {
   readonly added: AuthoredHooks
   /** The hooks added with one. */
   readonly placed: { readonly first: AuthoredHooks; readonly last: AuthoredHooks }
-  /** Refuses every later `hook(...)`. */
+  /** Refuses every later hook. */
   close(): void
 }
 
@@ -82,6 +87,44 @@ export function openDefinition<R>(
   const last: { [K in RequestHookName]?: RequestHooks[K][] } = {}
   let open = true
 
+  const add = <K extends RequestHookName>(
+    name: K,
+    fn: RequestHooks[K],
+    options: RouteHookOptions | undefined,
+  ): void => {
+    if (!open) {
+      throw new ErrConfiguration(
+        errMessage(`Cannot add a hook to "${methods.join('|')} ${url}": onRoute has returned`)
+          .solutions(`Call route.${name}(...) inside the onRoute hook`)
+          .reference('@caffeinejs/http', ErrConfiguration)
+          .build(),
+      )
+    }
+
+    const position = options?.position
+    if (position === 'first' && name !== 'onSend') {
+      throw new ErrConfiguration(
+        errMessage(
+          `Cannot add an ${name} hook to "${methods.join('|')} ${url}" at position 'first': only onSend takes it`,
+        )
+          .solutions(
+            "Use position 'last', or no position: an earlier hook here would run ahead of the gates and guards",
+          )
+          .reference('@caffeinejs/http', ErrConfiguration)
+          .build(),
+      )
+    }
+
+    let into = added
+    if (position === 'first') {
+      into = first
+    } else if (position === 'last') {
+      into = last
+    }
+
+    ;((into[name] ??= []) as RequestHooks[K][]).push(fn)
+  }
+
   const definition: RouteDefinition<R> = {
     methods,
     url,
@@ -89,40 +132,32 @@ export function openDefinition<R>(
     group,
     // A copy: what a hook writes is this route's on this server, never the compiled route's every server shares.
     options: { ...route.options },
-    hook<K extends RequestHookName>(name: K, fn: RequestHooks[K], options?: RouteHookOptions) {
-      if (!open) {
-        throw new ErrConfiguration(
-          errMessage(`Cannot add a hook to "${methods.join('|')} ${url}": onRoute has returned`)
-            .solutions('Call route.hook(...) inside the onRoute hook')
-            .reference('@caffeinejs/http', ErrConfiguration)
-            .build(),
-        )
-      }
-
-      assertHookName(name, REQUEST_HOOK_NAMES, 'from onRoute')
-      const position = options?.position
-      if (position === 'first' && name !== 'onSend') {
-        throw new ErrConfiguration(
-          errMessage(
-            `Cannot add a ${name} hook to "${methods.join('|')} ${url}" at position 'first': only onSend takes it`,
-          )
-            .solutions(
-              "Use position 'last', or no position: an earlier hook here would run ahead of the gates and guards",
-            )
-            .reference('@caffeinejs/http', ErrConfiguration)
-            .build(),
-        )
-      }
-
-      let into = added
-      if (position === 'first') {
-        into = first
-      } else if (position === 'last') {
-        into = last
-      }
-
-      into[name] ??= []
-      ;(into[name] as RequestHooks[K][]).push(fn)
+    onRequest(fn, options) {
+      add('onRequest', fn, options)
+      return this
+    },
+    onBeforeHandler(fn, options) {
+      add('onBeforeHandler', fn, options)
+      return this
+    },
+    onSend(fn, options) {
+      add('onSend', fn, options)
+      return this
+    },
+    onResponse(fn, options) {
+      add('onResponse', fn, options)
+      return this
+    },
+    onError(fn, options) {
+      add('onError', fn, options)
+      return this
+    },
+    onRequestAborted(fn, options) {
+      add('onRequestAborted', fn, options)
+      return this
+    },
+    onRequestEnd(fn, options) {
+      add('onRequestEnd', fn, options)
       return this
     },
   }

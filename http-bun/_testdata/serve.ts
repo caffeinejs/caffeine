@@ -14,6 +14,7 @@ const flags = JSON.parse(process.argv[4] ?? '{}') as {
   listener?: boolean
   failCallback?: boolean
   backgroundWork?: boolean
+  aborts?: boolean
 }
 
 if (settings.https === true) {
@@ -71,11 +72,36 @@ app.mount(
   }),
 )
 
+// Prints how each request ends, for a client that leaves before the answer or while it streams.
+if (flags.aborts === true) {
+  const print = (hook: string) => (ctx: IContext) => console.log(JSON.stringify({ hook, path: ctx.req.path }))
+  app
+    .onResponse(print('onResponse'))
+    .onRequestAborted(print('onRequestAborted'))
+    .onRequestEnd(print('onRequestEnd'))
+    .mount(
+      new Router('/wait').get('/').handler(async ctx => {
+        const left = new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }))
+        console.log(JSON.stringify({ waiting: true }))
+        await left
+        return 'late'
+      }),
+      new Router('/endless').get('/').handler(
+        () =>
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.enqueue(new Uint8Array(16 * 1024))
+            },
+          }),
+      ),
+    )
+}
+
 const work = Promise.withResolvers<void>()
 if (flags.backgroundWork === true) {
   app
     .shutdown(s => s.drainDelay(0))
-    .hook('onClose', () => console.log(JSON.stringify({ onClose: true })))
+    .onClose(() => console.log(JSON.stringify({ onClose: true })))
     .mount(
       new Router('/work').get('/').handler(ctx => {
         const waitUntil = ctx.server.waitUntil!

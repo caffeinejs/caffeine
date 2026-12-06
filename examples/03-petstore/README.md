@@ -327,7 +327,7 @@ The first request runs and answers `201`. A retry with the same key and body ans
 | 422    | The key was first used for a different body                      |
 
 - **Scope.** Keys are scoped by the signed-in caller's GitHub `sub`, so one caller's key never replays another's
-  payment. The gate sets the caller in its `onRequest` hook, before the plugin claims the key in `preHandler`.
+  payment. The gate sets the caller in its `onRequest` hook, before the plugin claims the key in `onBeforeHandler`.
 - **Receipt and payment commit together.** The controller completes the idempotency record with
   `executionOf(ctx).complete(payment, { transaction })` inside the payment's Prisma transaction, through
   `prismaTransaction(tx)`. A process that dies after the commit leaves the receipt a retry replays; one that dies

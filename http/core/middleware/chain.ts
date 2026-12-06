@@ -20,9 +20,9 @@ interface Layer {
 
 /**
  * One hook point's middleware of one level, as one entry. It stays synchronous while every middleware calls `next` in
- * the call; otherwise it settles once the last one does, and rejects on `next(err)`. At `onRequest` and `preHandler`,
- * an answer through the context, or the timeout, ends the chain; at the later points the request is already answered, and every
- * middleware runs. `undefined` when there is no middleware.
+ * the call; otherwise it settles once the last one does, and rejects on `next(err)`. At `onRequest` and
+ * `onBeforeHandler`, an answer through the context, or the end of the request's first pass, ends the chain; at the
+ * later points every middleware runs, answered or not. `undefined` when there is no middleware.
  */
 export function compileChain<X extends ChainTarget>(
   middlewares: readonly ResolvedMiddleware[],
@@ -37,7 +37,7 @@ export function compileChain<X extends ChainTarget>(
     handle: middleware.handle,
   }))
 
-  const stopsWhenAnswered = point === 'onRequest' || point === 'preHandler'
+  const stopsWhenAnswered = point === 'onRequest' || point === 'onBeforeHandler'
 
   return ctx => runChain(layers, ctx, stopsWhenAnswered)
 }
