@@ -33,7 +33,7 @@ export function node(): NodeAdapter {
         settings: engine,
         serve: async (server, context, customize) => {
           const platform = createNodePlatform(context.logger)
-          const http = createServer((_req, res) => serveNode(server, platform, res, false))
+          const http = createServer((_req, res) => serveNode(server, platform, res))
           // Tracked first: a callback may make the server listen, and every connection it then accepts must be one a
           // close can end.
           const open = trackConnections(http)
