@@ -191,7 +191,7 @@ describe('o11y()', () => {
     expect(inner?.parentSpanContext?.spanId).toBe(serverSpan(spans)?.spanContext().spanId)
   })
 
-  it('parents a span that work the request left behind starts after the answer left', async () => {
+  it('parents a span that a waitUntil task starts after the answer left', async () => {
     const held = Promise.withResolvers<void>()
     let tracer!: Tracer
     const task = async (): Promise<void> => {
@@ -216,6 +216,35 @@ describe('o11y()', () => {
     const spans = await h.spans(2)
     const late = spans.find(span => span.name === 'late')
     expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+  })
+
+  // Once the request is over, its frame no longer finds it: work it never registered is no part of its trace.
+  it('starts a new trace for work left outside waitUntil once the answer has left', async () => {
+    const held = Promise.withResolvers<void>()
+    let tracer!: Tracer
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          void (async () => {
+            await held.promise
+            tracer.startSpan('late').end()
+          })()
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+    tracer = booted.container.get(Telemetry).tracer('t')
+
+    await booted.request('/x')
+    await h.spans(1)
+    await new Promise(resolve => setImmediate(resolve))
+    held.resolve()
+
+    const spans = await h.spans(2)
+    const late = spans.find(span => span.name === 'late')
+    expect(late).not.toBe(undefined)
+    expect(late!.parentSpanContext).toBe(undefined)
   })
 
   it('marks a 5xx answered without a throw as an error, with the status as its type', async () => {

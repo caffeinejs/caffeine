@@ -133,8 +133,8 @@ class Frames {
 }
 ```
 
-An `ExecutionContext` is immutable: `with(key, value)` returns a new one. A
-frame meant to keep the caller's slots extends them:
+`with(key, value)` returns a new `ExecutionContext` and leaves the one it was
+called on as it was. A frame meant to keep the caller's slots extends them:
 
 ```ts
 const kTenant = contextKey<string>('tenant')
@@ -147,6 +147,20 @@ storage.run((storage.getStore() ?? ExecutionContext.ROOT).with(kTenant, 'acme'),
 
 One started from `ExecutionContext.ROOT` hides the caller's slots, the request
 scope included.
+
+`remove(key)` empties a slot in place, where `with()` makes a new context: the
+context it is called on, every context made from it, and async work that
+captured one of them read the slot as unset from then on. That is how a value
+leaves a frame a timer or a pending promise still holds:
+
+```ts
+const frame = storage.getStore()!
+frame.remove(kTenant)
+frame.get(kTenant) // undefined, and in every context made from frame
+```
+
+A context made by `with()` setting again a key that was set before the removed
+one keeps its own copy of the removed slot.
 
 ---
 

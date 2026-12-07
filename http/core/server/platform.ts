@@ -53,9 +53,9 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /** Every request header, by lower-case name. */
   headers(native: N): Record<string, string>
   /**
-   * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit` and serves the
-   * bytes {@link readBody} read; the fetch platform hands over the runtime's own, which only the runtime holds, and
-   * `request()` the request it built, whose body it holds to `limit` itself.
+   * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit`, and reading it
+   * fails once {@link readBody} has read the body; the fetch platform hands over the runtime's own, which only the
+   * runtime holds, and `request()` the request it built, whose body it holds to `limit` itself.
    */
   request(native: N, limit: ByteSize): Request
   /**
