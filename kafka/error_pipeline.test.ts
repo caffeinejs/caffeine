@@ -21,12 +21,19 @@ class ErrPoison extends Error {
 
 // --- handlers (module scope; state assigned per test before producing) --------------------------------------
 
-let retryState: { attempts: number; done: ReturnType<typeof deferred<number>> }
+// `committed` counts the commits each attempt saw when it started.
+let retryState: {
+  attempts: number
+  done: ReturnType<typeof deferred<number>>
+  commits: () => number
+  committed: number[]
+}
 
 @KafkaHandler()
 class RetryConsumer {
   @KafkaListener({ topic: 'ep-retry' })
   onEvent(): void {
+    retryState.committed.push(retryState.commits())
     retryState.attempts++
     if (retryState.attempts < 3) {
       throw new ErrTransient(`fail ${retryState.attempts}`)
@@ -97,7 +104,7 @@ class NackConsumer {
 
 describe('error pipeline', () => {
   it('retries a retryable failure until it succeeds', async () => {
-    retryState = { attempts: 0, done: deferred() }
+    retryState = { attempts: 0, done: deferred(), commits: () => 0, committed: [] }
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       Kafka(
@@ -177,8 +184,13 @@ describe('error pipeline', () => {
   })
 
   it('commits after each success in record ack mode', async () => {
-    retryState = { attempts: 0, done: deferred() }
     const broker = new FakeBroker()
+    retryState = {
+      attempts: 0,
+      done: deferred(),
+      commits: () => broker.committed.filter(m => m.topic === 'ep-retry').length,
+      committed: [],
+    }
     const app = createApplication({}).install(
       Kafka(
         k =>
@@ -195,13 +207,12 @@ describe('error pipeline', () => {
 
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-retry', { x: 1 })
     await retryState.done.promise
-    // the commit runs after the handler returns; let that microtask/timer settle
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await broker.committedOn('ep-retry', 1)
+    await built.close()
 
     // committed once, only after the 3rd (successful) attempt
+    expect(retryState.committed).toEqual([0, 0, 0])
     expect(broker.committed.filter(m => m.topic === 'ep-retry')).toHaveLength(1)
-
-    await built.close()
   })
 
   it('commits when the handler calls ctx.ack() in manual mode', async () => {
