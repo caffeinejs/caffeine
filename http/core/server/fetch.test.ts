@@ -86,6 +86,12 @@ describe('fetchPlatform', () => {
     expect(fetchPlatform.headers(request).host).toBe('b.example')
   })
 
+  it('reads a name Headers refuses, such as :path, as no field', () => {
+    const request = new Request('http://a.example/x')
+
+    expect(fetchPlatform.header(request, ':path')).toBe(undefined)
+  })
+
   it('gives ctx.req.raw the very Request handed to fetch', async () => {
     let raw: unknown
     const served = await serve(

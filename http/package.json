@@ -125,9 +125,10 @@
   "scripts": {
     "build": "tsc --build tsconfig.build.json",
     "clean:dist": "rm -rf dist",
-    "test": "vitest run && vitest run --config vitest.engine.config.ts",
+    "test": "vitest run && vitest run --config vitest.engine.config.ts && npm run test:bun",
     "test:memory": "vitest run --config vitest.leak.config.ts",
-    "test:browser": "vitest run --config vitest.browser.config.ts"
+    "test:browser": "vitest run --config vitest.browser.config.ts",
+    "test:bun": "bun --bun vitest run --config vitest.bun.config.ts"
   },
   "dependencies": {
     "@sinclair/typebox": "^0.34.52",

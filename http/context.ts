@@ -110,6 +110,9 @@ export interface HeaderOptions {
   append?: boolean
 }
 
+/** Computes a trailer's value from the body as it goes out: its text or bytes, or `null` for a streamed body or none. */
+export type TrailerValue = (payload: string | Uint8Array | null) => string | Promise<string>
+
 /**
  * What a middleware, a guard, an error handler and a route handler see of the request they serve.
  */
@@ -236,6 +239,31 @@ export interface IContext<
   getHeaders(): Record<string, string | string[]>
   /** Removes a response header. Once the response is sent, outside an `onSend` hook, it changes nothing. */
   removeHeader(key: string): this
+  /**
+   * Sends a trailer field after the body: `value` runs once the whole body has been written to the response, in the
+   * request's frame as it is at this call, and what it returns or resolves to is the field's value. The `Trailer` field
+   * announces it; a second call with the same name, in any case, replaces the first. Once the answer's head is sent the
+   * call changes nothing: the trailer could no longer be announced.
+   *
+   * Only `node()` sends trailers, over HTTP/1.1 and HTTP/2; an HTTP/1.0 request, `bun()`, a fetch runtime and
+   * `app.request()` accept the call and send nothing. No trailer follows a HEAD answer, a 204, a 304, or a 205 over
+   * HTTP/2. An error answer that replaces this one keeps the trailers. `value` gets the body after the `onSend` hooks, coded bytes under
+   * `compression()`. A `value` that throws, rejects, or gives what is not a field value is dropped and logged at debug
+   * level: the body has already gone.
+   *
+   * An extension field is yours to choose: its definition must allow it in a trailer section.
+   *
+   * @throws ErrConfiguration for a name that is not a field name, one that describes the connection, one a recipient
+   * needs before the body (such as `content-type`, `content-length` or `set-cookie`), or a `value` that is not a function.
+   */
+  trailer(name: string, value: TrailerValue): this
+  /** Whether a trailer of `name`, in any case, is set to be sent with {@link IContext.trailer}. */
+  hasTrailer(name: string): boolean
+  /**
+   * Removes the trailer of `name`, in any case: it is neither announced nor computed. Once the answer's head is sent it
+   * changes nothing.
+   */
+  removeTrailer(name: string): this
 
   /**
    * Sets a cookie on the response, over the server's `parseOptions`. Written when the response is sent; a second

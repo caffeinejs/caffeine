@@ -1,10 +1,10 @@
 import type { ConfigSnapshot, ConfigStore } from '@caffeinejs/application/config'
 import type { Logger } from '@caffeinejs/application/logger'
-import type { ContextStorage } from '@caffeinejs/di'
+import { type ContextStorage, ExecutionContext } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import { resolveAppURL } from '../../base_path.js'
-import type { ContextVars, HeaderOptions, IContext, ServerContext } from '../../context.js'
+import type { ContextVars, HeaderOptions, IContext, ServerContext, TrailerValue } from '../../context.js'
 import type { InferBody, IRequest, UnsignedCookie } from '../../request.js'
 import { Responder, type ResponderKit } from '../../response.js'
 import type { CookieSerializeOptions } from '../cookie/options.js'
@@ -37,7 +37,7 @@ import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
 import { parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
-import type { ResolvedServerSettings } from './settings.js'
+import { HEADER_NAME, type ResolvedServerSettings } from './settings.js'
 
 /** The request's {@link BodyDecoder}, on `ContextRequest`: what `decompression()` sets to decode a coded body. */
 export const kDecodeBody = Symbol('caffeine.http.decode-body')
@@ -110,6 +110,19 @@ function serverView(
   })
 }
 
+// Fastify's fields a recipient needs before the body, beside those that describe the connection.
+const NOT_TRAILERS = new Set([
+  'content-length',
+  'host',
+  'cache-control',
+  'max-forwards',
+  'authorization',
+  'set-cookie',
+  'content-encoding',
+  'content-type',
+  'content-range',
+])
+
 // What every `ctx.vars` inherits: its two methods and nothing of `Object`. Defined by descriptor, so neither is
 // enumerable and no entry can replace one.
 const varsMethods = Object.create(null, {
@@ -175,6 +188,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #expired = false
   #onAnswered: (() => void) | undefined
   #connectionFields = false
+  #trailers: Map<string, TrailerValue> | undefined
   /** While `onSend` runs: the status and headers may still be written. */
   #sending = false
 
@@ -288,6 +302,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** Whether a header that describes the connection was set, which the engine drops before sending. */
   get hasConnectionFields(): boolean {
     return this.#connectionFields
+  }
+
+  /** The trailers set with {@link trailer}, by lower-case name; `undefined` for none. */
+  get trailers(): ReadonlyMap<string, TrailerValue> | undefined {
+    return this.#trailers
   }
 
   /** Where the request came from, as the runtime says: `127.0.0.1` for `request()`, `undefined` when it says nothing. */
@@ -427,6 +446,56 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
 
     delete this.#headers[key.toLowerCase()]
+    return this
+  }
+
+  trailer(name: string, value: TrailerValue): this {
+    if (this.#late('trailer')) {
+      return this
+    }
+    const lower = name.toLowerCase()
+    if (!HEADER_NAME.test(name)) {
+      throw configurationError(
+        `Cannot set trailer "${name}": it is not a field name`,
+        "Name the trailer with letters, digits and !#$%&'*+-.^_`|~ only",
+      )
+    }
+    if (isHopByHop(lower) || lower === 'http2-settings') {
+      throw configurationError(
+        `Cannot set trailer "${name}": it describes the connection, which the server writes itself`,
+        `Remove the ctx.trailer("${name}", …) call`,
+      )
+    }
+    if (NOT_TRAILERS.has(lower)) {
+      throw configurationError(
+        `Cannot set trailer "${name}": a recipient needs it before the body`,
+        `Set it as a header with ctx.header("${name}", value)`,
+      )
+    }
+    if (typeof value !== 'function') {
+      throw configurationError(
+        `Cannot set trailer "${name}": its value must be a function, not ${kindOf(value)}`,
+        'Pass a function that returns the value once the body is sent, such as () => hash.digest("hex")',
+      )
+    }
+    // In the request's frame as it is now, or in none: the answer, and so the trailer, may be sent from another one.
+    const storage = this.#shared.storage
+    const frame = storage?.getStore() ?? ExecutionContext.ROOT
+    ;(this.#trailers ??= new Map<string, TrailerValue>()).set(lower, payload =>
+      storage === undefined ? value(payload) : storage.run(frame, () => value(payload)),
+    )
+    return this
+  }
+
+  hasTrailer(name: string): boolean {
+    return this.#trailers?.has(name.toLowerCase()) === true
+  }
+
+  removeTrailer(name: string): this {
+    if (this.#late('removeTrailer')) {
+      return this
+    }
+    this.#trailers?.delete(name.toLowerCase())
     return this
   }
 

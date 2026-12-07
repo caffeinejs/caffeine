@@ -8,9 +8,10 @@ import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { Router } from '../../index.js'
+import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, goaway, open } from './client.js'
-import { closeAllRaw, FrameType, RawSession } from './frames.js'
-import { CERT, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
+import { closeAllRaw, FrameType, RawSession, requestFields } from './frames.js'
+import { CERT, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
  * What RFC 9113 (HTTP/2) and RFC 9110 (HTTP semantics) ask of a server that speaks HTTP/2, one `describe` per
@@ -30,15 +31,6 @@ describe.each(TRANSPORTS)('RFC 9113 §3 starting HTTP/2 over %s', transport => {
     served = await serveHTTP2(transport, app => app.mount(new Router('/').get('/hello').handler(() => 'hello')))
   })
   afterAll(() => served.close())
-
-  const scheme = (t: Transport) => (t === 'h2' ? 'https' : 'http')
-  const hello = (extra: [string, string][] = []): [string, string][] => [
-    [':method', 'GET'],
-    [':scheme', scheme(transport)],
-    [':path', '/hello'],
-    [':authority', new URL(served.origin).host],
-    ...extra,
-  ]
 
   it('answers GET /hello with 200 and ends the stream with END_STREAM', async () => {
     const session = open(served)
@@ -65,7 +57,7 @@ describe.each(TRANSPORTS)('RFC 9113 §3 starting HTTP/2 over %s', transport => {
 
   it('answers a well-formed raw request with a HEADERS frame whose :status is 200', async () => {
     const raw = await RawSession.connect(served)
-    raw.headers(1, hello(), true)
+    raw.headers(1, requestFields(served, 'GET', '/hello'), true)
 
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM]))).toBe(200)
   })
@@ -123,22 +115,39 @@ describe('RFC 9113 §3.3 an HTTP/1.1 request to a server that speaks only HTTP/2
   })
   afterAll(() => (closed ? undefined : served.close()))
 
-  it('is not answered as HTTP/1.1: the server sends SETTINGS and GOAWAY, then closes the connection', async () => {
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
+  it('is not answered as HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
     const received = await writeCleartext(served, REQUEST)
 
     expect(received.toString('latin1').startsWith('HTTP/1.1')).toBe(false)
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
+  it('sends SETTINGS and GOAWAY, then closes the connection', { fails: ADAPTER === 'bun' }, async () => {
+    const received = await writeCleartext(served, REQUEST)
+
     expect(frameTypes(received)).toEqual([FrameType.SETTINGS, FrameType.GOAWAY])
+  })
+
+  it('does not reach the handler of the HTTP/1.1 request', async () => {
+    await writeCleartext(served, REQUEST)
+
     expect(reached).toBe(0)
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-06: the GOAWAY answering an invalid connection preface carries INTERNAL_ERROR, not PROTOCOL_ERROR
-  it.skip('treats the invalid connection preface as a connection error of type PROTOCOL_ERROR (RFC 9113 §3.4)', async () => {
-    const received = await writeCleartext(served, REQUEST)
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-06 (INTERNAL_ERROR), and on Bun: H2-BUN-05 (no GOAWAY, an HTTP/1.1 505). A
+  // release that fixes it turns this red: drop the flag then.
+  it(
+    'treats the invalid connection preface as a connection error of type PROTOCOL_ERROR (RFC 9113 §3.4)',
+    { fails: true },
+    async () => {
+      const received = await writeCleartext(served, REQUEST)
 
-    const goawayAt = 9 + received.readUIntBE(0, 3)
-    expect(received[goawayAt + 3]).toBe(FrameType.GOAWAY)
-    expect(received.readUInt32BE(goawayAt + 9 + 4)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
-  })
+      const goawayAt = 9 + received.readUIntBE(0, 3)
+      expect(received[goawayAt + 3]).toBe(FrameType.GOAWAY)
+      expect(received.readUInt32BE(goawayAt + 9 + 4)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
+    },
+  )
 
   it('still answers an HTTP/2 request afterwards, and closes', async () => {
     const answer = await exchange(open(served), { ':path': '/hello' }, undefined, { endStream: true })
@@ -510,21 +519,15 @@ describe.each(TRANSPORTS)('RFC 9113 §6.8 GOAWAY and §8.7 request reliability o
   })
 
   it('ignores a stream a raw client opens after GOAWAY: no response, no handler, and the held stream completes', async () => {
-    const fields = (path: string): [string, string][] => [
-      [':method', 'GET'],
-      [':scheme', transport === 'h2' ? 'https' : 'http'],
-      [':path', path],
-      [':authority', new URL(served.origin).host],
-    ]
     const raw = await RawSession.connect(served)
-    raw.headers(1, fields('/held'), true)
+    raw.headers(1, requestFields(served, 'GET', '/held'), true)
     await started.promise
     const closing = served.close().then(() => (closed = true))
 
     const sent = await raw.next(0, [FrameType.GOAWAY])
     expect([RawSession.errorCode(sent), sent.payload.readUInt32BE(0)]).toEqual([constants.NGHTTP2_NO_ERROR, 1])
 
-    raw.headers(3, fields('/fresh'), true)
+    raw.headers(3, requestFields(served, 'GET', '/fresh'), true)
     release.resolve()
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS]))).toBe(200)
     await closing

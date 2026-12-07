@@ -1,4 +1,4 @@
-import { createWebApplication, Router, type WebApplication } from '@caffeinejs/http'
+import { createWebApplication, ErrConfiguration, Router, type WebApplication } from '@caffeinejs/http'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { bun } from './bun.js'
@@ -43,9 +43,10 @@ afterEach(() => {
   delete (globalThis as { Bun?: unknown }).Bun
 })
 
-async function running(): Promise<WebApplication<unknown, unknown>> {
+async function running(settings: object = {}): Promise<WebApplication<unknown, unknown>> {
+  const fixed = { listen: { host: '127.0.0.1', port: 0 } }
   const app = createWebApplication({ adapter: bun() })
-    .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+    .server(() => ({ ...fixed, ...settings }))
     .mount(new Router('/hi').get('/').handler(() => 'hi'))
   await app.run()
   return app
@@ -75,5 +76,39 @@ describe('BunHostedServer', () => {
     await app.close().catch(() => undefined)
 
     expect(app.address).toBe(undefined)
+  })
+
+  it('passes http2 and http1 to Bun.serve', async () => {
+    const app = await running({ http2: true, http1: false })
+
+    try {
+      expect(fake.options()).toMatchObject({ http2: true, http1: false })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('passes neither when unset', async () => {
+    const app = await running()
+
+    try {
+      expect('http2' in fake.options()).toBe(false)
+      expect('http1' in fake.options()).toBe(false)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('refuses http2 on a Unix socket', async () => {
+    const failure = await running({ http2: true, listen: { path: '/tmp/x.sock' } }).then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message).toBe(
+      'Cannot serve HTTP/2 on a Unix socket: Bun serves it on a TCP port only\nPossible Solutions:\n' +
+        '  - Listen on a host and port\n  - Leave http2 out',
+    )
   })
 })

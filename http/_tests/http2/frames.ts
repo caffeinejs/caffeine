@@ -256,6 +256,58 @@ export class RawSession {
   }
 }
 
+/** A well-formed request's fields, in the order RFC 9113 §8.3 asks for: pseudo-header fields first, then `extra`. */
+export function requestFields(
+  served: Served,
+  method: string,
+  path: string,
+  extra: readonly (readonly [string, string])[] = [],
+): [string, string][] {
+  return [
+    [':method', method],
+    [':scheme', served.transport === 'h2' ? 'https' : 'http'],
+    [':path', path],
+    [':authority', new URL(served.origin).host],
+    ...extra.map(([name, value]): [string, string] => [name, value]),
+  ]
+}
+
+/**
+ * The frames of stream `streamID` from the next one on, up to and including the first that carries END_STREAM, or a
+ * RST_STREAM or a GOAWAY.
+ */
+export async function streamFrames(raw: RawSession, streamID: number): Promise<Frame[]> {
+  const frames: Frame[] = []
+  for (;;) {
+    const frame = await raw.next(streamID, [
+      FrameType.HEADERS,
+      FrameType.CONTINUATION,
+      FrameType.DATA,
+      FrameType.RST_STREAM,
+      FrameType.GOAWAY,
+    ])
+    frames.push(frame)
+    if (
+      frame.type === FrameType.RST_STREAM ||
+      frame.type === FrameType.GOAWAY ||
+      (frame.flags & Flag.END_STREAM) !== 0
+    ) {
+      return frames
+    }
+  }
+}
+
+/** The frames of the answer to a request of `fields` sent on stream 1 of a new raw session, which it closes. */
+export async function answerFrames(served: Served, fields: readonly (readonly [string, string])[]): Promise<Frame[]> {
+  const raw = await RawSession.connect(served)
+  try {
+    raw.headers(1, fields, true)
+    return await streamFrames(raw, 1)
+  } finally {
+    raw.close()
+  }
+}
+
 /** Destroys every `RawSession` still open. Call it in `afterEach`. */
 export function closeAllRaw(): void {
   for (const session of live) {

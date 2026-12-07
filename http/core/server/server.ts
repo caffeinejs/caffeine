@@ -6,7 +6,7 @@ import { ContextStorage, ExecutionContext, type Container, type ContextKey, type
 import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 
 import { stripBasePath } from '../../base_path.js'
-import { ErrWaitUntilClosed, type ServerContext } from '../../context.js'
+import { ErrWaitUntilClosed, type ServerContext, type TrailerValue } from '../../context.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
@@ -49,7 +49,7 @@ import { answerError, configurationError, defaultProblem, sendProblem } from './
 import { compileLevel, composeRouteHooks, type LevelInput, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readInput, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
-import type { ContextPlatform, SendHooks, ServerPlatform } from './platform.js'
+import type { ContextPlatform, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
 /** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
@@ -102,6 +102,8 @@ const writeCookies: CookieWriter<Context> = (ctx, lines) => ctx[kAppendCookies](
 const CLOSED_BODY = 'Service Unavailable'
 // The 503 of a closed server is tracked by no request.
 const NO_HOOKS: SendHooks = { sent: () => undefined, cancelWith: () => undefined }
+// RFC 9110 §5.5 `field-value`: visible characters and obs-text, with spaces and tabs only between them.
+const TRAILER_VALUE = /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\x7e\x80-\xff])?)?$/
 
 /** One server of the engine: its routes, and the pipeline every request of every platform goes through. */
 export class HTTPServer {
@@ -911,6 +913,8 @@ class Pipeline<N, R> {
   readonly #hooks: InFlight
   readonly #head: boolean
   #answeringError = false
+  /** A last-resort answer carries no trailers, whatever sets one before it goes out. */
+  #trailerFree = false
   /** The status an answer taken back starts from: the route's own once its handler is reached. */
   #freshStatus = 200
 
@@ -1123,6 +1127,7 @@ class Pipeline<N, R> {
       return
     }
 
+    this.#trailerFree = true
     try {
       defaultProblem(this.#shared, ctx, err)
     } catch (again) {
@@ -1251,6 +1256,7 @@ class Pipeline<N, R> {
     ctx.reopen(this.#freshStatus)
 
     if (this.#answeringError) {
+      this.#trailerFree = true
       sendProblem(this.#shared, ctx, newProblem({ status: 500, code: 'ERR_INTERNAL' }))
       return this.#send()
     }
@@ -1272,8 +1278,9 @@ class Pipeline<N, R> {
     const headers = ctx.responseHeaders
 
     // `Connection` is itself a field of the fixed list, so nothing to drop means no header to look at.
+    let isConnectionField: ((name: string) => boolean) | undefined
     if (ctx.hasConnectionFields) {
-      const isConnectionField = connectionFields({ get: name => ctx.getHeader(name) ?? null })
+      isConnectionField = connectionFields({ get: name => ctx.getHeader(name) ?? null })
       for (const name of Object.keys(headers)) {
         if (isConnectionField(name)) {
           delete headers[name]
@@ -1319,6 +1326,19 @@ class Pipeline<N, R> {
       }
     }
 
+    // No trailer follows an answer that cannot carry one (RFC 9110 §15.3.5, §15.4.5; RFC 9112 §6.3).
+    let trailers: ResponseTrailers | undefined
+    const set = this.#trailerFree ? undefined : ctx.trailers
+    if (set !== undefined && !head && status !== 204 && status !== 304) {
+      const names = [...set.keys()].filter(name => isConnectionField?.(name) !== true)
+      if (names.length > 0) {
+        // Checked by internal slot: bytes an onSend hook made in another realm are bytes too.
+        const body =
+          typeof payload === 'string' || ArrayBuffer.isView(payload) ? (payload as string | Uint8Array) : null
+        trailers = { names, values: () => trailerValues(names, set, body, this.#shared.logger, ctx.req.id) }
+      }
+    }
+
     ctx.markResponded()
     this.#platform.holdBodyTo?.(this.#native, ctx.bodyLimit)
 
@@ -1326,8 +1346,18 @@ class Pipeline<N, R> {
     try {
       sent =
         payload instanceof HeldStream
-          ? this.#platform.respondStream!(this.#native, { status, headers }, payload.source, hooks)
-          : this.#platform.respond(this.#native, { status, headers }, payload, hooks)
+          ? this.#platform.respondStream!(
+              this.#native,
+              { status, headers, ...(trailers === undefined ? {} : { trailers }) },
+              payload.source,
+              hooks,
+            )
+          : this.#platform.respond(
+              this.#native,
+              { status, headers, ...(trailers === undefined ? {} : { trailers }) },
+              payload,
+              hooks,
+            )
     } catch (err) {
       this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Cannot send the answer')
       // Nothing left: `onRequestAborted` runs, not `onResponse`.
@@ -1353,6 +1383,44 @@ function assertServable(route: IRoute<Context>, methods: readonly string[], url:
       `Cannot serve "${methods.join('|')} ${url}": a @Timeout of "${String(timeout)}ms" is not a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
       'Write a positive duration, such as 30 * Second',
     )
+  }
+}
+
+/** Computes each trailer: one whose function fails or gives no field value is dropped and logged. */
+async function trailerValues(
+  names: readonly string[],
+  set: ReadonlyMap<string, TrailerValue>,
+  payload: string | Uint8Array | null,
+  logger: Logger,
+  reqId: string,
+): Promise<Record<string, string>> {
+  const values: Record<string, string> = Object.create(null)
+  await Promise.all(
+    names.map(async name => {
+      try {
+        const value: unknown = await set.get(name)!(payload)
+        if (typeof value === 'string' && TRAILER_VALUE.test(value)) {
+          values[name] = value
+        } else {
+          dropping(
+            logger,
+            { reqId, trailer: name },
+            'Cannot send a trailer: its value is not a field value: dropping it',
+          )
+        }
+      } catch (err) {
+        dropping(logger, { reqId, err, trailer: name }, 'Cannot send a trailer: its function failed: dropping it')
+      }
+    }),
+  )
+  return values
+}
+
+function dropping(logger: Logger, fields: object, message: string): void {
+  try {
+    logger.debug(fields, message)
+  } catch {
+    // A logger that throws loses the line, never the other trailers.
   }
 }
 

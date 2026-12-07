@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { Agent, get as httpGet, request as httpRequest } from 'node:http'
+import { connect } from 'node:http2'
 import { get as httpsGet } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -177,6 +178,28 @@ function chunked(...parts: string[]): ReadableStream<Uint8Array> {
     },
   })
 }
+
+// A GET `path` over HTTP/2 in cleartext, from a client that opens with the preface: the status and the body.
+async function getHTTP2(origin: string, path: string): Promise<{ status: number; body: string }> {
+  const session = connect(origin)
+
+  try {
+    return await new Promise((resolve, reject) => {
+      session.once('error', reject)
+      const stream = session.request({ ':path': path })
+      let status = 0
+      let body = ''
+      stream.once('response', headers => (status = headers[':status']!))
+      stream.on('data', chunk => (body += String(chunk)))
+      stream.once('error', reject)
+      stream.once('end', () => resolve({ status, body }))
+    })
+  } finally {
+    session.destroy()
+  }
+}
+
+const WHO = { platform: 'fetch', ip: '127.0.0.1', remoteAddress: '127.0.0.1' }
 
 // A real `bun` process starts in well under a second; the budget covers a busy machine.
 describe('bun() on Bun', { timeout: 30_000 }, () => {
@@ -408,4 +431,49 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
       agent.destroy()
     }
   })
+
+  it('serves HTTP/2 to a client that opens with the preface, and HTTP/1.1 beside it, with http2: true', async () => {
+    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true })
+
+    const h2 = await getHTTP2(origin, '/who')
+    const h1 = await fetch(`${origin}/who`)
+
+    expect(h2.status).toBe(200)
+    expect(JSON.parse(h2.body)).toEqual(WHO)
+    expect(h1.status).toBe(200)
+    expect(await h1.json()).toEqual(WHO)
+  })
+
+  it('serves HTTP/2 with http2: true and http1: false', async () => {
+    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+
+    const h2 = await getHTTP2(origin, '/who')
+
+    expect(h2.status).toBe(200)
+    expect(JSON.parse(h2.body)).toEqual(WHO)
+  })
+
+  it('never answers an HTTP/1.1 client from a route with http2: true and http1: false', async () => {
+    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+
+    const outcome = await fetch(`${origin}/who`).then(
+      async res => `${res.status} ${await res.text()}`,
+      () => 'refused',
+    )
+
+    // Refused, as RFC 9113 §3.3 has it, or Bun's empty 505 (H2-BUN-05).
+    expect(['refused', '505 ']).toContain(outcome)
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05 (an HTTP/1.1 505). A release that fixes it turns this red: drop
+  // the flag then.
+  it(
+    'refuses an HTTP/1.1 client with http2: true and http1: false as a connection error',
+    { fails: true },
+    async () => {
+      const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+
+      await expect(fetch(`${origin}/who`)).rejects.toThrow(new TypeError('fetch failed'))
+    },
+  )
 })

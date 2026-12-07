@@ -3,6 +3,7 @@ import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
 import { Socket } from 'node:net'
 import { finished, pipeline, Readable, Transform } from 'node:stream'
+import { pipeline as pipelineTo } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { TLSSocket } from 'node:tls'
 
@@ -19,6 +20,8 @@ import {
   declaredOver,
   type HTTPServer,
   isThenable,
+  type ResponseHead,
+  type ResponseTrailers,
   type SendHooks,
   type ServerPlatform,
 } from '@caffeinejs/http/platform'
@@ -32,6 +35,8 @@ export type NodeResponse = NodeContextPlatform['outgoing']
 export interface NodePlatform extends ServerPlatform<NodeExchange, NodeContextPlatform, void> {
   /** The sockets of this server's connections closing after a refused body ({@link linger}): they serve no request after it. */
   readonly lingering: WeakSet<Socket>
+  /** The responses of requests that expect a 100 Continue: their 100 goes out when the body is first read. */
+  readonly continuing: WeakSet<NodeResponse>
 }
 
 /** What the platform keeps for a request that declares a body: the keep-alive it closed, and how far the body was read. */
@@ -65,6 +70,11 @@ interface BodyState {
   drain?: (dropped: (bytes: number) => void) => void
   /** An HTTP/2 stream read on after its answer ({@link stop}): a later stop leaves it to that read. */
   readingOn?: boolean
+  /**
+   * Set while the client holds its body back for a 100 Continue, which the first read of the body sends: sends it now,
+   * or drops it with `false`, once.
+   */
+  awaitsContinue?: (send: boolean) => void
 }
 
 /** One request a Node server received: its response, and what the platform keeps while its body is read. */
@@ -87,12 +97,16 @@ export function createNodePlatform(logger: Logger): NodePlatform {
   const platform: NodePlatform = {
     name: 'node',
     lingering: new WeakSet(),
+    continuing: new WeakSet(),
     requestLifetime: 'local',
     method: x => x.res.req.method!,
     target: x => x.res.req.url!,
     protocol: x => (socketField(x.res, 'encrypted') === true ? 'https' : 'http'),
     header: (x, name) => headerOf(x.res, name),
-    headers: x => x.res.req.headers as Record<string, string>,
+    headers: x =>
+      x.res instanceof Http2ServerResponse
+        ? http2Headers(x.res.req.headers)
+        : (x.res.req.headers as Record<string, string>),
     request: (x, limit) => requestOf(x, platform.protocol(x), signalOf(x.res), limit),
     requestBodyLimited: true,
     hasBody: x => declaresBody(x.res.req),
@@ -112,6 +126,20 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
       keepWhileRead(x)
+      const trailers = trailersOf(res, head)
+      if (trailers !== undefined) {
+        writeHead(res, head.status, trailerHead(res, head, trailers))
+        sendTrailing(
+          res,
+          payload instanceof ReadableStream
+            ? Readable.fromWeb(payload as WebReadableStream<Uint8Array>)
+            : Readable.from(payload === null || payload === undefined ? [] : [payload]),
+          trailers,
+          hooks,
+          logger,
+        )
+        return
+      }
       writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
 
       if (payload instanceof ReadableStream) {
@@ -127,6 +155,12 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     },
     respondStream: (x, head, stream, hooks) => {
       keepWhileRead(x)
+      const trailers = trailersOf(x.res, head)
+      if (trailers !== undefined) {
+        writeHead(x.res, head.status, trailerHead(x.res, head, trailers))
+        sendTrailing(x.res, stream as NodeJS.ReadableStream, trailers, hooks, logger)
+        return
+      }
       writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
       pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger)
     },
@@ -135,15 +169,20 @@ export function createNodePlatform(logger: Logger): NodePlatform {
   return platform
 }
 
-/** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
-function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
-  const failed = (err: Error | null | undefined): void => {
+/** Logs a send that failed for another reason than the client leaving. */
+function reportFailure(res: NodeResponse, logger: Logger): (err: Error | null | undefined) => void {
+  return err => {
     // A response closed early is the client leaving, a reset HTTP/2 stream included: nothing failed here.
     if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       // The platform never sees the request ID, so the method and URL stand in for it.
       logger.error({ err, method: res.req.method, url: res.req.url }, 'Cannot send the streamed answer')
     }
   }
+}
+
+/** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
+function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
+  const failed = reportFailure(res, logger)
 
   // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
   if (destroyed(res)) {
@@ -159,6 +198,72 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
 
   // A stream may still read from the scope until it ends.
   onceClose(res, () => hooks.sent(!cutShort(res)))
+}
+
+/**
+ * The trailers `head` asks for, when the answer can carry them: over HTTP/1.1, whose chunks carry them, or HTTP/2,
+ * whose stream Node ends with the HEADERS frame of a 205.
+ */
+function trailersOf(res: NodeResponse, head: ResponseHead): ResponseTrailers | undefined {
+  const { httpVersionMajor: major, httpVersionMinor: minor } = res.req
+  const carried = major > 1 ? head.status !== 205 : minor >= 1
+  return head.trailers !== undefined && carried ? head.trailers : undefined
+}
+
+/** `head`'s headers with the `Trailer` field, and no length, the response's own included. */
+function trailerHead(res: NodeResponse, head: ResponseHead, trailers: ResponseTrailers): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = { ...(head.headers as OutgoingHttpHeaders), trailer: trailers.names.join(', ') }
+  delete headers['content-length']
+  res.removeHeader('content-length')
+  return headers
+}
+
+/**
+ * Writes the body, then the trailers, then ends the response: the trailers are computed once the last chunk has been
+ * written to it. The answer has left when the response finishes; one that closes first was cut.
+ */
+function sendTrailing(
+  res: NodeResponse,
+  source: NodeJS.ReadableStream,
+  trailers: ResponseTrailers,
+  hooks: SendHooks,
+  logger: Logger,
+): void {
+  const failed = reportFailure(res, logger)
+  if (destroyed(res)) {
+    source.once('error', failed)
+    ;(source as { destroy?: () => void }).destroy?.()
+    hooks.sent(false)
+    return
+  }
+  hooks.cancelWith(() => destroy(res))
+
+  let settled = false
+  let ended = false
+  const sent = (whole: boolean): void => {
+    if (!settled) {
+      settled = true
+      hooks.sent(whole)
+    }
+  }
+  // Node reports an HTTP/2 stream the client cancelled as finished: the answer left only once it was ended here.
+  answerOf(res).once('finish', () => sent(ended))
+  onceClose(res, () => sent(!cutShort(res)))
+
+  pipelineTo(source, whileConnected(res), res as NodeJS.WritableStream, { end: false })
+    .then(() => trailers.values())
+    .then(values => {
+      // A response the client left takes nothing more.
+      if (!destroyed(res)) {
+        res.addTrailers(values)
+        ended = true
+        end(res)
+      }
+    })
+    .catch((err: Error) => {
+      failed(err)
+      destroy(res)
+    })
 }
 
 /**
@@ -219,6 +324,12 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
     res.shouldKeepAlive = false
   }
 
+  // A client that expects 100 Continue holds its body back until the server asks for it (RFC 9110 §10.1.1). One with
+  // no body to send is never asked.
+  if (platform.continuing.delete(res) && exchange.body !== undefined) {
+    armContinue(res, exchange.body)
+  }
+
   try {
     answer = engine.serve(platform, exchange, undefined)
   } catch {
@@ -257,14 +368,33 @@ function fail(res: NodeResponse): void {
 function headerOf(res: NodeResponse, name: string): string | undefined {
   const headers = res.req.headers as Record<string, string | string[] | undefined>
   const lower = name.toLowerCase()
-  let value = headers[lower]
 
-  // HTTP/2 names the authority in its own pseudo-header.
-  if (value === undefined && lower === 'host') {
-    value = headers[':authority']
+  // HTTP/2's pseudo-headers are no header of the request (RFC 9113 §8.3).
+  if (lower.startsWith(':')) {
+    return undefined
   }
 
+  // An HTTP/2 request names its authority in `:authority`, which wins over a `host` field (RFC 9113 §8.3.1).
+  const value = lower === 'host' ? (headers[':authority'] ?? headers.host) : headers[lower]
+
   return Array.isArray(value) ? value.join(', ') : value
+}
+
+/** An HTTP/2 request's fields: no pseudo-header, and `host` from `:authority`, as {@link headerOf} reads them. */
+function http2Headers(incoming: Record<string, string | string[] | undefined>): Record<string, string> {
+  const all: Record<string, string> = Object.create(null)
+  for (const name in incoming) {
+    if (!name.startsWith(':')) {
+      all[name] = incoming[name] as string
+    }
+  }
+
+  const authority = incoming[':authority']
+  if (authority !== undefined) {
+    all.host = authority as string
+  }
+
+  return all
 }
 
 /**
@@ -285,12 +415,22 @@ function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit
   }
 
   const headers = new Headers()
+  // `:authority` names the host, over any `host` field, as the URL does.
+  const named = (incoming.headers as Record<string, unknown>)[':authority'] !== undefined
+  if (named && authority !== undefined) {
+    try {
+      headers.append('host', authority)
+    } catch {
+      // A value `Headers` refuses is left out, as any other field's is.
+    }
+  }
+
   const raw = incoming.rawHeaders
   for (let i = 0; i < raw.length; i += 2) {
     const name = raw[i]!
 
     // HTTP/2's pseudo-headers are no header of the request.
-    if (name.startsWith(':')) {
+    if (name.startsWith(':') || (named && name.toLowerCase() === 'host')) {
       continue
     }
 
@@ -722,6 +862,16 @@ function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
 function keepWhileRead(x: NodeExchange): void {
   const res = x.res
   const state = x.body
+  // A body the client still holds back was never asked for, unless the route takes it for its answer now: refused.
+  // Taken, its 100 goes out before the answer's head: an HTTP/2 stream starts the answer's read only on a later tick.
+  if (state?.awaitsContinue !== undefined) {
+    const settle = state.awaitsContinue
+    if (state.hold?.() === true) {
+      settle(true)
+    } else {
+      stop(x)
+    }
+  }
   // A refused body closes the connection after the answer, without a reset under a client still sending.
   if (state?.stopped === true) {
     linger(x)
@@ -794,6 +944,8 @@ function dropUnread(x: NodeExchange, limit: ByteSize): void {
 function stop(x: NodeExchange): void {
   const res = x.res
   const state = x.body
+  // What the platform reads from here on is the client's to send unasked: never a reason for a 100.
+  state?.awaitsContinue?.(false)
   if (state !== undefined) {
     state.stopped = true
   }
@@ -857,6 +1009,41 @@ function stop(x: NodeExchange): void {
   } else {
     res.once('finish', close)
   }
+}
+
+/**
+ * Sends the 100 Continue of `res` on the first read of its body, by any reader: the engine, `ctx.req.raw`, or Node's
+ * own request. On HTTP/2 the request reads by resuming its stream, so the stream is where every reader pulls.
+ */
+function armContinue(res: NodeResponse, state: BodyState): void {
+  const source = (res instanceof Http2ServerResponse ? res.stream : res.req) as Readable
+  // The source's own `read`, as a custom request class may set one, is put back as it was, as `linger` restores
+  // `destroySoon`; without one, `Readable.prototype.read` is read again.
+  const own = Object.getOwnPropertyDescriptor(source, 'read')
+  const settle = (send: boolean): void => {
+    if (state.awaitsContinue !== settle) {
+      return
+    }
+    state.awaitsContinue = undefined
+    if (own === undefined) {
+      Reflect.deleteProperty(source, 'read')
+    } else {
+      Object.defineProperty(source, 'read', own)
+    }
+    if (send && !res.headersSent) {
+      res.writeContinue()
+    }
+  }
+  state.awaitsContinue = settle
+  // Defined, not assigned: an own `read` may be read-only.
+  Object.defineProperty(source, 'read', {
+    configurable: true,
+    writable: true,
+    value: (size?: number) => {
+      settle(true)
+      return source.read(size)
+    },
+  })
 }
 
 /**

@@ -4,9 +4,11 @@ import { connect as netConnect } from 'node:net'
 import { $t } from '@caffeinejs/application/schema'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
+import { csrf } from '../../core/csrf/index.js'
 import { Catch, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
+import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
-import { closeAllRaw, FrameType, RawSession } from './frames.js'
+import { closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
 
 /**
@@ -54,6 +56,10 @@ function routes(): Router[] {
     reached += 1
     return 'hello'
   })
+  router.get('/x-value').handler(ctx => {
+    reached += 1
+    return String(ctx.req.header('x-value') !== undefined)
+  })
   router.get('/headers').handler(ctx => {
     reached += 1
     return { all: ctx.req.header(), path: ctx.req.header(':path') ?? null }
@@ -68,6 +74,17 @@ function routes(): Router[] {
     protocol: ctx.req.protocol,
     host: ctx.req.host,
   }))
+  router.get('/authority').handler(ctx => ({
+    host: ctx.req.host,
+    header: ctx.req.header('host') ?? null,
+    all: ctx.req.header().host ?? null,
+    rawURL: new URL(ctx.req.raw.url).host,
+    rawHeader: ctx.req.raw.headers.get('host'),
+  }))
+  router
+    .get('/schema-host')
+    .schema({ headers: $t.Object({ host: $t.String() }) })
+    .handler(ctx => ({ header: ctx.req.header('host') ?? null, host: ctx.req.host }))
   router.get('/cookies').handler(ctx => ({
     cookies: ctx.req.cookie(),
     joined: ctx.req.raw.headers.get('cookie'),
@@ -118,41 +135,40 @@ function serving(transport: Transport): { served: Served } {
 const scheme = (transport: Transport) => (transport === 'h2' ? 'https' : 'http')
 const authority = (served: Served) => new URL(served.origin).host
 
-/** A well-formed request's fields, in the order RFC 9113 §8.3 asks for: pseudo-header fields first. */
-function request(served: Served, path = '/hello', extra: [string, string][] = []): [string, string][] {
-  return [
-    [':method', 'GET'],
-    [':scheme', scheme(served.transport)],
-    [':path', path],
-    [':authority', authority(served)],
-    ...extra,
-  ]
-}
-
 /** The same request through `node:http2`, to a fresh session, as a client that sends well-formed requests would. */
 async function get(served: Served, path: string, headers: Record<string, string | string[]> = {}): Promise<Exchange> {
   return exchange(open(served), { ':path': path, ...headers }, undefined, { endStream: true })
 }
 
-/** The first frame of the answer to a request sent on stream 1 of a new raw session. */
+/** A new raw session, and the first frame of the answer to a request sent on its stream 1. */
 async function rawAnswer(served: Served, fields: readonly (readonly [string, string])[]) {
   const raw = await RawSession.connect(served)
   raw.headers(1, fields, true)
-  return raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM, FrameType.GOAWAY])
+  const frame = await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM, FrameType.GOAWAY])
+  return { raw, frame }
 }
 
 /** RFC 9113 §8.1.1: the request is a stream error of type PROTOCOL_ERROR, its handler is never called, and the server serves on. */
 async function expectMalformed(served: Served, fields: readonly (readonly [string, string])[]): Promise<void> {
   const before = reached
-  const frame = await rawAnswer(served, fields)
+  const { raw, frame } = await rawAnswer(served, fields)
 
   expect(frame.type).toBe(FrameType.RST_STREAM)
   expect(RawSession.errorCode(frame)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
   expect(reached).toBe(before)
+  await expectServesOn(raw, served)
+}
 
-  const later = await get(served, '/hello')
-  expect(later.status).toBe(200)
-  expect(later.body.toString()).toBe('hello')
+/** A GET of `/hello` on stream 3 of `raw` is answered whole: a GOAWAY or a reset here is a connection a refusal broke. */
+async function expectServesOn(raw: RawSession, served: Served): Promise<void> {
+  raw.headers(3, requestFields(served, 'GET', '/hello'), true)
+  const later = await streamFrames(raw, 3)
+  expect(later[0]!.type).toBe(FrameType.HEADERS)
+  expect(RawSession.status(later[0]!)).toBe(200)
+  expect(
+    Buffer.concat(later.filter(found => found.type === FrameType.DATA).map(found => found.payload)).toString(),
+  ).toBe('hello')
+  expect(later.at(-1)!.flags & Flag.END_STREAM).toBe(Flag.END_STREAM)
 }
 
 const names = (answer: Exchange) => Object.keys(answer.headers)
@@ -163,7 +179,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2 field names, control request over %s',
 
   it('answers a well-formed raw GET with a HEADERS frame whose :status is 200', async () => {
     const raw = await RawSession.connect(holder.served)
-    raw.headers(1, request(holder.served), true)
+    raw.headers(1, requestFields(holder.served, 'GET', '/hello'), true)
 
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM]))).toBe(200)
   })
@@ -193,32 +209,68 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
   const holder = serving(transport)
 
   it('ends a request with an uppercase field name without reaching its handler', async () => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [['X-Upper', 'a']]))
+    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [['X-Upper', 'a']]))
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-04: node:http2 drops a field whose value is invalid and delivers the request, so a malformed request reaches its handler
-  it.skip.each([
+  const INVALID_VALUES = [
     ['a CR LF', 'a\r\nb: c'],
     ['a NUL', 'a\0b'],
     ['a leading space', ' a'],
     ['a trailing space', 'a '],
     ['a leading tab', '\ta'],
     ['a trailing tab', 'a\t'],
-  ])('ends a request whose field value has %s without reaching its handler', async (_, value) => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [['x-value', value]]))
+  ]
+
+  // A request refused, or one served without the field: either way the field never reaches the application.
+  it.each(INVALID_VALUES)('never shows the handler a field whose value has %s, and serves on', async (_, value) => {
+    const raw = await RawSession.connect(holder.served)
+    raw.headers(1, requestFields(holder.served, 'GET', '/x-value', [['x-value', value]]), true)
+    const frames = await streamFrames(raw, 1)
+
+    const body = Buffer.concat(frames.filter(found => found.type === FrameType.DATA).map(found => found.payload))
+    expect(['', 'false']).toContain(body.toString())
+    await expectServesOn(raw, holder.served)
   })
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
+  it.each(INVALID_VALUES)(
+    'ends a request whose field value has %s with RST_STREAM PROTOCOL_ERROR',
+    { fails: ADAPTER === 'node' },
+    async (_, value) => {
+      const { frame } = await rawAnswer(
+        holder.served,
+        requestFields(holder.served, 'GET', '/hello', [['x-value', value]]),
+      )
+
+      expect(frame.type === FrameType.RST_STREAM ? RawSession.errorCode(frame) : `frame type ${frame.type}`).toBe(
+        constants.NGHTTP2_PROTOCOL_ERROR,
+      )
+    },
+  )
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
+  it.each(INVALID_VALUES)(
+    'does not reach the handler of a request whose field value has %s',
+    { fails: ADAPTER === 'node' },
+    async (_, value) => {
+      const before = reached
+      await rawAnswer(holder.served, requestFields(holder.served, 'GET', '/hello', [['x-value', value]]))
+
+      expect(reached).toBe(before)
+    },
+  )
 })
 
 describe.each(TRANSPORTS)('RFC 9113 §8.2.2 connection-specific fields in a request over %s', transport => {
   const holder = serving(transport)
 
   it.each(CONNECTION_SPECIFIC)('ends a request carrying %s: %s without reaching its handler', async (name, value) => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [[name, value]]))
+    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [[name, value]]))
   })
 
   it('accepts te: trailers, the one value the RFC allows', async () => {
     const raw = await RawSession.connect(holder.served)
-    raw.headers(1, request(holder.served, '/hello', [['te', 'trailers']]), true)
+    raw.headers(1, requestFields(holder.served, 'GET', '/hello', [['te', 'trailers']]), true)
 
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM]))).toBe(200)
   })
@@ -291,8 +343,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.3 cookie fields over %s', transport =>
 describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s', transport => {
   const holder = serving(transport)
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-01: ctx.req.header() returns the pseudo-header fields (:path, :method, :authority, :scheme) from http-node/platform.ts headers()
-  it.skip('shows the handler no field whose name starts with a colon', async () => {
+  it('shows the handler no field whose name starts with a colon', async () => {
     const answer = await get(holder.served, '/headers')
     const seen = json(answer) as { all: Record<string, string> }
 
@@ -300,8 +351,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
     expect(Object.keys(seen.all).filter(name => name.startsWith(':'))).toEqual([])
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-01: ctx.req.header(':path') returns the request path: the header lookup falls through to the pseudo-header fields
-  it.skip('reads :path as no request field', async () => {
+  it('reads :path as no request field', async () => {
     const answer = await get(holder.served, '/headers')
 
     expect((json(answer) as { path: unknown }).path).toBe(null)
@@ -332,12 +382,29 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
     expect((json(answer) as { host: unknown }).host).toBe('api.example:8443')
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-02: ctx.req.host and the url of ctx.req.raw prefer the host field over :authority (http/core/server/context.ts get host, http-node/platform.ts headerOf)
-  it.skip('takes :authority as the host when a host field names another authority', async () => {
-    const answer = await get(holder.served, '/probe', { ':authority': 'right.example', host: 'wrong.example' })
+  it('takes :authority as the host when a host field names another authority, or Bun refuses the request', async () => {
+    const answer = await get(holder.served, '/authority', { ':authority': 'right.example', host: 'wrong.example' })
+
+    if (ADAPTER === 'bun') {
+      // Bun treats the request as malformed itself, as RFC 9113 §8.3.1 says a server should.
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(200)
+    expect(json(answer)).toEqual({
+      host: 'right.example',
+      header: 'right.example',
+      all: 'right.example',
+      rawURL: 'right.example',
+      rawHeader: 'right.example',
+    })
+  })
+
+  it('reads host from :authority on a route with a headers schema', async () => {
+    const answer = await get(holder.served, '/schema-host')
 
     expect(answer.status).toBe(200)
-    expect((json(answer) as { host: unknown }).host).toBe('right.example')
+    expect(json(answer)).toEqual({ header: authority(holder.served), host: authority(holder.served) })
   })
 
   describe('a malformed request', () => {
@@ -372,7 +439,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
         (fields: [string, string][]) => [...fields.slice(0, 4), [':status', '200'] as [string, string]],
       ],
     ])('ends a request that %s without reaching its handler', async (_, change) => {
-      await expectMalformed(holder.served, change(request(holder.served)))
+      await expectMalformed(holder.served, change(requestFields(holder.served, 'GET', '/hello')))
     })
   })
 })
@@ -390,10 +457,69 @@ async function http1OptionsStar(port: number): Promise<number> {
   return Number(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1])
 }
 
+describe.each(TRANSPORTS)('RFC 9113 §8.3.1 one authority for CSRF over %s', transport => {
+  let served: Served
+
+  beforeAll(async () => {
+    served = await serveHTTP2(transport, app =>
+      app.use(csrf()).mount(new Router('/').post('/form').handler(() => 'ok')),
+    )
+  })
+  afterAll(() => served.close())
+
+  const post = (fields: Record<string, string>) =>
+    exchange(open(served), { ':method': 'POST', ':path': '/form', 'content-type': 'text/plain', ...fields }, 'x')
+
+  it('refuses a POST whose Origin matches a host field but not :authority', async () => {
+    const answer = await post({
+      ':authority': 'right.example',
+      host: 'wrong.example',
+      origin: `${scheme(transport)}://wrong.example`,
+    })
+
+    if (ADAPTER === 'bun') {
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(403)
+  })
+
+  it('accepts a POST whose Origin matches :authority, though a host field names another authority', async () => {
+    const answer = await post({
+      ':authority': 'right.example',
+      host: 'wrong.example',
+      origin: `${scheme(transport)}://right.example`,
+    })
+
+    if (ADAPTER === 'bun') {
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('ok')
+  })
+
+  it('accepts a POST whose Origin matches :authority when no host field is sent', async () => {
+    const answer = await post({ ':authority': 'right.example', origin: `${scheme(transport)}://right.example` })
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('ok')
+  })
+})
+
 describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
   const holder = serving(transport)
 
-  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', async () => {
+  it('ends the stream of an OPTIONS request with :path *', async () => {
+    const answer = await exchange(open(holder.served), { ':method': 'OPTIONS', ':path': '*' }, undefined, {
+      endStream: true,
+    })
+
+    expect(answer.end).toEqual({ kind: 'end' })
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-04. A release that fixes it turns this red: drop the flag then.
+  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
     const plain = await serveHTTP1(app => app.mount(...routes()))
     let expected: number
     try {
@@ -402,23 +528,25 @@ describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
       await plain.close()
     }
 
-    const session = open(holder.served)
-    const answer = await exchange(session, { ':method': 'OPTIONS', ':path': '*' }, undefined, { endStream: true })
+    const answer = await exchange(open(holder.served), { ':method': 'OPTIONS', ':path': '*' }, undefined, {
+      endStream: true,
+    })
 
-    expect(answer.end).toEqual({ kind: 'end' })
     expect(answer.status).toBe(expected)
   })
 })
 
 describe.each(TRANSPORTS)('RFC 9113 §8.5 the CONNECT method over %s', transport => {
-  it('answers a CONNECT carrying only :method and :authority with 405, and the server still closes', async () => {
+  it('answers a CONNECT carrying only :method and :authority, and the server still closes', async () => {
     const served = await serveHTTP2(transport, configure)
     const session = open(served)
     const answer = await exchange(session, { ':method': 'CONNECT', ':authority': 'example.com:443' }, undefined, {
       endStream: true,
     })
 
-    expect(answer.status).toBe(405)
+    // Node refuses a CONNECT nothing listens for with 405 itself. Bun hands it to the application, whose router has
+    // no route for it.
+    expect(answer.status).toBe(ADAPTER === 'bun' ? 404 : 405)
     expect(answer.end).toEqual({ kind: 'end' })
     expect((await get(served, '/hello')).status).toBe(200)
     await expect(served.close()).resolves.toBeUndefined()
