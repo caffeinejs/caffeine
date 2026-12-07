@@ -313,6 +313,7 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
     ['404 to a request for no route', plain('/nowhere'), PING, 404],
     ['415 to a body with no content-type', { ':method': 'POST', ':path': '/parsed', 'content-length': '4' }, PING, 415],
     ['401 from an onRequest hook', plain('/guarded'), PING, 401],
+    ['200 from a stream route that reads no body', plain('/ignore'), PING, 200],
   ]
 
   it.each(unread())('answers %s, and serves on, on the same connection', async (_, headers, body, status) => {
@@ -359,16 +360,6 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
       held.resolve()
       await exchanged
     }
-  })
-
-  it('sends the 100 to a stream route that reads no body, and serves on, on the same connection', async () => {
-    const session = open(served)
-    const answer = await exchangeAfterContinue(session, plain('/ignore'), PING)
-
-    expect(answer.events).toEqual(['continue', 'response'])
-    expect(answer.status).toBe(200)
-    expect(answer.body).toBe('ignored')
-    await expectServing(session)
   })
 
   it("sends the 100 to a hook that hands ctx.req.raw's unread body to its answer", async () => {
