@@ -908,7 +908,8 @@ export class ContextRequest implements IRequest<
    */
   bodyStream(): ReadableStream<Uint8Array> {
     this.#assertReadable()
-    const body = limitStream(this.raw.body, this.#limit)
+    const raw = this.raw.body
+    const body = this.#platform.requestBodyLimited === true && raw !== null ? raw : limitStream(raw, this.#limit)
     const decoder = this[kDecodeBody]
 
     return decoder === undefined ? body : limitStream(decoder.stream(body), this.#limit)

@@ -59,6 +59,11 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    */
   request(native: N, limit: ByteSize): Request
   /**
+   * Set where the body of {@link request} already fails with a 413 past the limit it is given: `ctx.req.bodyStream()`
+   * then reads it as it is.
+   */
+  readonly requestBodyLimited?: true
+  /**
    * Whether the request says it carries a body, as its runtime tells: one a request with no `Content-Type` and no
    * body to tell of is read as having none.
    */
