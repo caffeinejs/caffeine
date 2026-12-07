@@ -38,7 +38,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@platformatic/kafka": "^2.11.0"
+    "@platformatic/kafka": "^2.20.0"
   },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
