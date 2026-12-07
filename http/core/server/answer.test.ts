@@ -126,6 +126,17 @@ routes.get('/body-then-value').handler(ctx => {
   return 'from return'
 })
 
+// A response that lists only a text type: a text body takes no serializer, so none is asked for under JSON.
+routes
+  .get('/sse-only')
+  .schema({ response: { 200: { content: { 'text/event-stream': { schema: $t.String() } } } } })
+  .produces('text/event-stream')
+  .handler(() =>
+    (async function* () {
+      yield 'data: a\n\n'
+    })(),
+  )
+
 routes.get('/gen-text').handler(textGen)
 routes.get('/gen-bytes').handler(async function* () {
   yield new Uint8Array([1, 2])
@@ -354,6 +365,13 @@ describe('answer shaping', () => {
       expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_INVALID_PAYLOAD_TYPE' }) }),
       'Cannot finish the response body: a chunk was refused',
     )
+  })
+
+  it('sends a generator of text for a route whose response lists only a text type with a schema', async () => {
+    const res = await get('/sse-only')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('data: a\n\n')
   })
 
   it('sends a string as text/plain', async () => {

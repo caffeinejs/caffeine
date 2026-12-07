@@ -228,7 +228,7 @@ function isJSONType(type: string): boolean {
 type Bytes = ArrayBufferView | ArrayBuffer | SharedArrayBuffer
 
 /** Checked by internal slot, so a buffer from another realm, which `instanceof` misses, is bytes too, whatever its tag. */
-function isBytes(chunk: unknown): chunk is Bytes {
+export function isBytes(chunk: unknown): chunk is Bytes {
   return ArrayBuffer.isView(chunk) || types.isAnyArrayBuffer(chunk)
 }
 
@@ -534,7 +534,7 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
   )
 }
 
-function isChunkSource(value: unknown): value is ChunkSource {
+export function isChunkSource(value: unknown): value is ChunkSource {
   // An array is JSON, whatever else it is.
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false
@@ -559,7 +559,7 @@ function ownIterator(source: ChunkSource | undefined): ChunkIterator | undefined
     : undefined
 }
 
-async function releaseChunks(iterator: ChunkIterator, reason?: unknown): Promise<void> {
+export async function releaseChunks(iterator: ChunkIterator, reason?: unknown): Promise<void> {
   try {
     await iterator.return?.(reason)
   } catch {
@@ -604,13 +604,13 @@ function responseChunk(): ErrInvalidPayloadType {
 }
 
 /** A source the cursor reads, and how it lets go of it where `return()` on its iterator would not. */
-interface OpenSource {
+export interface OpenSource {
   readonly iterator: ChunkIterator
   readonly close?: (reason?: unknown) => void
 }
 
 /** The source a chunk opens in place, as `yield*` would; `undefined` for a chunk that is a value. */
-function openNested(value: unknown): OpenSource | undefined {
+export function openNested(value: unknown): OpenSource | undefined {
   if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) {
     return undefined
   }
@@ -770,6 +770,11 @@ class ChunkCursor {
 
   get released(): boolean {
     return this.#released
+  }
+
+  /** Whether the body is of text, known once a chunk was read: its chunks take no serializer. */
+  get text(): boolean {
+    return this.#kind === 'text'
   }
 
   /** Releases every source still open, innermost first, once. Not awaited, so a paused source holds no caller. */
@@ -1054,5 +1059,5 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     return
   }
 
-  ctx.body(ChunkBody.primed(cursor, first, pick().write))
+  ctx.body(ChunkBody.primed(cursor, first, cursor.text ? undefined : pick().write))
 }

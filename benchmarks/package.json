@@ -35,6 +35,7 @@
     "bench:config-read": "node --expose-gc --import=tsx config/read.bench.ts",
     "bench:config-reload": "node --expose-gc --import=tsx config/reload.bench.ts",
     "bench:multipart": "node --expose-gc --import=tsx multipart/upload.bench.ts",
+    "bench:sse": "node --expose-gc --import=tsx sse/sse.bench.ts",
     "bench:di": "node --expose-gc --import=tsx di/container.bench.ts",
     "bench:di-compile": "node --expose-gc --import=tsx di/compile.bench.ts",
     "bench:di-compare": "node --expose-gc --import=tsx di/compare_third_parties.bench.ts",

@@ -409,7 +409,7 @@ listen on the container's loopback, so the host does not reach them. Set `devtoo
 This example deliberately covers only the parts of the specification that map cleanly onto current caffeine
 capabilities. The following are **not** implemented:
 
-- **SSE chat** (`POST /chat/completions`) — caffeine has no response-streaming/Server-Sent-Events helper yet.
+- **SSE chat** (`POST /chat/completions`) — not implemented in this example; `SSE()` from `@caffeinejs/http` is the helper to build it with.
 - **Webhooks / callbacks** on orders (`callbackOrder`, `orderProcessed`) — no callback machinery.
 - **Order payment** as the specification shapes it (`POST /orders/:id/payment`) — it relies on polymorphic
   (`oneOf`/discriminator) payment sources. `POST /payments` takes a `method` instead (see
