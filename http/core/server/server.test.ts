@@ -2,7 +2,15 @@ import { Readable } from 'node:stream'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
-import { CaffeineIoC, ContextStorage, Injectable, Lifetime, Scopes } from '@caffeinejs/di'
+import {
+  CaffeineIoC,
+  type ContextKey,
+  ContextStorage,
+  type ExecutionContext,
+  Injectable,
+  Lifetime,
+  Scopes,
+} from '@caffeinejs/di'
 import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
@@ -1108,6 +1116,79 @@ describe('HTTPServer', () => {
     } finally {
       work.resolve()
     }
+  })
+
+  // A logger that throws loses the line that reports a failed end hook, never the hooks after it nor the release.
+  it('releases a request whose end hook fails while its logger throws', async () => {
+    const logger = capturing()
+    logger.error.mockImplementation(() => {
+      throw new Error('log transport failed')
+    })
+    const trace: string[] = []
+    const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
+    let frame: ExecutionContext | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        frame = slot.store.getStore()
+        return 'ok'
+      }),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .use({
+            register({ server, container }) {
+              slot.key = server.contextKey
+              slot.store = container.get(ContextStorage)
+            },
+          })
+          .onRequestEnd(async () => {
+            trace.push('first')
+            throw new Error('end hook failed')
+          })
+          .onRequestEnd(() => void trace.push('second')),
+    )
+
+    expect(await (await served.request('/s')).text()).toBe('ok')
+    await tick()
+
+    expect(trace).toEqual(['first', 'second'])
+    expect(frame!.get(slot.key)).toBe(undefined)
+    await served.close()
+  })
+
+  // A task that starts its work as it is subscribed to, as a lazy promise does, must run it once, and in its request.
+  it('subscribes once to a task waitUntil registered, in the request that registered it', async () => {
+    let subscriptions = 0
+    let handled: unknown
+    let seen: unknown
+    const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
+    const task = {
+      then(onFulfilled: () => void, onRejected: (err: unknown) => void): void {
+        subscriptions++
+        seen = slot.store.getStore()?.get(slot.key)
+        void Promise.resolve().then(onFulfilled, onRejected)
+      },
+    } as unknown as Promise<void>
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        handled = ctx
+        ctx.server.waitUntil!(task)
+        return 'ok'
+      }),
+      a =>
+        a.use({
+          register({ server, container }) {
+            slot.key = server.contextKey
+            slot.store = container.get(ContextStorage)
+          },
+        }),
+    )
+
+    expect(await (await served.request('/s')).text()).toBe('ok')
+    await tick()
+
+    expect(subscriptions).toBe(1)
+    expect(seen).toBe(handled)
   })
 
   it('cuts unread injected streams without aborting a completed response still running its hook', async () => {

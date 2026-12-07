@@ -1,11 +1,11 @@
 import { Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, type ContextKey, ContextStorage, type ExecutionContext, Scopes } from '@caffeinejs/di'
 import { describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Router } from '../index.js'
+import { type IContext, Router } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /**
@@ -257,4 +257,82 @@ describe('request scope lifetime', () => {
 
     await app.close()
   })
+
+  // The request scope's destroy hooks still belong to the request: it stays in its frame until they are done, and goes
+  // then, whether they fail, and whether the line that reports the failure can be logged.
+  it.each([
+    ['succeeds', false, false],
+    ['throws', true, false],
+    ['throws, with a logger that throws too', true, true],
+  ])(
+    'keeps the request in its frame until an async destroy hook that %s has finished, then lets it go',
+    async (_case, fails, loggerFails) => {
+      const held = Promise.withResolvers<void>()
+      const finished = Promise.withResolvers<void>()
+      const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
+      let served: unknown
+      let during: unknown
+      let frame: ExecutionContext | undefined
+
+      class Session {
+        readonly id = 1
+      }
+      const container = new CaffeineIoC()
+      container.bind(Session, t =>
+        t
+          .toSelf()
+          .lifetime(Scopes.REQUEST)
+          .preDestroy(async () => {
+            try {
+              await held.promise
+              during = slot.store.getStore()?.get(slot.key)
+              frame = slot.store.getStore()
+              if (fails) {
+                throw new Error('cannot close the session')
+              }
+            } finally {
+              finished.resolve()
+            }
+          }),
+      )
+      const error = vi.fn(() => {
+        if (loggerFails) {
+          throw new Error('log transport failed')
+        }
+      })
+
+      const router = new Router('/scope-teardown-waits')
+      router
+        .get('/')
+        .inject(i => ({ session: i.provide(Session) }))
+        .handler((ctx, deps) => {
+          served = ctx
+          return { id: deps.session.get().id }
+        })
+
+      const app = createWebApplication({ adapter: node(), container })
+        .logger(b => b.use({ ...newNoopLogger(), error }))
+        .use({
+          register({ server, container: kit }) {
+            slot.key = server.contextKey
+            slot.store = kit.get(ContextStorage)
+          },
+        })
+        .mount(router)
+      await app.bootstrap()
+
+      try {
+        expect((await app.request('/scope-teardown-waits')).status).toBe(200)
+        held.resolve()
+        await finished.promise
+        await new Promise(resolve => setImmediate(resolve))
+
+        expect(during).toBe(served)
+        expect(frame!.get(slot.key)).toBe(undefined)
+      } finally {
+        held.resolve()
+        await app.close()
+      }
+    },
+  )
 })

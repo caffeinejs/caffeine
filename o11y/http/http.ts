@@ -322,7 +322,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       state.context = trace.setSpan(parent, state.span)
     }
 
-    // Entries are never deleted: the map is weak, and work a request left behind still reads its trace.
+    // Entries are never deleted: the map is weak, and work of the request reads its trace until the request is released.
     return state
   }
 
@@ -445,9 +445,11 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * measurement cover the same interval. The measurement carries the method, the
  * route, the scheme and the status. The query string, headers and bodies are never recorded.
  *
- * The span is the active one inside the handler, everything it awaits, and work the request leaves behind. An incoming
- * trace context is continued through the propagator the SDK registered; a context active around the server is not, so
- * a request made inside a span continues it only through its headers. A 5xx sets status `ERROR`, records `error.type`
+ * The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
+ * answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
+ * trace, unless it made a span context active itself. An incoming trace context is continued through the propagator
+ * the SDK registered; a context active around the server is not, so a request made inside a span continues it only
+ * through its headers. A 5xx sets status `ERROR`, records `error.type`
  * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
  *
  * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when

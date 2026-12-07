@@ -25,17 +25,18 @@ export function contextKey<T>(description: string): ContextKey<T> {
 }
 
 /**
- * An immutable set of slots carried along one asynchronous continuation by a {@link ContextStorage}.
+ * A set of slots carried along one asynchronous continuation by a {@link ContextStorage}.
  *
  * {@link ExecutionContext.with} returns a new context and leaves this one as it was, so a frame started inside another
- * extends it without changing what the outer frame sees.
+ * extends it without changing what the outer frame sees. {@link ExecutionContext.remove} empties a slot in place, for
+ * every context that shares it.
  */
 export class ExecutionContext {
   /** The context with no slot set. */
   static readonly ROOT: ExecutionContext = new ExecutionContext(undefined, undefined, undefined)
 
   readonly #key: symbol | undefined
-  readonly #value: unknown
+  #value: unknown
   readonly #parent: ExecutionContext | undefined
 
   private constructor(key: symbol | undefined, value: unknown, parent: ExecutionContext | undefined) {
@@ -83,6 +84,25 @@ export class ExecutionContext {
       rest = new ExecutionContext(slot.#key, slot.#value, rest)
     }
     return new ExecutionContext(key, value, rest)
+  }
+
+  /**
+   * Empties the slot of `key` in place. This context, every context that shares that slot, and async work that
+   * captured one of them read `key` as unset from now on. A key this context does not hold is left alone.
+   *
+   * A context made by `with()` setting again a key set before `key` holds its own copy of `key`, which stays set.
+   */
+  remove<T>(key: ContextKey<T>): void {
+    if (this.#key === key) {
+      this.#value = undefined
+      return
+    }
+    for (let slot = this.#parent; slot !== undefined; slot = slot.#parent) {
+      if (slot.#key === key) {
+        slot.#value = undefined
+        return
+      }
+    }
   }
 }
 

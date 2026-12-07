@@ -239,6 +239,7 @@ export class HTTPServer {
       this.#settle,
       drainAtRespond ? this.#unread : undefined,
       this.#storage,
+      this.#contextKey,
     )
     this.#inFlight.add(flight)
 
@@ -286,6 +287,7 @@ export class HTTPServer {
         match?.params ?? EMPTY_PARAMS,
         queryAfter(url, end),
         store,
+        flight.keep,
         !this.#closing,
       )
       flight.ctx = current
@@ -298,14 +300,11 @@ export class HTTPServer {
 
       // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
       // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
-      // the answer has left.
+      // the answer has left, and the request is emptied from the frame once it is over.
       const result = this.#container.requestScopeManager.enter(
         end => {
           flight.scope = end
-          // Kept only for what runs after the answer left, outside this continuation.
-          if (hooks.onResponse.length > 0 || hooks.onRequestAborted.length > 0 || hooks.onRequestEnd.length > 0) {
-            flight.frame = this.#storage?.getStore()
-          }
+          flight.frame = this.#storage?.getStore()
           if (hooks.onRequestAborted.length > 0) {
             flight.watch(platform.signal(native))
           }
@@ -406,7 +405,8 @@ export class HTTPServer {
     this.#resolveDrained?.()
   }
 
-  #trackWork(work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']): void {
+  // What observes `work`, the one subscription to it: settles once `work` has, and never rejects.
+  #trackWork(work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']): Promise<void> {
     let reserved = open && !this.#closed
     if (reserved) {
       this.#pendingWork++
@@ -419,9 +419,11 @@ export class HTTPServer {
         this.#settleDrain()
       }
     }
+    // Subscribed to here, in the frame that registered it: a task that starts as it is subscribed to finds its request.
+    const task = Promise.resolve(work)
     const observed = this.#outsideRequest(async () => {
       try {
-        await work
+        await task
       } catch (err) {
         this.#logWorkError(reqId, err, 'Background work failed')
       } finally {
@@ -448,6 +450,7 @@ export class HTTPServer {
       release()
       throw err
     }
+    return observed
   }
 
   // Both the task and the host's registration can outlive the request scope.
@@ -645,7 +648,10 @@ class InFlight implements SendHooks {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
   scope: (() => void | Promise<void>) | undefined
-  /** The request's frame, which the hooks of its end run in: set as the request enters its scope. */
+  /**
+   * The request's frame, set as the request enters its scope: the hooks of its end run in it, and the request is
+   * emptied from it once it is over.
+   */
   frame: ExecutionContext | undefined
   hooks: StoreHooks | undefined
   /** What the runtime handed for the request, and its platform: whether the client left, read once the answer is over. */
@@ -663,8 +669,13 @@ class InFlight implements SendHooks {
   #leaving: Promise<void> | undefined
   #unwatch: (() => void) | undefined
   #uncounted = false
+  /** The `waitUntil` tasks still running: the request stays in its frame until the last one settles. */
+  #kept = 0
+  /** The answer has gone, and the end hooks and the request scope are over. */
+  #released = false
 
   readonly #storage: ContextStorage | undefined
+  readonly #contextKey: ContextKey<Context>
 
   constructor(
     flights: Set<InFlight>,
@@ -672,8 +683,10 @@ class InFlight implements SendHooks {
     settle: () => void,
     unread: Set<InFlight> | undefined,
     storage: ContextStorage | undefined,
+    contextKey: ContextKey<Context>,
   ) {
     this.#storage = storage
+    this.#contextKey = contextKey
     this.#flights = flights
     this.#uncountOne = uncountOne
     this.#settle = settle
@@ -711,7 +724,8 @@ class InFlight implements SendHooks {
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
     const ran = andThen(gone ? this.#leave(this.#cutReason) : this.#run('onResponse'), () => this.#run('onRequestEnd'))
     if (isThenable(ran)) {
-      void Promise.resolve(ran).then(() => this.#release())
+      const release = (): void => this.#release()
+      void Promise.resolve(ran).then(release, release)
     } else {
       this.#release()
     }
@@ -743,23 +757,65 @@ class InFlight implements SendHooks {
     const frame = this.frame
     const hooks = this.hooks
 
-    if (ctx === undefined || frame === undefined || hooks === undefined || this.#storage === undefined) {
+    if (
+      ctx === undefined ||
+      frame === undefined ||
+      hooks === undefined ||
+      this.#storage === undefined ||
+      hooks[point].length === 0
+    ) {
       return
     }
 
     return this.#storage.run(frame, () =>
-      runAll(hooks[point], ctx, err => ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)),
+      runAll(hooks[point], ctx, err => {
+        try {
+          ctx.logger.error({ reqId: ctx.req.id, err }, `${point} hook failed`)
+        } catch {
+          // A logger that throws loses the line, never the hooks after it nor the end of the request.
+        }
+      }),
     )
   }
 
   #release(): void {
-    this.#endScope()
+    const ended = this.#endScope()
     this.#flights.delete(this)
 
     // Uncounting settles the drain; a request `request()` already uncounted still leaves the in-flight set.
     if (!this.#uncount()) {
       this.#settle()
     }
+
+    // Once the scope's teardown is over, so its destroy hooks still find the request.
+    const over = (): void => {
+      this.#released = true
+      if (this.#kept === 0) {
+        this.#letGo()
+      }
+    }
+    if (isThenable(ended)) {
+      void Promise.resolve(ended).then(over, over)
+    } else {
+      over()
+    }
+  }
+
+  /** Keeps the request in its frame until `observed` settles: what observes a task `waitUntil` registered. An arrow. */
+  readonly keep = (observed: Promise<unknown>): void => {
+    this.#kept++
+    void observed.then(this.#unkeep, this.#unkeep)
+  }
+
+  readonly #unkeep = (): void => {
+    if (--this.#kept === 0 && this.#released) {
+      this.#letGo()
+    }
+  }
+
+  // Empties the request's slot, for every frame of the request and every timer that captured one.
+  #letGo(): void {
+    this.frame?.remove(this.#contextKey)
   }
 
   cancelWith(cancel: (reason: Error) => void): void {
@@ -821,15 +877,21 @@ class InFlight implements SendHooks {
     return true
   }
 
-  // A destroy hook that fails is logged: the answer has left by now.
-  #endScope(): void {
+  // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
+  #endScope(): void | Promise<void> {
     const ending = this.scope?.()
-    if (isThenable(ending)) {
-      const ctx = this.ctx!
-      void ending.then(undefined, (err: unknown) =>
-        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope'),
-      )
+    if (!isThenable(ending)) {
+      return
     }
+
+    const ctx = this.ctx!
+    return Promise.resolve(ending).then(undefined, (err: unknown) => {
+      try {
+        ctx.logger.error({ reqId: ctx.req.id, err }, 'Cannot tear down the request scope')
+      } catch {
+        // A logger that throws loses the line, never the release of the request.
+      }
+    })
   }
 }
 

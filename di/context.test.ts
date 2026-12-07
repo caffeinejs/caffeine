@@ -54,6 +54,54 @@ describe('ExecutionContext', () => {
     expect(read(outer.with(kC, 'new'))).toEqual(['a', 'b', 'new'])
     expect(read(outer)).toEqual(['a', 'b', 'c'])
   })
+
+  // A frame that async work captured cannot be swapped: emptying its slot is what lets the value go.
+  it('remove empties a slot for the context and every context with() made from it', () => {
+    const kRequest = contextKey<string>('request')
+    const kOther = contextKey<string>('other')
+    const outer = ExecutionContext.ROOT.with(kRequest, 'served')
+    const inner = outer.with(kOther, 'kept')
+
+    outer.remove(kRequest)
+
+    expect(outer.get(kRequest)).toBe(undefined)
+    expect(inner.get(kRequest)).toBe(undefined)
+    expect(inner.get(kOther)).toBe('kept')
+  })
+
+  it('remove through a context made from it empties the shared slot', () => {
+    const kRequest = contextKey<string>('request')
+    const kOther = contextKey<string>('other')
+    const outer = ExecutionContext.ROOT.with(kRequest, 'served')
+    const inner = outer.with(kOther, 'kept')
+
+    inner.remove(kRequest)
+
+    expect(outer.get(kRequest)).toBe(undefined)
+  })
+
+  it('remove of a key the context does not hold changes nothing', () => {
+    const kRequest = contextKey<string>('request')
+    const kUnset = contextKey<string>('unset')
+    const context = ExecutionContext.ROOT.with(kRequest, 'served')
+
+    context.remove(kUnset)
+
+    expect(context.get(kRequest)).toBe('served')
+  })
+
+  // `with()` copies the slots set after a key it sets again: the copy is that context's own.
+  it('a context with() made by setting an earlier key again keeps its copy', () => {
+    const kA = contextKey<string>('a')
+    const kB = contextKey<string>('b')
+    const outer = ExecutionContext.ROOT.with(kA, 'a').with(kB, 'b')
+    const copied = outer.with(kA, 'again')
+
+    outer.remove(kB)
+
+    expect(outer.get(kB)).toBe(undefined)
+    expect(copied.get(kB)).toBe('b')
+  })
 })
 
 describe('bindContextStorageFactory', () => {

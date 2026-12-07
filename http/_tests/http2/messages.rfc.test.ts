@@ -207,11 +207,11 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
     served = await serveHTTP2(transport, app => {
       const routes = new Router('/')
       routes.get('/hello').handler(() => 'hello')
-      routes.post('/echo').handler(async ctx => `read:${await ctx.req.raw.text()}`)
+      routes.post('/echo').handler(ctx => `read:${(ctx.req.body() as string | undefined) ?? ''}`)
       routes
         .post('/limited')
         .bodyLimit(1 * KiB)
-        .handler(async ctx => `read:${(await ctx.req.raw.text()).length}`)
+        .handler(ctx => `read:${((ctx.req.body() as string | undefined) ?? '').length}`)
       app.mount(routes)
     })
   })
@@ -249,7 +249,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1 request framing over %s', transport =>
     served = await serveHTTP2(transport, app => {
       const routes = new Router('/')
       routes.get('/hello').handler(() => 'hello')
-      routes.post('/echo').handler(async ctx => `read:${await ctx.req.raw.text()}`)
+      routes.post('/echo').handler(ctx => `read:${(ctx.req.body() as string | undefined) ?? ''}`)
       routes.get('/te').handler(ctx => `te:${ctx.req.header('te')}`)
       app.mount(routes)
     })
@@ -298,8 +298,8 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
     served = await serveHTTP2(transport, app => {
       const routes = new Router('/')
       routes.get('/hello').handler(() => 'hello')
-      routes.post('/echo').handler(async ctx => {
-        const text = await ctx.req.raw.text()
+      routes.post('/echo').handler(ctx => {
+        const text = (ctx.req.body() as string | undefined) ?? ''
         completed += 1
         return `read:${text}`
       })

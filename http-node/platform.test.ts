@@ -198,9 +198,9 @@ describe('the Node platform', () => {
 
   it('hands ctx.req.raw a Request built from the Node request', async () => {
     const routes = new Router('/a')
-    routes.post('/echo').handler(async ctx => {
+    routes.post('/echo').handler(ctx => {
       const raw = ctx.req.raw
-      return { url: raw.url, method: raw.method, xa: raw.headers.get('x-a'), body: await raw.text() }
+      return { url: raw.url, method: raw.method, xa: raw.headers.get('x-a'), body: ctx.req.body() }
     })
     const { origin, port } = await serve(routes)
 
@@ -621,7 +621,7 @@ describe('the Node platform', () => {
 
   it('answers 100 Continue before reading a body the client holds back', async () => {
     const routes = new Router('/a')
-    routes.post('/echo').handler(async ctx => ctx.req.raw.text())
+    routes.post('/echo').handler(ctx => ctx.req.body() as string)
     const { port } = await serve(routes)
 
     const socket = await connected(port)
@@ -3126,10 +3126,13 @@ describe('the request body on Node', () => {
     expect(await failed.promise).toMatchObject({ statusCode: 400 })
   })
 
-  // HTTP/2 sends a body without Content-Length: the bytes read are kept for ctx.req.raw all the same.
-  it('serves the bytes read through ctx.req.raw for an HTTP/2 body without Content-Length', async () => {
+  // HTTP/2 sends a body without Content-Length: the route reads it all the same, and nothing keeps it for a second read.
+  it('reads an HTTP/2 body without Content-Length, and refuses it to ctx.req.raw after', async () => {
     const routes = new Router('/b')
-    routes.post('/raw').handler(async ctx => ({ body: ctx.req.body(), raw: await ctx.req.raw.text() }))
+    routes.post('/raw').handler(async ctx => ({
+      body: ctx.req.body(),
+      raw: await ctx.req.raw.text().catch((err: unknown) => (err as { code?: string }).code),
+    }))
     const { origin } = await serve(routes, { settings: { http2: true } })
 
     const session = http2Connect(origin)
@@ -3141,7 +3144,7 @@ describe('the request body on Node', () => {
       stream.end('ping')
       await once(stream, 'end')
 
-      expect(JSON.parse(answer)).toEqual({ body: 'ping', raw: 'ping' })
+      expect(JSON.parse(answer)).toEqual({ body: 'ping', raw: 'ERR_REQUEST_BODY_CONSUMED' })
     } finally {
       session.close()
     }
@@ -3196,6 +3199,26 @@ describe('the request body on Node', () => {
     expect(await outcome.promise).toBe('refused ERR_REQUEST_BODY_CONSUMED')
   })
 
+  // The route read the body whole before its handler: nothing keeps the bytes for a second read.
+  it('refuses ctx.req.raw the body of a request the route already read', async () => {
+    const outcome = Promise.withResolvers<string>()
+    const routes = new Router('/b')
+    routes.post('/echo').handler(async ctx => {
+      void ctx.req.body()
+      try {
+        outcome.resolve(`read "${await ctx.req.raw.text()}"`)
+      } catch (err) {
+        outcome.resolve(`refused ${String((err as { code?: string }).code)}`)
+      }
+      return 'ok'
+    })
+    const { port } = await serve(routes)
+
+    await raw(port, text('ping'), /\r\n\r\n/)
+
+    expect(await outcome.promise).toBe('refused ERR_REQUEST_BODY_CONSUMED')
+  })
+
   it('holds a body read through ctx.req.raw to the limit', async () => {
     const routes = new Router('/b')
     routes
@@ -3209,18 +3232,28 @@ describe('the request body on Node', () => {
     expect(answer.startsWith('HTTP/1.1 413')).toBe(true)
   })
 
-  it('serves the bytes read through the ctx.req.raw a hook saw before the body was read', async () => {
+  it('refuses a body the route read to the ctx.req.raw a hook took before it', async () => {
     let seen: Request | undefined
     const routes = new Router('/b')
     routes
       .post('/echo')
       .onRequest(ctx => void (seen = ctx.req.raw))
-      .handler(async ctx => ({ same: ctx.req.raw === seen, text: await ctx.req.raw.text(), body: ctx.req.body() }))
+      .handler(async ctx => {
+        const before = seen!.bodyUsed
+        const text = await seen!.text().catch((err: unknown) => (err as { code?: string }).code)
+        return { same: ctx.req.raw === seen, before, text, after: seen!.bodyUsed, body: ctx.req.body() }
+      })
     const { origin } = await serve(routes)
 
     const res = await fetch(`${origin}/b/echo`, { method: 'POST', body: 'ping' })
 
-    expect(await res.json()).toEqual({ same: true, text: 'ping', body: 'ping' })
+    expect(await res.json()).toEqual({
+      same: true,
+      before: false,
+      text: 'ERR_REQUEST_BODY_CONSUMED',
+      after: true,
+      body: 'ping',
+    })
   })
 
   it.each([

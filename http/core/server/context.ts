@@ -63,8 +63,16 @@ export interface ServerShared extends Pick<
 > {
   readonly store: ConfigStore<unknown>
   readonly logger: Logger
-  /** Observes the promise immediately. Only an open registration counts toward shutdown. */
-  readonly trackWork: (work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']) => void
+  /**
+   * Observes the promise immediately, and returns what observes it: it settles once the promise has, and never
+   * rejects. Only an open registration counts toward shutdown.
+   */
+  readonly trackWork: (
+    work: Promise<unknown>,
+    reqId: string,
+    open: boolean,
+    host?: ServerContext['waitUntil'],
+  ) => Promise<void>
   readonly errors: ErrorHandlerProvider
   readonly options: Required<GlobalErrorHandlerOptions>
   readonly encodeProblem: ProblemEncoder
@@ -81,6 +89,7 @@ function serverView(
   ctx: Context,
   trackWork: ServerShared['trackWork'],
   lifetime: 'local' | ServerContext['waitUntil'],
+  keep: (work: Promise<unknown>) => void,
 ): ServerContext {
   const view = {
     get remoteAddress() {
@@ -94,7 +103,9 @@ function serverView(
   const host = lifetime === 'local' ? undefined : lifetime
   return Object.assign(view, {
     waitUntil(work: Promise<unknown>): void {
-      trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host)
+      // A registration refused throws here, and is never kept. Kept through what observes the task: subscribing to the
+      // task again would start a lazy one twice.
+      keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
     },
   })
 }
@@ -143,6 +154,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   readonly #params: Params
   readonly #query: string
   readonly #store: RouteStore
+  /** Keeps the request in its frame until a `waitUntil` task settles. */
+  readonly #keep: (work: Promise<unknown>) => void
   readonly #acceptsWork: boolean
 
   #req?: ContextRequest
@@ -181,6 +194,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     params: Params,
     query: string,
     store: RouteStore,
+    keep: (work: Promise<unknown>) => void,
     acceptsWork = true,
   ) {
     this.#shared = shared
@@ -195,6 +209,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#params = params
     this.#query = query
     this.#store = store
+    this.#keep = keep
     this.#acceptsWork = acceptsWork
   }
 
@@ -247,7 +262,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         } else {
           binding = lifetime
         }
-        this.#server = serverView(this, this.#shared.trackWork, binding)
+        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keep)
       } catch (reason) {
         this.#serverFailure = { reason }
         throw reason
@@ -852,9 +867,11 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * The request as a web `Request`, one per request. Once the route has read the body, the one a socket brought to
-   * `node()` serves the bytes read; any other is the runtime's own `Request`, or the one `request()` handed on, its
-   * body used.
+   * The request as a web `Request`, one per request: the runtime's own, the one `request()` handed on, or, for a
+   * request a socket brought to `node()`, one built from Node's request. A body the engine read whole for the route,
+   * parsed or as `'buffer'`, cannot be read from `raw` again: on a socket's request the first read rejects with
+   * `ErrRequestBodyConsumed`, and `bodyUsed` turns `true` only with that attempt; otherwise a body the engine read
+   * already reports `bodyUsed`.
    */
   get raw(): Request {
     return (this.#raw ??= this.#platform.request(this.#native, this.#limit))

@@ -2,10 +2,11 @@ import { setImmediate } from 'node:timers/promises'
 
 import { ErrApplicationClosed } from '@caffeinejs/application'
 import { newNoopLogger } from '@caffeinejs/application/logger'
+import { type ContextKey, ContextStorage, type ExecutionContext } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { ErrWaitUntilClosed, type ServerContext } from '../../context.js'
+import { ErrWaitUntilClosed, type IContext, type ServerContext } from '../../context.js'
 import { type HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -388,6 +389,88 @@ describe('Fetch host background work', () => {
     }
   })
 
+  // A refused task was never counted: nothing holds the request in its frame past the answer.
+  it('lets the request go at its answer when the host refuses its waitUntil task at once', async () => {
+    const task = Promise.withResolvers<void>()
+    const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
+    let frame: ExecutionContext | undefined
+    let refused = false
+    app = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({
+        fetchWaitUntil: () => () => {
+          throw new Error('host refused registration')
+        },
+      }))
+      .use(frameSlot(slot))
+      .mount(
+        new Router('/').get('/').handler(ctx => {
+          frame = slot.store.getStore()
+          try {
+            ctx.server.waitUntil!(task.promise)
+          } catch {
+            refused = true
+          }
+          return 'ok'
+        }),
+      )
+    await app.bootstrap()
+
+    try {
+      expect((await app.fetch(new Request('http://example.test/'))).status).toBe(200)
+      await setImmediate()
+
+      expect(refused).toBe(true)
+      expect(frame!.get(slot.key)).toBe(undefined)
+    } finally {
+      task.resolve()
+    }
+  })
+
+  // A registration the host rejects later releases the shutdown count, not the task: the task still runs.
+  it('keeps the request until its task settles when the host rejects the registration later', async () => {
+    const task = Promise.withResolvers<void>()
+    const registration = Promise.withResolvers<void>()
+    const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
+    let served: IContext | undefined
+    let frame: ExecutionContext | undefined
+    app = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .server(() => ({
+        fetchWaitUntil: () => async () => {
+          await registration.promise
+          throw new Error('host refused registration')
+        },
+      }))
+      .use(frameSlot(slot))
+      .mount(
+        new Router('/').get('/').handler(ctx => {
+          served = ctx
+          frame = slot.store.getStore()
+          ctx.server.waitUntil!(task.promise)
+          return 'ok'
+        }),
+      )
+    await app.bootstrap()
+
+    try {
+      expect((await app.fetch(new Request('http://example.test/'))).status).toBe(200)
+      registration.resolve()
+      await setImmediate()
+
+      expect(frame!.get(slot.key)).toBe(served)
+
+      task.resolve()
+      await task.promise
+      await setImmediate()
+
+      expect(frame!.get(slot.key)).toBe(undefined)
+    } finally {
+      registration.resolve()
+      task.resolve()
+    }
+  })
+
   it('rolls back only the refused registrations and still observes their rejections', async () => {
     const error = vi.fn()
     const onClose = vi.fn()
@@ -460,3 +543,13 @@ describe('Fetch host background work', () => {
     }
   })
 })
+
+/** A plugin that hands `slot` the key of the request frame's slot and the storage carrying the frame. */
+function frameSlot(slot: { key: ContextKey<IContext>; store: ContextStorage }): HTTPPlugin {
+  return {
+    register({ server, container }) {
+      slot.key = server.contextKey
+      slot.store = container.get(ContextStorage)
+    },
+  }
+}

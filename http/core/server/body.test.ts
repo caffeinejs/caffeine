@@ -197,7 +197,7 @@ describe('ErrRequestBodyConsumed', () => {
     expect(err.code).toBe('ERR_REQUEST_BODY_CONSUMED')
     expect(err.name).toBe('ErrRequestBodyConsumed')
     expect(err.message.split('\n')[0]).toBe(
-      'Cannot read the request body of "POST /pets": something read or decoded it before the route did',
+      'Cannot read the request body of "POST /pets": something already read it or decoded it',
     )
     // A hook that set an encoding is told how to leave the bytes to the route.
     expect(err.message).toContain('Leave the encoding of the request unset')
