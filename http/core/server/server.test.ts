@@ -4,6 +4,7 @@ import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import {
   CaffeineIoC,
+  type Container,
   type ContextKey,
   ContextStorage,
   type ExecutionContext,
@@ -21,14 +22,14 @@ import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
 import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
-import { ErrHTTPServiceUnavailable } from '../error/http.js'
+import { ErrHTTP, ErrHTTPServiceUnavailable } from '../error/http.js'
 import type { Guard } from '../guards/guard.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { Context } from './context.js'
 import { fetchPlatform } from './fetch.js'
 import { type FetchAdapter, fetchAdapter, kHosting } from './hosting.js'
-import type { SendHooks } from './platform.js'
+import type { ResponseHead, SendHooks } from './platform.js'
 import type { HTTPServer } from './server.js'
 
 // Any router and any fetch application, as `mount` takes them: the route types each carries are not under test here.
@@ -114,7 +115,10 @@ function fetchOn(served: FetchApp, path: string, init?: RequestInit) {
   return served.fetch(new Request(`http://localhost${path}`, init))
 }
 
-async function serveEngine(router: AnyRouter): Promise<HTTPServer> {
+async function serveEngine(
+  router: AnyRouter,
+  options: { container?: Container; logger?: Logger; configure?: (app: FetchApp) => FetchApp } = {},
+): Promise<HTTPServer> {
   let engine!: HTTPServer
   const adapter: FetchAdapter = {
     [kHosting](settings) {
@@ -128,9 +132,28 @@ async function serveEngine(router: AnyRouter): Promise<HTTPServer> {
       }
     },
   }
-  app = createWebApplication({ adapter }).mount(router)
+  const { logger, configure = a => a } = options
+  const built = configure(createWebApplication({ adapter, container: options.container }).mount(router))
+  app = logger === undefined ? built : built.logger(b => b.use(logger))
   await app.bootstrap()
   return engine
+}
+
+// What the engine hands the platform for `request`, beside the answer a fetch platform makes of it.
+async function captured(engine: HTTPServer, request: Request): Promise<{ head: ResponseHead; res: Response }> {
+  let last: ResponseHead | undefined
+  const res = await engine.serve(
+    {
+      ...fetchPlatform,
+      respond: (native, head, payload, hooks) => {
+        last = head
+        return fetchPlatform.respond(native, head, payload, hooks)
+      },
+    },
+    request,
+    [],
+  )
+  return { head: last!, res }
 }
 
 function latch(): { promise: Promise<void>; release: () => void } {
@@ -141,10 +164,11 @@ function latch(): { promise: Promise<void>; release: () => void } {
   return { promise, release }
 }
 
-function capturing(): Logger & { readonly error: Mock; readonly warn: Mock } {
+function capturing(): Logger & { readonly error: Mock; readonly warn: Mock; readonly debug: Mock } {
   const error = vi.fn()
   const warn = vi.fn()
-  return Object.assign({ ...newNoopLogger() }, { error, warn })
+  const debug = vi.fn()
+  return Object.assign({ ...newNoopLogger() }, { error, warn, debug })
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -828,6 +852,463 @@ describe('HTTPServer', () => {
 
     expect(kept.map(name => res.headers.get(name))).toEqual(kept.map(() => '1'))
     expect(dropped.map(name => res.headers.get(name))).toEqual(dropped.map(() => null))
+  })
+
+  it('hands the platform the trailers a handler set, computing them from the body that goes out', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-length', p => String((p as string).length))
+        return 'hello'
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-length'])
+    expect(await head.trailers?.values()).toEqual({ 'x-length': '5' })
+    expect(head.headers.trailer).toBeUndefined()
+    expect(head.headers['content-length']).toBe('5')
+  })
+
+  it('computes the trailers from the bytes an onSend hook put in place of the body', async () => {
+    let received: unknown
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .onSend(() => new Uint8Array([1, 2, 3]))
+        .handler(ctx => {
+          ctx.trailer('x-sum', p => {
+            received = p
+            return String((p as Uint8Array).length)
+          })
+          return 'hello'
+        }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(await head.trailers?.values()).toEqual({ 'x-sum': '3' })
+    expect(received).toBeInstanceOf(Uint8Array)
+    expect(Array.from(received as Uint8Array)).toEqual([1, 2, 3])
+  })
+
+  it('replaces a trailer set twice under names in another case', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('X-Sum', () => '1').trailer('x-sum', () => '2')
+        return 'hello'
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-sum'])
+    expect(await head.trailers?.values()).toEqual({ 'x-sum': '2' })
+  })
+
+  it('hands no trailer the handler removed, and calls nothing for it', async () => {
+    const removed = vi.fn(() => 'a')
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx
+          .trailer('x-a', removed)
+          .trailer('x-b', () => 'b')
+          .removeTrailer('X-A')
+        return 'hello'
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-b'])
+    expect(await head.trailers?.values()).toEqual({ 'x-b': 'b' })
+    expect(removed).toHaveBeenCalledTimes(0)
+  })
+
+  // RFC 9110 §15.3.5 and §15.4.5, RFC 9112 §6.3: these answers cannot carry a trailer section.
+  it.each<[string, string, string]>([
+    ['HEAD answer', 'HEAD', '/plain'],
+    ['204', 'GET', '/no-content'],
+    ['304', 'GET', '/not-modified'],
+  ])('hands no trailers to a %s', async (_case, method, path) => {
+    const calls = vi.fn(() => 'v')
+    const router = new Router('/s')
+    router.get('/plain').handler(ctx => {
+      ctx.trailer('x-v', calls)
+      return 'hello'
+    })
+    router.get('/no-content').handler(ctx => {
+      ctx.trailer('x-v', calls)
+      ctx.status(204)
+    })
+    router.get('/not-modified').handler(ctx => {
+      ctx.trailer('x-v', calls)
+      ctx.status(304)
+    })
+    const engine = await serveEngine(router)
+
+    const { head, res } = await captured(engine, new Request(`http://localhost/s${path}`, { method }))
+    await res.text()
+
+    expect(head.trailers).toBeUndefined()
+    expect(calls).toHaveBeenCalledTimes(0)
+  })
+
+  it('hands trailers to a 205', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-v', () => 'v')
+        ctx.status(205)
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-v'])
+    expect(await head.trailers?.values()).toEqual({ 'x-v': 'v' })
+  })
+
+  it('keeps the trailers on an answer an error replaced, computed over its body', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-length', p => String((p as string).length))
+        throw new ErrHTTP(503, 'down')
+      }),
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-length'])
+    expect(await head.trailers?.values()).toEqual({ 'x-length': String((await res.text()).length) })
+  })
+
+  it('keeps the trailers on the default problem after a catch handler throws', async () => {
+    @Catch(Error)
+    class Failing implements ErrorHandler<Error> {
+      handle(ctx: IContext): never {
+        ctx.trailer('x-caught', p => String((p as string).length))
+        throw new Error('handler failed')
+      }
+    }
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .catchBy([Failing])
+        .handler(ctx => {
+          ctx.trailer('x-v', () => 'v')
+          throw new Error('boom')
+        }),
+      { logger: newNoopLogger() },
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(res.status).toBe(500)
+    expect(head.trailers?.names).toEqual(['x-v', 'x-caught'])
+    expect(await head.trailers?.values()).toEqual({ 'x-v': 'v', 'x-caught': String((await res.text()).length) })
+  })
+
+  it('keeps a trailer an onError hook sets on the answer of the error', async () => {
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .onError(ctx => {
+          ctx.trailer('x-error', () => 'e')
+        })
+        .handler(() => {
+          throw new ErrHTTP(503, 'down')
+        }),
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(res.status).toBe(503)
+    expect(head.trailers?.names).toEqual(['x-error'])
+    expect(await head.trailers?.values()).toEqual({ 'x-error': 'e' })
+  })
+
+  it("drops the trailers on the plain 500 after an error answer's onSend hook fails", async () => {
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .onSend(ctx => {
+          if (ctx.statusCode === 503) {
+            throw new Error('onSend failed')
+          }
+        })
+        .handler(ctx => {
+          ctx.trailer('x-v', () => 'v')
+          throw new ErrHTTP(503, 'down')
+        }),
+      { logger: newNoopLogger() },
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(res.status).toBe(500)
+    expect(head.trailers).toBeUndefined()
+  })
+
+  it('hands no trailers to the plain 500, not even one its problem serializer sets', async () => {
+    const serialized = vi.fn(() => 'c')
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .onSend(ctx => {
+          if (ctx.statusCode === 503) {
+            throw new Error('onSend failed')
+          }
+        })
+        .handler(() => {
+          throw new ErrHTTP(503, 'down')
+        }),
+      {
+        logger: newNoopLogger(),
+        configure: a =>
+          a.errorHandling(e =>
+            e.serializer('application/json', (ctx, problem) => {
+              ctx.trailer('x-check', serialized)
+              return JSON.stringify(problem)
+            }),
+          ),
+      },
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+    await res.text()
+
+    expect(res.status).toBe(500)
+    expect(head.trailers).toBeUndefined()
+    expect(serialized).toHaveBeenCalledTimes(0)
+  })
+
+  it('hands no trailers to the last-resort answer of a failed error chain, not even one an onSend hook sets', async () => {
+    @Catch(Error)
+    class Failing implements ErrorHandler<Error> {
+      handle(): never {
+        // Its default problem fails too: a body that is a promise cannot be sent.
+        throw new ErrHTTP(500, 'failed', { body: Promise.resolve('never') })
+      }
+    }
+    const added = vi.fn(() => 'c')
+    const engine = await serveEngine(
+      new Router('/s')
+        .get('/')
+        .onSend(ctx => {
+          ctx.trailer('x-check', added)
+        })
+        .handler(ctx => {
+          ctx.trailer('x-v', () => 'v')
+          throw new Error('boom')
+        }),
+      { logger: newNoopLogger(), configure: a => a.errorHandling(e => e.globalHandlers(Failing)) },
+    )
+
+    const { head, res } = await captured(engine, new Request('http://localhost/s'))
+    await res.text()
+
+    expect(res.status).toBe(500)
+    expect(head.trailers).toBeUndefined()
+    expect(added).toHaveBeenCalledTimes(0)
+  })
+
+  it('computes the other trailers when the logger fails on a dropped one', async () => {
+    const logger = Object.assign(capturing(), {
+      debug: vi.fn(() => {
+        throw new Error('logger failed')
+      }),
+    })
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx
+          .trailer('x-good', () => '1')
+          .trailer('x-bad', () => {
+            throw new Error('no')
+          })
+        return 'hello'
+      }),
+      { logger },
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(await head.trailers?.values()).toEqual({ 'x-good': '1' })
+  })
+
+  it('drops a trailer a Connection field names', async () => {
+    const hop = vi.fn(() => 'h')
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.header('connection', 'x-hop')
+        ctx.trailer('x-hop', hop).trailer('x-kept', () => 'k')
+        return 'hello'
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(head.trailers?.names).toEqual(['x-kept'])
+    expect(await head.trailers?.values()).toEqual({ 'x-kept': 'k' })
+    expect(hop).toHaveBeenCalledTimes(0)
+  })
+
+  const failure = new Error('no')
+  const notFieldValue = 'Cannot send a trailer: its value is not a field value: dropping it'
+  it.each<[string, () => string | Promise<string>, (reqId: string) => unknown[]]>([
+    [
+      'throws',
+      () => {
+        throw failure
+      },
+      reqId => [{ reqId, err: failure, trailer: 'x-bad' }, 'Cannot send a trailer: its function failed: dropping it'],
+    ],
+    [
+      'rejects',
+      async () => {
+        throw failure
+      },
+      reqId => [{ reqId, err: failure, trailer: 'x-bad' }, 'Cannot send a trailer: its function failed: dropping it'],
+    ],
+    ['gives no string', () => 5 as never, reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a line break', () => 'a\r\nb', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a leading space', () => ' a', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a trailing space', () => 'a ', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a trailing tab', () => 'a\t', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a control character', () => 'a\x01b', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+    ['gives a NUL', () => 'a\x00b', reqId => [{ reqId, trailer: 'x-bad' }, notFieldValue]],
+  ])('drops and logs at debug a trailer whose function %s, keeping the others', async (_case, bad, logged) => {
+    const logger = capturing()
+    let reqId: string | undefined
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        reqId = ctx.req.id
+        ctx.trailer('x-good', () => '1').trailer('x-bad', bad)
+        return 'hello'
+      }),
+      { logger },
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(await head.trailers?.values()).toEqual({ 'x-good': '1' })
+    expect(logger.debug).toHaveBeenCalledExactlyOnceWith(...logged(reqId!))
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('keeps a trailer whose value has a tab inside', async () => {
+    const logger = capturing()
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-tab', () => 'a\tb')
+        return 'hello'
+      }),
+      { logger },
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(await head.trailers?.values()).toEqual({ 'x-tab': 'a\tb' })
+    expect(logger.debug).not.toHaveBeenCalled()
+  })
+
+  it('keeps a trailer named __proto__', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('__proto__', () => 'v')
+        return 'hello'
+      }),
+    )
+
+    const { head } = await captured(engine, new Request('http://localhost/s'))
+
+    expect(Object.keys((await head.trailers?.values()) ?? {})).toEqual(['__proto__'])
+  })
+
+  it("runs a trailer set outside every request's frame in none, though another request computes it", async () => {
+    class Session {}
+    const container = new CaffeineIoC()
+    container.bind(Session, t => t.toSelf().lifetime(Scopes.REQUEST))
+    const entered = latch()
+    let setTrailer!: () => void
+    let first: ResponseHead | undefined
+    const router = new Router('/s')
+    router.get('/a').handler(async ctx => {
+      await new Promise<void>(resolve => {
+        setTrailer = () => {
+          ctx.trailer('x-scope', () => {
+            try {
+              container.get(Session)
+              return 'request'
+            } catch {
+              return 'none'
+            }
+          })
+          resolve()
+        }
+        entered.release()
+      })
+      return 'a'
+    })
+    router.get('/b').handler(async () => JSON.stringify(await first?.trailers?.values()))
+    const engine = await serveEngine(router, { container, logger: newNoopLogger() })
+
+    const answered = captured(engine, new Request('http://localhost/s/a'))
+    await entered.promise
+    // Called here, the trailer is set outside every request's frame.
+    setTrailer()
+    first = (await answered).head
+    const { res } = await captured(engine, new Request('http://localhost/s/b'))
+
+    expect(await res.text()).toBe('{"x-scope":"none"}')
+  })
+
+  it.each<[string, (ctx: IContext) => unknown]>([
+    ['trailer', ctx => ctx.trailer('x-late', () => 'v')],
+    ['removeTrailer', ctx => ctx.removeTrailer('x-early')],
+  ])('ignores a %s call once the answer has gone, with a warning', async (method, late) => {
+    const logger = capturing()
+    const responded = latch()
+    let set: boolean[] | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-early', () => 'e')
+        return 'ok'
+      }),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onResponse(ctx => {
+            late(ctx)
+            set = [ctx.hasTrailer('x-late'), ctx.hasTrailer('x-early')]
+            responded.release()
+          }),
+    )
+
+    await (await fetchOn(served, '/s')).text()
+    await responded.promise
+
+    expect(set).toEqual([false, true])
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      { reqId: expect.any(String), method },
+      'Cannot change the response once it is sent: ignoring',
+    )
+  })
+
+  it('ignores trailers without an adapter, keeping content-length and calling nothing', async () => {
+    const calls = vi.fn(() => 'v')
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        ctx.trailer('x-v', calls)
+        return 'hello'
+      }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.headers.get('content-length')).toBe('5')
+    expect(res.headers.get('trailer')).toBe(null)
+    expect(await res.text()).toBe('hello')
+    expect(calls).toHaveBeenCalledTimes(0)
   })
 
   // The answer has left when the scope ends: a destroy hook that fails is reported, not answered.

@@ -1,12 +1,12 @@
 import assert from 'node:assert'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, type Container, Scopes } from '@caffeinejs/di'
 import {
   $p,
   type ActionResult,
@@ -49,9 +49,9 @@ afterEach(async () => {
 
 async function serve(
   routes: AnyRouter,
-  options: { settings?: object; logger?: { error?: (...args: unknown[]) => void } } = {},
+  options: { settings?: object; logger?: { error?: (...args: unknown[]) => void }; container?: Container } = {},
 ): Promise<{ app: App; origin: string; port: number }> {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: node(), container: options.container })
     .logger(b => b.use({ ...newNoopLogger(), ...options.logger }))
     .server(() => (options.settings ?? {}) as never)
     .mount(routes)
@@ -1382,6 +1382,391 @@ describe('hooks on Node', () => {
     await ended
 
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  describe('trailers', () => {
+    /** The head of a raw answer as lower-case lines. */
+    const headOf = (received: string): string[] =>
+      received.slice(0, received.indexOf('\r\n\r\n')).toLowerCase().split('\r\n')
+
+    /** The body of a raw chunked answer, its chunks put together: sizes in hex, `0` ends. */
+    function dechunk(text: string): string {
+      let rest = text.slice(text.indexOf('\r\n\r\n') + 4)
+      let decoded = ''
+      for (;;) {
+        const eol = rest.indexOf('\r\n')
+        assert(eol >= 0, 'a chunk size line ends in CRLF')
+        assert(/^[0-9a-f]+$/i.test(rest.slice(0, eol)), 'a chunk size line is hex digits')
+        const size = parseInt(rest.slice(0, eol), 16)
+        if (size === 0) {
+          return decoded
+        }
+        decoded += rest.slice(eol + 2, eol + 2 + size)
+        rest = rest.slice(eol + 2 + size + 2)
+      }
+    }
+
+    const get = (path: string): string => `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`
+
+    it('sends a trailer after a whole body, chunked and announced', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-length', p => String((p as string).length))
+        return 'hello'
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      const head = headOf(received)
+      expect(head[0]).toBe('http/1.1 200 ok')
+      expect(head).toContain('transfer-encoding: chunked')
+      expect(head).toContain('trailer: x-length')
+      expect(head.filter(line => line.startsWith('content-length:'))).toEqual([])
+      expect(received.endsWith('0\r\nx-length: 5\r\n\r\n')).toBe(true)
+      expect(dechunk(received)).toBe('hello')
+    })
+
+    it('announces several trailers as one comma-separated list', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-a', () => 'a').trailer('x-b', () => 'b')
+        return 'hello'
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      expect(headOf(received)).toContain('trailer: x-a, x-b')
+    })
+
+    it('sends a trailer after an empty body, computed from null', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-seen', p => String(p))
+        ctx.status(200)
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      expect(received.endsWith('0\r\nx-seen: null\r\n\r\n')).toBe(true)
+    })
+
+    it('drops a content-length set on the native response when trailers follow', async () => {
+      const origin = await run(
+        createWebApplication({ adapter: node() })
+          .logger(b => b.use(newNoopLogger()))
+          .onRequest(ctx => {
+            assert(ctx.platform.name === 'node')
+            ;(ctx.platform.outgoing as ServerResponse).setHeader('content-length', '5')
+          })
+          .mount(
+            new Router('/t').get('/', ctx => {
+              ctx.trailer('x-v', () => 'v')
+              return 'hello'
+            }),
+          ),
+      )
+
+      const received = await raw(Number(new URL(origin).port), get('/t'))
+
+      const head = headOf(received)
+      expect(head[0]).toBe('http/1.1 200 ok')
+      expect(head).toContain('transfer-encoding: chunked')
+      expect(head).toContain('trailer: x-v')
+      expect(head.filter(line => line.startsWith('content-length:'))).toEqual([])
+    })
+
+    it("runs a trailer's function once the whole body has been written to the response", async () => {
+      let written = 0
+      const origin = await run(
+        createWebApplication({ adapter: node() })
+          .logger(b => b.use(newNoopLogger()))
+          .onRequest(ctx => {
+            assert(ctx.platform.name === 'node')
+            const outgoing = ctx.platform.outgoing as ServerResponse
+            const write = outgoing.write as (...args: unknown[]) => boolean
+            outgoing.write = function (this: ServerResponse, chunk: Uint8Array, ...rest: unknown[]): boolean {
+              written += chunk.byteLength
+              return write.call(this, chunk, ...rest)
+            } as typeof outgoing.write
+          })
+          .mount(
+            new Router('/t').get('/', ctx => {
+              ctx.trailer('x-written', () => String(written))
+              return Readable.from(Array.from({ length: 128 }, () => Buffer.alloc(64 * KiB, 'x')))
+            }),
+          ),
+      )
+
+      const received = await raw(Number(new URL(origin).port), get('/t'))
+
+      expect(received.endsWith('0\r\nx-written: 8388608\r\n\r\n')).toBe(true)
+    })
+
+    it('sends a trailer after a Node stream the handler returns', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-null', p => String(p === null))
+        return Readable.from(['a', 'b'])
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      expect(received.endsWith('0\r\nx-null: true\r\n\r\n')).toBe(true)
+      expect(dechunk(received)).toBe('ab')
+    })
+
+    it('sends a trailer after a web stream the handler returns', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-null', p => String(p === null))
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('a'))
+            controller.enqueue(new TextEncoder().encode('b'))
+            controller.close()
+          },
+        })
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      expect(received.endsWith('0\r\nx-null: true\r\n\r\n')).toBe(true)
+      expect(dechunk(received)).toBe('ab')
+    })
+
+    it("runs a trailer's function in the request's frame of its call, when the answer is sent from outside it", async () => {
+      class Session {}
+      const container = new CaffeineIoC()
+      container.bind(Session, t => t.toSelf().lifetime(Scopes.REQUEST))
+      const gate = new EventEmitter()
+      const entered = latch()
+      const routes = new Router('/t')
+      routes.get('/').handler(async ctx => {
+        const seen = container.get(Session)
+        ctx.trailer('x-same', () => String(container.get(Session) === seen))
+        entered.release()
+        await new Promise<void>(resolve =>
+          gate.once('go', () => {
+            ctx.body('x')
+            resolve()
+          }),
+        )
+      })
+      const { port } = await serve(routes, { container })
+
+      const received = raw(port, get('/t'))
+      await entered.promise
+      gate.emit('go')
+
+      expect((await received).endsWith('0\r\nx-same: true\r\n\r\n')).toBe(true)
+    })
+
+    it('keeps a read body and its 100 Continue when trailers follow', async () => {
+      const routes = new Router('/t')
+      routes
+        .post('/')
+        .body('buffer')
+        .handler(ctx => {
+          ctx.trailer('x-v', () => 'v')
+          return String((ctx.req.body() as Uint8Array).byteLength)
+        })
+      const { port } = await serve(routes)
+
+      const socket = await connected(port)
+      socket.setEncoding('utf8')
+      const continued = receive(socket, /^HTTP\/1\.1 100 Continue\r\n\r\n/)
+      socket.write(
+        'POST /t HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\n',
+      )
+      await continued
+      const answered = receive(socket, /\r\n0\r\nx-v: v\r\n\r\n$/)
+      socket.write('ping')
+      const answer = await answered
+      socket.destroy()
+
+      const head = headOf(answer)
+      expect(head[0]).toBe('http/1.1 200 ok')
+      expect(head).toContain('transfer-encoding: chunked')
+      expect(dechunk(answer)).toBe('4')
+    })
+
+    it('releases the request when the client leaves while a trailer is computed', async () => {
+      const trace: string[] = []
+      const entered = latch()
+      const held = latch()
+      const { app, ended } = ending(trace)
+      const origin = await run(
+        app
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .mount(
+            new Router('/t').get('/', ctx => {
+              ctx.trailer('x-v', async () => {
+                entered.release()
+                await held.promise
+                return 'v'
+              })
+              return 'hello'
+            }),
+          ),
+      )
+
+      try {
+        const socket = await connected(Number(new URL(origin).port))
+        socket.write('GET /t HTTP/1.1\r\nHost: x\r\n\r\n')
+        await entered.promise
+        expect(trace).toEqual([])
+        socket.destroy()
+        await ended
+
+        expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+      } finally {
+        held.release()
+      }
+    })
+
+    it('releases the request once its answer has gone while an HTTP/2 upload stays open', async () => {
+      const trace: string[] = []
+      const { app, ended } = ending(trace)
+      const origin = await run(
+        app
+          .server(() => ({ http2: true }) as never)
+          .mount(
+            new Router('/t').get('/', ctx => {
+              ctx.trailer('x-v', () => 'v')
+              return 'hello'
+            }),
+          ),
+      )
+
+      const session = http2Connect(origin)
+      try {
+        const stream = session.request({ ':path': '/t' }, { endStream: false })
+        stream.on('error', () => undefined)
+        const response = once(stream, 'response')
+        const trailers = once(stream, 'trailers')
+        stream.resume()
+        const [head] = await response
+        const [tail] = await trailers
+        await ended
+
+        expect(head[':status']).toBe(200)
+        expect(head['content-length']).toBeUndefined()
+        expect(tail['x-v']).toBe('v')
+        expect(trace).toEqual(['onResponse', 'onRequestEnd'])
+        expect(stream.closed).toBe(false)
+        stream.close()
+      } finally {
+        session.close()
+      }
+    })
+
+    it('releases the request as cut when an HTTP/2 client cancels while a trailer is computed', async () => {
+      const trace: string[] = []
+      const entered = latch()
+      const held = latch()
+      const { app, ended } = ending(trace)
+      const origin = await run(
+        app
+          .onRequestAborted(() => void trace.push('onRequestAborted'))
+          .server(() => ({ http2: true }) as never)
+          .mount(
+            new Router('/t').get('/', ctx => {
+              ctx.trailer('x-v', async () => {
+                entered.release()
+                await held.promise
+                return 'v'
+              })
+              return 'hello'
+            }),
+          ),
+      )
+
+      const session = http2Connect(origin)
+      try {
+        const stream = session.request({ ':path': '/t' }, { endStream: true })
+        stream.on('error', () => undefined)
+        stream.resume()
+        await entered.promise
+        stream.close(http2Constants.NGHTTP2_CANCEL)
+        await ended
+
+        expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+      } finally {
+        held.release()
+        session.close()
+      }
+    })
+
+    it('sends a trailer after the empty body of an HTTP/1.1 205', async () => {
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-v', () => 'v')
+        ctx.status(205)
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, get('/t'))
+
+      const head = headOf(received)
+      expect(head[0]).toBe('http/1.1 205 reset content')
+      expect(head).toContain('transfer-encoding: chunked')
+      expect(head).toContain('trailer: x-v')
+      expect(dechunk(received)).toBe('')
+      expect(received.endsWith('\r\n\r\n0\r\nx-v: v\r\n\r\n')).toBe(true)
+    })
+
+    // Node ends an HTTP/2 stream with the HEADERS frame of a 205: no trailer could follow it.
+    it('sends an HTTP/2 205 as it is, without trailers', async () => {
+      const calls = vi.fn(() => 'v')
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-v', calls)
+        ctx.status(205)
+      })
+      const { origin } = await serve(routes, { settings: { http2: true } })
+
+      const session = http2Connect(origin)
+      try {
+        const stream = session.request({ ':path': '/t' }, { endStream: true })
+        const trailers = vi.fn()
+        stream.on('trailers', trailers)
+        const [head] = (await once(stream, 'response')) as [Record<string, unknown>]
+        stream.resume()
+        await once(stream, 'end')
+
+        expect(head[':status']).toBe(205)
+        expect(head.trailer).toBeUndefined()
+        expect(head['content-length']).toBe('0')
+        expect(trailers).toHaveBeenCalledTimes(0)
+        expect(calls).toHaveBeenCalledTimes(0)
+      } finally {
+        session.close()
+      }
+    })
+
+    it('sends an HTTP/1.0 request the answer as it is, without trailers', async () => {
+      const calls = vi.fn(() => 'v')
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-v', calls)
+        return 'hello'
+      })
+      const { port } = await serve(routes)
+
+      const received = await raw(port, 'GET /t HTTP/1.0\r\nHost: x\r\n\r\n')
+
+      const head = headOf(received)
+      expect(head[0]).toBe('http/1.1 200 ok')
+      expect(head).toContain('content-length: 5')
+      expect(head.filter(line => line.startsWith('trailer:'))).toEqual([])
+      expect(received.slice(received.indexOf('\r\n\r\n') + 4)).toBe('hello')
+      expect(calls).toHaveBeenCalledTimes(0)
+    })
   })
 })
 

@@ -648,12 +648,20 @@ describe.each(TRANSPORTS)('RFC 9110 §6.1 and §8.6 an incomplete response is no
 
 describe.each(TRANSPORTS)('RFC 9110 §6.5 response trailers over %s', transport => {
   let served: Served
+  let called = 0
 
   beforeAll(async () => {
     served = await serveHTTP2(transport, app => {
       const routes = new Router('/')
       routes.get('/announces-trailer').handler(ctx => {
         ctx.header('trailer', 'x-checksum')
+        return 'hello'
+      })
+      routes.get('/trailed').handler(ctx => {
+        ctx.trailer('x-checksum', p => {
+          called += 1
+          return String((p as string).length)
+        })
         return 'hello'
       })
       app.mount(routes)
@@ -670,6 +678,39 @@ describe.each(TRANSPORTS)('RFC 9110 §6.5 response trailers over %s', transport 
     expect(answer.headers.trailer).toBe(undefined)
     expect(answer.trailers).toBe(undefined)
     expect(answer.end).toEqual({ kind: 'end' })
+  })
+
+  it.runIf(ADAPTER === 'node')(
+    'sends a trailer the handler set in a trailing HEADERS frame, announced in Trailer',
+    async () => {
+      called = 0
+
+      const answer = await exchange(open(served), { ':path': '/trailed' }, undefined, { endStream: true })
+
+      expect(answer.status).toBe(200)
+      expect(answer.body.toString()).toBe('hello')
+      expect(answer.headers.trailer).toBe('x-checksum')
+      expect(answer.headers['content-length']).toBe(undefined)
+      expect(answer.trailers?.['x-checksum']).toBe('5')
+      expect(answer.end).toEqual({ kind: 'end' })
+      expect(called).toBe(1)
+      const frames = await answerFrames(served, requestFields(served, 'GET', '/trailed'))
+      const last = frames.at(-1)
+      expect([last?.type, (last?.flags ?? 0) & Flag.END_STREAM]).toEqual([FrameType.HEADERS, Flag.END_STREAM])
+    },
+  )
+
+  it.runIf(ADAPTER === 'bun')('sends no trailer, announces none and calls nothing under bun()', async () => {
+    called = 0
+
+    // bun() accepts ctx.trailer and sends nothing: a web Response has no trailers.
+    const answer = await exchange(open(served), { ':path': '/trailed' }, undefined, { endStream: true })
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('hello')
+    expect(answer.headers.trailer).toBe(undefined)
+    expect(answer.trailers).toBe(undefined)
+    expect(called).toBe(0)
   })
 })
 

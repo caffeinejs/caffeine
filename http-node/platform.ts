@@ -3,6 +3,7 @@ import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
 import { Socket } from 'node:net'
 import { pipeline, Readable, Transform } from 'node:stream'
+import { pipeline as pipelineTo } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { TLSSocket } from 'node:tls'
 
@@ -19,6 +20,8 @@ import {
   declaredOver,
   type HTTPServer,
   isThenable,
+  type ResponseHead,
+  type ResponseTrailers,
   type SendHooks,
   type ServerPlatform,
 } from '@caffeinejs/http/platform'
@@ -122,6 +125,20 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
       keepWhileRead(x)
+      const trailers = trailersOf(res, head)
+      if (trailers !== undefined) {
+        writeHead(res, head.status, trailerHead(res, head, trailers))
+        sendTrailing(
+          res,
+          payload instanceof ReadableStream
+            ? Readable.fromWeb(payload as WebReadableStream<Uint8Array>)
+            : Readable.from(payload === null || payload === undefined ? [] : [payload]),
+          trailers,
+          hooks,
+          logger,
+        )
+        return
+      }
       writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
 
       if (payload instanceof ReadableStream) {
@@ -137,6 +154,12 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     },
     respondStream: (x, head, stream, hooks) => {
       keepWhileRead(x)
+      const trailers = trailersOf(x.res, head)
+      if (trailers !== undefined) {
+        writeHead(x.res, head.status, trailerHead(x.res, head, trailers))
+        sendTrailing(x.res, stream as NodeJS.ReadableStream, trailers, hooks, logger)
+        return
+      }
       writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
       pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger)
     },
@@ -145,15 +168,20 @@ export function createNodePlatform(logger: Logger): NodePlatform {
   return platform
 }
 
-/** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
-function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
-  const failed = (err: Error | null | undefined): void => {
+/** Logs a send that failed for another reason than the client leaving. */
+function reportFailure(res: NodeResponse, logger: Logger): (err: Error | null | undefined) => void {
+  return err => {
     // A response closed early is the client leaving, a reset HTTP/2 stream included: nothing failed here.
     if (err !== null && err !== undefined && (err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
       // The platform never sees the request ID, so the method and URL stand in for it.
       logger.error({ err, method: res.req.method, url: res.req.url }, 'Cannot send the streamed answer')
     }
   }
+}
+
+/** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
+function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
+  const failed = reportFailure(res, logger)
 
   // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
   if (destroyed(res)) {
@@ -169,6 +197,72 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
 
   // A stream may still read from the scope until it ends.
   onceClose(res, () => hooks.sent(!cutShort(res)))
+}
+
+/**
+ * The trailers `head` asks for, when the answer can carry them: over HTTP/1.1, whose chunks carry them, or HTTP/2,
+ * whose stream Node ends with the HEADERS frame of a 205.
+ */
+function trailersOf(res: NodeResponse, head: ResponseHead): ResponseTrailers | undefined {
+  const { httpVersionMajor: major, httpVersionMinor: minor } = res.req
+  const carried = major > 1 ? head.status !== 205 : minor >= 1
+  return head.trailers !== undefined && carried ? head.trailers : undefined
+}
+
+/** `head`'s headers with the `Trailer` field, and no length, the response's own included. */
+function trailerHead(res: NodeResponse, head: ResponseHead, trailers: ResponseTrailers): OutgoingHttpHeaders {
+  const headers: OutgoingHttpHeaders = { ...(head.headers as OutgoingHttpHeaders), trailer: trailers.names.join(', ') }
+  delete headers['content-length']
+  res.removeHeader('content-length')
+  return headers
+}
+
+/**
+ * Writes the body, then the trailers, then ends the response: the trailers are computed once the last chunk has been
+ * written to it. The answer has left when the response finishes; one that closes first was cut.
+ */
+function sendTrailing(
+  res: NodeResponse,
+  source: NodeJS.ReadableStream,
+  trailers: ResponseTrailers,
+  hooks: SendHooks,
+  logger: Logger,
+): void {
+  const failed = reportFailure(res, logger)
+  if (destroyed(res)) {
+    source.once('error', failed)
+    ;(source as { destroy?: () => void }).destroy?.()
+    hooks.sent(false)
+    return
+  }
+  hooks.cancelWith(() => destroy(res))
+
+  let settled = false
+  let ended = false
+  const sent = (whole: boolean): void => {
+    if (!settled) {
+      settled = true
+      hooks.sent(whole)
+    }
+  }
+  // Node reports an HTTP/2 stream the client cancelled as finished: the answer left only once it was ended here.
+  answerOf(res).once('finish', () => sent(ended))
+  onceClose(res, () => sent(!cutShort(res)))
+
+  pipelineTo(source, whileConnected(res), res as NodeJS.WritableStream, { end: false })
+    .then(() => trailers.values())
+    .then(values => {
+      // A response the client left takes nothing more.
+      if (!destroyed(res)) {
+        res.addTrailers(values)
+        ended = true
+        end(res)
+      }
+    })
+    .catch((err: Error) => {
+      failed(err)
+      destroy(res)
+    })
 }
 
 /**

@@ -965,6 +965,105 @@ describe('response headers', () => {
   })
 })
 
+describe('trailers', () => {
+  const refused = (err: unknown): { name: string; code: unknown; message: string } | { thrown: string } =>
+    err instanceof Error
+      ? { name: err.name, code: (err as { code?: unknown }).code, message: err.message.split('\n')[0] }
+      : { thrown: String(err) }
+
+  const trailers = new Router('/t')
+  trailers.get('/refuse').handler(ctx => {
+    try {
+      ctx.trailer(ctx.req.query('name') ?? '', () => 'v')
+    } catch (err) {
+      return refused(err)
+    }
+    return { thrown: 'nothing' }
+  })
+  trailers.get('/not-a-function').handler(ctx => {
+    try {
+      ctx.trailer('x-sum', 'abc' as never)
+    } catch (err) {
+      return refused(err)
+    }
+    return { thrown: 'nothing' }
+  })
+  trailers.get('/has').handler(ctx => {
+    ctx.trailer('X-Sum', () => 'v')
+    const before = [ctx.hasTrailer('x-sum'), ctx.hasTrailer('X-SUM'), ctx.hasTrailer('x-other')]
+    ctx.removeTrailer('X-sum')
+    return { before, after: ctx.hasTrailer('x-sum') }
+  })
+
+  const served = createWebApplication()
+    .logger(b => b.use(newNoopLogger()))
+    .mount(trailers)
+
+  beforeAll(async () => {
+    await served.bootstrap()
+  })
+
+  afterAll(async () => {
+    await served.close()
+  })
+
+  const refusalOf = async (name: string): Promise<unknown> =>
+    (await served.request(`/t/refuse?name=${encodeURIComponent(name)}`)).json()
+
+  it.each(['connection', 'Transfer-Encoding', 'trailer', 'http2-settings'])(
+    'refuses a trailer that describes the connection: %s',
+    async name => {
+      expect(await refusalOf(name)).toEqual({
+        name: 'ErrConfiguration',
+        code: 'ERR_CONFIGURATION',
+        message: `Cannot set trailer "${name}": it describes the connection, which the server writes itself`,
+      })
+    },
+  )
+
+  it.each([
+    'Content-Length',
+    'set-cookie',
+    'authorization',
+    'host',
+    'cache-control',
+    'max-forwards',
+    'content-encoding',
+    'content-type',
+    'content-range',
+  ])('refuses a trailer a recipient needs before the body: %s', async name => {
+    expect(await refusalOf(name)).toEqual({
+      name: 'ErrConfiguration',
+      code: 'ERR_CONFIGURATION',
+      message: `Cannot set trailer "${name}": a recipient needs it before the body`,
+    })
+  })
+
+  it('refuses a trailer name that is not a field name', async () => {
+    expect(await refusalOf('x checksum')).toEqual({
+      name: 'ErrConfiguration',
+      code: 'ERR_CONFIGURATION',
+      message: 'Cannot set trailer "x checksum": it is not a field name',
+    })
+  })
+
+  it('refuses a trailer value that is not a function', async () => {
+    const res = await served.request('/t/not-a-function')
+
+    expect(await res.json()).toEqual({
+      name: 'ErrConfiguration',
+      code: 'ERR_CONFIGURATION',
+      message: 'Cannot set trailer "x-sum": its value must be a function, not a string',
+    })
+  })
+
+  it('tells whether a trailer is set, in any case', async () => {
+    const res = await served.request('/t/has')
+
+    expect(await res.json()).toEqual({ before: [true, true, false], after: false })
+  })
+})
+
 describe('withholdValidators', () => {
   const restores = new Map<string, () => void>()
   let restored: string | undefined

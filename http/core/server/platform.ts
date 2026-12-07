@@ -17,10 +17,20 @@ export interface NodeContextPlatform {
 /** What `ctx.platform` is: narrow on `name` to reach a runtime's own members. */
 export type ContextPlatform = FetchContextPlatform | NodeContextPlatform
 
+/** The trailer fields of an answer: their names, known before the body, and their values, computed after it. */
+export interface ResponseTrailers {
+  /** Lower-case, as the `Trailer` field announces them. */
+  readonly names: readonly string[]
+  /** Computes the values once the whole body has been written; never rejects. A name it leaves out is not sent. */
+  values(): Promise<Readonly<Record<string, string>>>
+}
+
 /** The status and headers of an answer, lower-case names. */
 export interface ResponseHead {
   readonly status: number
   readonly headers: Readonly<Record<string, string | readonly string[]>>
+  /** The answer's trailers. A platform that cannot send them for this request leaves the head as it is and calls nothing. */
+  readonly trailers?: ResponseTrailers
 }
 
 /** What the engine hands `respond`: how to say the answer has left, and how to cut it while it streams. */
