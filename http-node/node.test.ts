@@ -314,6 +314,49 @@ describe('the Node application', () => {
     expect(await expectingGet(address.port, '/hi')).toEqual({ events: ['202'], body: 'mine' })
   })
 
+  it('leaves checkContinue to a listener added through app.instance once it runs, never reaching a route', async () => {
+    let reached = 0
+    const built = app().mount(
+      new Router('/counted').get('/').handler(() => {
+        reached += 1
+        return 'counted'
+      }),
+    )
+    const { address } = await built.run({ host: '127.0.0.1', port: 0 })
+    ;(built.instance as NetServer).on('checkContinue', (_req: IncomingMessage, res: ServerResponse) => {
+      res.writeHead(202)
+      res.end('mine')
+    })
+
+    expect(await expectingGet(address.port, '/counted')).toEqual({ events: ['202'], body: 'mine' })
+    expect(reached).toBe(0)
+  })
+
+  it('leaves one Expect request to a one-shot listener prepended through app.instance, and the next to the route', async () => {
+    let reached = 0
+    const built = app().mount(
+      new Router('/counted').get('/').handler(() => {
+        reached += 1
+        return 'counted'
+      }),
+    )
+    const { address } = await built.run({ host: '127.0.0.1', port: 0 })
+    ;(built.instance as NetServer).prependOnceListener(
+      'checkContinue',
+      (_req: IncomingMessage, res: ServerResponse) => {
+        res.writeHead(202)
+        res.end('mine')
+      },
+    )
+
+    const first = await expectingGet(address.port, '/counted')
+    const reachedByFirst = reached
+    const next = await expectingGet(address.port, '/counted')
+
+    expect([first, reachedByFirst]).toEqual([{ events: ['202'], body: 'mine' }, 0])
+    expect([next, reached]).toEqual([{ events: ['200'], body: 'counted' }, 1])
+  })
+
   it('emits request to native observers for an Expect request too', async () => {
     const built = app()
     const { address } = await built.run({ host: '127.0.0.1', port: 0 })

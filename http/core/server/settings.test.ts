@@ -191,11 +191,19 @@ describe('resolveServerSettings', () => {
   })
 
   it('refuses http2 with no adapter, pointing at both adapters', () => {
-    const resolve = () => resolveServerSettings({ http2: true })
+    let failure: unknown
+    try {
+      resolveServerSettings({ http2: true })
+    } catch (err) {
+      failure = err
+    }
 
-    expect(resolve).toThrow('Cannot build the server: "http2" is not a setting of the fetch application')
-    expect(resolve).toThrow(
-      'Pass adapter: node() from "@caffeinejs/http-node" or adapter: bun() from "@caffeinejs/http-bun" to createWebApplication() to serve HTTP/2',
+    expect((failure as Error | undefined)?.message).toBe(
+      'Cannot build the server: "http2" is not a setting of the fetch application\nPossible Solutions:\n' +
+        '  - Pass adapter: node() from "@caffeinejs/http-node" or adapter: bun() from "@caffeinejs/http-bun" to ' +
+        'createWebApplication() to serve HTTP/2\n' +
+        '  - Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, ' +
+        'fetchWaitUntil from ".server(...)"',
     )
   })
 

@@ -48,14 +48,24 @@ export function node(): NodeAdapter {
           }
 
           // Marked and handed on as a request: its 100 goes out when its body is first read, and native `request`
-          // observers still see it. A listener the server callback added owns these requests instead, as on a bare
-          // Node server. One arriving while the callback runs gets Node's own 100.
+          // observers still see it. A listener the server callback or `app.instance` added owns these requests
+          // instead, as on a bare Node server. One arriving while the callback runs gets Node's own 100.
           if (http.listenerCount('checkContinue') === 0) {
             const emitter = http as EventEmitter
-            emitter.on('checkContinue', (req: unknown, res: NodeResponse) => {
+            const emit = emitter.emit.bind(emitter)
+            // Kept so Node hands these requests over rather than send its own 100: who answers is decided in `emit`.
+            const listener = (): void => undefined
+            emitter.on('checkContinue', listener)
+            // Decided before any listener runs: Node removes a one-shot listener before calling it.
+            emitter.emit = (event: string | symbol, ...args: unknown[]): boolean => {
+              const listeners = event === 'checkContinue' ? emitter.rawListeners(event) : []
+              if (listeners.length !== 1 || listeners[0] !== listener) {
+                return emit(event, ...args)
+              }
+              const [req, res] = args as [unknown, NodeResponse]
               platform.continuing.add(res)
-              emitter.emit('request', req, res)
-            })
+              return emit('request', req, res)
+            }
           }
 
           return new NodeServer(http, server, listen, open, context.logger)

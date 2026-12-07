@@ -26,11 +26,15 @@ export async function startBun(
       while ((end = buffered.indexOf('\n')) !== -1) {
         const text = buffered.slice(0, end)
         buffered = buffered.slice(end + 1)
-        // The logger's own lines are not JSON: only the fixture's is.
+        // Only the fixture's line names an origin: a log line, JSON or not, is passed over.
+        let origin: unknown
         try {
-          resolve((JSON.parse(text) as { origin: string }).origin)
+          origin = (JSON.parse(text) as { origin?: unknown } | null)?.origin
         } catch {
           continue
+        }
+        if (typeof origin === 'string') {
+          resolve(origin)
         }
       }
     })

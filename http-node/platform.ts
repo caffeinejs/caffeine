@@ -66,8 +66,11 @@ interface BodyState {
   drain?: (dropped: (bytes: number) => void) => void
   /** An HTTP/2 stream read on after its answer ({@link stop}): a later stop leaves it to that read. */
   readingOn?: boolean
-  /** Set while the client holds its body back for a 100 Continue: the first read of the body sends it. */
-  awaitsContinue?: boolean
+  /**
+   * Set while the client holds its body back for a 100 Continue, which the first read of the body sends: sends it now,
+   * or drops it with `false`, once.
+   */
+  awaitsContinue?: (send: boolean) => void
 }
 
 const bodies = new WeakMap<NodeResponse, BodyState>()
@@ -661,8 +664,14 @@ function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
 function keepWhileRead(res: NodeResponse): void {
   const state = bodies.get(res)
   // A body the client still holds back was never asked for, unless the route takes it for its answer now: refused.
-  if (state?.awaitsContinue === true && state.hold?.() !== true) {
-    stop(res)
+  // Taken, its 100 goes out before the answer's head: an HTTP/2 stream starts the answer's read only on a later tick.
+  if (state?.awaitsContinue !== undefined) {
+    const settle = state.awaitsContinue
+    if (state.hold?.() === true) {
+      settle(true)
+    } else {
+      stop(res)
+    }
   }
   // A refused body closes the connection after the answer, without a reset under a client still sending.
   if (state?.stopped === true) {
@@ -736,7 +745,7 @@ function dropUnread(res: NodeResponse, limit: ByteSize): void {
 function stop(res: NodeResponse): void {
   const state = bodies.get(res)
   // What the platform reads from here on is the client's to send unasked: never a reason for a 100.
-  withholdContinue(res, state)
+  state?.awaitsContinue?.(false)
   if (state !== undefined) {
     state.stopped = true
   }
@@ -807,26 +816,34 @@ function stop(res: NodeResponse): void {
  * own request. On HTTP/2 the request reads by resuming its stream, so the stream is where every reader pulls.
  */
 function armContinue(res: NodeResponse, state: BodyState): void {
-  state.awaitsContinue = true
   const source = (res instanceof Http2ServerResponse ? res.stream : res.req) as Readable
-  // Once: the first call restores `Readable.prototype.read`, as `linger` restores `destroySoon`.
-  source.read = (size?: number) => {
-    Reflect.deleteProperty(source, 'read')
-    if (state.awaitsContinue === true && !res.headersSent) {
-      state.awaitsContinue = false
+  // The source's own `read`, as a custom request class may set one, is put back as it was, as `linger` restores
+  // `destroySoon`; without one, `Readable.prototype.read` is read again.
+  const own = Object.getOwnPropertyDescriptor(source, 'read')
+  const settle = (send: boolean): void => {
+    if (state.awaitsContinue !== settle) {
+      return
+    }
+    state.awaitsContinue = undefined
+    if (own === undefined) {
+      Reflect.deleteProperty(source, 'read')
+    } else {
+      Object.defineProperty(source, 'read', own)
+    }
+    if (send && !res.headersSent) {
       res.writeContinue()
     }
-    return source.read(size)
   }
-}
-
-/** Sends no 100 Continue for `res` from here on: its body is refused, or its answer has begun. */
-function withholdContinue(res: NodeResponse, state: BodyState | undefined): void {
-  if (state?.awaitsContinue !== true) {
-    return
-  }
-  state.awaitsContinue = false
-  Reflect.deleteProperty((res instanceof Http2ServerResponse ? res.stream : res.req) as Readable, 'read')
+  state.awaitsContinue = settle
+  // Defined, not assigned: an own `read` may be read-only.
+  Object.defineProperty(source, 'read', {
+    configurable: true,
+    writable: true,
+    value: (size?: number) => {
+      settle(true)
+      return source.read(size)
+    },
+  })
 }
 
 /**

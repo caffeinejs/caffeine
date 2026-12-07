@@ -106,8 +106,9 @@ describe('BunHostedServer', () => {
     )
 
     expect(failure).toBeInstanceOf(ErrConfiguration)
-    expect((failure as Error).message.split('\n')[0]).toBe(
-      'Cannot serve HTTP/2 on a Unix socket: Bun serves it on a TCP port only',
+    expect((failure as Error).message).toBe(
+      'Cannot serve HTTP/2 on a Unix socket: Bun serves it on a TCP port only\nPossible Solutions:\n' +
+        '  - Listen on a host and port\n  - Leave http2 out',
     )
   })
 })

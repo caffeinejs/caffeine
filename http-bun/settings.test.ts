@@ -71,26 +71,24 @@ describe('resolveBunServerSettings', () => {
   })
 
   it('refuses an http2 that is not a boolean, such as node:http2 options', () => {
-    const lines = refusal({ http2: { allowHTTP1: true } }).split('\n')
-
-    expect(lines[0]).toBe('Cannot set http2: it must be true or false, not an object')
-    expect(lines).toContain('  - Write http2: true')
+    expect(refusal({ http2: { allowHTTP1: true } })).toBe(
+      'Cannot set http2: it must be true or false, not an object\nPossible Solutions:\n  - Write http2: true',
+    )
   })
 
   it('refuses an http1 that is not a boolean', () => {
-    const lines = refusal({ http2: true, http1: 'no' }).split('\n')
-
-    expect(lines[0]).toBe('Cannot set http1: it must be true or false, not a string')
-    expect(lines).toContain('  - Write http1: false to refuse HTTP/1.x clients')
+    expect(refusal({ http2: true, http1: 'no' })).toBe(
+      'Cannot set http1: it must be true or false, not a string\nPossible Solutions:\n' +
+        '  - Write http1: false to refuse HTTP/1.x clients',
+    )
   })
 
   it('refuses http1 false without http2', () => {
     for (const settings of [{ http1: false }, { http1: false, http2: false }]) {
-      const lines = refusal(settings).split('\n')
-
-      expect(lines[0]).toBe('Cannot set http1 to false without http2: true: the server would refuse every connection')
-      expect(lines).toContain('  - Add http2: true')
-      expect(lines).toContain('  - Leave http1 out')
+      expect(refusal(settings)).toBe(
+        'Cannot set http1 to false without http2: true: the server would refuse every connection\n' +
+          'Possible Solutions:\n  - Add http2: true\n  - Leave http1 out',
+      )
     }
   })
 

@@ -444,15 +444,36 @@ describe('bun() on Bun', { timeout: 30_000 }, () => {
     expect(await h1.json()).toEqual(WHO)
   })
 
-  it('refuses an HTTP/1.1 client with 505 with http2: true and http1: false, never reaching a route', async () => {
+  it('serves HTTP/2 with http2: true and http1: false', async () => {
     const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
 
     const h2 = await getHTTP2(origin, '/who')
-    const h1 = await fetch(`${origin}/who`)
 
     expect(h2.status).toBe(200)
     expect(JSON.parse(h2.body)).toEqual(WHO)
-    expect(h1.status).toBe(505)
-    expect(await h1.text()).toBe('')
   })
+
+  it('never answers an HTTP/1.1 client from a route with http2: true and http1: false', async () => {
+    const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+
+    const outcome = await fetch(`${origin}/who`).then(
+      async res => `${res.status} ${await res.text()}`,
+      () => 'refused',
+    )
+
+    // Refused, as RFC 9113 §3.3 has it, or Bun's empty 505 (H2-BUN-05).
+    expect(['refused', '505 ']).toContain(outcome)
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05 (an HTTP/1.1 505). A release that fixes it turns this red: drop
+  // the flag then.
+  it(
+    'refuses an HTTP/1.1 client with http2: true and http1: false as a connection error',
+    { fails: true },
+    async () => {
+      const { origin } = await serve({ listen: { host: '127.0.0.1', port: 0 }, http2: true, http1: false })
+
+      await expect(fetch(`${origin}/who`)).rejects.toThrow(new TypeError('fetch failed'))
+    },
+  )
 })

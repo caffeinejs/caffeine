@@ -116,16 +116,18 @@ describe('RFC 9113 §3.3 an HTTP/1.1 request to a server that speaks only HTTP/2
   afterAll(() => (closed ? undefined : served.close()))
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
-  it(
-    'is not answered as HTTP/1.1: the server sends SETTINGS and GOAWAY, then closes the connection',
-    { fails: ADAPTER === 'bun' },
-    async () => {
-      const received = await writeCleartext(served, REQUEST)
+  it('is not answered as HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
+    const received = await writeCleartext(served, REQUEST)
 
-      expect(received.toString('latin1').startsWith('HTTP/1.1')).toBe(false)
-      expect(frameTypes(received)).toEqual([FrameType.SETTINGS, FrameType.GOAWAY])
-    },
-  )
+    expect(received.toString('latin1').startsWith('HTTP/1.1')).toBe(false)
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
+  it('sends SETTINGS and GOAWAY, then closes the connection', { fails: ADAPTER === 'bun' }, async () => {
+    const received = await writeCleartext(served, REQUEST)
+
+    expect(frameTypes(received)).toEqual([FrameType.SETTINGS, FrameType.GOAWAY])
+  })
 
   it('does not reach the handler of the HTTP/1.1 request', async () => {
     await writeCleartext(served, REQUEST)

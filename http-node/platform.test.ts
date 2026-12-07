@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { once } from 'node:events'
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
+import { IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
@@ -784,6 +784,48 @@ describe('the Node platform', () => {
     socket.destroy()
 
     expect(answer.startsWith('HTTP/1.1 200 OK')).toBe(true)
+  })
+
+  it('keeps the own read of a custom request class, for a request sent its 100 and for one refused', async () => {
+    let called = false
+    const made: IncomingMessage[] = []
+    const reads = new WeakMap<IncomingMessage, unknown>()
+    class Counting extends IncomingMessage {
+      constructor(socket: Socket) {
+        super(socket)
+        const read = this.read.bind(this)
+        const own = (size?: number): unknown => {
+          called = true
+          return read(size)
+        }
+        // Configurable but not writable: an own method a class may define as well as assign.
+        Object.defineProperty(this, 'read', { value: own, configurable: true, writable: false })
+        reads.set(this, own)
+        made.push(this)
+      }
+    }
+    const routes = new Router('/a')
+    routes
+      .post('/count')
+      .body('buffer')
+      .handler(ctx => String((ctx.req.body() as Uint8Array).byteLength))
+    const { port } = await serve(routes, { settings: { http: { IncomingMessage: Counting } } })
+
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+    const continued = receive(socket, /^HTTP\/1\.1 100 Continue\r\n\r\n/)
+    socket.write(expecting('/a/count', 4))
+    await continued
+    const answered = receive(socket, /\r\n\r\n4$/)
+    socket.write('ping')
+    const answer = await answered
+    socket.destroy()
+    const refused = await raw(port, expecting('/a/nowhere', 4))
+
+    expect(answer.startsWith('HTTP/1.1 200 OK')).toBe(true)
+    expect(refused.startsWith('HTTP/1.1 404')).toBe(true)
+    expect(called).toBe(true)
+    expect(made.map(req => req.read === reads.get(req))).toEqual([true, true])
   })
 
   it('sends the 100 when a hook reads the HTTP/2 stream of ctx.platform.incoming itself', async () => {

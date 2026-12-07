@@ -270,10 +270,11 @@ describe.each(TRANSPORTS)('RFC 7578 multipart/form-data over %s', transport => {
   })
   afterAll(() => served.close())
 
-  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-03. A release that fixes it turns this red: drop the flag then.
-  it('reads back a field and a file sent in three DATA chunks exactly', { fails: ADAPTER === 'bun' }, async () => {
-    const content = 'line one\nline two\n'.repeat(50)
-    const body = encode([field('title', 'hello'), file('doc', 'notes.txt', content, 'text/plain')], BOUNDARY)
+  const CONTENT = 'line one\nline two\n'.repeat(50)
+
+  /** Sends a field and a `text/plain` file in three DATA chunks: the status, and what the route read back. */
+  async function sendForm(): Promise<{ status: number; read: unknown }> {
+    const body = encode([field('title', 'hello'), file('doc', 'notes.txt', CONTENT, 'text/plain')], BOUNDARY)
     const third = Math.ceil(body.length / 3)
     const chunks = [body.subarray(0, third), body.subarray(third, 2 * third), body.subarray(2 * third)]
     expect(chunks.map(chunk => chunk.length).reduce((a, b) => a + b, 0)).toBe(body.length)
@@ -283,12 +284,24 @@ describe.each(TRANSPORTS)('RFC 7578 multipart/form-data over %s', transport => {
       { ':method': 'POST', ':path': '/form', 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
       chunks,
     )
+    return { status: answer.status, read: JSON.parse(answer.body.toString()) }
+  }
 
-    expect(answer.status).toBe(200)
-    expect(JSON.parse(answer.body.toString())).toEqual([
+  it('reads back a field and a file sent in three DATA chunks exactly', async () => {
+    const { status, read } = await sendForm()
+
+    expect(status).toBe(200)
+    expect(read).toEqual([
       ['title', 'hello'],
-      ['doc', { filename: 'notes.txt', type: 'text/plain', text: content }],
+      ['doc', { filename: 'notes.txt', type: expect.any(String), text: CONTENT }],
     ])
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-03. A release that fixes it turns this red: drop the flag then.
+  it('reads back the media type of a file part as it was sent', { fails: ADAPTER === 'bun' }, async () => {
+    const { read } = await sendForm()
+
+    expect((read as [string, { type: string }][])[1][1].type).toBe('text/plain')
   })
 })
 
@@ -346,6 +359,12 @@ describe.each(TRANSPORTS)('RFC 9110 §15.4 redirection over %s', transport => {
     expect(answer.headers.location).toBe(h1.headers.get('location'))
     expect(answer.body.equals(h1Body)).toBe(true)
     expect(answer.end).toEqual({ kind: 'end' })
+    // A 302 may carry content: Node ends this empty one with a DATA frame of no bytes, Bun ends it on its HEADERS.
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/old'))
+    expect(frames[0]!.type).toBe(FrameType.HEADERS)
+    expect(frames.filter(f => f.type === FrameType.DATA).reduce((bytes, f) => bytes + f.payload.length, 0)).toBe(0)
+    expect(frames.filter(f => f.type === FrameType.RST_STREAM || f.type === FrameType.GOAWAY)).toEqual([])
+    expect(frames.at(-1)!.flags & Flag.END_STREAM).toBe(Flag.END_STREAM)
   })
 })
 
