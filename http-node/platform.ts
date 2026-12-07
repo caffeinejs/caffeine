@@ -505,10 +505,10 @@ function readerOf(incoming: Readable): BodyReader {
   let failure: unknown
   let cancelled = false
 
+  // Every failure reaches the reads through `finished`: one the stream emits again after it would otherwise throw.
+  incoming.on('error', () => undefined)
   const cleanup = finished(incoming, err => {
     cleanup()
-    // A stream that fails again after it finished would otherwise throw its error.
-    incoming.on('error', () => undefined)
     if (cancelled) {
       return
     }
@@ -525,11 +525,7 @@ function readerOf(incoming: Readable): BodyReader {
     pending?.reject(failure)
   })
 
-  incoming.pause()
-  incoming.on('data', (chunk: Buffer | string) => {
-    if (cancelled) {
-      return
-    }
+  const onData = (chunk: Buffer | string): void => {
     // As `Uint8Array`, so that `slice()` copies.
     const value =
       typeof chunk === 'string'
@@ -550,7 +546,9 @@ function readerOf(incoming: Readable): BodyReader {
     if (queued >= highWaterMark) {
       incoming.pause()
     }
-  })
+  }
+  incoming.pause()
+  incoming.on('data', onData)
 
   return {
     read: () => {
@@ -580,6 +578,8 @@ function readerOf(incoming: Readable): BodyReader {
       sizes.length = 0
       waiting?.resolve(BODY_DONE)
       waiting = undefined
+      // Node still hands over what it buffered once the stream is destroyed: nothing of it is taken.
+      incoming.off('data', onData)
       // As `Readable.toWeb` does: the reason goes to `destroy` as it is.
       incoming.destroy(reason as Error | undefined)
       return Promise.resolve()

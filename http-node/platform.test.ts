@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
-import { Readable } from 'node:stream'
+import { duplexPair, Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { CaffeineIoC, Scopes } from '@caffeinejs/di'
@@ -940,6 +940,66 @@ describe('the Node platform', () => {
       cause: { code: 'ERR_STREAM_PREMATURE_CLOSE' },
     })
     socket.destroy()
+  })
+
+  // A read that starts after the client left fails at once, rather than wait for bytes that never come.
+  it('fails a read of a streamed body that starts after the client left', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const failure = Promise.withResolvers<unknown>()
+    const routes = new Router('/a')
+    routes
+      .post('/late')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        // Not `once()`, which rejects on the `error` a client leaving emits.
+        const incoming = ctx.platform.incoming
+        const closed = new Promise(resolve => incoming.once('close', resolve))
+        firstRead.resolve()
+        await closed
+        await reader.read().then(
+          () => failure.resolve(undefined),
+          (err: unknown) => failure.resolve(err),
+        )
+        return 'late'
+      })
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.write('POST /a/late HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+    await firstRead.promise
+    socket.destroy()
+
+    expect(await failure.promise).toBeInstanceOf(Error)
+  })
+
+  // A connection that is no socket, such as a stream handed to the server, has no connection to read the rest on: a
+  // route that cancels a read it started destroys the request, and nothing more of it is read.
+  it('destroys the request of a connection that is no socket when the route cancels a read it started', async () => {
+    const destroyed = Promise.withResolvers<boolean>()
+    const routes = new Router('/a')
+    routes
+      .post('/cancel')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        await reader.cancel()
+        destroyed.resolve(ctx.platform.incoming.destroyed)
+        return 'cancelled'
+      })
+    const { app } = await serve(routes)
+    const [client, server] = duplexPair()
+    client.on('error', () => undefined)
+
+    ;(app.instance as NetServer).emit('connection', server)
+    client.write('POST /a/cancel HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+
+    expect(await destroyed.promise).toBe(true)
+    client.destroy()
   })
 
   // A text answer needs nothing from the request scope once Node holds it: ending the scope then keeps a slow reader
