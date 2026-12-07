@@ -1,4 +1,5 @@
 import type { CookieSecret } from '../../../../cookie/signer.js'
+import { nowSeconds } from '../series_token.js'
 import { sealCookie, unsealCookie } from './_sealed_cookie.js'
 
 export interface RemoteAuthenticationState {
@@ -26,7 +27,13 @@ export async function encodeState(
   secret: CookieSecret,
   scheme: string,
 ): Promise<string> {
-  return sealCookie(value as unknown as Record<string, unknown>, 'oidc-state+jwt', secret, scheme, STATE_TTL_SECONDS)
+  return sealCookie(
+    value as unknown as Record<string, unknown>,
+    'oidc-state+jwt',
+    secret,
+    scheme,
+    nowSeconds() + STATE_TTL_SECONDS,
+  )
 }
 
 export async function decodeState(

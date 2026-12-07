@@ -16,6 +16,7 @@ import {
 import { sealingSecrets, type OpenedJWT, type SealingSecret } from '../internal/sealed_jwt.js'
 import {
   newSeriesToken,
+  nowSeconds,
   parseToken,
   readSeriesToken,
   rotateSeriesToken,
@@ -298,7 +299,9 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
       persistent,
     }
 
-    await this.#writeSealed(ctx, payload, ttl)
+    // The token's `exp` and the cookie's `Max-Age` count whole seconds.
+    const span = truncate(ttl, Second)
+    await this.#writeSealed(ctx, payload, nowSeconds() + span / Second, span)
   }
 
   /**
@@ -310,30 +313,24 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
    */
   async #resealSession(ctx: IContext, session: OpenedJWT<SessionPayload>): Promise<void> {
     const { scheme, claims, roleClaimType, persistent } = session.claims
-    const ttl = (session.exp - Math.floor(Date.now() / 1000)) * Second
+    const left = (session.exp - nowSeconds()) * Second
 
-    if (persistent === undefined || ttl <= 0) {
+    if (persistent === undefined || left <= 0) {
       return
     }
 
-    await this.#writeSealed(ctx, { scheme, claims, roleClaimType, persistent }, ttl)
+    await this.#writeSealed(ctx, { scheme, claims, roleClaimType, persistent }, session.exp, left)
   }
 
-  async #writeSealed(ctx: IContext, payload: SessionPayload, ttl: Duration): Promise<void> {
-    // The token's `exp` and the cookie's `Max-Age` count whole seconds.
-    const span = truncate(ttl, Second)
-    const sealed = await sealSession(
-      payload as unknown as Record<string, unknown>,
-      this.#secrets,
-      this.#name,
-      span / Second,
-    )
+  /** `exp` is when the token expires, in seconds since the epoch, and `maxAge` the `Max-Age` of a persistent cookie. */
+  async #writeSealed(ctx: IContext, payload: SessionPayload, exp: number, maxAge: Duration): Promise<void> {
+    const sealed = await sealSession(payload as unknown as Record<string, unknown>, this.#secrets, this.#name, exp)
     // Persistent cookie carries Max-Age; a session cookie omits it and dies with the browser. Either
     // way the sealed token's own `exp` is the hard cap, so a surviving cookie past expiry still fails.
     ctx.cookie(
       this.options.cookieName!,
       sealed,
-      this.#cookieOpts(ctx, this.options.cookieName!, payload.persistent === true ? span : undefined),
+      this.#cookieOpts(ctx, this.options.cookieName!, payload.persistent === true ? maxAge : undefined),
     )
     noStore(ctx)
   }

@@ -14,6 +14,7 @@ import { ForwardAuthenticationHandler } from '../forward/forward.js'
 import { sanitizeSchemeName } from '../internal/remote/config.js'
 import { claimsToSession, encodeSession } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
+import { nowSeconds } from '../internal/series_token.js'
 import { OIDCAuthenticationHandler } from './oidc.js'
 import { OIDCRoutesRef } from './oidc_routes_ref.js'
 import { resolveOIDCOptions } from './options.js'
@@ -154,7 +155,7 @@ describe('two OIDC strategies on default configuration', () => {
 
   it("T-MULTI-05: cannot read the other strategy's session even sharing a secret", async () => {
     const session = claimsToSession([new Claim('sub', 'u1', GOOGLE)], 'Google')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Google', 3600)
+    const cookie = await encodeSession(session, SESSION_SECRET, 'Google', nowSeconds() + 3600)
 
     // Presented under Okta's own cookie name, so the name check cannot be what rejects it.
     const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
@@ -200,7 +201,7 @@ describe('two OIDC strategies on default configuration', () => {
     // Sealed with Okta's key so it decrypts, but claiming Google inside. The payload check is
     // the backstop for a deployment that shares cookie names between strategies.
     const session = claimsToSession([new Claim('sub', 'u1', GOOGLE)], 'Google')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', 3600)
+    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', nowSeconds() + 3600)
 
     const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
 
@@ -211,7 +212,7 @@ describe('two OIDC strategies on default configuration', () => {
 
   it('accepts its own session', async () => {
     const session = claimsToSession([new Claim('sub', 'u1', OKTA)], 'Okta')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', 3600)
+    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', nowSeconds() + 3600)
 
     const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
 

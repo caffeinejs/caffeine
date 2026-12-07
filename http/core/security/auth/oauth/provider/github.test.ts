@@ -6,6 +6,7 @@ import { Claim } from '../../../index.js'
 import { AuthenticationBuilder } from '../../builder.js'
 import { encodeSession, claimsToSession } from '../../internal/remote/session_store.js'
 import { encodeState } from '../../internal/remote/state_store.js'
+import { nowSeconds } from '../../internal/series_token.js'
 import { OAuth2AuthenticationHandler } from '../oauth.js'
 import { GITHUB_ENDPOINTS, githubOAuth2Preset } from './github.js'
 
@@ -429,7 +430,7 @@ describe('cross-protocol isolation', () => {
       claimsToSession([new Claim('sub', 'u1', 'https://accounts.google.com')], 'Google'),
       SESSION_SECRET,
       'Google',
-      3600,
+      nowSeconds() + 3600,
     )
 
     const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: oidcCookie } }).ctx)
@@ -443,7 +444,7 @@ describe('cross-protocol isolation', () => {
       claimsToSession([new Claim('sub', 'u1', 'https://github.com')], 'SomeOtherStrategy'),
       SESSION_SECRET,
       SCHEME,
-      3600,
+      nowSeconds() + 3600,
     )
 
     const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookie } }).ctx)

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 
 import { encodeState, decodeState } from './state_store.js'
 import type { RemoteAuthenticationState } from './state_store.js'
@@ -49,6 +49,24 @@ describe('state_store', () => {
 
     expect(await decodeState(await encodeState(STATE, SECRET, SCHEME), [newer, SECRET], SCHEME)).toMatchObject(STATE)
     expect(await decodeState(await encodeState(STATE, [newer, SECRET], SCHEME), newer, SCHEME)).toMatchObject(STATE)
+  })
+
+  // The authorization round-trip has ten minutes, from when the state was sealed.
+  it('decodes a state for STATE_TTL_SECONDS after it was sealed, and not after', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const token = await encodeState(STATE, SECRET, SCHEME)
+
+      vi.setSystemTime(new Date('2026-01-01T00:09:59Z'))
+      await expect(decodeState(token, SECRET, SCHEME)).resolves.toMatchObject(STATE)
+
+      vi.setSystemTime(new Date('2026-01-01T00:10:00Z'))
+      await expect(decodeState(token, SECRET, SCHEME)).rejects.toMatchObject({ code: 'ERR_JWT_EXPIRED' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('preserves plain pkceMethod', async () => {

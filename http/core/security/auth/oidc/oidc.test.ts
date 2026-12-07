@@ -7,6 +7,7 @@ import type { IContext } from '../../../../context.js'
 import { Claim } from '../../index.js'
 import { decodeSession, encodeSession, claimsToSession, openSessionCookie } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
+import { nowSeconds } from '../internal/series_token.js'
 import { accessTokenHash } from './_at_hash.js'
 import { OIDCAuthenticationHandler } from './oidc.js'
 import type { OIDCAuthenticationOptions } from './options.js'
@@ -112,7 +113,7 @@ describe('OIDCAuthenticationHandler', () => {
     it('returns success with correct principal when session cookie is valid', async () => {
       const claims = [new Claim('sub', 'user1', ISSUER), new Claim('email', 'u@x.com', ISSUER)]
       const session = claimsToSession(claims, 'OIDC')
-      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, 3600)
+      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
 
       const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
       const { ctx } = makeCtx({ cookies: { __oidc_session: jwt } })
@@ -130,7 +131,7 @@ describe('OIDCAuthenticationHandler', () => {
         claimsToSession([new Claim('sub', 'user1', ISSUER)], 'OIDC'),
         SESSION_SECRET,
         SCHEME,
-        3600,
+        nowSeconds() + 3600,
       )
 
       const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ sessionSecret: [NEWER, SESSION_SECRET] }))
@@ -152,6 +153,36 @@ describe('OIDCAuthenticationHandler', () => {
       const current = makeCtx({ cookies: { __oidc_session: resealed } })
       await handler.authenticate(current.ctx)
       expect(current.cookie).not.toHaveBeenCalled()
+    })
+
+    // Ten minutes on, `Date.now` still reads the second before the one `new Date()` reads: what was sealed is copied,
+    // not recomputed.
+    it('keeps its expiry to the second when the clock turns over a second as it is sealed again', async () => {
+      const NEWER = 'a-newer-session-secret-of-32-characters-or-more'
+      const jwt = await encodeSession(
+        claimsToSession([new Claim('sub', 'user1', ISSUER)], 'OIDC'),
+        SESSION_SECRET,
+        SCHEME,
+        nowSeconds() + 3600,
+      )
+      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ sessionSecret: [NEWER, SESSION_SECRET] }))
+      const { ctx, cookie } = makeCtx({ cookies: { __oidc_session: jwt } })
+      const next = Math.ceil(Date.now() / 1000) * 1000 + 10 * Minute
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(next)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(next - 1)
+
+      try {
+        await handler.authenticate(ctx)
+      } finally {
+        now.mockRestore()
+        vi.useRealTimers()
+      }
+
+      const resealed = cookie.mock.calls[0]![1] as string
+      expect((await openSessionCookie(resealed, NEWER, SCHEME)).exp).toBe(
+        (await openSessionCookie(jwt, SESSION_SECRET, SCHEME)).exp,
+      )
     })
 
     it('returns fail() when session cookie is expired or tampered', async () => {
@@ -699,7 +730,7 @@ describe('OIDCAuthenticationHandler', () => {
     it('passes the configured role claim type through to the identity', async () => {
       const claims = [new Claim('groups', ['admin'], ISSUER)]
       const session = claimsToSession(claims, 'OIDC')
-      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, 3600)
+      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
 
       const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ roleClaimType: 'groups' }))
       const { ctx } = makeCtx({ cookies: { __oidc_session: jwt } })

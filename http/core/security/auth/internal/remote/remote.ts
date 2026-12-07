@@ -11,6 +11,7 @@ import { Claim, Identity, Principal } from '../../../identity.js'
 import { BaseAuthenticationHandler } from '../../handler.js'
 import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket } from '../../ticket.js'
 import { noStore } from '../no_store.js'
+import { nowSeconds } from '../series_token.js'
 import {
   challengeHeaders,
   type ChallengeMode,
@@ -242,14 +243,17 @@ export abstract class RemoteAuthenticationHandler<
 
     let session: RemoteAuthenticationSession
     // Set when an older secret opened the cookie: how to seal it again with the current one, before it expires.
-    let reseal: { exp: number; seal: (ttl: number) => Promise<string> } | undefined
+    let reseal: { exp: number; seal: () => Promise<string> } | undefined
     try {
       if (this.options.ticketStore) {
         const ref = await openTicketRef(cookie, this.options.sessionSecret, this.name)
         session = await this.#retrieveTicket(ref.key)
 
         if (ref.renew) {
-          reseal = { exp: ref.exp, seal: ttl => encodeTicketRef(ref.key, this.options.sessionSecret, this.name, ttl) }
+          reseal = {
+            exp: ref.exp,
+            seal: () => encodeTicketRef(ref.key, this.options.sessionSecret, this.name, ref.exp),
+          }
         }
       } else {
         const opened = await openSessionCookie(cookie, this.options.sessionSecret, this.name)
@@ -257,7 +261,10 @@ export abstract class RemoteAuthenticationHandler<
 
         if (opened.renew) {
           const sealed = { claims: opened.claims.claims, scheme: opened.claims.scheme }
-          reseal = { exp: opened.exp, seal: ttl => encodeSession(sealed, this.options.sessionSecret, this.name, ttl) }
+          reseal = {
+            exp: opened.exp,
+            seal: () => encodeSession(sealed, this.options.sessionSecret, this.name, opened.exp),
+          }
         }
       }
     } catch (e) {
@@ -284,9 +291,9 @@ export abstract class RemoteAuthenticationHandler<
 
     // Sealed again with the current secret, keeping its expiry, so a retired secret can go once the longest
     // session has run out.
-    const ttl = reseal === undefined ? 0 : reseal.exp - Math.floor(Date.now() / 1000)
+    const ttl = reseal === undefined ? 0 : reseal.exp - nowSeconds()
     if (reseal !== undefined && ttl > 0) {
-      ctx.cookie(this.options.sessionCookieName, await reseal.seal(ttl), this.cookieOpts(ttl * Second))
+      ctx.cookie(this.options.sessionCookieName, await reseal.seal(), this.cookieOpts(ttl * Second))
       noStore(ctx)
     }
 
@@ -758,9 +765,9 @@ export abstract class RemoteAuthenticationHandler<
       // session, so its entropy cannot be left to the store implementation.
       const key = randomBytes(32).toString('base64url')
       await store.store(key, { session, subject: identity.subject, tokens: identity.tokens }, ttl)
-      cookieValue = await encodeTicketRef(key, this.options.sessionSecret, this.name, ttl / Second)
+      cookieValue = await encodeTicketRef(key, this.options.sessionSecret, this.name, nowSeconds() + ttl / Second)
     } else {
-      cookieValue = await encodeSession(session, this.options.sessionSecret, this.name, ttl / Second)
+      cookieValue = await encodeSession(session, this.options.sessionSecret, this.name, nowSeconds() + ttl / Second)
     }
 
     ctx.cookie(this.options.sessionCookieName, cookieValue, this.cookieOpts(ttl))

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openJWT, sealJWT, unsealJWT } from './sealed_jwt.js'
+import { nowSeconds } from './series_token.js'
 
 const SECRET = 'test-session-secret-at-least-32-chars!!'
 const TYP = 'session+jwt'
@@ -27,7 +28,7 @@ describe('sealed tokens', () => {
   })
 
   it('opens what it sealed', async () => {
-    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
 
     await expect(unsealJWT(token, TYP, SECRET, INFO)).resolves.toMatchObject({ sub: 'ada' })
   })
@@ -36,14 +37,14 @@ describe('sealed tokens', () => {
   // deployment's secret from a variable to a file does not sign every user out.
   it('seals under a secret given as bytes, and opens it under the same secret given as text', async () => {
     const bytes = new TextEncoder().encode(SECRET)
-    const token = await sealJWT({ sub: 'ada' }, TYP, bytes, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, TYP, bytes, INFO, nowSeconds() + 60)
 
     await expect(unsealJWT(token, TYP, bytes, INFO)).resolves.toMatchObject({ sub: 'ada' })
     await expect(unsealJWT(token, TYP, SECRET, INFO)).resolves.toMatchObject({ sub: 'ada' })
   })
 
   it('does not open under another secret', async () => {
-    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
 
     await expect(unsealJWT(token, TYP, 'another-session-secret-at-least-32-chars', INFO)).rejects.toMatchObject({
       code: 'ERR_JWE_DECRYPTION_FAILED',
@@ -53,7 +54,7 @@ describe('sealed tokens', () => {
   // Two schemes usually share one secret, since it comes from one environment variable. The derivation label is
   // what keeps a session sealed by one of them from being a session at the other.
   it('does not open under another derivation label, the secret being the same', async () => {
-    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
 
     await expect(unsealJWT(token, TYP, SECRET, 'caffeine:test:session+jwt:Other')).rejects.toMatchObject({
       code: 'ERR_JWE_DECRYPTION_FAILED',
@@ -63,7 +64,7 @@ describe('sealed tokens', () => {
   // The type is checked by itself: a token that opens under the right key is still refused when it was sealed for
   // another purpose, so a state token can never stand in for a session.
   it('refuses a token sealed for another purpose, the key being the same', async () => {
-    const token = await sealJWT({ sub: 'ada' }, 'state+jwt', SECRET, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, 'state+jwt', SECRET, INFO, nowSeconds() + 60)
 
     await expect(unsealJWT(token, TYP, SECRET, INFO)).rejects.toMatchObject({
       code: 'ERR_JWT_CLAIM_VALIDATION_FAILED',
@@ -72,7 +73,7 @@ describe('sealed tokens', () => {
   })
 
   it('refuses a token with one byte of its ciphertext changed', async () => {
-    const segments = (await sealJWT({ sub: 'ada', roles: ['user'] }, TYP, SECRET, INFO, 60)).split('.')
+    const segments = (await sealJWT({ sub: 'ada', roles: ['user'] }, TYP, SECRET, INFO, nowSeconds() + 60)).split('.')
     const ciphertext = Buffer.from(segments[3], 'base64url')
     ciphertext[0] ^= 0x01
     segments[3] = ciphertext.toString('base64url')
@@ -86,7 +87,7 @@ describe('sealed tokens', () => {
   it('refuses a token past its lifetime', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+    const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
 
     vi.setSystemTime(new Date('2026-01-01T00:00:59Z'))
     await expect(unsealJWT(token, TYP, SECRET, INFO)).resolves.toMatchObject({ sub: 'ada' })
@@ -114,8 +115,8 @@ describe('sealed tokens', () => {
     const NEWER = 'a-newer-session-secret-at-least-32-chars'
 
     it('seals with the first and opens with any, saying when an older one did', async () => {
-      const sealedOld = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
-      const sealedNew = await sealJWT({ sub: 'ada' }, TYP, [NEWER, SECRET], INFO, 60)
+      const sealedOld = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
+      const sealedNew = await sealJWT({ sub: 'ada' }, TYP, [NEWER, SECRET], INFO, nowSeconds() + 60)
 
       await expect(openJWT(sealedOld, TYP, [NEWER, SECRET], INFO)).resolves.toMatchObject({
         claims: { sub: 'ada' },
@@ -128,7 +129,7 @@ describe('sealed tokens', () => {
     it('tells when the token expires', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, Date.UTC(2026, 0, 1) / 1000 + 60)
 
       const opened = await openJWT(token, TYP, SECRET, INFO)
 
@@ -140,7 +141,7 @@ describe('sealed tokens', () => {
     it('tries the next secret only when one fails to decrypt', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
       vi.setSystemTime(new Date('2026-01-01T00:01:01Z'))
 
       await expect(openJWT(token, TYP, [SECRET, NEWER], INFO)).rejects.toMatchObject({ code: 'ERR_JWT_EXPIRED' })
@@ -148,7 +149,7 @@ describe('sealed tokens', () => {
     })
 
     it('fails as the last secret failed when none opens it', async () => {
-      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, 60)
+      const token = await sealJWT({ sub: 'ada' }, TYP, SECRET, INFO, nowSeconds() + 60)
 
       await expect(openJWT(token, TYP, [NEWER, 'a-third-secret-at-least-32-characters'], INFO)).rejects.toMatchObject({
         code: 'ERR_JWE_DECRYPTION_FAILED',
@@ -156,7 +157,7 @@ describe('sealed tokens', () => {
     })
 
     it('refuses an empty list', async () => {
-      await expect(sealJWT({}, TYP, [], INFO, 60)).rejects.toThrow('the list of secrets is empty')
+      await expect(sealJWT({}, TYP, [], INFO, nowSeconds() + 60)).rejects.toThrow('the list of secrets is empty')
     })
   })
 })

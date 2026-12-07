@@ -1,8 +1,9 @@
-import { Day, Hour, Millisecond, Second } from '@caffeinejs/std/duration'
+import { Day, Hour, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
 import { Claim, Identity, Principal } from '../../index.js'
+import { nowSeconds } from '../internal/series_token.js'
 import { AuthenticationTicket } from '../ticket.js'
 import { openSession, sealSession } from './_session_cookie.js'
 import { CookieAuthenticationHandler } from './cookie.js'
@@ -627,6 +628,27 @@ describe('CookieAuthenticationHandler', () => {
       await expect(openSession(resealed, SECRET, 'Cookie')).rejects.toThrow()
     })
 
+    // Ten minutes on, `Date.now` still reads the second before the one `new Date()` reads: what was sealed is copied,
+    // not recomputed.
+    it('keeps its expiry to the second when the clock turns over a second as it is sealed again', async () => {
+      const { value } = await sealedFor(false)
+      const { ctx, setCookie } = makeCtx(value)
+      const next = Math.ceil(Date.now() / 1000) * 1000 + 10 * Minute
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(next)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(next - 1)
+
+      try {
+        await rotated().authenticate(ctx)
+      } finally {
+        now.mockRestore()
+        vi.useRealTimers()
+      }
+
+      const resealed = setCookie.mock.calls[0]![1] as string
+      expect((await openSession(resealed, NEWER, 'Cookie')).exp).toBe((await openSession(value, SECRET, 'Cookie')).exp)
+    })
+
     it('keeps a persistent session persistent, for the time it has left', async () => {
       const { value } = await sealedFor(true)
       const { ctx, setCookie } = makeCtx(value)
@@ -670,7 +692,7 @@ describe('CookieAuthenticationHandler', () => {
         { scheme: 'Cookie', claims: [{ type: 'sub', value: 'u1', issuer: '' }], roleClaimType: 'roles' },
         SECRET,
         'Cookie',
-        THIRTY_DAYS / Second,
+        nowSeconds() + THIRTY_DAYS / Second,
       )
       const { ctx, setCookie } = makeCtx(legacy)
 

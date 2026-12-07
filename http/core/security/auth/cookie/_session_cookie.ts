@@ -10,9 +10,9 @@ export function sealSession(
   payload: Record<string, unknown>,
   secret: SealingSecrets,
   scheme: string,
-  ttlSeconds: number,
+  exp: number,
 ): Promise<string> {
-  return sealJWT(payload, PURPOSE, secret, info(scheme), ttlSeconds)
+  return sealJWT(payload, PURPOSE, secret, info(scheme), exp)
 }
 
 export function unsealSession<T>(cookie: string, secret: SealingSecrets, scheme: string): Promise<T> {
