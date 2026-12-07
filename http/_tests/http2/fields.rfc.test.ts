@@ -4,6 +4,7 @@ import { connect as netConnect } from 'node:net'
 import { $t } from '@caffeinejs/application/schema'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
+import { csrf } from '../../core/csrf/index.js'
 import { Catch, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
 import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
@@ -69,6 +70,17 @@ function routes(): Router[] {
     protocol: ctx.req.protocol,
     host: ctx.req.host,
   }))
+  router.get('/authority').handler(ctx => ({
+    host: ctx.req.host,
+    header: ctx.req.header('host') ?? null,
+    all: ctx.req.header().host ?? null,
+    rawURL: new URL(ctx.req.raw.url).host,
+    rawHeader: ctx.req.raw.headers.get('host'),
+  }))
+  router
+    .get('/schema-host')
+    .schema({ headers: $t.Object({ host: $t.String() }) })
+    .handler(ctx => ({ header: ctx.req.header('host') ?? null, host: ctx.req.host }))
   router.get('/cookies').handler(ctx => ({
     cookies: ctx.req.cookie(),
     joined: ctx.req.raw.headers.get('cookie'),
@@ -288,8 +300,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.3 cookie fields over %s', transport =>
 describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s', transport => {
   const holder = serving(transport)
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-01: ctx.req.header() returns the pseudo-header fields (:path, :method, :authority, :scheme) from http-node/platform.ts headers()
-  it.skip('shows the handler no field whose name starts with a colon', async () => {
+  it('shows the handler no field whose name starts with a colon', async () => {
     const answer = await get(holder.served, '/headers')
     const seen = json(answer) as { all: Record<string, string> }
 
@@ -297,8 +308,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
     expect(Object.keys(seen.all).filter(name => name.startsWith(':'))).toEqual([])
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-01: ctx.req.header(':path') returns the request path: the header lookup falls through to the pseudo-header fields
-  it.skip('reads :path as no request field', async () => {
+  it('reads :path as no request field', async () => {
     const answer = await get(holder.served, '/headers')
 
     expect((json(answer) as { path: unknown }).path).toBe(null)
@@ -329,12 +339,29 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
     expect((json(answer) as { host: unknown }).host).toBe('api.example:8443')
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-02: ctx.req.host and the url of ctx.req.raw prefer the host field over :authority (http/core/server/context.ts get host, http-node/platform.ts headerOf)
-  it.skip('takes :authority as the host when a host field names another authority', async () => {
-    const answer = await get(holder.served, '/probe', { ':authority': 'right.example', host: 'wrong.example' })
+  it('takes :authority as the host when a host field names another authority, or Bun refuses the request', async () => {
+    const answer = await get(holder.served, '/authority', { ':authority': 'right.example', host: 'wrong.example' })
+
+    if (ADAPTER === 'bun') {
+      // Bun treats the request as malformed itself, as RFC 9113 §8.3.1 says a server should.
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(200)
+    expect(json(answer)).toEqual({
+      host: 'right.example',
+      header: 'right.example',
+      all: 'right.example',
+      rawURL: 'right.example',
+      rawHeader: 'right.example',
+    })
+  })
+
+  it('reads host from :authority on a route with a headers schema', async () => {
+    const answer = await get(holder.served, '/schema-host')
 
     expect(answer.status).toBe(200)
-    expect((json(answer) as { host: unknown }).host).toBe('right.example')
+    expect(json(answer)).toEqual({ header: authority(holder.served), host: authority(holder.served) })
   })
 
   describe('a malformed request', () => {
@@ -386,6 +413,56 @@ async function http1OptionsStar(port: number): Promise<number> {
   })
   return Number(/^HTTP\/1\.1 (\d{3})/.exec(received)?.[1])
 }
+
+describe.each(TRANSPORTS)('RFC 9113 §8.3.1 one authority for CSRF over %s', transport => {
+  let served: Served
+
+  beforeAll(async () => {
+    served = await serveHTTP2(transport, app =>
+      app.use(csrf()).mount(new Router('/').post('/form').handler(() => 'ok')),
+    )
+  })
+  afterAll(() => served.close())
+
+  const post = (fields: Record<string, string>) =>
+    exchange(open(served), { ':method': 'POST', ':path': '/form', 'content-type': 'text/plain', ...fields }, 'x')
+
+  it('refuses a POST whose Origin matches a host field but not :authority', async () => {
+    const answer = await post({
+      ':authority': 'right.example',
+      host: 'wrong.example',
+      origin: `${scheme(transport)}://wrong.example`,
+    })
+
+    if (ADAPTER === 'bun') {
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(403)
+  })
+
+  it('accepts a POST whose Origin matches :authority, though a host field names another authority', async () => {
+    const answer = await post({
+      ':authority': 'right.example',
+      host: 'wrong.example',
+      origin: `${scheme(transport)}://right.example`,
+    })
+
+    if (ADAPTER === 'bun') {
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+      return
+    }
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('ok')
+  })
+
+  it('accepts a POST whose Origin matches :authority when no host field is sent', async () => {
+    const answer = await post({ ':authority': 'right.example', origin: `${scheme(transport)}://right.example` })
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('ok')
+  })
+})
 
 describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
   const holder = serving(transport)

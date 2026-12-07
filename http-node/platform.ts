@@ -86,7 +86,8 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     target: res => res.req.url!,
     protocol: res => (socketField(res, 'encrypted') === true ? 'https' : 'http'),
     header: headerOf,
-    headers: res => res.req.headers as Record<string, string>,
+    headers: res =>
+      res instanceof Http2ServerResponse ? http2Headers(res.req.headers) : (res.req.headers as Record<string, string>),
     request: (res, limit) => requestOf(res, platform.protocol(res), signalOf(res), limit),
     hasBody: res => declaresBody(res.req),
     bodyConsumed: res => consumed(res.req) || decoded(res.req),
@@ -249,14 +250,33 @@ function fail(res: NodeResponse): void {
 function headerOf(res: NodeResponse, name: string): string | undefined {
   const headers = res.req.headers as Record<string, string | string[] | undefined>
   const lower = name.toLowerCase()
-  let value = headers[lower]
 
-  // HTTP/2 names the authority in its own pseudo-header.
-  if (value === undefined && lower === 'host') {
-    value = headers[':authority']
+  // HTTP/2's pseudo-headers are no header of the request (RFC 9113 §8.3).
+  if (lower.startsWith(':')) {
+    return undefined
   }
 
+  // An HTTP/2 request names its authority in `:authority`, which wins over a `host` field (RFC 9113 §8.3.1).
+  const value = lower === 'host' ? (headers[':authority'] ?? headers.host) : headers[lower]
+
   return Array.isArray(value) ? value.join(', ') : value
+}
+
+/** An HTTP/2 request's fields: no pseudo-header, and `host` from `:authority`, as {@link headerOf} reads them. */
+function http2Headers(incoming: Record<string, string | string[] | undefined>): Record<string, string> {
+  const all: Record<string, string> = Object.create(null)
+  for (const name in incoming) {
+    if (!name.startsWith(':')) {
+      all[name] = incoming[name] as string
+    }
+  }
+
+  const authority = incoming[':authority']
+  if (authority !== undefined) {
+    all.host = authority as string
+  }
+
+  return all
 }
 
 /**
@@ -276,12 +296,22 @@ function requestOf(res: NodeResponse, protocol: string, signal: AbortSignal, lim
   }
 
   const headers = new Headers()
+  // `:authority` names the host, over any `host` field, as the URL does.
+  const named = (incoming.headers as Record<string, unknown>)[':authority'] !== undefined
+  if (named && authority !== undefined) {
+    try {
+      headers.append('host', authority)
+    } catch {
+      // A value `Headers` refuses is left out, as any other field's is.
+    }
+  }
+
   const raw = incoming.rawHeaders
   for (let i = 0; i < raw.length; i += 2) {
     const name = raw[i]!
 
     // HTTP/2's pseudo-headers are no header of the request.
-    if (name.startsWith(':')) {
+    if (name.startsWith(':') || (named && name.toLowerCase() === 'host')) {
       continue
     }
 

@@ -23,6 +23,15 @@ function hostOf(request: Request): string {
   return new URL(request.url).host
 }
 
+// A name `Headers` refuses, such as an HTTP/2 pseudo-header's, names no field of the request.
+function fieldOf(headers: Headers, name: string): string | undefined {
+  try {
+    return headers.get(name) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The fetch runtime's platform: a `Request` in, a `Response` out. */
 export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Response> = {
   name: 'fetch',
@@ -39,7 +48,8 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
   },
   protocol: request => (request.url.startsWith('https:') ? 'https' : 'http'),
   header: (request, name) =>
-    request.headers.get(name) ?? (name.length === 4 && name.toLowerCase() === 'host' ? hostOf(request) : undefined),
+    fieldOf(request.headers, name) ??
+    (name.length === 4 && name.toLowerCase() === 'host' ? hostOf(request) : undefined),
   headers: request => {
     const all = Object.fromEntries(request.headers)
     all.host ??= hostOf(request)

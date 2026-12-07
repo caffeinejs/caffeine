@@ -61,6 +61,21 @@ async function serve(
   return { app, origin: address.origin, port: address.port }
 }
 
+/** The body of one HTTP/2 request of `headers` to `origin`, on a session of its own. */
+async function http2Body(origin: string, headers: Record<string, string>): Promise<string> {
+  const session = http2Connect(origin)
+  try {
+    const stream = session.request(headers, { endStream: true })
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) {
+      chunks.push(chunk as Buffer)
+    }
+    return Buffer.concat(chunks).toString()
+  } finally {
+    session.close()
+  }
+}
+
 /** Writes `text` on a fresh connection and resolves with everything the server sent until it closed or `until` matched. */
 function raw(port: number, text: string, until?: RegExp): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -331,6 +346,45 @@ describe('the Node platform', () => {
     } finally {
       session.close()
     }
+  })
+
+  it('hides HTTP/2 pseudo-header fields from ctx.req.header(), and shows host', async () => {
+    const routes = new Router('/a')
+    routes.get('/fields').handler(ctx => ({
+      names: Object.keys(ctx.req.header()),
+      path: ctx.req.header(':path') ?? null,
+    }))
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const seen = JSON.parse(await http2Body(origin, { ':path': '/a/fields' })) as { names: string[]; path: unknown }
+
+    expect(seen.names.filter(name => name.startsWith(':'))).toEqual([])
+    expect(seen.names).toContain('host')
+    expect(seen.path).toBe(null)
+  })
+
+  it('reads :authority over an HTTP/2 host field naming another authority', async () => {
+    const routes = new Router('/a')
+    routes.get('/authority').handler(ctx => ({
+      host: ctx.req.host,
+      header: ctx.req.header('host'),
+      all: ctx.req.header().host,
+      rawURL: new URL(ctx.req.raw.url).host,
+      rawHeader: ctx.req.raw.headers.get('host'),
+    }))
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const seen = JSON.parse(
+      await http2Body(origin, { ':path': '/a/authority', ':authority': 'right.example', host: 'wrong.example' }),
+    )
+
+    expect(seen).toEqual({
+      host: 'right.example',
+      header: 'right.example',
+      all: 'right.example',
+      rawURL: 'right.example',
+      rawHeader: 'right.example',
+    })
   })
 
   it('cancels the source of a streamed answer whose client leaves part-way', async () => {
