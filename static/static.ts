@@ -982,7 +982,7 @@ function routeNames(urls: readonly string[], atServer: (url: string) => string):
   const plain = (url: string): string =>
     atServer(url)
       .split('/')
-      .map(segment => (segment === '*' ? 'all' : segment.replaceAll(/[^A-Za-z0-9]+/g, '_').replaceAll(/^_+|_+$/g, '')))
+      .map(segment => (segment === '*' ? 'all' : segment.replaceAll(/[^A-Za-z0-9]+/g, '_').replaceAll(/^_|_$/g, '')))
       .filter(segment => segment !== '')
       .join('_') || 'index'
   const plains = new Map(urls.map(url => [url, plain(url)]))
@@ -1008,7 +1008,7 @@ function routeNames(urls: readonly string[], atServer: (url: string) => string):
     }
   }
 
-  for (const url of clashing.toSorted()) {
+  for (const url of clashing.toSorted((a, b) => a.localeCompare(b))) {
     const hex = createHash('sha256').update(atServer(url)).digest('hex').slice(0, 8)
     const base = `${plains.get(url)}_${hex}`
     let name = base
