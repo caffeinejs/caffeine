@@ -53,6 +53,26 @@ describe('ExecutionContext memory', { timeout: 30_000 }, () => {
     expect(derived.get(kValue)).toBe(current)
   })
 
+  // A timer that captured a frame keeps that frame: only emptying the slot lets its value go.
+  it('lets a removed value be collected while a context made from it lives', async () => {
+    const kValue = contextKey<object>('value')
+    const kOther = contextKey<number>('other')
+    let isCollected!: () => boolean
+
+    const derive = (): { outer: ExecutionContext; inner: ExecutionContext } => {
+      const value = {}
+      isCollected = trackForCollection(value)
+      const outer = ExecutionContext.ROOT.with(kValue, value)
+      return { outer, inner: outer.with(kOther, 1) }
+    }
+    const { outer, inner } = derive()
+
+    outer.remove(kValue)
+
+    expect(await collected(isCollected)).toBe(true)
+    expect(inner.get(kOther)).toBe(1)
+  })
+
   // Here for the process: the default stack of a fork, a quarter of a worker thread's, is the one an application has.
   it('reads and sets any slot however many others are set', () => {
     const kFirst = contextKey<string>('first')

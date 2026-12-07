@@ -29,12 +29,12 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 export type NodeResponse = NodeContextPlatform['outgoing']
 
 /** The Node adapter's platform: what serves each request a Node server received. */
-export interface NodePlatform extends ServerPlatform<NodeResponse, NodeContextPlatform, void> {
+export interface NodePlatform extends ServerPlatform<NodeExchange, NodeContextPlatform, void> {
   /** The sockets of this server's connections closing after a refused body ({@link linger}): they serve no request after it. */
   readonly lingering: WeakSet<Socket>
 }
 
-/** What the platform keeps for a request that declares a body: the keep-alive it closed, and the bytes it read. */
+/** What the platform keeps for a request that declares a body: the keep-alive it closed, and how far the body was read. */
 interface BodyState {
   /** Set where the platform closed the connection until the body is read: what to restore. */
   readonly keepAlive?: boolean
@@ -42,7 +42,8 @@ interface BodyState {
   readonly lingering?: WeakSet<Socket>
   /** The limit the body is held to, told as the answer goes out: what is left of it is dropped up to it. */
   limit?: ByteSize
-  bytes?: Uint8Array
+  /** The engine read the body whole: nothing of it is left to hold or drop. */
+  read?: true
   /** Why the route's read failed part-way: what `ctx.req.raw` refuses its body with, rather than serve what is left. */
   failure?: Error
   /** Whether that read stopped short of the end: refused, over its limit, or cancelled. */
@@ -66,7 +67,12 @@ interface BodyState {
   readingOn?: boolean
 }
 
-const bodies = new WeakMap<NodeResponse, BodyState>()
+/** One request a Node server received: its response, and what the platform keeps while its body is read. */
+interface NodeExchange {
+  readonly res: NodeResponse
+  /** Set for a request that declares a body, or an HTTP/2 stream whose HEADERS frame did not end it. */
+  body: BodyState | undefined
+}
 
 /** How long a connection closed under a client still sending is read on for before it is closed ({@link linger}). */
 const LINGER_TIME: Duration = 5 * Second
@@ -82,29 +88,29 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     name: 'node',
     lingering: new WeakSet(),
     requestLifetime: 'local',
-    method: res => res.req.method!,
-    target: res => res.req.url!,
-    protocol: res => (socketField(res, 'encrypted') === true ? 'https' : 'http'),
-    header: headerOf,
-    headers: res => res.req.headers as Record<string, string>,
-    request: (res, limit) => requestOf(res, platform.protocol(res), signalOf(res), limit),
-    hasBody: res => declaresBody(res.req),
-    bodyConsumed: res => consumed(res.req) || decoded(res.req),
+    method: x => x.res.req.method!,
+    target: x => x.res.req.url!,
+    protocol: x => (socketField(x.res, 'encrypted') === true ? 'https' : 'http'),
+    header: (x, name) => headerOf(x.res, name),
+    headers: x => x.res.req.headers as Record<string, string>,
+    request: (x, limit) => requestOf(x, platform.protocol(x), signalOf(x.res), limit),
+    hasBody: x => declaresBody(x.res.req),
+    bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
-    holdBodyTo: (res, limit) => {
-      const state = bodies.get(res)
-      if (state !== undefined) {
-        state.limit = limit
+    holdBodyTo: (x, limit) => {
+      if (x.body !== undefined) {
+        x.body.limit = limit
       }
     },
-    signal: signalOf,
-    remoteAddress: res => socketField(res, 'remoteAddress'),
-    context: res => ({ name: 'node', incoming: res.req, outgoing: res }),
-    respond: (res, head, payload, hooks) => {
+    signal: x => signalOf(x.res),
+    remoteAddress: x => socketField(x.res, 'remoteAddress'),
+    context: x => ({ name: 'node', incoming: x.res.req, outgoing: x.res }),
+    respond: (x, head, payload, hooks) => {
+      const res = x.res
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
-      keepWhileRead(res)
+      keepWhileRead(x)
       writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
 
       if (payload instanceof ReadableStream) {
@@ -118,10 +124,10 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         hooks.sent(!gone)
       }
     },
-    respondStream: (res, head, stream, hooks) => {
-      keepWhileRead(res)
-      writeHead(res, head.status, head.headers as OutgoingHttpHeaders)
-      pipeTo(res, stream as NodeJS.ReadableStream, hooks, logger)
+    respondStream: (x, head, stream, hooks) => {
+      keepWhileRead(x)
+      writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
+      pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger)
     },
   }
 
@@ -202,17 +208,18 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   // until an answer the engine sends drops what is left ({@link keepWhileRead}). A failure no answer follows leaves it
   // closed.
   // HTTP/2 sends a body without declaring a length: a stream its HEADERS frame did not end carries one.
+  const exchange: NodeExchange = { res, body: undefined }
   if (res instanceof Http2ServerResponse) {
     if (!res.stream.endAfterHeaders) {
-      bodies.set(res, {})
+      exchange.body = {}
     }
   } else if (declaresBody(res.req)) {
-    bodies.set(res, { keepAlive: res.shouldKeepAlive, lingering: platform.lingering })
+    exchange.body = { keepAlive: res.shouldKeepAlive, lingering: platform.lingering }
     res.shouldKeepAlive = false
   }
 
   try {
-    answer = engine.serve(platform, res, undefined)
+    answer = engine.serve(platform, exchange, undefined)
   } catch {
     fail(res)
     return
@@ -263,7 +270,8 @@ function headerOf(res: NodeResponse, name: string): string | undefined {
  * The request as a web `Request`. Its URL names the host the request did, on the connection's scheme, and keeps the
  * target as a path whatever it holds. Its body reads nothing until it is read.
  */
-function requestOf(res: NodeResponse, protocol: string, signal: AbortSignal, limit: ByteSize): Request {
+function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit: ByteSize): Request {
+  const res = x.res
   const incoming = res.req
   const target = incoming.url ?? '/'
 
@@ -296,7 +304,7 @@ function requestOf(res: NodeResponse, protocol: string, signal: AbortSignal, lim
   const init: RequestInit & { duplex?: 'half' } = { method, headers, signal }
 
   if (method !== 'GET' && method !== 'HEAD') {
-    init.body = lazyBody(res, limit)
+    init.body = lazyBody(x, limit)
     init.duplex = 'half'
   }
 
@@ -305,11 +313,12 @@ function requestOf(res: NodeResponse, protocol: string, signal: AbortSignal, lim
 
 /**
  * The request body as a web stream that reads from `incoming` only once it is read, so building the `Request` takes no
- * byte from it. Once {@link readBody} has read the body, it serves those bytes instead. It fails with a 413 when the
- * body declares or brings more than `limit` bytes; what is left of `incoming` is read and dropped as its connection
- * closes after the answer ({@link stop}, {@link linger}).
+ * byte from it. Once {@link readBody} has read the body, reading it fails with `ErrRequestBodyConsumed`. It fails with
+ * a 413 when the body declares or brings more than `limit` bytes; what is left of `incoming` is read and dropped as its
+ * connection closes after the answer ({@link stop}, {@link linger}).
  */
-function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array> {
+function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> {
+  const res = x.res
   const incoming = res.req
   let reader: ReadableStreamDefaultReader<Uint8Array | string> | undefined
   let controller!: ReadableStreamDefaultController<Uint8Array>
@@ -333,7 +342,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
   // A read stopped short holds the request through its reader: what is left is read through it and dropped as the
   // HTTP/1.1 connection closes ({@link linger}) or the HTTP/2 stream reads on ({@link stop}). Whether it is.
   const drainLater = (): boolean => {
-    const state = bodies.get(res)
+    const state = x.body
     const held = reader
     if (held === undefined || state === undefined || !(lingers(res) || res instanceof Http2ServerResponse)) {
       return false
@@ -360,7 +369,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
     }
 
     if (done) {
-      restoreKeepAlive(res)
+      restoreKeepAlive(x)
       if (taking) {
         taking = false
         controller.close()
@@ -372,7 +381,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
     received += bytes.byteLength
     if (received > limit) {
       drainLater()
-      stop(res)
+      stop(x)
       if (taking) {
         taking = false
         controller.error(contentTooLarge(limit))
@@ -393,17 +402,8 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
       },
       async pull() {
         if (reader === undefined) {
-          const state = bodies.get(res)
-          if (state?.bytes !== undefined) {
-            if (state.bytes.byteLength > 0) {
-              controller.enqueue(state.bytes)
-            }
-            taking = false
-            controller.close()
-            return
-          }
-
-          // A body the route failed to read, or something else started reading: what is left is not the body.
+          const state = x.body
+          // A body the route failed to read, or something else read: what is left is not the body.
           if (state?.failure !== undefined) {
             taking = false
             controller.error(state.failure)
@@ -417,7 +417,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
 
           if (declaredOver(headerOf(res, 'content-length'), limit)) {
             taking = false
-            stop(res)
+            stop(x)
             controller.error(contentTooLarge(limit))
             return
           }
@@ -431,7 +431,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
         taking = false
         cancelled = true
         const draining = drainLater()
-        stop(res)
+        stop(x)
         // Cancelling the reader would destroy the request, and the connection would stop reading what the client still
         // sends.
         return draining ? undefined : reader?.cancel(reason)
@@ -440,7 +440,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
     { highWaterMark: 0 },
   )
 
-  const state = bodies.get(res)
+  const state = x.body
   if (state !== undefined) {
     state.hold = () => {
       // A read already started holds the body, whether or not its reader's lock is still taken.
@@ -467,7 +467,7 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
       // An HTTP/2 stream reads on through the reader, as a stopped read does: one reader, bounded in bytes and time.
       if (res instanceof Http2ServerResponse) {
         drainLater()
-        stop(res)
+        stop(x)
         return true
       }
       void (async () => {
@@ -487,10 +487,9 @@ function lazyBody(res: NodeResponse, limit: ByteSize): ReadableStream<Uint8Array
   return stream
 }
 
-/**
- * Reads the body whole: counted as it arrives, and held to its `Content-Length`. The bytes are kept for `ctx.req.raw`.
- */
-function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
+/** Reads the body whole: counted as it arrives, and held to its `Content-Length`. */
+function readBody(x: NodeExchange, limit: ByteSize): Promise<Uint8Array> {
+  const res = x.res
   const incoming = res.req
   const declared = headerOf(res, 'content-length')
 
@@ -505,12 +504,7 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
 
     // Kept for `ctx.req.raw`, which must not serve the rest of a body as if it were whole.
     const fail = (err: Error): void => {
-      const state = bodies.get(res)
-      if (state === undefined) {
-        bodies.set(res, { failure: err })
-      } else {
-        state.failure = err
-      }
+      ;(x.body ??= {}).failure = err
       reject(err)
     }
 
@@ -529,7 +523,7 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
       if (received > limit) {
         settle()
         incoming.pause()
-        stop(res)
+        stop(x)
         fail(contentTooLarge(limit))
         return
       }
@@ -546,16 +540,12 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
         return
       }
 
-      const bytes = Buffer.concat(chunks, received)
-      const state = bodies.get(res)
-      // Kept for `ctx.req.raw` whether or not the request declared its body: HTTP/2 sends one without a length.
-      if (state === undefined) {
-        bodies.set(res, { bytes })
-      } else {
-        state.bytes = bytes
-        restoreKeepAlive(res)
+      // Nothing keeps the bytes: a later read of `ctx.req.raw` finds the request read, and is refused.
+      if (x.body !== undefined) {
+        x.body.read = true
+        restoreKeepAlive(x)
       }
-      resolve(bytes)
+      resolve(Buffer.concat(chunks, received))
     }
 
     const onCut = (): void => {
@@ -569,7 +559,7 @@ function readBody(res: NodeResponse, limit: ByteSize): Promise<Uint8Array> {
     const onAnswered = (): void => {
       settle()
       if (res instanceof Http2ServerResponse) {
-        stop(res)
+        stop(x)
       }
       fail(new ErrRequestBodyDiscarded(requestName(incoming)))
     }
@@ -616,20 +606,21 @@ function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
  * the refusal came before the answer or after its head went out; so does one anything else is reading. The stream of
  * an HTTP/2 answer is kept the same way, and reads on where the connection would close ({@link stop}).
  */
-function keepWhileRead(res: NodeResponse): void {
-  const state = bodies.get(res)
+function keepWhileRead(x: NodeExchange): void {
+  const res = x.res
+  const state = x.body
   // A refused body closes the connection after the answer, without a reset under a client still sending.
   if (state?.stopped === true) {
-    linger(res)
+    linger(x)
     return
   }
-  if (state === undefined || state.bytes !== undefined || state.failure !== undefined) {
+  if (state === undefined || state.read === true || state.failure !== undefined) {
     return
   }
 
   // A route that took the body reads it from here on: Node, seeing it read, leaves it to the route.
   if (state.hold?.() === true) {
-    restoreKeepAlive(res)
+    restoreKeepAlive(x)
     answerOf(res).once('finish', () => state.discard?.())
     return
   }
@@ -637,7 +628,7 @@ function keepWhileRead(res: NodeResponse): void {
   // A body something else is reading, as the engine is when a timeout answers, closes the connection after the
   // answer, without a reset under a client still sending.
   if (consumed(res.req)) {
-    linger(res)
+    linger(x)
     return
   }
 
@@ -649,7 +640,7 @@ function keepWhileRead(res: NodeResponse): void {
 
   // Seen being read, Node leaves the body to the platform: one Node drops itself is dropped whole, past any limit.
   ;(res.req as Readable).read(0)
-  restoreKeepAlive(res)
+  restoreKeepAlive(x)
   answerOf(res).once('finish', () => {
     // A read the route started while the answer streamed is failed as one that took the body is; a read of
     // `ctx.req.raw` that starts later fails the same way.
@@ -657,23 +648,23 @@ function keepWhileRead(res: NodeResponse): void {
       state.failure ??= new ErrRequestBodyDiscarded(requestName(res.req))
       // An HTTP/2 stream has no connection timeout to end a client that never ends: it reads on, bounded ({@link stop}).
       if (res instanceof Http2ServerResponse) {
-        stop(res)
+        stop(x)
       } else {
-        dropUnread(res, limit)
+        dropUnread(x, limit)
       }
     }
   })
 }
 
 /** Reads what is left of a body nothing read and drops it: past `limit`, the connection closes ({@link stop}). */
-function dropUnread(res: NodeResponse, limit: ByteSize): void {
-  const incoming = res.req as Readable
+function dropUnread(x: NodeExchange, limit: ByteSize): void {
+  const incoming = x.res.req as Readable
   let received = 0
   const onData = (chunk: Uint8Array | string): void => {
     received += chunkBytes(chunk, incoming).byteLength
     if (received > limit) {
       incoming.off('data', onData)
-      stop(res)
+      stop(x)
     }
   }
   incoming.on('data', onData)
@@ -687,8 +678,9 @@ function dropUnread(res: NodeResponse, limit: ByteSize): void {
  * ({@link readOn}). An HTTP/2 stream reads on what the client still sends once the answer has left, as
  * {@link dropRest} does, and is reset with `NO_ERROR` after END_STREAM (RFC 9113 §8.1) only past its limits.
  */
-function stop(res: NodeResponse): void {
-  const state = bodies.get(res)
+function stop(x: NodeExchange): void {
+  const res = x.res
+  const state = x.body
   if (state !== undefined) {
     state.stopped = true
   }
@@ -705,7 +697,7 @@ function stop(res: NodeResponse): void {
     }
     const readOnStream = (): void => {
       if (!res.req.complete) {
-        dropRest(res, () => resetStream(res), res.stream)
+        dropRest(x, () => resetStream(res), res.stream)
       }
     }
     // The stream's own `finish`, once the answer has left: the response's fires only as the stream closes.
@@ -722,7 +714,7 @@ function stop(res: NodeResponse): void {
   }
   // A head that closes the connection: Node closes it as the answer finishes, and it lingers then.
   if (!res.shouldKeepAlive) {
-    linger(res)
+    linger(x)
     return
   }
 
@@ -735,7 +727,7 @@ function stop(res: NodeResponse): void {
 
   // A head that kept the connection: it closes once the answer has gone, read on while the client still sends. A body
   // already whole leaves nothing unread, so closing it at once resets nothing. One already closing that way is left to it.
-  const lingering = bodies.get(res)?.lingering
+  const lingering = state?.lingering
   if (lingering?.has(socket) === true) {
     return
   }
@@ -744,7 +736,7 @@ function stop(res: NodeResponse): void {
     if (res.req.complete) {
       socket.destroy()
     } else {
-      readOn(res, socket)
+      readOn(x, socket)
     }
   }
   if (res.writableFinished) {
@@ -777,23 +769,24 @@ function lingers(res: NodeResponse): boolean {
  * Node's server closes such a connection with `destroySoon()` once the answer is out: that call, on this socket, is
  * what lingers.
  */
-function linger(res: NodeResponse): void {
+function linger(x: NodeExchange): void {
+  const res = x.res
   if (!lingers(res) || res.req.complete) {
     return
   }
 
   const incoming = res.req
   const socket = incoming.socket as Socket
-  bodies.get(res)?.lingering?.add(socket)
+  x.body?.lingering?.add(socket)
 
-  if (bodies.get(res)?.drain === undefined) {
+  if (x.body?.drain === undefined) {
     // Seen being read, Node leaves the body to the platform: one it dropped itself would never be counted.
     ;(incoming as Readable).read(0)
   }
   // Once: a later call is Node's own again.
   socket.destroySoon = () => {
     Reflect.deleteProperty(socket, 'destroySoon')
-    readOn(res, socket)
+    readOn(x, socket)
   }
 }
 
@@ -802,30 +795,30 @@ function linger(res: NodeResponse): void {
  * end, {@link LINGER_BYTES} have come, or {@link LINGER_TIME} has passed (RFC 9112 §9.6). A body already whole is
  * closed at once.
  */
-function readOn(res: NodeResponse, socket: Socket): void {
+function readOn(x: NodeExchange, socket: Socket): void {
   // A body whole by now leaves nothing to read on: closed as Node closes it.
-  if (res.req.complete) {
+  if (x.res.req.complete) {
     socket.destroySoon()
     return
   }
 
   socket.end()
-  dropRest(res, () => socket.destroy(), socket)
+  dropRest(x, () => socket.destroy(), socket)
 }
 
 /**
  * Reads and drops what the client still sends until it ends, {@link LINGER_BYTES} have come, or {@link LINGER_TIME}
  * has passed, and then `close`s. `closing` emits `close` once the client has ended.
  */
-function dropRest(res: NodeResponse, close: () => void, closing: EventEmitter): void {
+function dropRest(x: NodeExchange, close: () => void, closing: EventEmitter): void {
   const timer = setTimeout(close, LINGER_TIME)
   timer.unref()
   closing.once('close', () => clearTimeout(timer))
 
-  const incoming = res.req
+  const incoming = x.res.req
   // Looked up now: a read that stops after `linger` ran sets it later.
   const drain =
-    bodies.get(res)?.drain ??
+    x.body?.drain ??
     ((dropped: (bytes: number) => void) => {
       incoming.on('data', (chunk: Uint8Array | string) => dropped(chunkBytes(chunk, incoming).byteLength))
       incoming.resume()
@@ -846,8 +839,9 @@ function chunkBytes(chunk: Uint8Array | string, incoming: Readable | IncomingMes
 }
 
 // The body has been read whole: the connection may be kept as Node would have kept it.
-function restoreKeepAlive(res: NodeResponse): void {
-  const state = bodies.get(res)
+function restoreKeepAlive(x: NodeExchange): void {
+  const res = x.res
+  const state = x.body
   if (state?.keepAlive !== undefined && !(res instanceof Http2ServerResponse)) {
     res.shouldKeepAlive = state.keepAlive
   }

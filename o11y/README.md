@@ -140,9 +140,10 @@ interval, so the time an exporter spends on the span is in neither. Without
 `o.meterProvider(...)`, a meter provider registered with the OpenTelemetry API after start-up is picked up by the next
 measured request.
 
-The span is the active one inside the handler, in everything it awaits, and in work the request leaves behind, a
-`ctx.server.waitUntil(...)` task included. An incoming `traceparent` is continued through the propagator the SDK
-registered. A context active around the server is not: a request made inside a span continues it only through its
+The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
+answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
+trace, unless it made a span context active itself. An incoming `traceparent` is continued through the propagator the
+SDK registered. A context active around the server is not: a request made inside a span continues it only through its
 headers.
 
 ### Switches

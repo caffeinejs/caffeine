@@ -110,6 +110,35 @@ describe('compileChain', () => {
     ).toThrow(err)
   })
 
+  it('fails with an Error for a thrown value that has no string form', () => {
+    let failure: unknown
+
+    try {
+      chain([
+        caffeine(() => {
+          throw Object.create(null)
+        }),
+      ])(new Target('/x'))
+    } catch (err) {
+      failure = err
+    }
+
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('Cannot print the thrown object: it has no string form')
+  })
+
+  it('fails with an Error for a rejection value that has no string form', async () => {
+    const rejecting = caffeine((() => Promise.reject(Object.create(null))) as unknown as MiddlewareFn)
+
+    const failure = await Promise.resolve(chain([rejecting])(new Target('/x'))).then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('Cannot print the thrown object: it has no string form')
+  })
+
   // A second next would run the rest of the chain, and the handler, a second time.
   it('throws ErrNextCalledTwice for a second next', () => {
     const twice = caffeine((_ctx, next) => {

@@ -24,6 +24,10 @@ export interface ServerContext {
    * The request scope ends with the response. Use application-owned services for work that may outlive it.
    * A forced shutdown stops waiting for the work. Caffeine logs task rejections with the request ID.
    *
+   * The request stays in its async context until its answer has gone and every task it registered here has settled:
+   * until then, any work the request started finds it through the server's `contextKey`, and under `o11y()` takes the
+   * request's span as its ambient parent; after that, none does.
+   *
    * If the host binding throws, the caller receives that error. If the binding returns a promise that
    * rejects, Caffeine logs the host error with the request ID. Either failure releases this registration
    * from graceful shutdown while Caffeine continues to observe the task. If the binding's promise fulfills

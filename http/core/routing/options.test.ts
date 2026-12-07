@@ -220,9 +220,38 @@ describe('route options', () => {
     expect((failure as Error).cause).toBe(thrown)
   })
 
-  // Whatever a configurer throws, the failure still names the route: a value with no `toString` is described instead.
+  // Whatever a configurer throws, the failure still names the route: a value with no string form is named by its type.
   it('names the router when its configurer throws a value that cannot be printed', async () => {
     const thrown: unknown = Object.create(null)
+    const built = createWebApplication({ adapter: node() }).mount(
+      new Router('/t')
+        .name('throwing')
+        .config(() => {
+          throw thrown
+        })
+        .get('/', echo),
+    )
+    app = built
+
+    const failure = await built.bootstrap().then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as Error).message.split('\n')[0]).toBe(
+      'Cannot apply the route options of "throwing": Cannot print the thrown object: it has no string form',
+    )
+    expect((failure as Error).cause).toBe(thrown)
+  })
+
+  // An Error comes back from asError as it is, and its message can still refuse to be read.
+  it('names the router when its configurer throws an Error whose message cannot be read', async () => {
+    const thrown = Object.defineProperty(new Error('hidden'), 'message', {
+      get() {
+        throw new Error('no message')
+      },
+    })
     const built = createWebApplication({ adapter: node() }).mount(
       new Router('/t')
         .name('throwing')

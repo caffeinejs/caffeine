@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { ErrConfiguration } from '../error/common.js'
 import {
   andThen,
+  asError,
   assertHookName,
   callbackEntry,
   isThenable,
@@ -279,6 +280,24 @@ describe('runAll', () => {
     expect(failed).toEqual([failure, failure])
     expect(ctx.log).toEqual([3])
   })
+
+  // Reading `then` is part of running the hook: what it throws is the hook's failure, not the runner's.
+  it('reports a result whose then cannot be read and still runs the next entry', () => {
+    const ctx = newCtx()
+    const failure = new Error('then')
+    const unreadable = Object.defineProperty({}, 'then', {
+      get() {
+        throw failure
+      },
+    })
+    const failed: Error[] = []
+
+    const ran = runAll<Ctx>([() => unreadable as unknown as void, step(2)], ctx, e => failed.push(e))
+
+    expect(ran).toBe(undefined)
+    expect(failed).toEqual([failure])
+    expect(ctx.log).toEqual([2])
+  })
 })
 
 describe('assertHookName', () => {
@@ -287,5 +306,77 @@ describe('assertHookName', () => {
     expect(() => assertHookName('preValidation', REQUEST_HOOK_NAMES, 'on a route')).toThrow(
       'Use one of "onRequest", "onBeforeHandler", "onSend", "onResponse", "onError", "onRequestAborted", "onRequestEnd"',
     )
+  })
+})
+
+describe('asError', () => {
+  const revoked = Proxy.revocable({}, {})
+  revoked.revoke()
+  const throwingFunction = Object.assign(() => undefined, {
+    toString() {
+      throw new Error('no')
+    },
+  })
+
+  it.each([
+    ['a null-prototype object', Object.create(null), 'object'],
+    [
+      'an object whose toString throws',
+      {
+        toString() {
+          throw new Error('no')
+        },
+      },
+      'object',
+    ],
+    [
+      'an object whose Symbol.toPrimitive throws though its toString answers',
+      {
+        [Symbol.toPrimitive]() {
+          throw new Error('no')
+        },
+        toString: () => 'boom',
+      },
+      'object',
+    ],
+    ['a revoked proxy', revoked.proxy, 'object'],
+    ['a function whose toString throws', throwingFunction, 'function'],
+  ])('names %s by its type', (_name, value: unknown, type) => {
+    const err = asError(value)
+
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toBe(`Cannot print the thrown ${type}: it has no string form`)
+    expect(Object.hasOwn(err, 'cause')).toBe(false)
+  })
+
+  // A trap that throws on the check for an Error says nothing about the value's string form.
+  it('prints a value whose prototype cannot be read by its string form', () => {
+    const value = new Proxy(
+      { toString: () => 'boom' },
+      {
+        getPrototypeOf() {
+          throw new Error('no')
+        },
+      },
+    )
+
+    const err = asError(value)
+
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toBe('boom')
+  })
+
+  it('returns an Error as the same instance', () => {
+    const err = new Error('boom')
+
+    expect(asError(err)).toBe(err)
+  })
+
+  it('wraps a string as the message of an Error', () => {
+    const err = asError('boom')
+
+    expect(err).toBeInstanceOf(Error)
+    expect(err.message).toBe('boom')
+    expect(Object.hasOwn(err, 'cause')).toBe(false)
   })
 })

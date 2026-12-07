@@ -56,8 +56,10 @@ export interface ScopedServer<C = unknown> extends RequestHookMethods<Record<nev
   /**
    * The slot of a request's frame that holds its context. With the container's `ContextStorage`,
    * `storage.getStore()?.get(server.contextKey)` is the request the current continuation belongs to: the one being
-   * served, or one already answered for work it started and left behind, a `waitUntil` task included. `undefined`
-   * in a continuation no request started.
+   * served, or one already answered while a `waitUntil` task it registered is still running. `undefined` once its
+   * answer has gone, its end hooks and request scope are over and those tasks have settled, and in a continuation no
+   * request started. A frame built with `with(server.contextKey, …)` holds its own value, which the server never
+   * empties.
    */
   readonly contextKey: ContextKey<IContext>
 
