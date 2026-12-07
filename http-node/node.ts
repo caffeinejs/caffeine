@@ -1,10 +1,11 @@
+import type { EventEmitter } from 'node:events'
 import type { ListenOptions } from 'node:net'
 
 import type { ServerAdapter } from '@caffeinejs/http'
 import { kHosting } from '@caffeinejs/http/platform'
 
 import { destroyConnections, trackConnections, type NodeHTTPServer } from './connections.js'
-import { createNodePlatform, serveNode } from './platform.js'
+import { createNodePlatform, serveNode, type NodeResponse } from './platform.js'
 import { NodeServer, stopListening } from './server.js'
 import { resolveNodeServerSettings, type NodeServerSettings } from './settings.js'
 
@@ -44,6 +45,17 @@ export function node(): NodeAdapter {
             destroyConnections(open)
             await stopListening(http)
             throw err
+          }
+
+          // Marked and handed on as a request: its 100 goes out when its body is first read, and native `request`
+          // observers still see it. A listener the server callback added owns these requests instead, as on a bare
+          // Node server. One arriving while the callback runs gets Node's own 100.
+          if (http.listenerCount('checkContinue') === 0) {
+            const emitter = http as EventEmitter
+            emitter.on('checkContinue', (req: unknown, res: NodeResponse) => {
+              platform.continuing.add(res)
+              emitter.emit('request', req, res)
+            })
           }
 
           return new NodeServer(http, server, listen, open, context.logger)

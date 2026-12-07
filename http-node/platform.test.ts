@@ -704,6 +704,136 @@ describe('the Node platform', () => {
     expect(received.split('\r\n\r\n')[1]!.startsWith('HTTP/1.1 200 OK')).toBe(true)
   })
 
+  /** The head of a POST to `path` that declares `length` bytes and holds them back for a 100 Continue. */
+  const expecting = (path: string, length: number) =>
+    `POST ${path} HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Type: text/plain\r\nContent-Length: ${length}\r\n\r\n`
+
+  it('answers a declared body over bodyLimit with 413, no 100, and connection: close', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/limited')
+      .bodyLimit(1 * KiB)
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+
+    const received = await raw(port, expecting('/a/limited', 2 * KiB))
+
+    expect(received.startsWith('HTTP/1.1 413')).toBe(true)
+    expect(received).not.toContain('100 Continue')
+    expect(received.toLowerCase()).toContain('connection: close')
+  })
+
+  it('answers a request for no route with 404 and no 100, and closes the connection', async () => {
+    const { port } = await serve(new Router('/a'))
+
+    const received = await raw(port, expecting('/a/nowhere', 4))
+
+    expect(received.startsWith('HTTP/1.1 404')).toBe(true)
+    expect(received).not.toContain('100 Continue')
+    expect(received.toLowerCase()).toContain('connection: close')
+  })
+
+  it('closes a connection whose client sent no body after a refusal, answering nothing more on it', async () => {
+    const routes = new Router('/a')
+    routes.get('/hello').handler(() => 'hello')
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+    let received = ''
+    socket.on('data', chunk => (received += chunk))
+    const ended = once(socket, 'end')
+    socket.write(expecting('/a/nowhere', 4))
+    await receive(socket, /\r\n\r\n/)
+
+    // The client never sends the body it declared, and asks again on the same connection.
+    socket.write('GET /a/hello HTTP/1.1\r\nHost: x\r\n\r\n')
+    await ended
+    socket.destroy()
+
+    expect(received.startsWith('HTTP/1.1 404')).toBe(true)
+    expect(received.toLowerCase()).toContain('connection: close')
+    expect(received.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 404'])
+    expect(received).not.toContain('100 Continue')
+  })
+
+  it('sends the 100 when a hook reads ctx.platform.incoming itself', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/direct')
+      .onRequest(async ctx => {
+        assert(ctx.platform.name === 'node')
+        let bytes = 0
+        for await (const chunk of ctx.platform.incoming) {
+          bytes += (chunk as Buffer).byteLength
+        }
+        // The engine refuses a body read elsewhere: the hook answers itself.
+        ctx.status(200).body(String(bytes))
+      })
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+    const continued = receive(socket, /^HTTP\/1\.1 100 Continue\r\n\r\n/)
+    socket.write(expecting('/a/direct', 4))
+    await continued
+    const answered = receive(socket, /\r\n\r\n4$/)
+    socket.write('ping')
+    const answer = await answered
+    socket.destroy()
+
+    expect(answer.startsWith('HTTP/1.1 200 OK')).toBe(true)
+  })
+
+  it('sends the 100 when a hook reads the HTTP/2 stream of ctx.platform.incoming itself', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/direct')
+      .onRequest(async ctx => {
+        assert(ctx.platform.name === 'node')
+        let bytes = 0
+        for await (const chunk of (ctx.platform.incoming as unknown as { stream: Readable }).stream) {
+          bytes += (chunk as Buffer).byteLength
+        }
+        ctx.status(200).body(String(bytes))
+      })
+      .handler(() => 'never')
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const events: string[] = []
+      const body = await new Promise<string>((resolve, reject) => {
+        const stream = session.request(
+          {
+            ':method': 'POST',
+            ':path': '/a/direct',
+            'content-type': 'text/plain',
+            'content-length': '4',
+            expect: '100-continue',
+          },
+          { endStream: false },
+        )
+        let text = ''
+        stream.setEncoding('utf8')
+        stream.on('continue', () => {
+          events.push('continue')
+          stream.end('ping')
+        })
+        stream.on('response', headers => events.push(String(headers[':status'])))
+        stream.on('data', chunk => (text += chunk))
+        stream.on('end', () => resolve(text))
+        stream.on('error', reject)
+      })
+
+      expect(events).toEqual(['continue', '200'])
+      expect(body).toBe('4')
+    } finally {
+      session.close()
+    }
+  })
+
   // Read by the handler: a route reading its body with @Body('stream').
   it('fails the body read of a client that aborts its upload', async () => {
     const reading = Promise.withResolvers<void>()

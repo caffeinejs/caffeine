@@ -1,5 +1,5 @@
 import { once } from 'node:events'
-import { get as httpGet } from 'node:http'
+import { get as httpGet, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { connect as http2Connect } from 'node:http2'
 import { get as httpsGet } from 'node:https'
 import type { Server as NetServer } from 'node:net'
@@ -45,6 +45,23 @@ function app(settings: object = {}): App {
     .mount(hello())
   apps.push(built)
   return built
+}
+
+/** A GET of `path` that asks for 100 Continue: the 1xx and final statuses it saw, in order, and the body. */
+function expectingGet(port: number, path: string): Promise<{ events: string[]; body: string }> {
+  return new Promise((resolve, reject) => {
+    const events: string[] = []
+    const req = httpRequest({ host: '127.0.0.1', port, path, headers: { expect: '100-continue' } }, res => {
+      events.push(String(res.statusCode))
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => (body += chunk))
+      res.on('end', () => resolve({ events, body }))
+    })
+    req.on('continue', () => events.push('100'))
+    req.on('error', reject)
+    req.end()
+  })
 }
 
 function loopback(host: string): boolean {
@@ -283,6 +300,30 @@ describe('the Node application', () => {
 
     await expect(built.bootstrap()).rejects.toBe(boom)
     expect(captured?.listening).toBe(false)
+  })
+
+  it('leaves checkContinue to a listener the server callback adds', async () => {
+    const built = app().serverCallback((_, server) => {
+      ;(server as NetServer).on('checkContinue', (_req: IncomingMessage, res: ServerResponse) => {
+        res.writeHead(202)
+        res.end('mine')
+      })
+    })
+    const { address } = await built.run({ host: '127.0.0.1', port: 0 })
+
+    expect(await expectingGet(address.port, '/hi')).toEqual({ events: ['202'], body: 'mine' })
+  })
+
+  it('emits request to native observers for an Expect request too', async () => {
+    const built = app()
+    const { address } = await built.run({ host: '127.0.0.1', port: 0 })
+    const observed: string[] = []
+    ;(built.instance as NetServer).on('request', (req: IncomingMessage) => void observed.push(req.url!))
+
+    const seen = await expectingGet(address.port, '/hi')
+
+    expect(observed).toEqual(['/hi'])
+    expect(seen.events).toEqual(['200'])
   })
 })
 

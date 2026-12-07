@@ -32,6 +32,8 @@ export type NodeResponse = NodeContextPlatform['outgoing']
 export interface NodePlatform extends ServerPlatform<NodeResponse, NodeContextPlatform, void> {
   /** The sockets of this server's connections closing after a refused body ({@link linger}): they serve no request after it. */
   readonly lingering: WeakSet<Socket>
+  /** The responses of requests that expect a 100 Continue: their 100 goes out when the body is first read. */
+  readonly continuing: WeakSet<NodeResponse>
 }
 
 /** What the platform keeps for a request that declares a body: the keep-alive it closed, and the bytes it read. */
@@ -64,6 +66,8 @@ interface BodyState {
   drain?: (dropped: (bytes: number) => void) => void
   /** An HTTP/2 stream read on after its answer ({@link stop}): a later stop leaves it to that read. */
   readingOn?: boolean
+  /** Set while the client holds its body back for a 100 Continue: the first read of the body sends it. */
+  awaitsContinue?: boolean
 }
 
 const bodies = new WeakMap<NodeResponse, BodyState>()
@@ -81,6 +85,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
   const platform: NodePlatform = {
     name: 'node',
     lingering: new WeakSet(),
+    continuing: new WeakSet(),
     requestLifetime: 'local',
     method: res => res.req.method!,
     target: res => res.req.url!,
@@ -210,6 +215,13 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   } else if (declaresBody(res.req)) {
     bodies.set(res, { keepAlive: res.shouldKeepAlive, lingering: platform.lingering })
     res.shouldKeepAlive = false
+  }
+
+  // A client that expects 100 Continue holds its body back until the server asks for it (RFC 9110 §10.1.1). One with
+  // no body to send is never asked.
+  const state = bodies.get(res)
+  if (platform.continuing.delete(res) && state !== undefined) {
+    armContinue(res, state)
   }
 
   try {
@@ -648,6 +660,10 @@ function decoded(incoming: IncomingMessage | Http2ServerRequest): boolean {
  */
 function keepWhileRead(res: NodeResponse): void {
   const state = bodies.get(res)
+  // A body the client still holds back was never asked for, unless the route takes it for its answer now: refused.
+  if (state?.awaitsContinue === true && state.hold?.() !== true) {
+    stop(res)
+  }
   // A refused body closes the connection after the answer, without a reset under a client still sending.
   if (state?.stopped === true) {
     linger(res)
@@ -719,6 +735,8 @@ function dropUnread(res: NodeResponse, limit: ByteSize): void {
  */
 function stop(res: NodeResponse): void {
   const state = bodies.get(res)
+  // What the platform reads from here on is the client's to send unasked: never a reason for a 100.
+  withholdContinue(res, state)
   if (state !== undefined) {
     state.stopped = true
   }
@@ -782,6 +800,33 @@ function stop(res: NodeResponse): void {
   } else {
     res.once('finish', close)
   }
+}
+
+/**
+ * Sends the 100 Continue of `res` on the first read of its body, by any reader: the engine, `ctx.req.raw`, or Node's
+ * own request. On HTTP/2 the request reads by resuming its stream, so the stream is where every reader pulls.
+ */
+function armContinue(res: NodeResponse, state: BodyState): void {
+  state.awaitsContinue = true
+  const source = (res instanceof Http2ServerResponse ? res.stream : res.req) as Readable
+  // Once: the first call restores `Readable.prototype.read`, as `linger` restores `destroySoon`.
+  source.read = (size?: number) => {
+    Reflect.deleteProperty(source, 'read')
+    if (state.awaitsContinue === true && !res.headersSent) {
+      state.awaitsContinue = false
+      res.writeContinue()
+    }
+    return source.read(size)
+  }
+}
+
+/** Sends no 100 Continue for `res` from here on: its body is refused, or its answer has begun. */
+function withholdContinue(res: NodeResponse, state: BodyState | undefined): void {
+  if (state?.awaitsContinue !== true) {
+    return
+  }
+  state.awaitsContinue = false
+  Reflect.deleteProperty((res instanceof Http2ServerResponse ? res.stream : res.req) as Readable, 'read')
 }
 
 /**

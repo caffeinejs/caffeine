@@ -3,7 +3,16 @@ import { constants, type ClientHttp2Session, type IncomingHttpHeaders, type Outg
 import { Byte, KiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
-import { Attachment, Catch, ErrHTTP, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
+import {
+  Attachment,
+  Catch,
+  ErrHTTP,
+  ErrHTTPUnauthorized,
+  Router,
+  type ActionResult,
+  type ErrorHandler,
+  type IContext,
+} from '../../index.js'
 import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, open } from './client.js'
 import { answerFrames, closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
@@ -189,10 +198,10 @@ function exchangeAfterContinue(
   session: ClientHttp2Session,
   headers: OutgoingHttpHeaders,
   body: Uint8Array,
+  events: ContinueExchange['events'] = [],
 ): Promise<ContinueExchange> {
   return new Promise(resolve => {
     const stream = session.request({ ...headers, expect: '100-continue' }, { endStream: false })
-    const events: ContinueExchange['events'] = []
     const chunks: Buffer[] = []
     let status = 0
 
@@ -215,13 +224,52 @@ function exchangeAfterContinue(
   })
 }
 
+/** Resolves once every frame the server sent on `session` before it has arrived: frames keep their order. */
+function pingRoundTrip(session: ClientHttp2Session): Promise<void> {
+  return new Promise((resolve, reject) => {
+    session.ping(err => (err ? reject(err) : resolve()))
+  })
+}
+
 describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (RFC 9113 §8.1) over %s', transport => {
   let served: Served
+  let started = Promise.withResolvers<void>()
+  let held = Promise.withResolvers<void>()
+  const PING = Buffer.from('ping')
+  const plain = (path: string): OutgoingHttpHeaders => ({
+    ':method': 'POST',
+    ':path': path,
+    'content-type': 'text/plain',
+    'content-length': '4',
+  })
 
   beforeAll(async () => {
     served = await serveHTTP2(transport, app => {
       const routes = new Router('/')
       routes.get('/hello').handler(() => 'hello')
+      routes.post('/parsed').handler(() => 'parsed')
+      routes
+        .post('/guarded')
+        .onRequest(() => {
+          throw new ErrHTTPUnauthorized()
+        })
+        .handler(() => 'never')
+      routes
+        .post('/late')
+        .body('buffer')
+        .onRequest(async () => {
+          started.resolve()
+          await held.promise
+        })
+        .handler(ctx => `read:${(ctx.req.body() as Uint8Array).byteLength}`)
+      routes
+        .post('/ignore')
+        .body('stream')
+        .handler(() => 'ignored')
+      routes
+        .post('/stream')
+        .body('stream')
+        .handler(async ctx => `read:${await new Response(ctx.req.body() as ReadableStream<Uint8Array>).text()}`)
       routes
         .post('/echo')
         .body('buffer')
@@ -248,16 +296,80 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
     expect(answer.body).toBe('read:hello')
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-03: Node answers an Expect: 100-continue with 100 before the route runs, so a refusal decidable from the headers follows a 100
-  it.skip('answers 413 with no 100 when bodyLimit is below the declared content-length', async () => {
-    const answer = await exchangeAfterContinue(
-      open(served),
+  /** Requests answered before anything reads their body: the status each gets. */
+  const unread = (): [string, OutgoingHttpHeaders, Uint8Array, number][] => [
+    [
+      '413 when bodyLimit is below the declared content-length',
       { ':method': 'POST', ':path': '/limited', 'content-type': 'text/plain', 'content-length': String(2 * KiB) },
       Buffer.alloc(2 * KiB, 'x'),
-    )
+      413,
+    ],
+    ['404 to a request for no route', plain('/nowhere'), PING, 404],
+    ['415 to a body with no content-type', { ':method': 'POST', ':path': '/parsed', 'content-length': '4' }, PING, 415],
+    ['401 from an onRequest hook', plain('/guarded'), PING, 401],
+    ['200 from a stream route that reads no body', plain('/ignore'), PING, 200],
+  ]
+
+  it.each(unread())('answers %s, and serves on, on the same connection', async (_, headers, body, status) => {
+    const session = open(served)
+    const answer = await exchangeAfterContinue(session, headers, body)
+
+    expect(answer.status).toBe(status)
+    await expectServing(session)
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-06. A release that fixes it turns this red: drop the flag then.
+  it.each(unread())('answers %s with no 100', { fails: ADAPTER === 'bun' }, async (_, headers, body) => {
+    const answer = await exchangeAfterContinue(open(served), headers, body)
 
     expect(answer.events).toEqual(['response'])
-    expect(answer.status).toBe(413)
+  })
+
+  it('reads the body of a route whose onRequest hook held it', async () => {
+    started = Promise.withResolvers<void>()
+    held = Promise.withResolvers<void>()
+    const exchanged = exchangeAfterContinue(open(served), plain('/late'), PING)
+    await started.promise
+    held.resolve()
+
+    const answer = await exchanged
+    expect(answer.events).toEqual(['continue', 'response'])
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('read:4')
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-06. A release that fixes it turns this red: drop the flag then.
+  it('sends no 100 while the onRequest hook runs, before the body is read', { fails: ADAPTER === 'bun' }, async () => {
+    started = Promise.withResolvers<void>()
+    held = Promise.withResolvers<void>()
+    const session = open(served)
+    const events: ContinueExchange['events'] = []
+    const exchanged = exchangeAfterContinue(session, plain('/late'), PING, events)
+
+    try {
+      await started.promise
+      await pingRoundTrip(session)
+      expect(events).toEqual([])
+    } finally {
+      held.resolve()
+      await exchanged
+    }
+  })
+
+  it('sends the 100 when a stream route reads its body', async () => {
+    const answer = await exchangeAfterContinue(open(served), plain('/stream'), PING)
+
+    expect(answer.events).toEqual(['continue', 'response'])
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('read:ping')
+  })
+
+  it('sends no 100 to a request that did not ask for one', async () => {
+    const answer = await exchange(open(served), plain('/echo'), PING)
+
+    expect(answer.informational).toEqual([])
+    expect(answer.status).toBe(200)
+    expect(answer.body.toString()).toBe('read:ping')
   })
 })
 
