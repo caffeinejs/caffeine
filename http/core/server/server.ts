@@ -1250,12 +1250,14 @@ class Pipeline<N, R> {
   #answerAgain(failure: unknown): R | Promise<R> {
     const ctx = this.#ctx
 
+    // The answer is let go whatever follows: its body will not go out, and a stream it holds would stay open.
+    dropped(ctx.payload ?? null)
+
     // A forced close cut the request meanwhile.
     if (ctx.responded) {
       return undefined as R
     }
 
-    dropped(ctx.payload ?? null)
     ctx.reopen(this.#freshStatus)
 
     if (this.#answeringError) {

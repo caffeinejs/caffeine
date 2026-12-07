@@ -895,12 +895,21 @@ describe('SSE() under a forced close', () => {
     vi.useRealTimers()
   })
 
-  it('leaves no keep-alive timer behind when a forced close takes the answer back', async () => {
+  it.each([
+    ['before its onSend hook read the body', 0],
+    ['after its onSend hook read the first event', 2],
+  ] as const)('leaves no keep-alive timer behind when a forced close takes the answer back %s', async (_, reads) => {
     const sending = latch()
     const sendFails = latch()
     const forced = createWebApplication()
       .shutdown(s => s.drainDelay(0).shutdownTimeout(1 * Second))
-      .onSend(async () => {
+      .onSend(async (_ctx, payload) => {
+        // The preamble, then the first event: the body is being sent, and lets go of its reader.
+        const reader = (payload as ReadableStream<Uint8Array>).getReader()
+        for (let read = 0; read < reads; read++) {
+          await reader.read()
+        }
+        reader.releaseLock()
         sending.resolve()
         await sendFails.promise
       })
