@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { Attachment, Catch, ErrHTTP, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
 import { closeAll, exchange, open } from './client.js'
-import { closeAllRaw, Flag, FrameType, RawSession, type Frame } from './frames.js'
+import { answerFrames, closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
@@ -21,9 +21,9 @@ afterEach(() => {
   closeAllRaw()
 })
 
-/** The GET that proves a session still serves after a refused request. */
-async function expectServing(served: Served): Promise<void> {
-  const answer = await exchange(open(served), { ':path': '/hello' }, undefined, { endStream: true })
+/** The GET that proves `session`, which refused a request, still serves. */
+async function expectServing(session: ClientHttp2Session): Promise<void> {
+  const answer = await exchange(session, { ':path': '/hello' }, undefined, { endStream: true })
 
   expect(answer.status).toBe(200)
   expect(answer.body.toString()).toBe('hello')
@@ -65,8 +65,9 @@ describe.each(TRANSPORTS)('RFC 9110 §9.3.2 HEAD over %s', transport => {
     })
 
     expect(answer.status).toBe(200)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'HEAD', '/hello'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('sends the content-type and content-length a GET of the same route sends', async () => {
@@ -85,8 +86,9 @@ describe.each(TRANSPORTS)('RFC 9110 §9.3.2 HEAD over %s', transport => {
     })
 
     expect(answer.status).toBe(200)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'HEAD', '/stream'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 })
 
@@ -117,17 +119,19 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
     const answer = await get('/no-content')
 
     expect(answer.status).toBe(204)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.headers['content-length']).toBe(undefined)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/no-content'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('sends no DATA frame for a 204 whose handler gave a body', async () => {
     const answer = await get('/no-content-with-body')
 
     expect(answer.status).toBe(204)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/no-content-with-body'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('answers 304 to a matching If-None-Match with no DATA frame', async () => {
@@ -137,8 +141,9 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
     expect(fresh.status).toBe(200)
     expect(fresh.headers.etag).toBe('"v1"')
     expect(answer.status).toBe(304)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/file', [['if-none-match', '"v1"']]))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('answers 205 with an empty body', async () => {
@@ -146,16 +151,18 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
 
     expect(answer.status).toBe(205)
     expect(answer.body.length).toBe(0)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/reset-content'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('sends no DATA frame for a 205 whose handler gave a body', async () => {
     const answer = await get('/reset-content-with-body')
 
     expect(answer.status).toBe(205)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/reset-content-with-body'))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 })
 
@@ -323,29 +330,31 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
 
   it('refuses a request whose content-length is larger than the DATA sent, without completing its handler', async () => {
     const before = completed
+    const session = open(served)
     const answer = await exchange(
-      open(served),
+      session,
       { ':method': 'POST', ':path': '/echo', 'content-type': 'text/plain', 'content-length': '10' },
       'hello',
     )
 
     expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
     expect(completed).toBe(before)
-    await expectServing(served)
+    await expectServing(session)
   })
 
   // Skipped: docs/.ai/HTTP2_ISSUES.md H2-05: DATA past the declared content-length closes the whole connection with GOAWAY INTERNAL_ERROR, not a PROTOCOL_ERROR stream error
   it.skip('refuses a request whose content-length is smaller than the DATA sent, without completing its handler', async () => {
     const before = completed
+    const session = open(served)
     const answer = await exchange(
-      open(served),
+      session,
       { ':method': 'POST', ':path': '/echo', 'content-type': 'text/plain', 'content-length': '3' },
       'hello world',
     )
 
     expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
     expect(completed).toBe(before)
-    await expectServing(served)
+    await expectServing(session)
   })
 })
 
@@ -369,27 +378,13 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1 a response sent before the request end
   })
   afterAll(() => served.close())
 
-  const fields = (method: string, path: string): [string, string][] => [
-    [':method', method],
-    [':scheme', transport === 'h2' ? 'https' : 'http'],
-    [':path', path],
-    [':authority', new URL(served.origin).host],
-  ]
-
   it('answers 413 with END_STREAM and resets nothing while the client is still sending', async () => {
     const raw = await RawSession.connect(served)
-    raw.headers(1, [...fields('POST', '/limited'), ['content-type', 'text/plain']], false)
+    raw.headers(1, requestFields(served, 'POST', '/limited', [['content-type', 'text/plain']]), false)
     // Past the limit, and the client's side stays open: it is still sending.
     raw.data(1, new TextEncoder().encode('x'.repeat(11)), false)
 
-    const frames: Frame[] = []
-    for (;;) {
-      const frame = await raw.next(1, [FrameType.HEADERS, FrameType.DATA, FrameType.RST_STREAM])
-      frames.push(frame)
-      if (frame.type === FrameType.RST_STREAM || (frame.flags & Flag.END_STREAM) !== 0) {
-        break
-      }
-    }
+    const frames = await streamFrames(raw, 1)
 
     expect(frames[0]!.type).toBe(FrameType.HEADERS)
     expect(RawSession.status(frames[0]!)).toBe(413)
@@ -397,7 +392,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1 a response sent before the request end
 
     // The client ends its upload, and the connection serves on.
     raw.data(1, new TextEncoder().encode('rest'), true)
-    raw.headers(3, fields('GET', '/hello'), true)
+    raw.headers(3, requestFields(served, 'GET', '/hello'), true)
     expect(RawSession.status(await raw.next(3, [FrameType.HEADERS]))).toBe(200)
 
     // Frames arrive in order: a reset of stream 1 would be here by now. With none, the read fails once it is closed.
@@ -442,17 +437,19 @@ describe.each(TRANSPORTS)('RFC 9110 §6.1 and §8.6 an incomplete response is no
   afterAll(() => served.close())
 
   it('ends a response stream that errors after its first chunk with RST_STREAM INTERNAL_ERROR, never END_STREAM', async () => {
-    const answer = await exchange(open(served), { ':path': '/errors-after-chunk' }, undefined, { endStream: true })
+    const session = open(served)
+    const answer = await exchange(session, { ':path': '/errors-after-chunk' }, undefined, { endStream: true })
 
     expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_INTERNAL_ERROR })
-    await expectServing(served)
+    await expectServing(session)
   })
 
   it('does not end a response that declares content-length 10 and sends 5 bytes with END_STREAM', async () => {
-    const answer = await exchange(open(served), { ':path': '/short-length' }, undefined, { endStream: true })
+    const session = open(served)
+    const answer = await exchange(session, { ':path': '/short-length' }, undefined, { endStream: true })
 
     expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
-    await expectServing(served)
+    await expectServing(session)
   })
 })
 

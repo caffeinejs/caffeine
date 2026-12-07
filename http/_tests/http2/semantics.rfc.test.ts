@@ -10,6 +10,7 @@ import { multipart, multipartBody } from '../../core/multipart/index.js'
 import { encode, field, file } from '../../core/multipart/multipart.testkit.js'
 import { Router } from '../../index.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
+import { answerFrames, Flag, FrameType, requestFields } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
 
 /**
@@ -156,9 +157,10 @@ describe.each(TRANSPORTS)('RFC 9110 §13 conditional requests over %s', transpor
     })
     expect(second.status).toBe(304)
     expect(second.headers.etag).toBe('"v1"')
-    expect(second.dataFrames).toBe(0)
     expect(second.body.length).toBe(0)
     expect(second.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(served, requestFields(served, 'GET', '/doc', [['if-none-match', '"v1"']]))
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 })
 
@@ -185,8 +187,16 @@ describe.each(TRANSPORTS)('Fetch §3.2 CORS preflight over %s', transport => {
     expect(answer.headers['access-control-allow-origin']).toBe(ORIGIN)
     expect(answer.headers['access-control-allow-methods']).toBe('POST')
     expect(answer.headers['access-control-allow-headers']).toBe('x-a')
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
+    const frames = await answerFrames(
+      served,
+      requestFields(served, 'OPTIONS', '/r', [
+        ['origin', ORIGIN],
+        ['access-control-request-method', 'POST'],
+        ['access-control-request-headers', 'x-a'],
+      ]),
+    )
+    expect(frames.map(f => [f.type, f.flags & Flag.END_STREAM])).toEqual([[FrameType.HEADERS, Flag.END_STREAM]])
   })
 
   it('lists origin once in the vary field', async () => {
@@ -333,7 +343,6 @@ describe.each(TRANSPORTS)('RFC 9110 §15.4 redirection over %s', transport => {
     expect(answer.headers.location).toBe('/new')
     expect(answer.headers.location).toBe(h1.headers.get('location'))
     expect(answer.body.equals(h1Body)).toBe(true)
-    expect(answer.dataFrames).toBe(0)
     expect(answer.end).toEqual({ kind: 'end' })
   })
 })

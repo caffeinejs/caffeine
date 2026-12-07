@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { Catch, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
-import { closeAllRaw, FrameType, RawSession } from './frames.js'
+import { closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
 
 /**
@@ -118,41 +118,37 @@ function serving(transport: Transport): { served: Served } {
 const scheme = (transport: Transport) => (transport === 'h2' ? 'https' : 'http')
 const authority = (served: Served) => new URL(served.origin).host
 
-/** A well-formed request's fields, in the order RFC 9113 §8.3 asks for: pseudo-header fields first. */
-function request(served: Served, path = '/hello', extra: [string, string][] = []): [string, string][] {
-  return [
-    [':method', 'GET'],
-    [':scheme', scheme(served.transport)],
-    [':path', path],
-    [':authority', authority(served)],
-    ...extra,
-  ]
-}
-
 /** The same request through `node:http2`, to a fresh session, as a client that sends well-formed requests would. */
 async function get(served: Served, path: string, headers: Record<string, string | string[]> = {}): Promise<Exchange> {
   return exchange(open(served), { ':path': path, ...headers }, undefined, { endStream: true })
 }
 
-/** The first frame of the answer to a request sent on stream 1 of a new raw session. */
+/** A new raw session, and the first frame of the answer to a request sent on its stream 1. */
 async function rawAnswer(served: Served, fields: readonly (readonly [string, string])[]) {
   const raw = await RawSession.connect(served)
   raw.headers(1, fields, true)
-  return raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM, FrameType.GOAWAY])
+  const frame = await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM, FrameType.GOAWAY])
+  return { raw, frame }
 }
 
 /** RFC 9113 §8.1.1: the request is a stream error of type PROTOCOL_ERROR, its handler is never called, and the server serves on. */
 async function expectMalformed(served: Served, fields: readonly (readonly [string, string])[]): Promise<void> {
   const before = reached
-  const frame = await rawAnswer(served, fields)
+  const { raw, frame } = await rawAnswer(served, fields)
 
   expect(frame.type).toBe(FrameType.RST_STREAM)
   expect(RawSession.errorCode(frame)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
   expect(reached).toBe(before)
 
-  const later = await get(served, '/hello')
-  expect(later.status).toBe(200)
-  expect(later.body.toString()).toBe('hello')
+  // The same connection serves on: a GOAWAY or a reset here is a connection the refusal broke.
+  raw.headers(3, requestFields(served, 'GET', '/hello'), true)
+  const later = await streamFrames(raw, 3)
+  expect(later[0]!.type).toBe(FrameType.HEADERS)
+  expect(RawSession.status(later[0]!)).toBe(200)
+  expect(
+    Buffer.concat(later.filter(found => found.type === FrameType.DATA).map(found => found.payload)).toString(),
+  ).toBe('hello')
+  expect(later.at(-1)!.flags & Flag.END_STREAM).toBe(Flag.END_STREAM)
 }
 
 const names = (answer: Exchange) => Object.keys(answer.headers)
@@ -163,7 +159,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2 field names, control request over %s',
 
   it('answers a well-formed raw GET with a HEADERS frame whose :status is 200', async () => {
     const raw = await RawSession.connect(holder.served)
-    raw.headers(1, request(holder.served), true)
+    raw.headers(1, requestFields(holder.served, 'GET', '/hello'), true)
 
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM]))).toBe(200)
   })
@@ -193,7 +189,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
   const holder = serving(transport)
 
   it('ends a request with an uppercase field name without reaching its handler', async () => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [['X-Upper', 'a']]))
+    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [['X-Upper', 'a']]))
   })
 
   // Skipped: docs/.ai/HTTP2_ISSUES.md H2-04: node:http2 drops a field whose value is invalid and delivers the request, so a malformed request reaches its handler
@@ -205,7 +201,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
     ['a leading tab', '\ta'],
     ['a trailing tab', 'a\t'],
   ])('ends a request whose field value has %s without reaching its handler', async (_, value) => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [['x-value', value]]))
+    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [['x-value', value]]))
   })
 })
 
@@ -213,12 +209,12 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.2 connection-specific fields in a requ
   const holder = serving(transport)
 
   it.each(CONNECTION_SPECIFIC)('ends a request carrying %s: %s without reaching its handler', async (name, value) => {
-    await expectMalformed(holder.served, request(holder.served, '/hello', [[name, value]]))
+    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [[name, value]]))
   })
 
   it('accepts te: trailers, the one value the RFC allows', async () => {
     const raw = await RawSession.connect(holder.served)
-    raw.headers(1, request(holder.served, '/hello', [['te', 'trailers']]), true)
+    raw.headers(1, requestFields(holder.served, 'GET', '/hello', [['te', 'trailers']]), true)
 
     expect(RawSession.status(await raw.next(1, [FrameType.HEADERS, FrameType.RST_STREAM]))).toBe(200)
   })
@@ -372,7 +368,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
         (fields: [string, string][]) => [...fields.slice(0, 4), [':status', '200'] as [string, string]],
       ],
     ])('ends a request that %s without reaching its handler', async (_, change) => {
-      await expectMalformed(holder.served, change(request(holder.served)))
+      await expectMalformed(holder.served, change(requestFields(holder.served, 'GET', '/hello')))
     })
   })
 })

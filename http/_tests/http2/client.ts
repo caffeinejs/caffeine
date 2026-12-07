@@ -16,8 +16,6 @@ export interface Exchange {
   /** Every 1xx HEADERS, in order. */
   informational: IncomingHttpHeaders[]
   body: Buffer
-  /** DATA chunks received: 0 proves "no content". */
-  dataFrames: number
   trailers: IncomingHttpHeaders | undefined
   /** How the stream ended: END_STREAM from the server, or the RST_STREAM code. */
   end: { kind: 'end' } | { kind: 'reset'; code: number }
@@ -65,7 +63,6 @@ export function exchange(
     let responseHeaders: IncomingHttpHeaders = {}
     const informational: IncomingHttpHeaders[] = []
     const chunks: Buffer[] = []
-    let dataFrames = 0
     let trailers: IncomingHttpHeaders | undefined
     let ended = false
 
@@ -74,10 +71,7 @@ export function exchange(
       responseHeaders = received
       status = Number(received[':status'])
     })
-    stream.on('data', (chunk: Buffer) => {
-      dataFrames += 1
-      chunks.push(chunk)
-    })
+    stream.on('data', (chunk: Buffer) => chunks.push(chunk))
     stream.on('trailers', received => {
       trailers = received
     })
@@ -93,7 +87,6 @@ export function exchange(
         headers: responseHeaders,
         informational,
         body: Buffer.concat(chunks),
-        dataFrames,
         trailers,
         end: ended && code === constants.NGHTTP2_NO_ERROR ? { kind: 'end' } : { kind: 'reset', code },
       })
