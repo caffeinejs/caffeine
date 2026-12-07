@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events'
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
 import { Socket } from 'node:net'
-import { pipeline, Readable, Transform } from 'node:stream'
+import { finished, pipeline, Readable, Transform } from 'node:stream'
 import { pipeline as pipelineTo } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { TLSSocket } from 'node:tls'
@@ -108,6 +108,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         ? http2Headers(x.res.req.headers)
         : (x.res.req.headers as Record<string, string>),
     request: (x, limit) => requestOf(x, platform.protocol(x), signalOf(x.res), limit),
+    requestBodyLimited: true,
     hasBody: x => declaresBody(x.res.req),
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
@@ -460,24 +461,14 @@ function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit
 function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> {
   const res = x.res
   const incoming = res.req
-  let reader: ReadableStreamDefaultReader<Uint8Array | string> | undefined
+  let reader: BodyReader | undefined
   let controller!: ReadableStreamDefaultController<Uint8Array>
   let received = 0
   // Whether the stream still takes chunks: not once it is closed, failed, cancelled or its rest discarded.
   let taking = true
   let cancelled = false
   let inFlight: Promise<boolean> | undefined
-  // Measured in bytes whatever the chunk: once something set an encoding on the request, the chunks are text, and a
-  // measure reading `byteLength` would throw on the first one queued.
-  const take = (): ReadableStreamDefaultReader<Uint8Array | string> =>
-    (
-      Readable.toWeb(incoming as Readable, {
-        strategy: {
-          highWaterMark: incoming.readableHighWaterMark,
-          size: (chunk: Uint8Array | string) => chunkBytes(chunk, incoming).byteLength,
-        },
-      }) as ReadableStream<Uint8Array | string>
-    ).getReader()
+  const take = (): BodyReader => readerOf(incoming as Readable)
 
   // A read stopped short holds the request through its reader: what is left is read through it and dropped as the
   // HTTP/1.1 connection closes ({@link linger}) or the HTTP/2 stream reads on ({@link stop}). Whether it is.
@@ -627,6 +618,120 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
   return stream
 }
 
+/** What {@link lazyBody} reads a request through: one chunk at a time; `cancel` destroys the request. */
+type BodyReader = Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'read' | 'cancel'>
+
+type ChunkResult = Awaited<ReturnType<BodyReader['read']>>
+
+const BODY_DONE: ChunkResult = { done: true, value: undefined }
+
+/**
+ * Reads `incoming` one chunk at a time, as a reader of `Readable.toWeb(incoming)` does, without the copy it makes of
+ * each chunk that is its buffer whole: such a chunk is handed on as a `Uint8Array` over the bytes Node read. A chunk
+ * that is part of a larger buffer, as an HTTP/2 stream's are, is copied: that buffer can hold another request's bytes.
+ * Text, once something set an encoding, is handed on as it is. The request is paused from here on, as Node sees a body
+ * being read, and flows while fewer than its high-water mark of bytes wait to be read. A request that fails or closes
+ * before its end fails the reads, dropping what was waiting; one closed without an error fails them with an
+ * `AbortError`, as `Readable.toWeb` does.
+ */
+function readerOf(incoming: Readable): BodyReader {
+  const queue: Array<Uint8Array | string> = []
+  // The bytes of each chunk waiting, as it came: text is measured as the bytes it was decoded from.
+  const sizes: number[] = []
+  const highWaterMark = incoming.readableHighWaterMark
+  let queued = 0
+  let waiting: PromiseWithResolvers<ChunkResult> | undefined
+  let ended = false
+  let failure: unknown
+  let cancelled = false
+
+  // Every failure reaches the reads through `finished`: one the stream emits again after it would otherwise throw.
+  incoming.on('error', () => undefined)
+  const cleanup = finished(incoming, err => {
+    cleanup()
+    if (cancelled) {
+      return
+    }
+    const pending = waiting
+    waiting = undefined
+    if (err === undefined || err === null) {
+      ended = true
+      pending?.resolve(BODY_DONE)
+      return
+    }
+    failure = (err as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE' ? aborted(err) : err
+    queue.length = 0
+    sizes.length = 0
+    pending?.reject(failure)
+  })
+
+  const onData = (chunk: Buffer | string): void => {
+    // As `Uint8Array`, so that `slice()` copies.
+    const value =
+      typeof chunk === 'string'
+        ? chunk
+        : chunk.byteOffset === 0 && chunk.byteLength === chunk.buffer.byteLength
+          ? new Uint8Array(chunk.buffer, 0, chunk.byteLength)
+          : new Uint8Array(chunk)
+    const pending = waiting
+    if (pending !== undefined) {
+      waiting = undefined
+      pending.resolve({ done: false, value })
+      return
+    }
+    const size = chunkBytes(chunk, incoming).byteLength
+    queue.push(value)
+    sizes.push(size)
+    queued += size
+    if (queued >= highWaterMark) {
+      incoming.pause()
+    }
+  }
+  incoming.pause()
+  incoming.on('data', onData)
+
+  return {
+    read: () => {
+      if (failure !== undefined) {
+        return Promise.reject(failure)
+      }
+      const value = queue.shift()
+      if (value !== undefined) {
+        queued -= sizes.shift()!
+        if (queued < highWaterMark && !ended && incoming.isPaused()) {
+          incoming.resume()
+        }
+        return Promise.resolve({ done: false, value })
+      }
+      if (ended || cancelled) {
+        return Promise.resolve(BODY_DONE)
+      }
+      waiting = Promise.withResolvers<ChunkResult>()
+      if (incoming.isPaused()) {
+        incoming.resume()
+      }
+      return waiting.promise
+    },
+    cancel: reason => {
+      cancelled = true
+      queue.length = 0
+      sizes.length = 0
+      waiting?.resolve(BODY_DONE)
+      waiting = undefined
+      // Node still hands over what it buffered once the stream is destroyed: nothing of it is taken.
+      incoming.off('data', onData)
+      // As `Readable.toWeb` does: the reason goes to `destroy` as it is.
+      incoming.destroy(reason as Error | undefined)
+      return Promise.resolve()
+    },
+  }
+}
+
+/** What `Readable.toWeb` fails a read with when its stream closed before its end without an error. */
+function aborted(cause: Error): Error {
+  return Object.assign(new Error('The operation was aborted', { cause }), { name: 'AbortError', code: 'ABORT_ERR' })
+}
+
 /** Reads the body whole: counted as it arrives, and held to its `Content-Length`. */
 function readBody(x: NodeExchange, limit: ByteSize): Promise<Uint8Array> {
   const res = x.res
@@ -685,7 +790,15 @@ function readBody(x: NodeExchange, limit: ByteSize): Promise<Uint8Array> {
         x.body.read = true
         restoreKeepAlive(x)
       }
-      resolve(Buffer.concat(chunks, received))
+      // Joined in a buffer of its own: `Buffer.concat` takes a short body from Node's shared pool, whose buffer holds
+      // other bytes of the process. Every byte of it is written: `received` counts the chunks' bytes.
+      const body = Buffer.allocUnsafeSlow(received)
+      let offset = 0
+      for (const chunk of chunks) {
+        body.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      resolve(body)
     }
 
     const onCut = (): void => {
@@ -1019,10 +1132,20 @@ function dropRest(x: NodeExchange, close: () => void, closing: EventEmitter): vo
   })
 }
 
-/** The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes. */
+/**
+ * The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes, in
+ * a buffer of their own.
+ */
 function chunkBytes(chunk: Uint8Array | string, incoming: Readable | IncomingMessage | Http2ServerRequest): Uint8Array {
   // A chunk is text only once an encoding is set.
-  return typeof chunk === 'string' ? Buffer.from(chunk, incoming.readableEncoding as BufferEncoding) : chunk
+  if (typeof chunk !== 'string') {
+    return chunk
+  }
+  const bytes = Buffer.from(chunk, incoming.readableEncoding as BufferEncoding)
+  // A short text is encoded into Node's shared pool, whose buffer holds other bytes of the process: copied out of it.
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? new Uint8Array(bytes.buffer, 0, bytes.byteLength)
+    : new Uint8Array(bytes)
 }
 
 // The body has been read whole: the connection may be kept as Node would have kept it.

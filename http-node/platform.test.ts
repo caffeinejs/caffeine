@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
-import { Readable } from 'node:stream'
+import { duplexPair, Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { CaffeineIoC, type Container, Scopes } from '@caffeinejs/di'
@@ -673,6 +673,208 @@ describe('the Node platform', () => {
     expect(await res.json()).toEqual({ isBuffer: true, text: 'raw bytes' })
   })
 
+  // Node joins a short body into a pool shared with other bytes of the process, which code passing the buffer on would
+  // pass on too: the body read whole is in a buffer of its own.
+  it("hands a `.body('buffer')` route a short body in a buffer of its own", async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/own')
+      .body('buffer')
+      .handler(ctx => {
+        const body = ctx.req.body() as Buffer
+        return { text: body.toString(), own: body.byteOffset === 0 && body.buffer.byteLength === body.byteLength }
+      })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/own`, {
+      method: 'POST',
+      body: 'raw bytes',
+      headers: { 'content-type': 'text/plain' },
+    })
+
+    expect(await res.json()).toEqual({ text: 'raw bytes', own: true })
+  })
+
+  // Web code expects `Uint8Array`: on a `Buffer`, `slice()` would share the bytes rather than copy them.
+  it('hands the chunks of a streamed body as plain Uint8Array, not Buffer', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/chunks')
+      .body('stream')
+      .handler(async ctx => {
+        const types = new Set<string>()
+        for await (const chunk of ctx.req.body() as ReadableStream<Uint8Array>) {
+          types.add(Object.getPrototypeOf(chunk).constructor.name)
+        }
+        return [...types]
+      })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/chunks`, { method: 'POST', body: Buffer.alloc(256 * 1024, 1) })
+
+    expect(await res.json()).toEqual(['Uint8Array'])
+  })
+
+  // An upload costs no second pass over its bytes: each chunk Node read is handed on, not copied.
+  it('hands the bytes Node read over HTTP/1.1 to a streamed body without copying them', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/same')
+      .bodyLimit(8 * MiB)
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        const native: Buffer[] = []
+        const streamed: Uint8Array[] = []
+        let next = await reader.read()
+        // Paused by the read under way: listening takes nothing from it, and sees each chunk Node reads from here on.
+        ctx.platform.incoming.on('data', (chunk: Buffer) => native.push(chunk))
+        while (next.done !== true) {
+          streamed.push(next.value)
+          next = await reader.read()
+        }
+        // Only a chunk that is its buffer whole is handed on as it is: one that is part of a larger buffer is copied.
+        const whole = native.filter(n => n.byteOffset === 0 && n.byteLength === n.buffer.byteLength)
+        const copied = whole.filter(
+          n =>
+            !streamed.some(
+              c => c.buffer === n.buffer && c.byteOffset === n.byteOffset && c.byteLength === n.byteLength,
+            ),
+        )
+        return { seen: whole.length > 0, copied: copied.length }
+      })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/same`, { method: 'POST', body: Buffer.alloc(4 * 1024 * 1024, 1) })
+
+    expect(await res.json()).toEqual({ seen: true, copied: 0 })
+  })
+
+  // `raw.body` already fails past the route's limit on Node: the streamed body is that stream, counted once.
+  it("hands a `.body('stream')` route ctx.req.raw's own body stream", async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/same-stream')
+      .body('stream')
+      .handler(ctx => ({ same: ctx.req.body() === ctx.req.raw.body }))
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/same-stream`, { method: 'POST', body: 'ping' })
+
+    expect(await res.json()).toEqual({ same: true })
+  })
+
+  // What waits to be read is measured in the bytes it came as, text included: a request read as text pauses at its
+  // high-water mark of bytes, not of characters three times as large.
+  it('pauses a request decoded as text once the bytes waiting reach its high-water mark', async () => {
+    const firstRead = Promise.withResolvers<number>()
+    const paused = Promise.withResolvers<boolean>()
+    const routes = new Router('/a')
+    routes
+      .post('/text')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const incoming = ctx.platform.incoming
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        incoming.setEncoding('utf8')
+        // Three bytes each: the last one brings the bytes waiting to the high-water mark.
+        const characters = Math.ceil(incoming.readableHighWaterMark / 3)
+        let received = 0
+        incoming.on('data', (chunk: string) => {
+          received += chunk.length
+          if (received === characters) {
+            paused.resolve(incoming.isPaused())
+          }
+        })
+        firstRead.resolve(characters)
+        const answer = { paused: await paused.promise }
+        await reader.cancel()
+        return answer
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+
+    const answered = receive(socket, /\{"paused":(true|false)\}/)
+    socket.write('POST /a/text HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n')
+    const text = '€'.repeat(await firstRead.promise)
+    socket.write(`${Buffer.byteLength(text).toString(16)}\r\n${text}\r\n`)
+
+    expect(await answered).toMatch(/\{"paused":true\}$/)
+    socket.destroy()
+  })
+
+  // Text a route's read turned back into bytes is in a buffer of its own: Node encodes a short text into a pool shared
+  // with other bytes of the process, which code passing the buffer on would pass on too.
+  it('hands text read after an encoding was set as bytes in a buffer of their own', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes
+      .post('/text')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        ctx.platform.incoming.setEncoding('utf8')
+        firstRead.resolve()
+        const next = await reader.read()
+        assert(next.done !== true)
+        const chunk = next.value
+        await reader.cancel()
+        return {
+          text: Buffer.from(chunk).toString('utf8'),
+          own: chunk.byteOffset === 0 && chunk.buffer.byteLength === chunk.byteLength,
+        }
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+
+    const answered = receive(socket, /\}$/)
+    socket.write('POST /a/text HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n')
+    await firstRead.promise
+    socket.write(`${Buffer.byteLength('€uro').toString(16)}\r\n€uro\r\n`)
+
+    expect(JSON.parse((await answered).split('\r\n\r\n')[1]!)).toEqual({ text: '€uro', own: true })
+    socket.destroy()
+  })
+
+  it('streams a body many times the read-ahead to its end, every byte in order', async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/count')
+      .bodyLimit(8 * MiB)
+      .body('stream')
+      .handler(async ctx => {
+        let size = 0
+        let sum = 0
+        for await (const chunk of ctx.req.body() as ReadableStream<Uint8Array>) {
+          for (const byte of chunk) {
+            sum = (sum * 31 + byte) % 1_000_000_007
+          }
+          size += chunk.byteLength
+        }
+        return { size, sum }
+      })
+    const { origin } = await serve(routes)
+    const body = Buffer.alloc(4 * 1024 * 1024)
+    for (let i = 0; i < body.length; i++) {
+      body[i] = (i * 7 + (i >> 11)) & 0xff
+    }
+    let sum = 0
+    for (const byte of body) {
+      sum = (sum * 31 + byte) % 1_000_000_007
+    }
+
+    const res = await fetch(`${origin}/a/count`, { method: 'POST', body })
+
+    expect(await res.json()).toEqual({ size: body.length, sum })
+  })
+
   it('answers 100 Continue before reading a body the client holds back', async () => {
     const routes = new Router('/a')
     routes.post('/echo').handler(ctx => ctx.req.body() as string)
@@ -902,6 +1104,128 @@ describe('the Node platform', () => {
     socket.destroy()
 
     expect(await failed.promise).toBe(true)
+  })
+
+  // An upload cut short is told from one read whole: the read waiting for the rest fails, rather than end the body.
+  it('fails the pending read of a streamed body when the client leaves mid-body', async () => {
+    const pending = Promise.withResolvers<void>()
+    const failure = Promise.withResolvers<unknown>()
+    const routes = new Router('/a')
+    routes
+      .post('/upload')
+      .body('stream')
+      .handler(async ctx => {
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        const next = reader.read()
+        pending.resolve()
+        await next.then(
+          () => failure.resolve(undefined),
+          (err: unknown) => failure.resolve(err),
+        )
+        return 'late'
+      })
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.write('POST /a/upload HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+    await pending.promise
+    socket.destroy()
+
+    expect(await failure.promise).toBeInstanceOf(Error)
+  })
+
+  // A request destroyed before its body ended fails the read as aborted, as a web stream over it does.
+  it('fails the pending read of a streamed body with an AbortError when the request is destroyed mid-body', async () => {
+    const failure = Promise.withResolvers<unknown>()
+    const routes = new Router('/a')
+    routes
+      .post('/upload')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        const next = reader.read()
+        ctx.platform.incoming.destroy()
+        await next.then(
+          () => failure.resolve(undefined),
+          (err: unknown) => failure.resolve(err),
+        )
+        return 'late'
+      })
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.on('error', () => undefined)
+    socket.write('POST /a/upload HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+
+    expect(await failure.promise).toMatchObject({
+      name: 'AbortError',
+      code: 'ABORT_ERR',
+      cause: { code: 'ERR_STREAM_PREMATURE_CLOSE' },
+    })
+    socket.destroy()
+  })
+
+  // A read that starts after the client left fails at once, rather than wait for bytes that never come.
+  it('fails a read of a streamed body that starts after the client left', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const failure = Promise.withResolvers<unknown>()
+    const routes = new Router('/a')
+    routes
+      .post('/late')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        // Not `once()`, which rejects on the `error` a client leaving emits.
+        const incoming = ctx.platform.incoming
+        const closed = new Promise(resolve => incoming.once('close', resolve))
+        firstRead.resolve()
+        await closed
+        await reader.read().then(
+          () => failure.resolve(undefined),
+          (err: unknown) => failure.resolve(err),
+        )
+        return 'late'
+      })
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    socket.write('POST /a/late HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+    await firstRead.promise
+    socket.destroy()
+
+    expect(await failure.promise).toBeInstanceOf(Error)
+  })
+
+  // A connection that is no socket, such as a stream handed to the server, has no connection to read the rest on: a
+  // route that cancels a read it started destroys the request, and nothing more of it is read.
+  it('destroys the request of a connection that is no socket when the route cancels a read it started', async () => {
+    const destroyed = Promise.withResolvers<boolean>()
+    const routes = new Router('/a')
+    routes
+      .post('/cancel')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        await reader.cancel()
+        destroyed.resolve(ctx.platform.incoming.destroyed)
+        return 'cancelled'
+      })
+    const { app } = await serve(routes)
+    const [client, server] = duplexPair()
+    client.on('error', () => undefined)
+
+    ;(app.instance as NetServer).emit('connection', server)
+    client.write('POST /a/cancel HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+
+    expect(await destroyed.promise).toBe(true)
+    client.destroy()
   })
 
   // A text answer needs nothing from the request scope once Node holds it: ending the scope then keeps a slow reader
@@ -2146,6 +2470,76 @@ describe('the request body on Node', () => {
     socket.destroy()
   })
 
+  // What arrived of the body before the answer, and the route did not read, goes with the rest: its read fails once the
+  // answer has gone, as it does for bytes still to come.
+  it('fails the read of a route that answered early though the rest of its body had arrived', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const afterAnswer = Promise.withResolvers<unknown>()
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const ended = once(ctx.platform.incoming, 'end')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        firstRead.resolve()
+        await ended
+        ctx.platform.outgoing.once('finish', () => {
+          reader.read().then(
+            result => afterAnswer.resolve(result),
+            (err: unknown) => afterAnswer.resolve(err),
+          )
+        })
+        return ctx.status(401).body('no')
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+
+    const refused = receive(socket, /no$/)
+    socket.write('POST /b/early HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\nping')
+    await firstRead.promise
+    socket.write('pong')
+    expect((await refused).startsWith('HTTP/1.1 401')).toBe(true)
+
+    expect(await afterAnswer.promise).toMatchObject({ code: 'ERR_REQUEST_BODY_DISCARDED' })
+    socket.destroy()
+  })
+
+  // A read the route cancelled closes the connection, whatever of the body had arrived by then.
+  it('closes the connection of a route that cancels its read though the rest of its body had arrived', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const routes = new Router('/b')
+    routes
+      .post('/early')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const ended = once(ctx.platform.incoming, 'end')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        firstRead.resolve()
+        await ended
+        await reader.cancel()
+        return ctx.status(401).body('no')
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+
+    const refused = receive(socket, /no$/)
+    socket.write('POST /b/early HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\nping')
+    await firstRead.promise
+    socket.write('pong')
+    const answer = await refused
+
+    expect(answer.startsWith('HTTP/1.1 401')).toBe(true)
+    expect(answer).toMatch(/\r\nConnection: close\r\n/i)
+    socket.destroy()
+  })
+
   // A body something other than the route's stream started reading is left as it is: a kept connection would hold it
   // half-read, and the next request on it would never be served.
   it('closes the connection after an onRequest hook read part of the body and stopped', async () => {
@@ -2972,6 +3366,45 @@ describe('the request body on Node', () => {
       await once(stream, 'end')
 
       expect(body).toBe('ping')
+    } finally {
+      session.close()
+    }
+  })
+
+  // One HTTP/2 connection carries several requests, whose frames Node can read into one buffer: a chunk's buffer holds its
+  // own bytes and nothing else, so code that passes the buffer on passes no other request's bytes.
+  it('hands an HTTP/2 body chunk a buffer that holds only its own bytes', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/own')
+      .body('stream')
+      .handler(async ctx => {
+        let shared = 0
+        let size = 0
+        for await (const chunk of ctx.req.body() as ReadableStream<Uint8Array>) {
+          if (chunk.byteOffset !== 0 || chunk.buffer.byteLength !== chunk.byteLength) {
+            shared++
+          }
+          size += chunk.byteLength
+        }
+        return { shared, size }
+      })
+    const { origin } = await serve(routes, { settings: { http2: true } })
+
+    const session = http2Connect(origin)
+    try {
+      const stream = session.request({
+        ':method': 'POST',
+        ':path': '/b/own',
+        'content-type': 'application/octet-stream',
+      })
+      stream.setEncoding('utf8')
+      let body = ''
+      stream.on('data', (chunk: string) => (body += chunk))
+      stream.end(Buffer.alloc(256 * 1024, 1))
+      await once(stream, 'end')
+
+      expect(JSON.parse(body)).toEqual({ shared: 0, size: 256 * 1024 })
     } finally {
       session.close()
     }
