@@ -745,7 +745,13 @@ class InFlight implements SendHooks {
             ? (client.reason as Error)
             : new DOMException('This operation was aborted', 'AbortError')),
       )
-      void andThen(this.#run('onRequestAborted'), resolve)
+      const ran = this.#run('onRequestAborted')
+      if (isThenable(ran)) {
+        const settle = (): void => resolve()
+        void Promise.resolve(ran).then(settle, settle)
+      } else {
+        resolve()
+      }
     }
 
     return this.#leaving

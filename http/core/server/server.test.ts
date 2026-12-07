@@ -59,7 +59,15 @@ class Catching {
     return { caught: err.message }
   }
 }
-void [PrefixedRoot, Catching]
+
+@Catch(Error)
+class Describing implements ErrorHandler<Error> {
+  handle(ctx: IContext, err: unknown): object {
+    ctx.status(418)
+    return { error: err instanceof Error, message: (err as Error).message }
+  }
+}
+void [PrefixedRoot, Catching, Describing]
 
 let serviceCounter = 0
 
@@ -159,6 +167,36 @@ describe('HTTPServer', () => {
     const problem = (await res.json()) as { code: string; detail: string }
     expect(problem.code).toBe('ERR_HTTP_NOT_FOUND')
     expect(problem.detail).toBe('Route GET:/nowhere not found')
+  })
+
+  it('hands the error handler an Error for a handler that throws a value that has no string form', async () => {
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        throw Object.create(null)
+      }),
+      a => a.errorHandling(e => e.globalHandlers(Describing)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect([res.status, await res.json()]).toEqual([
+      418,
+      { error: true, message: 'Cannot print the thrown object: it has no string form' },
+    ])
+  })
+
+  it('hands the error handler an Error for a handler that rejects with a value that has no string form', async () => {
+    const served = await serve(
+      new Router('/s').get('/').handler(() => Promise.reject(Object.create(null))),
+      a => a.errorHandling(e => e.globalHandlers(Describing)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect([res.status, await res.json()]).toEqual([
+      418,
+      { error: true, message: 'Cannot print the thrown object: it has no string form' },
+    ])
   })
 
   it('answers 400 for a path that cannot be decoded', async () => {
@@ -1880,6 +1918,112 @@ describe('HTTPServer hooks', () => {
       { reqId: expect.any(String), err: failure },
       'onRequestAborted hook failed',
     )
+  })
+
+  // The value has no string form: the request still ends, and the application closes.
+  it('ends the request whose onRequestAborted hook rejects with a value that has no string form', async () => {
+    const ended = latch()
+    const release = await abandoned(a =>
+      a.onRequestAborted(() => Promise.reject(Object.create(null))).onRequestEnd(ended.release),
+    )
+    release()
+    await ended.promise
+
+    await expect(app!.close()).resolves.toBe(undefined)
+  })
+
+  // Reading `then` of what the hook returned throws: that is the hook's failure, and the request still ends.
+  it('ends the request whose onRequestAborted hook returns a result whose then cannot be read', async () => {
+    const ended = latch()
+    const unreadable = Object.defineProperty({}, 'then', {
+      get() {
+        throw new Error('then')
+      },
+    })
+    const release = await abandoned(a =>
+      a.onRequestAborted(() => unreadable as unknown as void).onRequestEnd(ended.release),
+    )
+    release()
+    await ended.promise
+
+    await expect(app!.close()).resolves.toBe(undefined)
+  })
+
+  it('runs every onRequestAborted hook though one throws a value that has no string form, and logs it', async () => {
+    const thrown: unknown = Object.create(null)
+    const trace: string[] = []
+    const logger = capturing()
+    const ended = latch()
+    const release = await abandoned(a =>
+      a
+        .logger(b => b.use(logger))
+        .onRequestAborted(() => {
+          trace.push('first')
+          throw thrown
+        })
+        .onRequestAborted(() => void trace.push('second'))
+        .onRequestEnd(ended.release),
+    )
+    release()
+    await ended.promise
+
+    expect(trace).toEqual(['first', 'second'])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { reqId: expect.any(String), err: new Error('Cannot print the thrown object: it has no string form') },
+      'onRequestAborted hook failed',
+    )
+    await expect(app!.close()).resolves.toBe(undefined)
+  })
+
+  it('answers a request whose onResponse hook throws a value that has no string form, and logs it', async () => {
+    const thrown: unknown = Object.create(null)
+    const logger = capturing()
+    const ended = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onResponse(() => {
+            throw thrown
+          })
+          .onRequestEnd(ended.release),
+    )
+
+    const res = await fetchOn(served, '/s')
+    await ended.promise
+
+    expect([res.status, await res.text()]).toEqual([200, 'ok'])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { reqId: expect.any(String), err: new Error('Cannot print the thrown object: it has no string form') },
+      'onResponse hook failed',
+    )
+    await expect(served.close()).resolves.toBe(undefined)
+  })
+
+  it('answers a request whose onRequestEnd hook throws a value that has no string form, and logs it', async () => {
+    const logger = capturing()
+    const logged = latch()
+    logger.error.mockImplementation(() => logged.release())
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onRequestEnd(() => {
+            throw Object.create(null)
+          }),
+    )
+
+    const res = await fetchOn(served, '/s')
+    await logged.promise
+
+    expect([res.status, await res.text()]).toEqual([200, 'ok'])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { reqId: expect.any(String), err: new Error('Cannot print the thrown object: it has no string form') },
+      'onRequestEnd hook failed',
+    )
+    await expect(served.close()).resolves.toBe(undefined)
   })
 
   it('ends the request after an asynchronous onRequestAborted', async () => {

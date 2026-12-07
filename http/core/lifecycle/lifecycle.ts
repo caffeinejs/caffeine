@@ -339,15 +339,17 @@ function runEach<X>(
 ): void | Promise<void> {
   for (let i = from; i < entries.length; i++) {
     let result: void | PromiseLike<void>
+    let pending: boolean
 
     try {
       result = entries[i](ctx, arg)
+      pending = isThenable(result)
     } catch (failure) {
       failed(asError(failure))
       continue
     }
 
-    if (isThenable(result)) {
+    if (pending) {
       return Promise.resolve(result).then(
         () => runEach(entries, ctx, arg, failed, i + 1),
         (failure: unknown) => {
@@ -409,7 +411,22 @@ export function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T
   return typeof (value as PromiseLike<T> | null | undefined)?.then === 'function'
 }
 
-/** What was thrown, as an `Error`: a thrown string or object is wrapped. */
+/**
+ * What was thrown, as an `Error`: an `Error` comes back as it is, anything else is wrapped in one. Never throws: a value
+ * with no string form is named by its type.
+ */
 export function asError(value: unknown): Error {
-  return value instanceof Error ? value : new Error(String(value))
+  try {
+    if (value instanceof Error) {
+      return value
+    }
+  } catch {
+    // A value whose prototype cannot be read is not an Error.
+  }
+
+  try {
+    return new Error(String(value))
+  } catch {
+    return new Error(`Cannot print the thrown ${typeof value}: it has no string form`)
+  }
 }
