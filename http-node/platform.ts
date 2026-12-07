@@ -650,7 +650,15 @@ function readBody(x: NodeExchange, limit: ByteSize): Promise<Uint8Array> {
         x.body.read = true
         restoreKeepAlive(x)
       }
-      resolve(Buffer.concat(chunks, received))
+      // Joined in a buffer of its own: `Buffer.concat` takes a short body from Node's shared pool, whose buffer holds
+      // other bytes of the process. Every byte of it is written: `received` counts the chunks' bytes.
+      const body = Buffer.allocUnsafeSlow(received)
+      let offset = 0
+      for (const chunk of chunks) {
+        body.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      resolve(body)
     }
 
     const onCut = (): void => {
@@ -937,10 +945,20 @@ function dropRest(x: NodeExchange, close: () => void, closing: EventEmitter): vo
   })
 }
 
-/** The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes. */
+/**
+ * The bytes of a chunk `incoming` handed over: text, once something set an encoding on it, as the bytes it decodes, in
+ * a buffer of their own.
+ */
 function chunkBytes(chunk: Uint8Array | string, incoming: Readable | IncomingMessage | Http2ServerRequest): Uint8Array {
   // A chunk is text only once an encoding is set.
-  return typeof chunk === 'string' ? Buffer.from(chunk, incoming.readableEncoding as BufferEncoding) : chunk
+  if (typeof chunk !== 'string') {
+    return chunk
+  }
+  const bytes = Buffer.from(chunk, incoming.readableEncoding as BufferEncoding)
+  // A short text is encoded into Node's shared pool, whose buffer holds other bytes of the process: copied out of it.
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? new Uint8Array(bytes.buffer, 0, bytes.byteLength)
+    : new Uint8Array(bytes)
 }
 
 // The body has been read whole: the connection may be kept as Node would have kept it.

@@ -619,6 +619,28 @@ describe('the Node platform', () => {
     expect(await res.json()).toEqual({ isBuffer: true, text: 'raw bytes' })
   })
 
+  // Node joins a short body into a pool shared with other bytes of the process, which code passing the buffer on would
+  // pass on too: the body read whole is in a buffer of its own.
+  it("hands a `.body('buffer')` route a short body in a buffer of its own", async () => {
+    const routes = new Router('/a')
+    routes
+      .post('/own')
+      .body('buffer')
+      .handler(ctx => {
+        const body = ctx.req.body() as Buffer
+        return { text: body.toString(), own: body.byteOffset === 0 && body.buffer.byteLength === body.byteLength }
+      })
+    const { origin } = await serve(routes)
+
+    const res = await fetch(`${origin}/a/own`, {
+      method: 'POST',
+      body: 'raw bytes',
+      headers: { 'content-type': 'text/plain' },
+    })
+
+    expect(await res.json()).toEqual({ text: 'raw bytes', own: true })
+  })
+
   // Web code expects `Uint8Array`: on a `Buffer`, `slice()` would share the bytes rather than copy them.
   it('hands the chunks of a streamed body as plain Uint8Array, not Buffer', async () => {
     const routes = new Router('/a')
@@ -728,6 +750,42 @@ describe('the Node platform', () => {
     socket.write(`${Buffer.byteLength(text).toString(16)}\r\n${text}\r\n`)
 
     expect(await answered).toMatch(/\{"paused":true\}$/)
+    socket.destroy()
+  })
+
+  // Text a route's read turned back into bytes is in a buffer of its own: Node encodes a short text into a pool shared
+  // with other bytes of the process, which code passing the buffer on would pass on too.
+  it('hands text read after an encoding was set as bytes in a buffer of their own', async () => {
+    const firstRead = Promise.withResolvers<void>()
+    const routes = new Router('/a')
+    routes
+      .post('/text')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = (ctx.req.body() as ReadableStream<Uint8Array>).getReader()
+        await reader.read()
+        ctx.platform.incoming.setEncoding('utf8')
+        firstRead.resolve()
+        const next = await reader.read()
+        assert(next.done !== true)
+        const chunk = next.value
+        await reader.cancel()
+        return {
+          text: Buffer.from(chunk).toString('utf8'),
+          own: chunk.byteOffset === 0 && chunk.buffer.byteLength === chunk.byteLength,
+        }
+      })
+    const { port } = await serve(routes)
+    const socket = await connected(port)
+    socket.setEncoding('utf8')
+
+    const answered = receive(socket, /\}$/)
+    socket.write('POST /a/text HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nping\r\n')
+    await firstRead.promise
+    socket.write(`${Buffer.byteLength('€uro').toString(16)}\r\n€uro\r\n`)
+
+    expect(JSON.parse((await answered).split('\r\n\r\n')[1]!)).toEqual({ text: '€uro', own: true })
     socket.destroy()
   })
 
