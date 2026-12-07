@@ -472,20 +472,43 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
     await expectServing(session)
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-05: DATA past the declared content-length closes the whole connection with GOAWAY INTERNAL_ERROR, not a PROTOCOL_ERROR stream error
-  it.skip('refuses a request whose content-length is smaller than the DATA sent, without completing its handler', async () => {
-    const before = completed
-    const session = open(served)
-    const answer = await exchange(
+  /** A POST that declares 3 bytes and sends 11, on `session`. */
+  const overrun = (session: ClientHttp2Session) =>
+    exchange(
       session,
       { ':method': 'POST', ':path': '/echo', 'content-type': 'text/plain', 'content-length': '3' },
       'hello world',
     )
 
-    expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+  it('does not complete the handler of a request whose DATA overruns its content-length', async () => {
+    const before = completed
+    await overrun(open(served))
+
     expect(completed).toBe(before)
-    await expectServing(session)
   })
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-05. A release that fixes it turns this red: drop the flag then.
+  it(
+    'ends the stream of a request whose DATA overruns its content-length with RST_STREAM PROTOCOL_ERROR',
+    { fails: ADAPTER === 'node' },
+    async () => {
+      const answer = await overrun(open(served))
+
+      expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
+    },
+  )
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-05. A release that fixes it turns this red: drop the flag then.
+  it(
+    'serves on, on the same connection, after a request whose DATA overruns its content-length',
+    { fails: ADAPTER === 'node' },
+    async () => {
+      const session = open(served)
+      await overrun(session)
+
+      await expectServing(session)
+    },
+  )
 })
 
 // "A server can send a complete response prior to the client sending an entire request … the server MAY request that

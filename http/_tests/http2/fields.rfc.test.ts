@@ -56,6 +56,10 @@ function routes(): Router[] {
     reached += 1
     return 'hello'
   })
+  router.get('/x-value').handler(ctx => {
+    reached += 1
+    return String(ctx.req.header('x-value') !== undefined)
+  })
   router.get('/headers').handler(ctx => {
     reached += 1
     return { all: ctx.req.header(), path: ctx.req.header(':path') ?? null }
@@ -152,8 +156,11 @@ async function expectMalformed(served: Served, fields: readonly (readonly [strin
   expect(frame.type).toBe(FrameType.RST_STREAM)
   expect(RawSession.errorCode(frame)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
   expect(reached).toBe(before)
+  await expectServesOn(raw, served)
+}
 
-  // The same connection serves on: a GOAWAY or a reset here is a connection the refusal broke.
+/** A GET of `/hello` on stream 3 of `raw` is answered whole: a GOAWAY or a reset here is a connection a refusal broke. */
+async function expectServesOn(raw: RawSession, served: Served): Promise<void> {
   raw.headers(3, requestFields(served, 'GET', '/hello'), true)
   const later = await streamFrames(raw, 3)
   expect(later[0]!.type).toBe(FrameType.HEADERS)
@@ -205,17 +212,53 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
     await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [['X-Upper', 'a']]))
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-04: node:http2 drops a field whose value is invalid and delivers the request, so a malformed request reaches its handler
-  it.skip.each([
+  const INVALID_VALUES = [
     ['a CR LF', 'a\r\nb: c'],
     ['a NUL', 'a\0b'],
     ['a leading space', ' a'],
     ['a trailing space', 'a '],
     ['a leading tab', '\ta'],
     ['a trailing tab', 'a\t'],
-  ])('ends a request whose field value has %s without reaching its handler', async (_, value) => {
-    await expectMalformed(holder.served, requestFields(holder.served, 'GET', '/hello', [['x-value', value]]))
+  ]
+
+  // A request refused, or one served without the field: either way the field never reaches the application.
+  it.each(INVALID_VALUES)('never shows the handler a field whose value has %s, and serves on', async (_, value) => {
+    const raw = await RawSession.connect(holder.served)
+    raw.headers(1, requestFields(holder.served, 'GET', '/x-value', [['x-value', value]]), true)
+    const frames = await streamFrames(raw, 1)
+
+    const body = Buffer.concat(frames.filter(found => found.type === FrameType.DATA).map(found => found.payload))
+    expect(['', 'false']).toContain(body.toString())
+    await expectServesOn(raw, holder.served)
   })
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
+  it.each(INVALID_VALUES)(
+    'ends a request whose field value has %s with RST_STREAM PROTOCOL_ERROR',
+    { fails: ADAPTER === 'node' },
+    async (_, value) => {
+      const { frame } = await rawAnswer(
+        holder.served,
+        requestFields(holder.served, 'GET', '/hello', [['x-value', value]]),
+      )
+
+      expect(frame.type === FrameType.RST_STREAM ? RawSession.errorCode(frame) : `frame type ${frame.type}`).toBe(
+        constants.NGHTTP2_PROTOCOL_ERROR,
+      )
+    },
+  )
+
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
+  it.each(INVALID_VALUES)(
+    'does not reach the handler of a request whose field value has %s',
+    { fails: ADAPTER === 'node' },
+    async (_, value) => {
+      const before = reached
+      await rawAnswer(holder.served, requestFields(holder.served, 'GET', '/hello', [['x-value', value]]))
+
+      expect(reached).toBe(before)
+    },
+  )
 })
 
 describe.each(TRANSPORTS)('RFC 9113 §8.2.2 connection-specific fields in a request over %s', transport => {

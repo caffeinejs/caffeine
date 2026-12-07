@@ -133,14 +133,19 @@ describe('RFC 9113 §3.3 an HTTP/1.1 request to a server that speaks only HTTP/2
     expect(reached).toBe(0)
   })
 
-  // Skipped: docs/.ai/HTTP2_ISSUES.md H2-06: the GOAWAY answering an invalid connection preface carries INTERNAL_ERROR, not PROTOCOL_ERROR
-  it.skip('treats the invalid connection preface as a connection error of type PROTOCOL_ERROR (RFC 9113 §3.4)', async () => {
-    const received = await writeCleartext(served, REQUEST)
+  // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-06 (INTERNAL_ERROR), and on Bun: H2-BUN-05 (no GOAWAY, an HTTP/1.1 505). A
+  // release that fixes it turns this red: drop the flag then.
+  it(
+    'treats the invalid connection preface as a connection error of type PROTOCOL_ERROR (RFC 9113 §3.4)',
+    { fails: true },
+    async () => {
+      const received = await writeCleartext(served, REQUEST)
 
-    const goawayAt = 9 + received.readUIntBE(0, 3)
-    expect(received[goawayAt + 3]).toBe(FrameType.GOAWAY)
-    expect(received.readUInt32BE(goawayAt + 9 + 4)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
-  })
+      const goawayAt = 9 + received.readUIntBE(0, 3)
+      expect(received[goawayAt + 3]).toBe(FrameType.GOAWAY)
+      expect(received.readUInt32BE(goawayAt + 9 + 4)).toBe(constants.NGHTTP2_PROTOCOL_ERROR)
+    },
+  )
 
   it('still answers an HTTP/2 request afterwards, and closes', async () => {
     const answer = await exchange(open(served), { ':path': '/hello' }, undefined, { endStream: true })
