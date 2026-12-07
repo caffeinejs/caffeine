@@ -2,6 +2,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { ErrHTTPBadRequest, type FetchContextPlatform, type ServerAddress } from '@caffeinejs/http'
 import {
   addressOf,
+  configurationError,
   contentTooLarge,
   fetchPlatform,
   FetchServer,
@@ -77,6 +78,16 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
    */
   async run(options: BunListen | undefined): Promise<void> {
     const listen = bunListenOptions(this.#settings.listen, options)
+    const { http2, http1 } = this.#settings
+
+    if (http2 === true && listen.unix !== undefined) {
+      throw configurationError(
+        'Cannot serve HTTP/2 on a Unix socket: Bun serves it on a TCP port only',
+        'Listen on a host and port',
+        'Leave http2 out',
+      )
+    }
+
     // Bun takes whole seconds.
     const idle = Math.floor(IDLE_TIMEOUT / Second)
     // Built once Bun's server exists, before it is handed a request: what `ctx.platform.runtime` holds.
@@ -100,6 +111,8 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       ...listen,
       ...(this.#settings.tls === undefined ? {} : { tls: this.#settings.tls }),
       idleTimeout: idle,
+      ...(http2 === undefined ? {} : { http2 }),
+      ...(http1 === undefined ? {} : { http1 }),
       fetch: (request, bun) => {
         // Never cut while the request is answered, however long the handler is silent.
         bun.timeout(request, 0)

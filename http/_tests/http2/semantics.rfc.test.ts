@@ -9,6 +9,7 @@ import { cors } from '../../core/cors/index.js'
 import { multipart, multipartBody } from '../../core/multipart/index.js'
 import { encode, field, file } from '../../core/multipart/multipart.testkit.js'
 import { Router } from '../../index.js'
+import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
 import { answerFrames, Flag, FrameType, requestFields } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
@@ -269,7 +270,8 @@ describe.each(TRANSPORTS)('RFC 7578 multipart/form-data over %s', transport => {
   })
   afterAll(() => served.close())
 
-  it('reads back a field and a file sent in three DATA chunks exactly', async () => {
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-03. A release that fixes it turns this red: drop the flag then.
+  it('reads back a field and a file sent in three DATA chunks exactly', { fails: ADAPTER === 'bun' }, async () => {
     const content = 'line one\nline two\n'.repeat(50)
     const body = encode([field('title', 'hello'), file('doc', 'notes.txt', content, 'text/plain')], BOUNDARY)
     const third = Math.ceil(body.length / 3)

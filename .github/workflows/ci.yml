@@ -85,6 +85,10 @@ jobs:
         if: ${{ matrix.primary }}
         run: npm test -w @caffeinejs/cli
 
+      - name: HTTP on Bun
+        if: ${{ matrix.primary }}
+        run: npm run test:bun -w @caffeinejs/http
+
       - name: Memory Leak Test
         run: npm run test:memory
 

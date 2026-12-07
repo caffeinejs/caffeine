@@ -39,6 +39,8 @@ export interface BunServeOptions {
   tls?: BunTLS
   /** Seconds a connection may stay silent; `0` never cuts it. */
   idleTimeout?: number
+  http2?: boolean
+  http1?: boolean
   fetch(request: Request, server: BunServer): Response | Promise<Response>
 }
 

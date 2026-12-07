@@ -63,16 +63,35 @@ describe('resolveBunServerSettings', () => {
     )
   })
 
-  it('refuses http2, pointing at the Node adapter', () => {
-    const message = refusal({ http2: true })
+  it('accepts http2 and http1 as booleans', () => {
+    expect(resolveBunServerSettings({ http2: true, http1: false })).toMatchObject({ http2: true, http1: false })
+    expect(resolveBunServerSettings({ http2: false, http1: true })).toMatchObject({ http2: false, http1: true })
+    expect('http2' in resolveBunServerSettings({})).toBe(false)
+    expect('http1' in resolveBunServerSettings({})).toBe(false)
+  })
 
-    expect(message.split('\n')[0]).toBe('Cannot build the server: "http2" is not a setting of the Bun application')
-    expect(message).toContain(
-      'Pass adapter: node() from "@caffeinejs/http-node" to createWebApplication() to serve on a Node server',
-    )
-    expect(message).toContain(
-      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, listen, https from ".server(...)"',
-    )
+  it('refuses an http2 that is not a boolean, such as node:http2 options', () => {
+    const lines = refusal({ http2: { allowHTTP1: true } }).split('\n')
+
+    expect(lines[0]).toBe('Cannot set http2: it must be true or false, not an object')
+    expect(lines).toContain('  - Write http2: true')
+  })
+
+  it('refuses an http1 that is not a boolean', () => {
+    const lines = refusal({ http2: true, http1: 'no' }).split('\n')
+
+    expect(lines[0]).toBe('Cannot set http1: it must be true or false, not a string')
+    expect(lines).toContain('  - Write http1: false to refuse HTTP/1.x clients')
+  })
+
+  it('refuses http1 false without http2', () => {
+    for (const settings of [{ http1: false }, { http1: false, http2: false }]) {
+      const lines = refusal(settings).split('\n')
+
+      expect(lines[0]).toBe('Cannot set http1 to false without http2: true: the server would refuse every connection')
+      expect(lines).toContain('  - Add http2: true')
+      expect(lines).toContain('  - Leave http1 out')
+    }
   })
 
   it('refuses a listen section that is not an object', () => {

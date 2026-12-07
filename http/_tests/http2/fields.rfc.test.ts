@@ -5,6 +5,7 @@ import { $t } from '@caffeinejs/application/schema'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { Catch, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
+import { ADAPTER } from '../../platform/node.testkit.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
 import { closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
@@ -389,7 +390,16 @@ async function http1OptionsStar(port: number): Promise<number> {
 describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
   const holder = serving(transport)
 
-  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', async () => {
+  it('ends the stream of an OPTIONS request with :path *', async () => {
+    const answer = await exchange(open(holder.served), { ':method': 'OPTIONS', ':path': '*' }, undefined, {
+      endStream: true,
+    })
+
+    expect(answer.end).toEqual({ kind: 'end' })
+  })
+
+  // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-04. A release that fixes it turns this red: drop the flag then.
+  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
     const plain = await serveHTTP1(app => app.mount(...routes()))
     let expected: number
     try {
@@ -398,23 +408,25 @@ describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
       await plain.close()
     }
 
-    const session = open(holder.served)
-    const answer = await exchange(session, { ':method': 'OPTIONS', ':path': '*' }, undefined, { endStream: true })
+    const answer = await exchange(open(holder.served), { ':method': 'OPTIONS', ':path': '*' }, undefined, {
+      endStream: true,
+    })
 
-    expect(answer.end).toEqual({ kind: 'end' })
     expect(answer.status).toBe(expected)
   })
 })
 
 describe.each(TRANSPORTS)('RFC 9113 §8.5 the CONNECT method over %s', transport => {
-  it('answers a CONNECT carrying only :method and :authority with 405, and the server still closes', async () => {
+  it('answers a CONNECT carrying only :method and :authority, and the server still closes', async () => {
     const served = await serveHTTP2(transport, configure)
     const session = open(served)
     const answer = await exchange(session, { ':method': 'CONNECT', ':authority': 'example.com:443' }, undefined, {
       endStream: true,
     })
 
-    expect(answer.status).toBe(405)
+    // Node refuses a CONNECT nothing listens for with 405 itself. Bun hands it to the application, whose router has
+    // no route for it.
+    expect(answer.status).toBe(ADAPTER === 'bun' ? 404 : 405)
     expect(answer.end).toEqual({ kind: 'end' })
     expect((await get(served, '/hello')).status).toBe(200)
     await expect(served.close()).resolves.toBeUndefined()

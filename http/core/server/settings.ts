@@ -108,7 +108,7 @@ const SETTINGS = [
   'bodyLimit',
   'schemaCompiler',
 ]
-/** The settings sections only the Node adapter takes: what Node itself configures. */
+/** The settings sections the Node adapter takes: what Node itself configures. */
 export const NODE_SECTIONS: ReadonlySet<string> = new Set(['listen', 'http', 'https', 'http2'])
 /** The sections every adapter that listens takes: where, and the TLS it serves. */
 export const SOCKET_SECTIONS: ReadonlySet<string> = new Set(['listen', 'https'])
@@ -160,11 +160,13 @@ export function resolveServerSettings(
     if (!SETTINGS.includes(key) && !application.sections.has(key)) {
       throw configurationError(
         `Cannot build the server: "${key}" is not a setting of the ${application.name}`,
-        ...(SOCKET_SECTIONS.has(key)
-          ? [`${USE_ADAPTER} to serve on a socket`]
-          : NODE_SECTIONS.has(key)
-            ? [`${USE_NODE} to serve on a Node server`]
-            : []),
+        ...(key === 'http2'
+          ? [`${USE_ADAPTER} to serve HTTP/2`]
+          : SOCKET_SECTIONS.has(key)
+            ? [`${USE_ADAPTER} to serve on a socket`]
+            : NODE_SECTIONS.has(key)
+              ? [`${USE_NODE} to serve on a Node server`]
+              : []),
         `Return only ${[...SETTINGS, ...application.sections].join(', ')} from ".server(...)"`,
       )
     }

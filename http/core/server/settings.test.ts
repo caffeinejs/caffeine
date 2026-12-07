@@ -190,6 +190,15 @@ describe('resolveServerSettings', () => {
     expect(resolve).toThrow('"@caffeinejs/http-bun"')
   })
 
+  it('refuses http2 with no adapter, pointing at both adapters', () => {
+    const resolve = () => resolveServerSettings({ http2: true })
+
+    expect(resolve).toThrow('Cannot build the server: "http2" is not a setting of the fetch application')
+    expect(resolve).toThrow(
+      'Pass adapter: node() from "@caffeinejs/http-node" or adapter: bun() from "@caffeinejs/http-bun" to createWebApplication() to serve HTTP/2',
+    )
+  })
+
   it('lists every setting the application takes when refusing an unknown one', () => {
     expect(() => resolveServerSettings({ port: 3000 })).toThrow(
       'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, fetchWaitUntil from ".server(...)"',

@@ -19,8 +19,10 @@ app.serverCallback((_, server) => {
   expectTypeOf(server).toEqualTypeOf<BunServer>()
 })
 
-// @ts-expect-error HTTP/2 is node:http2's, which Bun does not serve.
-app.server(() => ({ http2: true }))
+app.server(() => ({ http2: true, http1: false }))
+
+// @ts-expect-error http2 takes Bun's boolean, not node:http2 options
+app.server(() => ({ http2: { allowHTTP1: true } }))
 
 // @ts-expect-error Bun listens with node:net's names: `host`, never `hostname`.
 app.server(() => ({ listen: { hostname: '127.0.0.1' } }))

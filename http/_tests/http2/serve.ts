@@ -1,11 +1,14 @@
-// The suite's only adapter-aware code. The Bun branch comes with HTTP/2 in `bun()` (docs/.ai/HTTP2_ISSUES.md H2-BUN).
+// The suite's servers, on the adapter `platform/node.testkit.ts` hands back: `node()` under the Node project and `bun()`
+// under the Bun one, whose `ADAPTER` names it. The protocol settings follow each adapter's own keys.
 import { readFileSync } from 'node:fs'
 import type { SecureClientSessionOptions } from 'node:http2'
 
 import { Second } from '@caffeinejs/std/duration'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { ADAPTER, node, type NodeAdapter } from '../../platform/node.testkit.js'
+
+type Settings = NonNullable<NodeAdapter['__types']>['settings']
 
 export type Transport = 'h2c' | 'h2'
 
@@ -31,11 +34,16 @@ export async function serveHTTP2(
   options?: { allowHTTP1?: boolean },
 ): Promise<Served> {
   const app = createWebApplication({ adapter: node() })
-    .server(() => ({
-      http2: options?.allowHTTP1 === true ? { allowHTTP1: true } : true,
-      https: transport === 'h2' ? { key: KEY, cert: CERT } : undefined,
-      listen: { host: '127.0.0.1', port: 0 },
-    }))
+    .server(
+      () =>
+        ({
+          ...(ADAPTER === 'bun'
+            ? { http2: true, http1: options?.allowHTTP1 === true }
+            : { http2: options?.allowHTTP1 === true ? { allowHTTP1: true } : true }),
+          https: transport === 'h2' ? { key: KEY, cert: CERT } : undefined,
+          listen: { host: '127.0.0.1', port: 0 },
+        }) as Settings,
+    )
     .shutdown(s => s.shutdownTimeout(1 * Second))
   configure(app)
   await app.run()

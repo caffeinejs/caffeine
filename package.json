@@ -56,7 +56,7 @@
     "build:cli": "npm run build -w @caffeinejs/cli && npm run compile -w @caffeinejs/cli && chmod +x cli/dist/launcher.js && npm install -w @caffeinejs/cli --no-save",
     "build:examples": "test -f cli/dist/caffeine && test -x cli/dist/launcher.js || npm run build:cli && for d in examples/*/; do npm run build -w \"$d\" --if-present || exit 1; done",
     "clean": "npm run clean:dist --workspaces --if-present && tsc --build --clean tsconfig.build.json",
-    "test": "vitest run && npm test -w @caffeinejs/cli",
+    "test": "vitest run && npm test -w @caffeinejs/cli && npm run test:bun -w @caffeinejs/http",
     "test:e2e": "vitest run --config test/e2e/vitest.config.ts",
     "test:coverage": "vitest run --coverage",
     "test:property": "vitest run prop.test",
