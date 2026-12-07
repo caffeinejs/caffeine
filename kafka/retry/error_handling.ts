@@ -1,7 +1,7 @@
 import type { Ctor } from '@caffeinejs/di'
 
-import type { KafkaMessage } from './config.js'
-import type { KafkaTemplate } from './template.js'
+import type { KafkaMessage } from '../config.js'
+import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
 export type BackOff =

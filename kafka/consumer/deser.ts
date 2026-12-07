@@ -1,5 +1,10 @@
-import type { KafkaDeserializers, KafkaMessage } from './config.js'
-import { kDeserError } from './symbols.js'
+import type { KafkaDeserializers, KafkaMessage } from '../config.js'
+
+/**
+ * Marks the sentinel a wrapped deserializer returns when the real deserializer throws, so a deserialization
+ * failure travels on the record itself (as `message.value`/`message.key`) — no offset-keyed side channel.
+ */
+export const kDeserError = Symbol('@caffeinejs/kafka:deser-error')
 
 /** A captured deserialization failure, carried on the record via the {@link kDeserError} sentinel. */
 export interface DeserError {

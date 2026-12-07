@@ -1,7 +1,7 @@
 import type { KafkaMessage } from '../config.js'
-import { delayFor, type RetryPolicy, sleep } from '../error_handling.js'
 import { ErrKafkaNackExhausted } from '../errors.js'
 import { RetryHeaders } from '../symbols.js'
+import { delayFor, type RetryPolicy, sleep } from './error_handling.js'
 
 /**
  * A retry destination a {@link RetryStrategy} consumes from beyond the main topic: one delay tier. The engine
@@ -53,8 +53,8 @@ export interface RetryDelivery {
 /**
  * The retry SPI the listener container delegates every dispatch to. A strategy declares the extra topics it needs
  * consumed + provisioned ({@link topics}, {@link deadLetterTopic}) and drives one delivery ({@link dispatch}).
- * Ship-with builtins: {@link blockingRetry} (in-process, the default), {@link retryTopics} (per-level
- * non-blocking, Uber reliable-reprocessing), and {@link sharedRetryTopic}.
+ * Ship-with builtins: {@link blockingRetry} (in-process, the default) and {@link retryTopics} (per-level
+ * non-blocking, Uber reliable-reprocessing).
  */
 export interface RetryStrategy {
   /** Extra retry topics (delay tiers) to consume + auto-create for a source topic. Blocking returns `[]`. */
@@ -65,7 +65,7 @@ export interface RetryStrategy {
   dispatch(delivery: RetryDelivery): Promise<void>
 }
 
-/** Tuning for the topic-forwarding strategies ({@link retryTopics}, {@link sharedRetryTopic}). */
+/** Tuning for the topic-forwarding strategies ({@link retryTopics}). */
 export interface RetryTopicOptions {
   /** Names a retry topic for a source topic and 0-based level. Default `${source}-retry-${level}`. */
   topicNamer?: (source: string, level: number) => string
@@ -139,73 +139,46 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
       return list
     },
     deadLetterTopic: (source: string) => dltNamer(source),
-    dispatch: forwardingDispatch(policy, attempts, (source, attempt) => namer(source, attempt - 1)),
-  }
-}
+    // Honour the not-before delay, invoke once, then forward to the next retry topic (retryable and budget
+    // remaining) or recover (non-retryable or exhausted).
+    async dispatch(delivery: RetryDelivery): Promise<void> {
+      await delivery.sleepUntilReady()
 
-/**
- * Non-blocking retry through a single shared `${source}-retry` topic: the attempt count and delay ride in the
- * record's headers instead of one-topic-per-tier. Fewer topics to manage, but records of different delay tiers
- * share one partition, so a long tier can head-of-line-block shorter ones. Exhaustion dead-letters the record.
- */
-export function sharedRetryTopic(policy: RetryPolicy, options: RetryTopicOptions = {}): RetryStrategy {
-  const attempts = Math.max(1, policy.attempts)
-  const namer = options.topicNamer ?? (source => `${source}-retry`)
-  const dltNamer = options.deadLetterNamer ?? (source => `${source}.DLT`)
+      const attempt = delivery.initialAttempt
+      delivery.reset(attempt)
 
-  return {
-    topics: (source: string) =>
-      attempts > 1 ? [{ topic: namer(source, 0), delay: 0, partitions: options.partitions }] : [],
-    deadLetterTopic: (source: string) => dltNamer(source),
-    dispatch: forwardingDispatch(policy, attempts, source => namer(source, 0)),
-  }
-}
-
-// Shared dispatch for the forwarding strategies: honour the not-before delay, invoke once, then forward to the
-// next retry topic (retryable and budget remaining) or recover (non-retryable or exhausted). `nextTopic` maps a
-// source topic + current attempt to the destination.
-function forwardingDispatch(
-  policy: RetryPolicy,
-  attempts: number,
-  nextTopic: (source: string, attempt: number) => string,
-): (delivery: RetryDelivery) => Promise<void> {
-  return async (delivery: RetryDelivery): Promise<void> => {
-    await delivery.sleepUntilReady()
-
-    const attempt = delivery.initialAttempt
-    delivery.reset(attempt)
-
-    let failure: unknown
-    try {
-      await delivery.invoke()
-      if (!delivery.nacked) {
-        await delivery.commitSuccess()
-        return
+      let failure: unknown
+      try {
+        await delivery.invoke()
+        if (!delivery.nacked) {
+          await delivery.commitSuccess()
+          return
+        }
+        failure = new ErrKafkaNackExhausted(delivery.sourceTopic, attempt)
+      } catch (error) {
+        if (!delivery.classify(error, attempt)) {
+          await delivery.recover(error)
+          await delivery.commitAdvance()
+          return
+        }
+        failure = error
       }
-      failure = new ErrKafkaNackExhausted(delivery.sourceTopic, attempt)
-    } catch (error) {
-      if (!delivery.classify(error, attempt)) {
-        await delivery.recover(error)
+
+      if (attempt < attempts) {
+        const delay = delivery.nackDelay ?? delayFor(policy.backoff, attempt)
+        const err = failure instanceof Error ? failure : new Error(String(failure))
+        await delivery.forward(namer(delivery.sourceTopic, attempt - 1), {
+          [RetryHeaders.ATTEMPT]: String(attempt + 1),
+          [RetryHeaders.NOT_BEFORE]: String(Date.now() + delay),
+          'x-exception-class': err.name,
+          'x-exception-message': err.message,
+        })
         await delivery.commitAdvance()
         return
       }
-      failure = error
-    }
 
-    if (attempt < attempts) {
-      const delay = delivery.nackDelay ?? delayFor(policy.backoff, attempt)
-      const err = failure instanceof Error ? failure : new Error(String(failure))
-      await delivery.forward(nextTopic(delivery.sourceTopic, attempt), {
-        [RetryHeaders.ATTEMPT]: String(attempt + 1),
-        [RetryHeaders.NOT_BEFORE]: String(Date.now() + delay),
-        'x-exception-class': err.name,
-        'x-exception-message': err.message,
-      })
+      await delivery.recover(failure)
       await delivery.commitAdvance()
-      return
-    }
-
-    await delivery.recover(failure)
-    await delivery.commitAdvance()
+    },
   }
 }

@@ -1,7 +1,7 @@
 import type { ContainerOps, OnBootstrap, OnDestroy } from '@caffeinejs/di'
 
+import type { KafkaListenerContainer } from './consumer/consumer.js'
 import { ErrKafkaUnknownInstance } from './errors.js'
-import type { KafkaListenerContainer } from './listener_container.js'
 import { DEFAULT_INSTANCE, Keys } from './symbols.js'
 
 /**

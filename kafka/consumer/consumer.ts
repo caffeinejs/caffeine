@@ -9,25 +9,24 @@ import type {
   KafkaConsumerEventPayload,
   KafkaDeserializers,
   KafkaMessage,
-  TopicSpec,
-} from './config.js'
-import { KafkaContext } from './context.js'
-import { getHandlerListeners, type ListenerSpec } from './decorators/registrar.js'
-import { type DeserError, extractDeserError, wrapDeserializers } from './deser.js'
+} from '../config.js'
+import { getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
+import { ErrKafkaMissingGroupID, ErrKafkaMissingTopic } from '../errors.js'
 import {
   buildClassifier,
   deadLetterRecoverer,
   type ErrorClassifier,
   type KafkaRecoverer,
   sleep,
-} from './error_handling.js'
-import { ErrKafkaMissingGroupID, ErrKafkaMissingTopic } from './errors.js'
+} from '../retry/error_handling.js'
+import { blockingRetry, type RetryDelivery, type RetryStrategy } from '../retry/retry.js'
+import type { KafkaRuntime } from '../runtime.js'
+import { DEFAULT_INSTANCE, Keys, RetryHeaders } from '../symbols.js'
+import type { KafkaTemplate } from '../template.js'
+import { KafkaContext, kSignals } from './context.js'
+import { type DeserError, extractDeserError, wrapDeserializers } from './deser.js'
 import { compileArgs } from './pick_compiler.js'
-import { type DeadLetterManager, deadLetterManager } from './retry/dead_letter_manager.js'
-import { blockingRetry, type RetryDelivery, type RetryStrategy, type RetryTopic } from './retry/strategy.js'
-import type { KafkaRuntime } from './runtime.js'
-import { DEFAULT_INSTANCE, Keys, kSignals, RetryHeaders } from './symbols.js'
-import type { KafkaTemplate } from './template.js'
+import { type DeclaredTopics, provisionTopics } from './provisioning.js'
 
 type HandlerInstance = Record<string | symbol, (...args: unknown[]) => unknown>
 
@@ -55,26 +54,19 @@ interface Route {
 }
 
 /** A consumer group: one platformatic `Consumer` subscribed to the union of its listeners' topics. */
-interface Group {
+interface Group extends DeclaredTopics {
   groupId: string
   deserializers?: KafkaDeserializers
   topics: Set<string>
   autocommit?: boolean | number
   routes: Map<string, Route[]>
-  /** Retry topics (delay tiers) this group's strategies declare, keyed by retry-topic name, with their source. */
-  retryTopics: Map<string, { spec: RetryTopic; source: string }>
-  /** Dead-letter topics this group's strategies target, keyed by DLT name → its source topic (for provisioning). */
-  deadLetterTopics: Map<string, string>
 }
 
 /**
- * The per-instance runtime engine. One is bound (labelled {@link Keys.KAFKA_CONTAINER}) by each
- * {@link KafkaBuilder}; `KafkaLifecycle` drives every engine's {@link start}/{@link stop} from
- * `container.init()` / `container.dispose()`. {@link start} enumerates the `@KafkaHandler` classes tagged for
- * this instance,
- * groups their `@KafkaListener` methods by group id, creates one consumer per group (plus an isolated retry
- * consumer when a non-blocking retry strategy declares retry topics), and dispatches each message through the
- * route's {@link RetryStrategy}. {@link stop} closes every consumer and this instance's producer.
+ * The engine of one Kafka instance. It groups the instance's `@KafkaListener` methods by group id, opens one
+ * consumer per group (plus an isolated retry consumer when a strategy declares retry topics), and dispatches each
+ * message through the route's {@link RetryStrategy}. The default instance's engine is injectable by this class.
+ * It starts during `container.init()` and stops during `container.dispose()`.
  */
 export class KafkaListenerContainer {
   readonly #runtime: KafkaRuntime
@@ -84,7 +76,6 @@ export class KafkaListenerContainer {
   readonly #listeners = new Map<KafkaConsumerEvent, Set<EventListener>>()
   #status: KafkaContainerStatus = 'idle'
   #running = false
-  #dlq?: DeadLetterManager
 
   constructor(runtime: KafkaRuntime, template: KafkaTemplate) {
     this.#runtime = runtime
@@ -99,12 +90,6 @@ export class KafkaListenerContainer {
   /** The current lifecycle state, for health checks. */
   status(): KafkaContainerStatus {
     return this.#status
-  }
-
-  /** The dead-letter manager (inspect/purge/re-inject) for this instance — the builtin, or a configured override. */
-  deadLetters(): DeadLetterManager {
-    this.#dlq ??= this.#runtime.config.deadLetterManager ?? deadLetterManager(this.#runtime, this.#template)
-    return this.#dlq
   }
 
   /** Subscribes to a consumer lifecycle event across every consumer this engine owns. */
@@ -139,7 +124,7 @@ export class KafkaListenerContainer {
     this.#status = 'starting'
 
     const plan = this.#plan()
-    await this.#provision(plan)
+    await provisionTopics(this.#runtime, plan.values())
 
     for (const group of plan.values()) {
       // In record/manual ack modes the engine owns commits, so platformatic autocommit is disabled.
@@ -180,52 +165,6 @@ export class KafkaListenerContainer {
     this.#streams.push(stream)
 
     this.#pump(stream, group, consumer)
-  }
-
-  // Auto-creates the retry/dead-letter topics the plan's strategies declared, unless provisioning is disabled or
-  // the client factory exposes no admin. Each topic's partition count is resolved by precedence:
-  // strategy-explicit → instance-config-explicit → inherited from the source topic → 1. NOTE: createTopics is
-  // idempotent-ignore, so this will NOT grow the partitions of a retry topic a prior run created at a lower count.
-  async #provision(plan: Map<string, Group>): Promise<void> {
-    const provisioning = this.#runtime.config.topicProvisioning
-    if (!provisioning.autoCreate) {
-      return
-    }
-
-    // Each topic to create with its source (for inheritance) and any strategy-explicit partition override.
-    const wanted = new Map<string, { source: string; explicit?: number }>()
-    const sources = new Set<string>()
-    for (const group of plan.values()) {
-      for (const { spec, source } of group.retryTopics.values()) {
-        wanted.set(spec.topic, { source, explicit: spec.partitions })
-        sources.add(source)
-      }
-      for (const [dltTopic, source] of group.deadLetterTopics) {
-        if (!wanted.has(dltTopic)) {
-          wanted.set(dltTopic, { source })
-          sources.add(source)
-        }
-      }
-    }
-
-    if (wanted.size === 0) {
-      return
-    }
-    const admin = this.#runtime.clients.createAdmin?.(this.#runtime.config)
-    if (admin === undefined) {
-      return
-    }
-    try {
-      const counts = (await admin.partitionCounts?.([...sources])) ?? new Map<string, number>()
-      const specs: TopicSpec[] = [...wanted].map(([topic, { source, explicit }]) => ({
-        topic,
-        partitions: explicit ?? provisioning.partitions ?? counts.get(source) ?? 1,
-        replicas: provisioning.replicas,
-      }))
-      await admin.createTopics(specs)
-    } finally {
-      await admin.close()
-    }
   }
 
   // Bridges a consumer's normalized lifecycle events to this engine's listeners + status.

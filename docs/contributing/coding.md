@@ -49,7 +49,6 @@ A span of time in a public API (an option, a builder method, an SPI parameter, a
 - **Text is read in two places only**: `$t.Duration()` or `$t.Bytes()` in a configuration schema, and `parseDuration` / `duration(...)` or `parseBytes` / `bytes(...)` in code. No option takes `Duration | string` or `ByteSize | string`.
 - **A message prints it with `formatDuration(d)` or `formatBytes(n)`**, or as `${d}ms` or `${n} bytes`; a solution names code: `such as 30 * Second`, `such as 1 * MiB`. A log line keeps its key and the unit the key names (`ttlMs`, `ageSeconds`, `bytes`), with the value converted.
 - **A library's own option shape keeps the library's type and unit** (Node's `node:net`, `node:http`, `node:https` and `node:http2` options, jose, undici, `lru-cache`). An application fills it with the constants, or with `duration('7d')` or `bytes('10mb')` for text.
-- `kafka/` and `messaging/` still take bare-number durations (`nackDelay`, `idleTimeout`). Do not copy them.
 
 ### Durations
 

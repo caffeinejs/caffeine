@@ -74,10 +74,7 @@ export class ErrKafkaNackExhausted extends ErrKafka {
   }
 }
 
-/**
- * Thrown when the integration is used without a broker address. Where the brokers are set depends on whether the
- * feature or a binder asked, so the solutions come from the throw site.
- */
+/** Thrown when the integration is used without a broker address. The solutions come from the throw site. */
 export class ErrKafkaMissingBrokers extends ErrKafka {
   constructor(...solutions: string[]) {
     super(

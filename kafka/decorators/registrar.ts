@@ -1,8 +1,8 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
-import type { DeadLetterOptions, RetryPolicy } from '../error_handling.js'
-import type { RetryStrategy } from '../retry/strategy.js'
+import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
+import type { RetryStrategy } from '../retry/retry.js'
 
 /**
  * The frozen, read-only output of a {@link ListenerBuilder} — the shape the runtime container consumes when

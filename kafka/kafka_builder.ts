@@ -15,13 +15,12 @@ import {
   resolveConfig,
   type TopicProvisioning,
 } from './config.js'
-import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './error_handling.js'
+import { KafkaListenerContainer } from './consumer/consumer.js'
 import { ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator } from './health.js'
 import { KafkaLifecycle } from './lifecycle.js'
-import { KafkaListenerContainer } from './listener_container.js'
-import type { DeadLetterManager } from './retry/dead_letter_manager.js'
-import { retryTopics, type RetryStrategy, type RetryTopicOptions, sharedRetryTopic } from './retry/strategy.js'
+import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
+import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
 import { containerKey, DEFAULT_INSTANCE, kafkaTemplate, Keys, runtimeKey } from './symbols.js'
 import { KafkaTemplate } from './template.js'
@@ -53,7 +52,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #retry?: RetryPolicy
   #retryStrategy?: RetryStrategy
   #topicProvisioning?: TopicProvisioning
-  #deadLetterManager?: DeadLetterManager
   #deadLetter?: DeadLetterOptions | boolean
   #deadLetterSet = false
   #notRetryable?: Ctor<Error>[]
@@ -136,21 +134,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Non-blocking retry via a single shared `${topic}-retry` topic (attempt/delay carried in headers). */
-  sharedRetryTopic(policy: RetryPolicy, options?: RetryTopicOptions): this {
-    this.#retryStrategy = sharedRetryTopic(policy, options)
-    return this
-  }
-
   /** Configures auto-creation of the retry/dead-letter topics (partitions/replicas, or opt-out). */
   topicProvisioning(options: TopicProvisioning): this {
     this.#topicProvisioning = options
-    return this
-  }
-
-  /** Overrides the built-in dead-letter manager (inspect/purge/re-inject) for this instance. */
-  deadLetterManager(manager: DeadLetterManager): this {
-    this.#deadLetterManager = manager
     return this
   }
 
@@ -230,11 +216,23 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
       kit.container.bind(tKey, t => t.toClass(KafkaTemplate, [rKey]))
     }
 
-    kit.container.bind(containerKey(this.#name), t =>
-      t
-        .toClass(KafkaListenerContainer, [rKey, tKey])
-        .labels(Keys.KAFKA_CONTAINER, ...(this.#health ? [Keys.KAFKA_HEALTH] : [])),
-    )
+    const cKey = containerKey(this.#name)
+    const health = this.#health ? [Keys.KAFKA_HEALTH] : []
+
+    // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
+    // carrying cKey as a name alias. Named instances bind under their name key only.
+    if (this.#name === DEFAULT_INSTANCE) {
+      kit.container.bind(KafkaListenerContainer, t =>
+        t
+          .toClass(KafkaListenerContainer, [rKey, tKey])
+          .names(cKey)
+          .labels(Keys.KAFKA_CONTAINER, ...health),
+      )
+    } else {
+      kit.container.bind(cKey, t =>
+        t.toClass(KafkaListenerContainer, [rKey, tKey]).labels(Keys.KAFKA_CONTAINER, ...health),
+      )
+    }
 
     // Registered once, covering every configured instance: starts every engine on `container.init()` and
     // stops it on `container.dispose()`. A second named instance rebinds the same thing, which replaces the first.
@@ -279,7 +277,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         serializers: this.#config?.serializers ?? this.#serializers,
         deserializers: this.#config?.deserializers ?? this.#deserializers,
         retryStrategy: this.#config?.retryStrategy ?? this.#retryStrategy,
-        deadLetterManager: this.#config?.deadLetterManager ?? this.#deadLetterManager,
         // Named in code — including an explicit `false` — stands. Configuration fills it in only when
         // `.deadLetter(...)` was never called.
         deadLetter: this.#deadLetterSet ? this.#deadLetter : (this.#config?.deadLetter ?? this.#deadLetter),

@@ -122,9 +122,6 @@ export const defaultKafkaClients: KafkaClients = {
         }
         return counts
       },
-      async deleteTopics(topics: string[]): Promise<void> {
-        await admin.deleteTopics({ topics } as never)
-      },
       close(): Promise<void> {
         return admin.close()
       },

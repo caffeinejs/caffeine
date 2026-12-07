@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConsumerClient, ConsumerStream, KafkaMessage } from './config.js'
-import { KafkaContext } from './context.js'
-import { kSignals } from './symbols.js'
-import { KafkaTemplate } from './template.js'
+import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
+import { KafkaTemplate } from '../template.js'
+import { KafkaContext, kSignals } from './context.js'
 
 function fakeMessage(commit: () => void = () => {}): KafkaMessage {
   return {

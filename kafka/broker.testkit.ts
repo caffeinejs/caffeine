@@ -1,3 +1,5 @@
+import type { Feature } from '@caffeinejs/application'
+
 import type {
   AdminClient,
   ConsumerClient,
@@ -9,6 +11,9 @@ import type {
   KafkaOutboundMessage,
   TopicSpec,
 } from './config.js'
+import { KafkaBuilder } from './kafka_builder.js'
+import type { KafkaConfigurer } from './plugin.js'
+import { DEFAULT_INSTANCE } from './symbols.js'
 
 /** Options controlling the in-memory broker's behaviour. */
 export interface FakeBrokerOptions {
@@ -110,8 +115,7 @@ export class FakeBroker {
   readonly committed: KafkaMessage[] = []
   readonly sent: KafkaOutboundMessage[] = []
   readonly createdTopics: TopicSpec[] = []
-  readonly deletedTopics: string[] = []
-  // A retained per-topic log so a consumer created after a message was produced (e.g. the dead-letter manager)
+  // A retained per-topic log so a consumer created after a message was produced (e.g. a retry-topic consumer)
   // still reads it — the real broker's persistence, approximated.
   readonly #log = new Map<string, KafkaOutboundMessage[]>()
   readonly #eventListeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]> = []
@@ -198,13 +202,6 @@ export class FakeBroker {
           }
           return Promise.resolve(counts)
         },
-        deleteTopics: (topics: string[]) => {
-          this.deletedTopics.push(...topics)
-          for (const topic of topics) {
-            this.#log.delete(topic)
-          }
-          return Promise.resolve()
-        },
         close: () => Promise.resolve(),
       }),
     }
@@ -242,4 +239,22 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } 
     resolve = res
   })
   return { promise, resolve }
+}
+
+/** `Kafka(...)` over the given clients instead of real ones, to drive the integration without a broker. */
+export function KafkaWithClients<C = unknown>(clients: KafkaClients, configure?: KafkaConfigurer<C>): Feature<C>
+export function KafkaWithClients<C = unknown>(
+  clients: KafkaClients,
+  instance: string,
+  configure?: KafkaConfigurer<C>,
+): Feature<C>
+export function KafkaWithClients<C = unknown>(
+  clients: KafkaClients,
+  instanceOrConfigure?: string | KafkaConfigurer<C>,
+  maybeConfigure?: KafkaConfigurer<C>,
+): Feature<C> {
+  const named = typeof instanceOrConfigure === 'string'
+  const instance = named ? instanceOrConfigure : DEFAULT_INSTANCE
+  const configure = named ? maybeConfigure : instanceOrConfigure
+  return new KafkaBuilder<C>(clients, instance, configure)
 }

@@ -1,6 +1,11 @@
-import type { ConsumerClient, ConsumerStream, KafkaMessage } from './config.js'
-import { kSignals } from './symbols.js'
-import type { KafkaTemplate, SendOptions } from './template.js'
+import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
+import type { KafkaTemplate, SendOptions } from '../template.js'
+
+/**
+ * Internal key for the engine-facing ack/nack/attempt state carried on a `KafkaContext`. Kept off the
+ * documented public surface so `KafkaContext` stays a single class the runtime engine can read from.
+ */
+export const kSignals = Symbol('@caffeinejs/kafka:context-signals')
 
 /** Engine-facing per-dispatch state, read by the listener container to drive commit/retry. */
 export interface ContextSignals {

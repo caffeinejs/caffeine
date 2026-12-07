@@ -1,6 +1,6 @@
 import { token } from '@caffeinejs/di'
 
-import type { KafkaListenerContainer } from './listener_container.js'
+import type { KafkaListenerContainer } from './consumer/consumer.js'
 import type { KafkaRuntime } from './runtime.js'
 import type { KafkaTemplate } from './template.js'
 
@@ -22,18 +22,6 @@ export const Keys = {
   KAFKA_HEALTH: Symbol.for('@caffeinejs/kafka:health'),
   KAFKA_INSTANCE: Symbol.for('@caffeinejs/kafka:instance'),
 }
-
-/**
- * Internal key for the engine-facing ack/nack/attempt state carried on a `KafkaContext`. Kept off the
- * documented public surface so `KafkaContext` stays a single class the runtime engine can read from.
- */
-export const kSignals = Symbol('@caffeinejs/kafka:context-signals')
-
-/**
- * Marks the sentinel a wrapped deserializer returns when the real deserializer throws, so a deserialization
- * failure travels on the record itself (as `message.value`/`message.key`) — no offset-keyed side channel.
- */
-export const kDeserError = Symbol('@caffeinejs/kafka:deser-error')
 
 /**
  * Wire header names stamped on a record as it travels through the non-blocking retry topics. These are data on

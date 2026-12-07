@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
-import { blockingRetry, type RetryDelivery, retryTopics, sharedRetryTopic } from './strategy.js'
+import { blockingRetry, type RetryDelivery, retryTopics } from './retry.js'
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -175,23 +175,5 @@ describe('retryTopics', () => {
 
     expect(delivery.commits).toEqual(['success'])
     expect(delivery.forwards).toHaveLength(0)
-  })
-})
-
-describe('sharedRetryTopic', () => {
-  it('declares a single retry topic', () => {
-    const strategy = sharedRetryTopic({ attempts: 3, backoff: { type: 'fixed', delay: 10 } })
-
-    expect(strategy.topics('orders')).toEqual([{ topic: 'orders-retry', delay: 0, partitions: undefined }])
-  })
-
-  it('forwards back to the one topic incrementing the attempt', async () => {
-    const delivery = new FakeDelivery({ initialAttempt: 2, behavior: throwing('boom') })
-
-    await sharedRetryTopic({ attempts: 4, backoff: { type: 'fixed', delay: 5 } }).dispatch(delivery)
-
-    expect(delivery.forwards).toHaveLength(1)
-    expect(delivery.forwards[0].topic).toBe('orders-retry')
-    expect(delivery.forwards[0].headers?.['x-retry-attempt']).toBe('3')
   })
 })

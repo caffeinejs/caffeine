@@ -17,8 +17,8 @@ const backoffSchema = $t.Union([
  * The schema of one kafka instance's configuration block, satisfying {@link KafkaConfig}. Hand the node to
  * `Kafka((k, { config }) => k.config(...))`.
  *
- * Everything left out (serializers, the retry strategy, the classifier, the recoverer, the error hooks, the
- * dead-letter manager, and the object form of `deadLetter`) is a function or a class, and stays in code.
+ * Everything left out (serializers, the retry strategy, the classifier, the recoverer, the error hooks, and
+ * the object form of `deadLetter`) is a function or a class, and stays in code.
  *
  * Nothing is defaulted here: the feature owns its defaults. `brokers` is a `$t.List` so
  * `KAFKA__DEFAULT__BROKERS=a:9092,b:9092` works as well as a JSON array, and it stays optional so a missing broker

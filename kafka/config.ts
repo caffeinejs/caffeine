@@ -1,9 +1,8 @@
 import type { Ctor } from '@caffeinejs/di'
 import type { Deserializers, Message, MessageToProduce, Serializers } from '@platformatic/kafka'
 
-import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './error_handling.js'
-import type { DeadLetterManager } from './retry/dead_letter_manager.js'
-import type { RetryStrategy } from './retry/strategy.js'
+import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
+import type { RetryStrategy } from './retry/retry.js'
 
 /** A consumed record handed to a `@KafkaListener` method. Alias of the platformatic `Message`. */
 export type KafkaMessage<Value = unknown> = Message<string, Value, string, string>
@@ -61,12 +60,10 @@ export interface KafkaConfig {
   ackMode?: KafkaAckMode
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */
   retry?: RetryPolicy
-  /** Instance-default retry strategy; overrides `retry`. Use `retryTopics`/`sharedRetryTopic` for non-blocking. */
+  /** Instance-default retry strategy; overrides `retry`. Use `retryTopics` for non-blocking. */
   retryStrategy?: RetryStrategy
   /** Auto-creation of the retry/dead-letter topics a non-blocking strategy declares. */
   topicProvisioning?: TopicProvisioning
-  /** Overrides the built-in dead-letter manager (inspect/purge/re-inject) for this instance. */
-  deadLetterManager?: DeadLetterManager
   /** Enables dead-letter recovery (default `${topic}.DLT`). `true` uses defaults; an object customizes it. */
   deadLetter?: DeadLetterOptions | boolean
   /** Exceptions that must never be retried (go straight to the recoverer). */
@@ -99,7 +96,6 @@ export interface ResolvedKafkaConfig {
   retryStrategy?: RetryStrategy
   // `partitions` stays optional: unset means "inherit the source topic's partition count" at provisioning time.
   topicProvisioning: { autoCreate: boolean; partitions?: number; replicas: number }
-  deadLetterManager?: DeadLetterManager
   deadLetter?: DeadLetterOptions | boolean
   notRetryable?: Ctor<Error>[]
   retryable?: Ctor<Error>[]
@@ -154,8 +150,6 @@ export interface AdminClient {
   createTopics(topics: TopicSpec[]): Promise<void>
   /** Returns the partition count of each named topic that exists (absent when the topic is unknown). Optional. */
   partitionCounts?(topics: string[]): Promise<Map<string, number>>
-  /** Deletes topics (used by the dead-letter manager's `purge`). */
-  deleteTopics(topics: string[]): Promise<void>
   close(): Promise<void>
 }
 
@@ -195,7 +189,6 @@ export function resolveConfig(
       partitions: config.topicProvisioning?.partitions,
       replicas: config.topicProvisioning?.replicas ?? 1,
     },
-    deadLetterManager: config.deadLetterManager,
     deadLetter: config.deadLetter,
     notRetryable: config.notRetryable,
     retryable: config.retryable,
