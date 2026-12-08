@@ -651,64 +651,64 @@ export abstract class RemoteAuthenticationHandler<
       stateParam !== undefined && STATE_CHARSET.test(stateParam) ? this.#stateCookieNameFor(stateParam) : undefined
 
     // Cleared on every path out of here, the provider's own refusal included: a flow that came back is over,
-    // whichever way it went, and its cookie would otherwise stay good for the rest of its ten minutes.
-    try {
-      // RFC 6749 §4.1.2.1: a denied or failed authorization comes back as an error redirect,
-      // not an absent code. Report what the provider actually said.
-      const error = ctx.req.query('error')
-      if (error) {
-        // error_description is provider-authored free text of unconstrained content — it can
-        // name the user or the reason they were denied — so it is treated as PII.
-        const description = ctx.req.query('error_description')
-        const detail =
-          description === undefined ? '' : `: ${redactPii('error_description', description, this.options.showPii)}`
-        throw this.callbackFailure(`provider returned "${errorCode(error)}"${detail}`)
-      }
-
-      if (stateParam === undefined || stateCookieName === undefined) {
-        throw this.callbackFailure('missing or malformed state parameter')
-      }
-
-      if (!code) {
-        throw this.callbackFailure('missing code parameter')
-      }
-
-      const stateCookie = ctx.req.cookie(stateCookieName)
-      if (!stateCookie) {
-        // The one host a browser sends it to is the callback URL's, so a sign-in that started on another —
-        // 127.0.0.1 for a callback on localhost — comes back without it, as does one older than the state's
-        // lifetime. Which host that was is not knowable here; naming the one it had to be is what makes the
-        // failure actionable rather than read as a cookie bug.
-        throw this.callbackFailure(
-          `missing state cookie: the sign-in must start on the callback URL host "${new URL(this.options.callbackURL).host}"` +
-            ` and come back within ${STATE_TTL_SECONDS / 60} minutes`,
-        )
-      }
-
-      let stored: RemoteAuthenticationState
-      try {
-        stored = await decodeState(stateCookie, this.options.sessionSecret, this.name)
-      } catch {
-        throw this.callbackFailure('invalid or expired state cookie')
-      }
-
-      if (stateParam !== stored.state) {
-        throw this.callbackFailure('state mismatch')
-      }
-
-      // The state is sealed under this strategy's key, so a mismatch here means the payload was
-      // minted for a different handler. Checked in the payload as well as the key so the binding
-      // survives any future change to key derivation.
-      if (stored.scheme !== this.name) {
-        throw this.callbackFailure('state was issued for another strategy')
-      }
-
-      await this.#completeCallback(ctx, code, stored)
-    } finally {
-      if (stateCookieName !== undefined) {
-        ctx.deleteCookie(stateCookieName, this.cookieOpts())
-      }
+    // whichever way it went, and its cookie would otherwise stay good for the rest of its ten minutes. Queued before
+    // anything can answer: a successful callback answers with its redirect, a failed one may answer in `onFail`, and
+    // a cookie queued after the answer never goes out.
+    if (stateCookieName !== undefined) {
+      ctx.deleteCookie(stateCookieName, this.cookieOpts())
     }
+
+    // RFC 6749 §4.1.2.1: a denied or failed authorization comes back as an error redirect,
+    // not an absent code. Report what the provider actually said.
+    const error = ctx.req.query('error')
+    if (error) {
+      // error_description is provider-authored free text of unconstrained content — it can
+      // name the user or the reason they were denied — so it is treated as PII.
+      const description = ctx.req.query('error_description')
+      const detail =
+        description === undefined ? '' : `: ${redactPii('error_description', description, this.options.showPii)}`
+      throw this.callbackFailure(`provider returned "${errorCode(error)}"${detail}`)
+    }
+
+    if (stateParam === undefined || stateCookieName === undefined) {
+      throw this.callbackFailure('missing or malformed state parameter')
+    }
+
+    if (!code) {
+      throw this.callbackFailure('missing code parameter')
+    }
+
+    const stateCookie = ctx.req.cookie(stateCookieName)
+    if (!stateCookie) {
+      // The one host a browser sends it to is the callback URL's, so a sign-in that started on another —
+      // 127.0.0.1 for a callback on localhost — comes back without it, as does one older than the state's
+      // lifetime. Which host that was is not knowable here; naming the one it had to be is what makes the
+      // failure actionable rather than read as a cookie bug.
+      throw this.callbackFailure(
+        `missing state cookie: the sign-in must start on the callback URL host "${new URL(this.options.callbackURL).host}"` +
+          ` and come back within ${STATE_TTL_SECONDS / 60} minutes`,
+      )
+    }
+
+    let stored: RemoteAuthenticationState
+    try {
+      stored = await decodeState(stateCookie, this.options.sessionSecret, this.name)
+    } catch {
+      throw this.callbackFailure('invalid or expired state cookie')
+    }
+
+    if (stateParam !== stored.state) {
+      throw this.callbackFailure('state mismatch')
+    }
+
+    // The state is sealed under this strategy's key, so a mismatch here means the payload was
+    // minted for a different handler. Checked in the payload as well as the key so the binding
+    // survives any future change to key derivation.
+    if (stored.scheme !== this.name) {
+      throw this.callbackFailure('state was issued for another strategy')
+    }
+
+    await this.#completeCallback(ctx, code, stored)
   }
 
   async #completeCallback(ctx: IContext, code: string, stored: RemoteAuthenticationState): Promise<void> {
