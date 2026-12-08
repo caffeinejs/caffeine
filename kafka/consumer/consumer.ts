@@ -2,20 +2,24 @@ import { type Provider, Scopes } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type {
-  ConsumerClient,
-  ConsumerStream,
-  DeserializationErrorRecord,
-  KafkaAckMode,
-  KafkaConsumerEvent,
-  KafkaConsumerEventPayload,
-  KafkaDeserializers,
-  KafkaFallbackMode,
-  KafkaMessage,
+import {
+  type ConsumerClient,
+  type ConsumerStream,
+  type DeserializationErrorRecord,
+  isPositiveInteger,
+  type KafkaAckMode,
+  type KafkaConsumerEvent,
+  type KafkaConsumerEventPayload,
+  type KafkaDeserializers,
+  type KafkaFallbackMode,
+  type KafkaMessage,
 } from '../config.js'
 import { getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
 import {
-  ErrKafkaAutocommitConflict,
+  ErrKafkaGroupConflict,
+  ErrKafkaInvalidOption,
+  ErrKafkaInvalidRetryAttempt,
+  ErrKafkaInvalidTopicName,
   ErrKafkaMissingGroupID,
   ErrKafkaMissingTopic,
   ErrKafkaStreamEnded,
@@ -29,12 +33,13 @@ import {
   type KafkaRecoverer,
   sleep,
 } from '../retry/error_handling.js'
-import { blockingRetry, type RetryDelivery, type RetryStrategy } from '../retry/retry.js'
+import { blockingRetry, kBlocking, type RetryDelivery, type RetryStrategy } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
-import { DEFAULT_INSTANCE, Keys, RetryHeaders } from '../symbols.js'
+import { DEFAULT_INSTANCE, Keys, kSendBytes, RetryHeaders } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 import { KafkaContext, kSignals } from './context.js'
-import { type DeserError, extractDeserError, wrapDeserializers } from './deser.js'
+import { type DeserError, extractDeserError, rawOf, wrapDeserializers } from './deser.js'
+import { Lanes } from './lanes.js'
 import { compileArgs } from './pick_compiler.js'
 import { type DeclaredTopics, provisionTopics } from './provisioning.js'
 
@@ -62,6 +67,8 @@ interface RouteErrorHandling {
   strategy: RetryStrategy
   classify: ErrorClassifier
   recover?: KafkaRecoverer
+  /** The built-in dead-letter recoverer's topic for a source topic; unset when a recoverer or a `topic` option names it. */
+  deadLetterTopic?: (source: string) => string
   onError?: (error: unknown, message: KafkaMessage) => void
   ackMode: KafkaAckMode
 }
@@ -81,20 +88,55 @@ interface Group extends DeclaredTopics {
   deserializers?: KafkaDeserializers
   topics: Set<string>
   autocommit?: boolean | number
+  concurrency: number
+  maxBuffered: number
   routes: Map<string, Route[]>
+}
+
+/** What every listener of one Kafka group id must resolve to the same value for. */
+interface GroupSettings {
+  autocommit: boolean | number | undefined
+  concurrency: number
+  maxBuffered: number
 }
 
 /** One start-to-stop lifetime of the container. */
 interface Run {
   readonly abort: AbortController
-  /** Resolves when `abort` aborts, for waits that must end with the run. */
-  readonly stopped: Promise<void>
   /** The stop of the run before this one, still finishing when this one started; this run's stop waits for it. */
   readonly after?: Promise<void>
   expired: boolean
   readonly workers: Worker[]
   readonly loops: Set<Promise<void>>
   readonly failed: Set<Worker>
+}
+
+/** Where a record failed, for the restart backoff: it resets once a commit passes that record. */
+interface FailedAt {
+  readonly topic: string
+  readonly partition: number
+  readonly offset: bigint
+}
+
+/**
+ * One opened stream of a worker and the records read from it. A record acts only through the session it started in:
+ * once the session is retired or replaced, a record still running commits, forwards, recovers and fails nothing.
+ */
+interface Session {
+  readonly consumer: ConsumerClient
+  readonly stream: ConsumerStream
+  readonly lanes: Lanes
+  readonly running: Set<Promise<void>>
+  /** Aborted when the session fails, so its records' waits end; the run's stop aborts them too. */
+  readonly abort: AbortController
+  retired: boolean
+  failure?: { readonly error: unknown }
+  /** Ends the read the pump is waiting on. */
+  interrupt?: () => void
+  /** Resolves the pump's wait for room: a record settled, a commit landed, a join, a failure or a stop. */
+  wake?: PromiseWithResolvers<void>
+  /** The latest commit per partition waiting for a free commit slot. */
+  readonly held: Map<string, KafkaMessage>
 }
 
 /** One consumer of a group (or of its retry topics) and the stream it reads. */
@@ -108,19 +150,73 @@ interface Worker {
   readonly fallbackMode: KafkaFallbackMode
   consumer?: ConsumerClient
   stream?: ConsumerStream
-  inflight?: Promise<void>
+  session?: Session
   readonly commits: Set<Promise<void>>
   failures: number
+  /** The record whose failure grew the backoff; unset when the failure had no record. */
+  backoffUntil?: FailedAt
+  /**
+   * Failed deliveries of each record whose recovery rejected, by partition and offset, least recently failed first;
+   * kept only under `maxRecoveryFailures`, for at most `concurrency` records per owned partition.
+   */
+  readonly recoveryFailures: Map<string, Map<bigint, number>>
+}
+
+// What Kafka accepts as a topic name: 1 to 249 of letters, digits, '.', '_' and '-', and neither '.' nor '..'.
+const TOPIC_NAME = /^[a-zA-Z0-9._-]{1,249}$/
+
+// A listener's own `concurrency` or `maxBuffered`: unset falls back to the instance's, which `resolveConfig` checked.
+function checkListenerOption(handler: string, option: 'concurrency' | 'maxBuffered', value: number | undefined): void {
+  if (value === undefined || isPositiveInteger(value)) {
+    return
+  }
+  throw new ErrKafkaInvalidOption(
+    option,
+    value,
+    `Set ${option} on @KafkaListener "${handler}" to a positive integer, such as @KafkaListener({ topic: "orders", ${option}: 4 })`,
+  )
+}
+
+function checkTopicName(topic: string, groupId: string): void {
+  if (TOPIC_NAME.test(topic) && topic !== '.' && topic !== '..') {
+    return
+  }
+  throw new ErrKafkaInvalidTopicName(
+    errMessage(
+      `Cannot use Kafka topic "${topic}" for group "${groupId}": a topic name holds 1 to 249 letters, digits, ".", "_" or "-"`,
+    )
+      .solutions(
+        'Use a group id of letters, digits, ".", "_" and "-"',
+        'Or name the topics with retryTopics(policy, { topicNamer, deadLetterNamer })',
+      )
+      .reference('@caffeinejs/kafka', ErrKafkaInvalidTopicName)
+      .build(),
+  )
+}
+
+// The attempt a retry-topic record's header names: a positive safe integer in plain decimal, else undefined.
+function parseAttempt(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9]\d*$/.test(value)) {
+    return undefined
+  }
+  const attempt = Number(value)
+  return Number.isSafeInteger(attempt) ? attempt : undefined
 }
 
 /** The one commit decision for a record, shared by every route it is dispatched to. */
 interface PendingCommit {
   requested: boolean
+  /** Set once the record settled: a later ack goes through the lanes, not this decision. */
+  settled: boolean
+  /** Under `maxRecoveryFailures`: whether this delivery reached the cap, decided at its first failed recovery. */
+  capped?: boolean
 }
+
+const partitionKey = (message: KafkaMessage): string => `${message.topic}:${message.partition}`
 
 /**
  * The engine of one Kafka instance. It groups the instance's `@KafkaListener` methods by group id, opens one
- * consumer per group (plus an isolated retry consumer when a strategy declares retry topics), and dispatches each
+ * consumer per group (plus one isolated consumer per retry topic a strategy declares), and dispatches each
  * message through the route's {@link RetryStrategy}. The default instance's engine is injectable by this class.
  * It starts during `container.init()` and stops during `container.dispose()`.
  */
@@ -186,7 +282,7 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Wires and starts one consumer per group (plus a retry consumer when needed). Idempotent: a call while a start is
+   * Wires and starts one consumer per group (plus one per retry topic). Idempotent: a call while a start is
    * under way joins it. A start after a stop waits for that stop to finish first.
    */
   start(): Promise<void> {
@@ -197,13 +293,8 @@ export class KafkaListenerContainer {
     this.#running = true
     const previous = this.#stopping
     this.#stopping = undefined
-    const abort = new AbortController()
-    const stopped = new Promise<void>(resolve =>
-      abort.signal.addEventListener('abort', () => resolve(), { once: true }),
-    )
     const run: Run = {
-      abort,
-      stopped,
+      abort: new AbortController(),
       after: previous,
       expired: false,
       workers: [],
@@ -242,6 +333,13 @@ export class KafkaListenerContainer {
         if (run.abort.signal.aborted) {
           return
         }
+        // One wrapper per group, shared by its main and retry consumers: a retry record is read as the main one was,
+        // as a record of its source topic.
+        const deserializers = wrapDeserializers(
+          { ...config.deserializers, ...group.deserializers },
+          this.#keepsBytes(group),
+          new Map([...group.retryTopics].map(([retryTopic, { source }]) => [retryTopic, source])),
+        )
         // In record/manual ack modes the engine owns commits, so platformatic autocommit is disabled.
         await this.#open(
           this.#addWorker(
@@ -250,14 +348,14 @@ export class KafkaListenerContainer {
             group.groupId,
             [...group.topics],
             ackMode === 'auto' ? group.autocommit : false,
-            wrapDeserializers(group.deserializers ?? config.deserializers),
+            deserializers,
             config.fallbackMode,
           ),
         )
 
-        // Retry topics get their own consumer + group so their block-and-sleep delay never stalls the main topic.
-        // They carry the instance's wire format (the template re-serialized the record), so use its deserializers.
-        if (group.retryTopics.size > 0) {
+        // Each retry topic gets its own consumer + group, so one tier's block-and-sleep delay never stalls the main
+        // topic or another tier.
+        for (const retryTopic of group.retryTopics.keys()) {
           if (run.abort.signal.aborted) {
             return
           }
@@ -265,10 +363,10 @@ export class KafkaListenerContainer {
             this.#addWorker(
               run,
               group,
-              `${group.groupId}-retry`,
-              [...group.retryTopics.keys()],
+              `${group.groupId}.${retryTopic}`,
+              [retryTopic],
               ackMode === 'auto',
-              wrapDeserializers(config.deserializers),
+              deserializers,
               // A group must never skip its own retries, whatever the instance falls back to.
               'earliest',
             ),
@@ -286,6 +384,19 @@ export class KafkaListenerContainer {
     if (!run.abort.signal.aborted) {
       this.#status = run.failed.size === 0 ? 'running' : 'failed'
     }
+  }
+
+  // Whether the group's records keep their bytes: any route can publish one (a strategy that is not blocking retry, or
+  // a recoverer).
+  #keepsBytes(group: Group): boolean {
+    for (const routes of group.routes.values()) {
+      for (const { errorHandling } of routes) {
+        if (!(kBlocking in errorHandling.strategy) || errorHandling.recover !== undefined) {
+          return true
+        }
+      }
+    }
+    return false
   }
 
   #addWorker(
@@ -307,6 +418,7 @@ export class KafkaListenerContainer {
       fallbackMode,
       commits: new Set(),
       failures: 0,
+      recoveryFailures: new Map(),
     }
     run.workers.push(worker)
     return worker
@@ -317,14 +429,32 @@ export class KafkaListenerContainer {
   async #open(w: Worker, supervise = true): Promise<void> {
     const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupId)
     w.consumer = consumer
+    // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called; and
+    // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
+    const abort = new AbortController()
+    const signal = AbortSignal.any([w.run.abort.signal, abort.signal])
+    const lanes = new Lanes(w.group.concurrency, signal)
+    let session: Session | undefined
+    consumer.on?.('join', payload => this.#rejoined(w, lanes, session, payload))
     this.#forwardEvents(consumer)
 
-    w.stream = await consumer.consume({
+    const stream = await consumer.consume({
       topics: w.topics,
       autocommit: w.autocommit,
       deserializers: w.deserializers,
       fallbackMode: w.fallbackMode,
     })
+    w.stream = stream
+    session = {
+      consumer,
+      stream,
+      lanes,
+      running: new Set(),
+      abort,
+      retired: false,
+      held: new Map(),
+    }
+    w.session = session
     if (w.run.abort.signal.aborted) {
       await this.#closeWorker(w, true).catch(() => undefined)
       return
@@ -337,20 +467,17 @@ export class KafkaListenerContainer {
     }
   }
 
-  // Owns every status transition of one worker: pumps its stream and, when the loop fails, reports it, closes the
-  // consumer and reopens it after a growing backoff, until the run stops. Never rejects.
+  // Owns the restart of one worker: pumps its stream and, when the loop failed, closes the consumer and reopens it after
+  // a growing backoff, until the run stops. Never rejects.
   async #supervise(w: Worker): Promise<void> {
     const signal = w.run.abort.signal
     for (;;) {
-      const failure = await this.#pump(w)
+      // The failure was reported when it happened (`#fail`), before the pump waited for its records.
+      await this.#pump(w)
       if (signal.aborted) {
         return
       }
 
-      w.run.failed.add(w)
-      this.#status = 'failed'
-      // Reported before the cleanup, which a stop arriving meanwhile would otherwise cut short.
-      this.#emit('error', { groupId: w.groupId, error: failure })
       await this.#closeWorker(w, true).catch(() => undefined)
       if (signal.aborted) {
         return
@@ -441,6 +568,12 @@ export class KafkaListenerContainer {
     if (run !== undefined && !drained) {
       run.expired = true
     }
+    // Drained together: a record or an ack of one consumer acts no more while another consumer is still closing.
+    for (const w of run?.workers ?? []) {
+      if (w.session !== undefined) {
+        w.session.retired = true
+      }
+    }
 
     const errors: unknown[] = []
     for (const w of run?.workers ?? []) {
@@ -467,8 +600,8 @@ export class KafkaListenerContainer {
   // Waits for the records in flight and then the commits they issued, up to `drainTimeout`. True when all settled.
   async #drain(run: Run): Promise<boolean> {
     const settled = async (): Promise<true> => {
-      await Promise.allSettled(run.workers.flatMap(w => (w.inflight === undefined ? [] : [w.inflight])))
-      await Promise.allSettled(run.workers.flatMap(w => [...w.commits]))
+      await Promise.allSettled(run.workers.flatMap(w => (w.session === undefined ? [] : [...w.session.running])))
+      await this.#commitsLanded(run.workers)
       return true
     }
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -487,6 +620,10 @@ export class KafkaListenerContainer {
     const { stream, consumer } = w
     w.stream = undefined
     w.consumer = undefined
+    // A record of a closed stream, or an ack saved from one, acts no more: its commit could only reach a closed stream.
+    if (w.session !== undefined) {
+      w.session.retired = true
+    }
 
     const errors: unknown[] = []
     try {
@@ -514,14 +651,16 @@ export class KafkaListenerContainer {
   // Builds the consumer plan from the labelled handler classes: one consumer per (groupId, deserializers), each
   // holding a topic -> routes map so a single consumer can fan a message out to every listener on that topic.
   // Retry/dead-letter topics each route's strategy declares are collected onto the group for provisioning and
-  // for the isolated retry consumer.
+  // for the isolated retry consumers.
   #plan(): Map<string, Group> {
     const container = this.#runtime.container
     const groups = new Map<string, Group>()
     // Distinct deserializer configs get distinct consumers even within the same group id.
     const deserIds = new Map<KafkaDeserializers, number>()
-    // The first listener seen in each Kafka group id, with its autocommit: every other one must match it.
-    const autocommitByGroup = new Map<string, { handler: string; autocommit: boolean | number | undefined }>()
+    // The first listener seen in each Kafka group id, with its resolved settings: every other one must match them.
+    const settingsByGroup = new Map<string, { handler: string } & GroupSettings>()
+    // The (source, group) pair behind each retry topic of the application: two pairs must not share one.
+    const retryTopicOwners = new Map<string, { source: string; groupId: string }>()
 
     for (const { key, binding } of container.getBindingsByLabel(Keys.KAFKA_HANDLER)) {
       // Only handlers tagged for this instance (untagged handlers belong to the default instance).
@@ -547,7 +686,16 @@ export class KafkaListenerContainer {
           )
         }
 
-        this.#checkAutocommit(spec, groupId, autocommitByGroup)
+        const { config } = this.#runtime
+        const handler = String(spec.handlerName)
+        checkListenerOption(handler, 'concurrency', spec.concurrency)
+        checkListenerOption(handler, 'maxBuffered', spec.maxBuffered)
+        const resolved: GroupSettings = {
+          autocommit: spec.autocommit,
+          concurrency: spec.concurrency ?? config.concurrency,
+          maxBuffered: spec.maxBuffered ?? config.maxBuffered,
+        }
+        this.#checkGroup(spec, groupId, resolved, settingsByGroup)
 
         const deserializers = spec.deserializers ?? this.#runtime.config.deserializers
         let deserId = deserIds.get(deserializers)
@@ -561,9 +709,11 @@ export class KafkaListenerContainer {
         if (group === undefined) {
           group = {
             groupId,
-            deserializers,
+            deserializers: spec.deserializers,
             topics: new Set(),
-            autocommit: spec.autocommit,
+            autocommit: resolved.autocommit,
+            concurrency: resolved.concurrency,
+            maxBuffered: resolved.maxBuffered,
             routes: new Map(),
             retryTopics: new Map(),
             deadLetterTopics: new Map(),
@@ -576,7 +726,7 @@ export class KafkaListenerContainer {
           provider: container.wrapBinding<HandlerInstance>(binding),
           requestScoped,
           extract: compileArgs(spec.parameters),
-          errorHandling: this.#errorHandling(spec),
+          errorHandling: this.#errorHandling(spec, groupId),
         }
 
         for (const topic of spec.topics) {
@@ -590,12 +740,38 @@ export class KafkaListenerContainer {
 
           // Collect the strategy's retry + dead-letter topics, remembering the source topic each derives from
           // (provisioning inherits its partition count).
-          for (const retryTopic of route.errorHandling.strategy.topics(topic)) {
+          const eh = route.errorHandling
+          for (const retryTopic of eh.strategy.topics(topic, groupId)) {
+            checkTopicName(retryTopic.topic, groupId)
+            const owner = retryTopicOwners.get(retryTopic.topic)
+            if (owner !== undefined && (owner.source !== topic || owner.groupId !== groupId)) {
+              throw new ErrKafkaInvalidTopicName(
+                errMessage(
+                  `Cannot use Kafka topic "${retryTopic.topic}": source "${owner.source}" in group "${owner.groupId}" and source "${topic}" in group "${groupId}" both name it`,
+                )
+                  .solutions('Name the topics with retryTopics(policy, { topicNamer })')
+                  .reference('@caffeinejs/kafka', ErrKafkaInvalidTopicName)
+                  .build(),
+              )
+            }
+            retryTopicOwners.set(retryTopic.topic, { source: topic, groupId })
             group.retryTopics.set(retryTopic.topic, { spec: retryTopic, source: topic })
           }
-          const dlt = route.errorHandling.strategy.deadLetterTopic?.(topic)
-          if (dlt !== undefined && !group.deadLetterTopics.has(dlt)) {
-            group.deadLetterTopics.set(dlt, topic)
+          // With the built-in recoverer, the strategy's dead-letter topic comes through its resolved name.
+          const dlt =
+            eh.deadLetterTopic !== undefined && eh.strategy.deadLetterTopic !== undefined
+              ? eh.deadLetterTopic(topic)
+              : eh.strategy.deadLetterTopic?.(topic, groupId)
+          if (dlt !== undefined) {
+            checkTopicName(dlt, groupId)
+            if (!group.deadLetterTopics.has(dlt)) {
+              group.deadLetterTopics.set(dlt, topic)
+            }
+          }
+          // The built-in dead-letter topic is checked, not provisioned: one `deadLetter({ topic })` may serve many groups.
+          const recovererTopic = eh.deadLetterTopic?.(topic)
+          if (recovererTopic !== undefined) {
+            checkTopicName(recovererTopic, groupId)
           }
         }
       }
@@ -604,103 +780,317 @@ export class KafkaListenerContainer {
     return groups
   }
 
-  // Kafka commits per group and partition, so a listener's `autocommit` is the whole group's: every listener of a
-  // group id must agree on it, and it means something only under the `auto` ack mode.
-  #checkAutocommit(
+  // Kafka commits per group and partition, so a listener's `autocommit`, `concurrency` and `maxBuffered` are the whole
+  // group's: every listener of a group id must resolve to the same values. `autocommit` means something only under
+  // the `auto` ack mode.
+  #checkGroup(
     spec: ListenerSpec,
     groupId: string,
-    seen: Map<string, { handler: string; autocommit: boolean | number | undefined }>,
+    resolved: GroupSettings,
+    seen: Map<string, { handler: string } & GroupSettings>,
   ): void {
     const handler = String(spec.handlerName)
     const { ackMode } = this.#runtime.config
 
     if (spec.autocommit !== undefined && ackMode !== 'auto') {
-      throw new ErrKafkaAutocommitConflict(
+      throw new ErrKafkaGroupConflict(
         errMessage(`Cannot start Kafka listener "${handler}": autocommit is set but the ack mode is "${ackMode}"`)
           .solutions(
             'Remove autocommit from the @KafkaListener',
             'Or set the ack mode to auto: .install(Kafka(k => k.ackMode("auto")))',
           )
-          .reference('@caffeinejs/kafka', ErrKafkaAutocommitConflict)
+          .reference('@caffeinejs/kafka', ErrKafkaGroupConflict)
           .build(),
       )
     }
 
     const first = seen.get(groupId)
     if (first === undefined) {
-      seen.set(groupId, { handler, autocommit: spec.autocommit })
+      seen.set(groupId, { handler, ...resolved })
       return
     }
-    if (first.autocommit !== spec.autocommit) {
-      const fmt = (value: boolean | number | undefined): string => (value === undefined ? 'unset' : String(value))
-      throw new ErrKafkaAutocommitConflict(
-        errMessage(
-          `Cannot start Kafka listener "${handler}": its autocommit ${fmt(spec.autocommit)} differs from ` +
-            `${fmt(first.autocommit)} on listener "${first.handler}" in group "${groupId}"`,
-        )
-          .solutions(
-            `Set the same autocommit on every @KafkaListener of group "${groupId}"`,
-            'Or give the listener its own group: @KafkaListener({ topic: "...", groupId: "..." })',
+
+    const fmt = (value: boolean | number | undefined): string => (value === undefined ? 'unset' : String(value))
+    for (const setting of ['autocommit', 'concurrency', 'maxBuffered'] as const) {
+      if (first[setting] !== resolved[setting]) {
+        throw new ErrKafkaGroupConflict(
+          errMessage(
+            `Cannot start Kafka listener "${handler}": its ${setting} ${fmt(resolved[setting])} differs from ` +
+              `${fmt(first[setting])} on listener "${first.handler}" in group "${groupId}"`,
           )
-          .reference('@caffeinejs/kafka', ErrKafkaAutocommitConflict)
-          .build(),
-      )
+            .solutions(
+              `Set the same ${setting} on every @KafkaListener of group "${groupId}"`,
+              'Or give the listener its own group: @KafkaListener({ topic: "...", groupId: "..." })',
+            )
+            .reference('@caffeinejs/kafka', ErrKafkaGroupConflict)
+            .build(),
+        )
+      }
     }
   }
 
-  // Consumes the worker's stream and dispatches each message to its topic's routes. Resolves with the failure that
-  // ended the loop, or undefined once the run stopped; never rejects. A stream that ends while the run is live is a
-  // failure too.
+  // Reads the worker's stream into the session's lanes and starts each record its lanes allow: partitions in parallel,
+  // each in order. Resolves once the run stopped (undefined) or the session failed (the failure, already reported),
+  // after the failed session's records settled or `drainTimeout` passed; never rejects.
   async #pump(w: Worker): Promise<unknown> {
+    const s = w.session!
     const signal = w.run.abort.signal
     // Read with the iterator itself, never `for await`: leaving that loop early would destroy the stream, and with it
     // the commits still queued for records already handled. Closing the stream is `#closeWorker`'s, after the drain.
-    const records = w.stream![Symbol.asyncIterator]()
+    const records = s.stream[Symbol.asyncIterator]()
+    const onStop = (): void => {
+      s.interrupt?.()
+      this.#wake(s)
+    }
+    // On a signal already aborted it never fires: the loop checks the signal before each read.
+    signal.addEventListener('abort', onStop, { once: true })
     try {
       for (;;) {
-        const { value: message, done } = await records.next()
-        if (done === true) {
+        // Room for the next record: the lanes hold fewer than `maxBuffered`, and fewer commits are still landing than
+        // the limit.
+        while (
+          !signal.aborted &&
+          s.failure === undefined &&
+          (s.lanes.waiting >= w.group.maxBuffered || w.commits.size >= MAX_PENDING_COMMITS)
+        ) {
+          await this.#changed(s)
+        }
+        if (signal.aborted || s.failure !== undefined) {
+          break
+        }
+
+        const read = records.next()
+        const interrupted = new Promise<'interrupted'>(resolve => {
+          s.interrupt = () => resolve('interrupted')
+        })
+        let result: IteratorResult<KafkaMessage> | 'interrupted'
+        try {
+          result = await Promise.race([read, interrupted])
+        } catch (error) {
+          this.#fail(w, s, error)
+          break
+        } finally {
+          s.interrupt = undefined
+        }
+        // An abandoned read needs no handler: the race already observes its rejection.
+        if (result === 'interrupted') {
+          break
+        }
+        // A stream that ends once the run stopped fails nothing: `#fail` reports only while the run goes on.
+        if (result.done === true) {
+          this.#fail(w, s, new ErrKafkaStreamEnded(w.groupId))
           break
         }
         if (signal.aborted) {
-          return undefined
+          break
         }
-        w.inflight = this.#deliver(w, message)
-        await w.inflight
-        w.inflight = undefined
-        w.failures = 0
-        while (w.commits.size >= MAX_PENDING_COMMITS && !signal.aborted) {
-          await Promise.race([...w.commits, w.run.stopped])
-        }
-        // Checked before the next read, which would take another record from the stream.
-        if (signal.aborted) {
-          return undefined
-        }
+        s.lanes.push(result.value, rawOf(result.value)?.orderKey)
+        this.#schedule(w, s)
       }
-      return signal.aborted ? undefined : new ErrKafkaStreamEnded(w.groupId)
-    } catch (error) {
-      w.inflight = undefined
-      return signal.aborted ? undefined : error
+    } finally {
+      signal.removeEventListener('abort', onStop)
+    }
+
+    // A stopped run's records are the drain's to wait for.
+    if (signal.aborted) {
+      return undefined
+    }
+    await this.#settleFailed(w, s)
+    s.retired = true
+    return s.failure?.error
+  }
+
+  // Waits until the workers have no commit landing: a landed commit can issue one that was waiting for a slot.
+  async #commitsLanded(workers: readonly Worker[]): Promise<void> {
+    for (;;) {
+      const landing = workers.flatMap(w => [...w.commits])
+      if (landing.length === 0) {
+        return
+      }
+      await Promise.allSettled(landing)
     }
   }
 
-  // Retry-topic records carry the origin topic + attempt in headers, so routing is by the source topic, not the
-  // (possibly retry) topic the record arrived on.
-  async #deliver(w: Worker, message: KafkaMessage): Promise<void> {
+  // Waits, up to `drainTimeout`, for the failed session's running records and the commits they issued, so the reopened
+  // stream does not hand their records to a second handler while the first still runs.
+  async #settleFailed(w: Worker, s: Session): Promise<void> {
+    const settled = (async (): Promise<void> => {
+      await Promise.allSettled([...s.running])
+      await this.#commitsLanded([w])
+    })()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, Math.ceil(this.#runtime.config.drainTimeout))
+      // Background work of the supervisor: it never keeps the process alive on its own.
+      timer.unref?.()
+    })
+    try {
+      await Promise.race([settled, expired])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // Fails the session once: reports the failure at once (event and status), aborts its records' waits and ends the
+  // pump's read or wait. A failure from a session already replaced or failed is ignored.
+  #fail(w: Worker, s: Session, error: unknown, at?: FailedAt): void {
+    if (s !== w.session || s.failure !== undefined) {
+      return
+    }
+    s.failure = { error }
+    s.abort.abort()
+    s.interrupt?.()
+    this.#wake(s)
+    if (w.run.abort.signal.aborted) {
+      return
+    }
+    // A failure without a record keeps the record an earlier failure named: no commit has passed it yet.
+    if (at !== undefined) {
+      w.backoffUntil = at
+    }
+    w.run.failed.add(w)
+    this.#status = 'failed'
+    this.#emit('error', { groupId: w.groupId, error })
+  }
+
+  // True once a record of `s` must not act any more: the drain gave up on the run, or the session was retired or
+  // replaced by a reopened one.
+  #halted(w: Worker, s: Session): boolean {
+    return w.run.expired || s.retired || s !== w.session
+  }
+
+  // True while a record may act: its session is live and its partition is still this consumer's.
+  #acts(w: Worker, s: Session, message: KafkaMessage): boolean {
+    return !this.#halted(w, s) && s.lanes.holds(message)
+  }
+
+  // Starts every record the lanes allow, unless the run stopped, the session failed or too many commits are landing.
+  #schedule(w: Worker, s: Session): void {
+    if (
+      w.run.abort.signal.aborted ||
+      s.failure !== undefined ||
+      this.#halted(w, s) ||
+      w.commits.size >= MAX_PENDING_COMMITS
+    ) {
+      return
+    }
+    for (const message of s.lanes.take()) {
+      const handled = this.#handle(w, s, message)
+      s.running.add(handled)
+      void handled.finally(() => s.running.delete(handled))
+    }
+  }
+
+  // Delivers one record and settles it in its lanes, committing what the watermark passed. A rejection fails the
+  // session: the record stays uncommitted. Never rejects.
+  async #handle(w: Worker, s: Session, message: KafkaMessage): Promise<void> {
+    const pending: PendingCommit = { requested: false, settled: false }
+    try {
+      await this.#deliver(w, s, message, pending)
+    } catch (error) {
+      // A record a join detached fails nothing: the partition's new owner handles it.
+      if (!this.#halted(w, s) && !s.lanes.holds(message)) {
+        s.lanes.settle(message, false)
+        return
+      }
+      this.#fail(w, s, error, { topic: message.topic, partition: message.partition, offset: message.offset })
+      return
+    }
+    pending.settled = true
+    if (this.#halted(w, s)) {
+      return
+    }
+    // A record whose partition a join detached is not this consumer's any more: its replay keeps its own count.
+    if (s.lanes.holds(message)) {
+      const id = partitionKey(message)
+      const counts = w.recoveryFailures.get(id)
+      if (counts?.delete(message.offset) === true && counts.size === 0) {
+        w.recoveryFailures.delete(id)
+      }
+    }
+
+    const target = s.lanes.settle(message, pending.requested)
+    if (target !== undefined) {
+      this.#issue(w, s, target)
+    }
+    // A failure without a record resets at the first record a healthy stream settles; one with a record, once a commit
+    // past it lands (`#progressed`).
+    if (w.backoffUntil === undefined && s.failure === undefined) {
+      w.failures = 0
+    }
+    this.#wake(s)
+    this.#schedule(w, s)
+  }
+
+  // Issues a commit when a slot is free; otherwise keeps it, the latest per partition, for the next free slot.
+  #issue(w: Worker, s: Session, target: KafkaMessage): void {
+    if (w.commits.size < MAX_PENDING_COMMITS) {
+      this.#commit(w, s, target)
+    } else {
+      s.held.set(partitionKey(target), target)
+    }
+  }
+
+  // Resolves at the session's next change: a record settled, a commit landed, a join, a failure or a stop.
+  #changed(s: Session): Promise<void> {
+    s.wake ??= Promise.withResolvers<void>()
+    return s.wake.promise
+  }
+
+  #wake(s: Session): void {
+    const wake = s.wake
+    s.wake = undefined
+    wake?.resolve()
+  }
+
+  // A group join: with the classic protocol it names the partitions this consumer owns now. The lanes stop committing
+  // for the revoked ones and drop what was fetched for a partition before it was acquired.
+  #rejoined(w: Worker, lanes: Lanes, s: Session | undefined, payload: KafkaConsumerEventPayload): void {
+    const detail = payload.detail as
+      | { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> | null }
+      | undefined
+    if (detail?.assignments === undefined || detail.assignments === null) {
+      return
+    }
+    const assigned = new Set(
+      detail.assignments.flatMap(({ topic, partitions }) => partitions.map(partition => `${topic}:${partition}`)),
+    )
+    lanes.rejoin(detail.generationId ?? 0, assigned)
+    // A partition this consumer lost counts its records' recovery failures afresh if it comes back.
+    for (const id of [...w.recoveryFailures.keys()]) {
+      if (!assigned.has(id)) {
+        w.recoveryFailures.delete(id)
+      }
+    }
+    if (s !== undefined) {
+      // A commit waiting for a slot is no longer this consumer's to make once its partition is revoked.
+      for (const id of [...s.held.keys()]) {
+        if (!assigned.has(id)) {
+          s.held.delete(id)
+        }
+      }
+      this.#wake(s)
+      this.#schedule(w, s)
+    }
+  }
+
+  // A retry topic maps to its source topic, so routing is by that source, not the retry topic the record arrived on;
+  // the attempt comes from the record's header.
+  // Sets `pending.requested` when the record is to be committed; the caller commits it through the lanes.
+  async #deliver(w: Worker, s: Session, message: KafkaMessage, pending: PendingCommit): Promise<void> {
     const group = w.group
     const deserError = extractDeserError(message)
     if (deserError !== undefined) {
-      await this.#handleDeserError(w, deserError, message)
+      pending.requested = await this.#handleDeserError(w, s, deserError, message, pending)
       return
     }
 
-    // The `x-original-topic` header only redirects routing on the engine's own retry topics. Elsewhere the
-    // header is provenance metadata (a dead-letter listener must route by its actual topic, not the origin),
-    // so a record on any non-retry topic dispatches by `message.topic` at attempt 1.
-    const onRetryTopic = group.retryTopics.has(message.topic)
-    const origin = message.headers.get(RetryHeaders.ORIGINAL_TOPIC) ?? message.topic
-    const sourceTopic = onRetryTopic ? origin : message.topic
-    const attempt = onRetryTopic ? Number(message.headers.get(RetryHeaders.ATTEMPT) ?? '1') : 1
+    // The `x-original-topic` header is provenance metadata only (a dead-letter listener must route by its actual
+    // topic, not the origin), so a record on a non-retry topic dispatches by `message.topic` at attempt 1.
+    const retryTopic = group.retryTopics.get(message.topic)
+    const sourceTopic = retryTopic !== undefined ? retryTopic.source : message.topic
+    const header = retryTopic !== undefined ? message.headers.get(RetryHeaders.ATTEMPT) : undefined
+    const attempt = retryTopic !== undefined ? parseAttempt(header) : 1
 
     const routes = group.routes.get(sourceTopic)
     if (routes === undefined) {
@@ -709,65 +1099,121 @@ export class KafkaListenerContainer {
 
     // Every route runs in order and the record is committed once, after the last. A route that rejects ends the
     // record: later routes do not run, nothing is committed, and the rejection fails the loop.
-    const pending: PendingCommit = { requested: false }
     for (const route of routes) {
-      // After an expired drain, nothing more is dispatched for this run: the record is redelivered.
-      if (w.run.expired) {
+      // Once the session is retired, the drain gave up or a join revoked the partition, nothing more is dispatched.
+      if (!this.#acts(w, s, message)) {
         return
       }
       const context = new KafkaContext({
         message,
         groupId: group.groupId,
         instance: this.#runtime.name,
-        consumer: w.consumer!,
-        stream: w.stream!,
+        consumer: s.consumer,
+        stream: s.stream,
         template: this.#template,
         sourceTopic,
-        attempt,
+        attempt: attempt ?? 0,
       })
-      await this.#dispatch(w, route, message, context, sourceTopic, attempt, pending)
-    }
-    if (pending.requested) {
-      this.#commit(w, message)
+      await this.#dispatch(w, s, route, message, context, sourceTopic, attempt, header, pending)
     }
   }
 
   // Issues a record's commit without awaiting it: the library coalesces commits per partition, which awaiting each
   // would defeat. A rejected commit is requeued by the library or fails the stream, so at worst the record is
   // redelivered; stop() waits for the pending ones inside the drain.
-  #commit(w: Worker, message: KafkaMessage): void {
-    if (w.run.expired) {
-      return
-    }
-    this.#track(
-      w,
-      Promise.resolve().then(() => message.commit()),
+  #commit(w: Worker, s: Session, message: KafkaMessage): void {
+    // Checked when the commit is made: a join in between may have revoked the partition. Only a commit made counts as
+    // progress.
+    let made = false
+    const committed = Promise.resolve().then(() => {
+      if (this.#halted(w, s) || !s.lanes.owns(message)) {
+        return undefined
+      }
+      made = true
+      return message.commit()
+    })
+    void committed.then(
+      () => {
+        if (made) {
+          this.#progressed(w, s, message)
+        }
+      },
+      () => undefined,
     )
+    this.#track(w, committed)
+  }
+
+  // A commit of the live session landed: past the record whose failure grew the restart backoff, the backoff starts
+  // over.
+  #progressed(w: Worker, s: Session, message: KafkaMessage): void {
+    const until = w.backoffUntil
+    if (
+      s === w.session &&
+      s.failure === undefined &&
+      until !== undefined &&
+      message.topic === until.topic &&
+      message.partition === until.partition &&
+      message.offset >= until.offset
+    ) {
+      w.failures = 0
+      w.backoffUntil = undefined
+    }
   }
 
   // Counts a commit still landing, for the drain and the pending-commit limit. Its rejection is the caller's to see.
+  // A landed commit frees a slot: a held commit takes it, and the pump and the lanes may go on.
   #track(w: Worker, commit: Promise<void>): void {
     const landed = commit.catch(() => undefined)
     w.commits.add(landed)
-    void landed.finally(() => w.commits.delete(landed))
+    void landed.finally(() => {
+      w.commits.delete(landed)
+      // Set: a commit is made only for a record of an opened session.
+      const s = w.session!
+      const [held] = s.held
+      if (held !== undefined && w.commits.size < MAX_PENDING_COMMITS) {
+        s.held.delete(held[0])
+        this.#commit(w, s, held[1])
+      }
+      this.#wake(s)
+      this.#schedule(w, s)
+    })
   }
 
   // Folds the per-listener overrides over the instance-default error handling into one resolved policy. The
   // retry mechanism is a pluggable strategy; a plain `retry` policy becomes blocking retry (v3 behaviour).
-  #errorHandling(spec: ListenerSpec): RouteErrorHandling {
+  #errorHandling(spec: ListenerSpec, groupId: string): RouteErrorHandling {
     const config = this.#runtime.config
     const deadLetter = spec.deadLetter ?? config.deadLetter
-
-    let recover = config.recoverer
-    if (recover === undefined && deadLetter !== undefined && deadLetter !== false) {
-      recover = deadLetterRecoverer(this.#template, typeof deadLetter === 'object' ? deadLetter : {})
-    }
 
     const strategy =
       spec.retryStrategy ??
       (spec.retry !== undefined ? blockingRetry(spec.retry) : undefined) ??
       config.retryStrategy ??
       blockingRetry(config.retry ?? { attempts: 1 })
+
+    let recover = config.recoverer
+    let deadLetterTopic: ((source: string) => string) | undefined
+    if (recover === undefined && deadLetter !== undefined && deadLetter !== false) {
+      const options = typeof deadLetter === 'object' ? deadLetter : {}
+      if (options.topic === undefined) {
+        // The strategy's dead-letter topic, when it names one, is where the built-in recoverer publishes.
+        // Resolved once per source, so the topic recovery publishes to is the one start validated and provisioned.
+        const resolved = new Map<string, string>()
+        deadLetterTopic = (source: string): string => {
+          let topic = resolved.get(source)
+          if (topic === undefined) {
+            topic = strategy.deadLetterTopic?.(source, groupId) ?? `${source}-${groupId}.DLT`
+            resolved.set(source, topic)
+          }
+          return topic
+        }
+        const named = deadLetterTopic
+        recover = (record, error, ctx) =>
+          deadLetterRecoverer(this.#template, { ...options, topic: () => named(ctx.sourceTopic) })(record, error, ctx)
+      } else {
+        recover = deadLetterRecoverer(this.#template, options)
+      }
+    }
 
     return {
       strategy,
@@ -777,6 +1223,7 @@ export class KafkaListenerContainer {
         classifier: config.classifier,
       }),
       recover,
+      deadLetterTopic,
       onError: config.onError,
       ackMode: config.ackMode,
     }
@@ -784,41 +1231,55 @@ export class KafkaListenerContainer {
 
   // Hands one delivery to the route's retry strategy, exposing the invoke/classify/forward/recover/commit
   // primitives as closures over this route, message, and context.
-  #dispatch(
+  async #dispatch(
     w: Worker,
+    s: Session,
     route: Route,
     message: KafkaMessage,
     context: KafkaContext,
     sourceTopic: string,
-    attempt: number,
+    attempt: number | undefined,
+    header: string | undefined,
     pending: PendingCommit,
   ): Promise<void> {
     const eh = route.errorHandling
     const signals = context[kSignals]
+    // Ends the record's waits when the session fails or stops, or a join revokes its partition.
+    const signal = s.lanes.signalOf(message)
 
-    // `ctx.ack()` joins the record's one commit under `record`; under `manual` and `auto` it calls the record's own
-    // commit, unless the drain gave up on this run.
-    if (eh.ackMode === 'record') {
+    // Under `record` and `manual`, `ctx.ack()` joins the record's one commit while the record runs; after it settled,
+    // the lanes decide, so an ack never commits past an earlier record still running nor below a commit made. Under
+    // `auto` it calls the record's own commit, unless the session can no longer act.
+    if (eh.ackMode === 'auto') {
       signals.commit = (): Promise<void> => {
-        pending.requested = true
-        return Promise.resolve()
-      }
-    } else {
-      signals.commit = (): Promise<void> => {
-        if (w.run.expired) {
+        if (this.#halted(w, s) || !s.lanes.owns(message)) {
           return Promise.resolve()
         }
         const committed = Promise.resolve(message.commit())
+        void committed.then(
+          () => this.#progressed(w, s, message),
+          () => undefined,
+        )
         this.#track(w, committed)
         return committed
+      }
+    } else {
+      signals.commit = (): Promise<void> => {
+        if (!pending.settled) {
+          pending.requested = true
+        } else if (!this.#halted(w, s) && s.lanes.request(message) === 'commit') {
+          this.#issue(w, s, message)
+        }
+        return Promise.resolve()
       }
     }
 
     const delivery: RetryDelivery = {
       message,
       sourceTopic,
-      initialAttempt: attempt,
-      signal: w.run.abort.signal,
+      groupId: w.group.groupId,
+      initialAttempt: attempt ?? 0,
+      signal,
       get acked(): boolean {
         return signals.acked
       },
@@ -834,22 +1295,22 @@ export class KafkaListenerContainer {
         signals.nacked = false
         signals.nackDelay = undefined
       },
-      invoke: (): Promise<void> => this.#invoke(w, route, message, context),
+      invoke: (): Promise<void> => this.#invoke(w, s, route, message, context),
       classify: (error: unknown, n: number): boolean => eh.classify(error, n),
       sleepUntilReady: async (): Promise<void> => {
         // Only the engine's own retry topics carry a delay it honours: on any other topic the header is a producer's,
         // and honouring it would let that producer stall the consumer.
         const notBefore = message.headers.get(RetryHeaders.NOT_BEFORE)
-        // The retry consumer is the one in its own `-retry` group; a main consumer that also subscribes to a retry
-        // topic dispatches such a record at once rather than stall its other topics.
+        // The retry consumer is the one in its own group, apart from the listener's; a main consumer that also
+        // subscribes to a retry topic dispatches such a record at once rather than stall its other topics.
         const onRetryConsumer = w.groupId !== w.group.groupId
         if (notBefore === undefined || !onRetryConsumer || !w.group.retryTopics.has(message.topic)) {
           return
         }
-        await sleep(Number(notBefore) - Date.now(), w.run.abort.signal)
+        await sleep(Number(notBefore) - Date.now(), signal)
       },
       forward: async (topic: string, extra?: Record<string, string>): Promise<void> => {
-        if (w.run.expired) {
+        if (!this.#acts(w, s, message)) {
           return
         }
         const headers: Record<string, string> = {}
@@ -857,25 +1318,44 @@ export class KafkaListenerContainer {
           headers[headerKey] = value
         }
         headers[RetryHeaders.ORIGINAL_TOPIC] = sourceTopic
+        // The first forward records where the record was consumed, over whatever its producer stamped; a forward from a
+        // retry topic keeps what the first one recorded.
+        const fromSource = message.topic === sourceTopic
+        if (
+          fromSource ||
+          (headers['x-original-partition'] === undefined && headers['x-original-offset'] === undefined)
+        ) {
+          headers['x-original-partition'] = String(message.partition)
+          headers['x-original-offset'] = String(message.offset)
+        }
         Object.assign(headers, extra)
-        await this.#template.sendMessage({ topic, key: message.key, value: message.value, headers })
+        // The bytes the broker sent when the record kept them, else its deserialized key and value.
+        const raw = rawOf(message)
+        if (raw?.captured) {
+          await this.#template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
+        } else {
+          await this.#template.sendMessage({ topic, key: message.key, value: message.value, headers })
+        }
       },
       recover: async (error: unknown): Promise<void> => {
-        // After an expired drain the producer is closed and the record is redelivered: nothing to recover.
-        if (w.run.expired) {
+        // After an expired drain, once the session is retired or once a join revoked the partition, the record is
+        // redelivered: nothing to recover.
+        if (!this.#acts(w, s, message)) {
           return
         }
         eh.onError?.(error, message)
-        if (eh.recover !== undefined) {
-          try {
-            await eh.recover(message, error, {
-              attempt: context.attempt,
-              groupId: context.groupId,
-              instance: context.instance,
-            })
-          } catch (recoverError) {
-            eh.onError?.(recoverError, message)
-          }
+        if (eh.recover === undefined) {
+          return
+        }
+        try {
+          await eh.recover(message, error, {
+            attempt: context.attempt,
+            sourceTopic,
+            groupId: context.groupId,
+            instance: context.instance,
+          })
+        } catch (recoverError) {
+          this.#recoveryFailed(w, s, message, pending, recoverError)
         }
       },
       // Both only mark the record: it is committed once, after every route settled. `auto` leaves commits to the
@@ -894,17 +1374,24 @@ export class KafkaListenerContainer {
       },
     }
 
+    // A retry-topic record with a missing or malformed attempt header: the listener never runs, the record is recovered.
+    if (attempt === undefined) {
+      await delivery.recover(new ErrKafkaInvalidRetryAttempt(message.topic, header))
+      await delivery.commitAdvance()
+      return
+    }
     return eh.strategy.dispatch(delivery)
   }
 
-  #invoke(w: Worker, route: Route, message: KafkaMessage, context: KafkaContext): Promise<void> {
+  #invoke(w: Worker, s: Session, route: Route, message: KafkaMessage, context: KafkaContext): Promise<void> {
     const run = async (): Promise<void> => {
-      if (w.run.expired) {
+      if (!this.#acts(w, s, message)) {
         return
       }
       const args = await route.extract(message, context)
-      // Arguments can resolve after the drain gave up on this run; the handler then never starts.
-      if (w.run.expired) {
+      // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
+      // never starts.
+      if (!this.#acts(w, s, message)) {
         return
       }
       const instance = route.provider.get()
@@ -913,9 +1400,57 @@ export class KafkaListenerContainer {
     return route.requestScoped ? this.#runtime.container.requestScopeManager.run(run) : run()
   }
 
+  // A recoverer, dead-letter publish or deserialization-error handler rejected: reports it and rethrows, so the record
+  // stays uncommitted and the loop fails. Under `maxRecoveryFailures`, the nth failed delivery of the record returns
+  // instead, and the record is treated as recovered.
+  #recoveryFailed(w: Worker, s: Session, message: KafkaMessage, pending: PendingCommit, error: unknown): void {
+    const { maxRecoveryFailures, onError } = this.#runtime.config
+    // A record of a retired or replaced session, or of a partition a join detached, neither reports nor counts: the
+    // replay of the record does.
+    if (this.#halted(w, s) || !s.lanes.holds(message)) {
+      throw error
+    }
+    onError?.(error, message)
+    if (maxRecoveryFailures === undefined) {
+      throw error
+    }
+
+    // One count per delivery of the record, whichever of its listeners failed recovery; the record's count is cleared
+    // once it settles.
+    if (pending.capped === undefined) {
+      const id = partitionKey(message)
+      let counts = w.recoveryFailures.get(id)
+      if (counts === undefined) {
+        counts = new Map()
+        w.recoveryFailures.set(id, counts)
+      }
+      const failures = (counts.get(message.offset) ?? 0) + 1
+      // Re-inserted, so the map runs from the least to the most recently failed record.
+      counts.delete(message.offset)
+      counts.set(message.offset, failures)
+      // At most `concurrency` records of a partition run, and fail, in one session: past that, the least recently
+      // failed one is not being read again.
+      if (counts.size > w.group.concurrency) {
+        const [stale] = counts.keys()
+        counts.delete(stale)
+      }
+      pending.capped = failures >= maxRecoveryFailures
+    }
+    if (!pending.capped) {
+      throw error
+    }
+  }
+
   // A record whose key/value failed to deserialize never reaches the listener — it goes to the dedicated
-  // deserialization-error handler (falling back to the observation hook), then the offset is advanced.
-  async #handleDeserError(w: Worker, deserError: DeserError, message: KafkaMessage): Promise<void> {
+  // deserialization-error handler (falling back to the observation hook). Resolves with whether the record is to be
+  // committed; rejects when that handler rejects, until `maxRecoveryFailures` is reached.
+  async #handleDeserError(
+    w: Worker,
+    s: Session,
+    deserError: DeserError,
+    message: KafkaMessage,
+    pending: PendingCommit,
+  ): Promise<boolean> {
     const config = this.#runtime.config
     const record: DeserializationErrorRecord = {
       topic: message.topic,
@@ -925,18 +1460,20 @@ export class KafkaListenerContainer {
       headers: message.headers,
     }
 
-    try {
-      if (config.onDeserializationError !== undefined) {
+    if (config.onDeserializationError !== undefined) {
+      try {
         await config.onDeserializationError(deserError.error, record)
-      } else {
-        config.onError?.(deserError.error, message)
+      } catch (error) {
+        this.#recoveryFailed(w, s, message, pending, error)
       }
-    } catch (error) {
-      config.onError?.(error, message)
+    } else {
+      try {
+        config.onError?.(deserError.error, message)
+      } catch {
+        // An observer cannot stop the record from being skipped.
+      }
     }
 
-    if (config.ackMode !== 'auto') {
-      this.#commit(w, message)
-    }
+    return config.ackMode !== 'auto'
   }
 }

@@ -3,7 +3,7 @@ import { configureListener } from './registrar.js'
 
 /**
  * Enables dead-letter recovery for this listener, overriding the instance default. With no options the failed
- * record is republished to `${topic}.DLT`.
+ * record is republished to `${topic}-${groupId}.DLT`.
  *
  * ```ts
  * @KafkaListener({ topic: 'orders' })

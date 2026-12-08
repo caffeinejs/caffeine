@@ -56,3 +56,6 @@ export function runtimeKey(name: string) {
 export function containerKey(name: string) {
   return token<KafkaListenerContainer>(Symbol.for(`@caffeinejs/kafka:engine:${name}`))
 }
+
+/** Internal: the `KafkaTemplate` method that sends a record's key and value as the bytes already in hand. */
+export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')

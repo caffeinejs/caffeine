@@ -127,6 +127,15 @@
     },
     "deadLetter": {
       "type": "boolean"
+    },
+    "maxRecoveryFailures": {
+      "type": "number"
+    },
+    "concurrency": {
+      "type": "number"
+    },
+    "maxBuffered": {
+      "type": "number"
     }
   }
 }

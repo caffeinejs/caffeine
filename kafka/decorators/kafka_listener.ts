@@ -14,11 +14,25 @@ export interface KafkaListenerOptions {
    * commits each fetched batch as it arrives, before its records are handled. A number commits on that interval in
    * milliseconds (at least 100), whatever has been handled. `false` turns autocommit off: then only `ctx.ack()`
    * commits. Every listener of a group must set the same value; otherwise, or when it is set under another ack mode,
-   * start fails with `ErrKafkaAutocommitConflict`.
+   * start fails with `ErrKafkaGroupConflict`.
    */
   autocommit?: boolean | number
   /** Per-listener deserializers; runs this listener on its own consumer (overrides the instance default). */
   deserializers?: KafkaDeserializers
+  /**
+   * Records of one partition handled at once. Default 1: each partition in offset order, partitions in parallel. Above
+   * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
+   * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
+   * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
+   * no longer holds back later records of its key. Every listener of a group must resolve to the same value.
+   */
+  concurrency?: number
+  /**
+   * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
+   * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
+   * Every listener of a group must resolve to the same value.
+   */
+  maxBuffered?: number
 }
 
 /**
@@ -44,6 +58,12 @@ export function KafkaListener(options: KafkaListenerOptions) {
       }
       if (options.deserializers !== undefined) {
         builder.deserializers(options.deserializers)
+      }
+      if (options.concurrency !== undefined) {
+        builder.concurrency(options.concurrency)
+      }
+      if (options.maxBuffered !== undefined) {
+        builder.maxBuffered(options.maxBuffered)
       }
     })
   }

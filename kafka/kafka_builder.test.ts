@@ -291,4 +291,84 @@ describe('kafka configuration', () => {
       await app.close()
     },
   )
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses a maxRecoveryFailures of %s, which is not a positive integer',
+    async count => {
+      const app = createApplication({}).install(
+        KafkaWithClients(noopClients(), k => k.brokers('b:9092').maxRecoveryFailures(count)),
+      )
+
+      await expect(app.run()).rejects.toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+
+      await app.close()
+    },
+  )
+
+  it('reads maxRecoveryFailures from the configuration tree, and leaves it unset otherwise', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__MAX_RECOVERY_FAILURES: '3' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    const unset = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+    await unset.bootstrap()
+
+    expect(configOf(app.container, 'default').maxRecoveryFailures).toBe(3)
+    expect(configOf(unset.container, 'default').maxRecoveryFailures).toBeUndefined()
+
+    await app.close()
+    await unset.close()
+  })
+
+  for (const option of ['concurrency', 'maxBuffered'] as const) {
+    it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+      `refuses a ${option} of %s, which is not a positive integer`,
+      async value => {
+        const app = createApplication({}).install(
+          KafkaWithClients(noopClients(), k => k.brokers('b:9092')[option](value)),
+        )
+
+        await expect(app.run()).rejects.toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+
+        await app.close()
+      },
+    )
+  }
+
+  it('defaults concurrency to 1 and maxBuffered to 1024, and keeps what the builder sets', async () => {
+    const defaults = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    const set = createApplication({}).install(
+      KafkaWithClients(noopClients(), k => k.brokers('b:9092').concurrency(4).maxBuffered(2048)),
+    )
+    await defaults.bootstrap()
+    await set.bootstrap()
+
+    expect(configOf(defaults.container, 'default').concurrency).toBe(1)
+    expect(configOf(defaults.container, 'default').maxBuffered).toBe(1024)
+    expect(configOf(set.container, 'default').concurrency).toBe(4)
+    expect(configOf(set.container, 'default').maxBuffered).toBe(2048)
+
+    await defaults.close()
+    await set.close()
+  })
+
+  it('reads concurrency and maxBuffered from the configuration tree over the builder', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__CONCURRENCY: '3', KAFKA__DEFAULT__MAX_BUFFERED: '50' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) =>
+        k.config(config.kafka.default).brokers('b:9092').concurrency(7).maxBuffered(70),
+      ),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').concurrency).toBe(3)
+    expect(configOf(app.container, 'default').maxBuffered).toBe(50)
+
+    await app.close()
+  })
 })
