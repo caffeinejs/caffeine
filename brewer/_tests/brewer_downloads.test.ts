@@ -1,4 +1,4 @@
-import { mkdtempSync, openAsBlob, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, openAsBlob, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +22,9 @@ import { brewer } from '../index.js'
 const dir = mkdtempSync(join(tmpdir(), 'brewer-downloads-'))
 const report = Uint8Array.from({ length: 4096 }, (_, i) => i % 251)
 writeFileSync(join(dir, 'report.pdf'), report)
+// Modified in the last half millisecond of a second, which `Stats.mtime` rounds up into the next one.
+const modified = 1_767_225_600.9997
+utimesSync(join(dir, 'report.pdf'), modified, modified)
 
 /** A body the test writes chunk by chunk, told when the client stops reading it. */
 interface Feed {
@@ -200,7 +203,7 @@ describe.each([
 
     expect(file.name).toBe('résumé 2026.pdf')
     expect(file.type).toBe('application/pdf')
-    expect(file.lastModified).toBe(Math.floor(statSync(join(dir, 'report.pdf')).mtimeMs / 1000) * 1000)
+    expect(file.lastModified).toBe(Math.floor(statSync(join(dir, 'report.pdf')).mtime.getTime() / 1000) * 1000)
     expect(await file.bytes()).toEqual(report)
   })
 
