@@ -1,13 +1,17 @@
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
 import type { DeserializationErrorRecord, KafkaMessage } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
+import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../plugin.js'
+import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
+import { containerKey } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
+import type { KafkaListenerContainer } from '../consumer.js'
 
 // A value deserializer that always throws.
 function throwingDeserializer(): never {
@@ -51,6 +55,125 @@ describe('deserialization-error path', () => {
     expect(delivered).toBeUndefined() // listener never ran
 
     await built.close()
+  })
+})
+
+class ErrBoom extends Error {
+  override name = 'ErrBoom'
+}
+
+let rejectedDelivered = 0
+
+@KafkaHandler()
+@Profile('deser-rejects')
+class DeserRejectsConsumer {
+  @KafkaListener({ topic: 'dr-topic', groupId: 'dr-group', deserializers: { value: throwingDeserializer as never } })
+  onEvent(): void {
+    rejectedDelivered++
+  }
+}
+
+describe('failed deserialization-error handling', () => {
+  let running: { close(): Promise<void> } | undefined
+
+  afterEach(async () => {
+    if (vi.isFakeTimers()) {
+      await vi.runOnlyPendingTimersAsync()
+      vi.useRealTimers()
+    }
+    await running?.close()
+    running = undefined
+  })
+
+  it('leaves the record uncommitted when onDeserializationError rejects, and handles it after the reopen', async () => {
+    rejectedDelivered = 0
+    const boom = new ErrBoom('sink down')
+    let calls = 0
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-rejects'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b').onDeserializationError(() => {
+          calls++
+          if (calls === 1) {
+            throw boom
+          }
+        }),
+      ),
+    )
+    await app.run()
+    running = app
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const errored = deferred<void>()
+    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', () => errored.resolve())
+
+    broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
+    await errored.promise
+
+    expect(broker.committed.filter(m => m.topic === 'dr-topic')).toEqual([])
+
+    await new Promise(resolve => setImmediate(resolve))
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.committedOn('dr-topic', 1)
+
+    expect(broker.committed.filter(m => m.topic === 'dr-topic')).toHaveLength(1)
+    expect(calls).toBe(2)
+    expect(rejectedDelivered).toBe(0)
+  })
+})
+
+describe('deserialization failure without onDeserializationError', () => {
+  let running: { close(): Promise<void> } | undefined
+
+  afterEach(async () => {
+    await running?.close()
+    running = undefined
+  })
+
+  it('commits the record once onError observed the failure, without running the listener', async () => {
+    rejectedDelivered = 0
+    const observed: { error: unknown; message: KafkaMessage }[] = []
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-rejects'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b').onError((error, message) => {
+          observed.push({ error, message })
+        }),
+      ),
+    )
+    await app.run()
+    running = app
+
+    broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
+    await broker.committedOn('dr-topic', 1)
+
+    expect(observed).toHaveLength(1)
+    expect((observed[0].error as Error).message).toBe('cannot decode')
+    expect(observed[0].message.topic).toBe('dr-topic')
+    expect(broker.committed.filter(m => m.topic === 'dr-topic')).toHaveLength(1)
+    expect(rejectedDelivered).toBe(0)
+  })
+
+  it('commits the record even when onError throws', async () => {
+    rejectedDelivered = 0
+    const errors: unknown[] = []
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-rejects'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b').onError(() => {
+          throw new ErrBoom('onError failed')
+        }),
+      ),
+    )
+    await app.run()
+    running = app
+    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', error => errors.push(error))
+
+    broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
+    await broker.committedOn('dr-topic', 1)
+
+    expect(broker.committed.filter(m => m.topic === 'dr-topic')).toHaveLength(1)
+    expect(rejectedDelivered).toBe(0)
+    expect(errors).toEqual([])
   })
 })
 
@@ -105,5 +228,102 @@ describe('per-listener deserializers', () => {
     expect((await avroReceived.promise).value).toEqual({ via: 'avro', data: { raw: 2 } })
 
     await built.close()
+  })
+})
+
+let bytesSeen: unknown[] = []
+let keysSeen: unknown[] = []
+let bytesHandled = deferred<void>()
+
+@KafkaHandler()
+@Profile('retry-bytes')
+class RetryBytesConsumer {
+  @KafkaListener({
+    topic: 'rb-topic',
+    groupId: 'rb-group',
+    deserializers: { value: ((data: Buffer) => ({ text: data.toString() })) as never },
+  })
+  @KafkaRetry(retryTopics({ attempts: 2 }))
+  onEvent(message: KafkaMessage): void {
+    keysSeen.push(message.key)
+    bytesSeen.push(message.value)
+    if (bytesSeen.length === 1) {
+      throw new ErrBoom('first delivery')
+    }
+    bytesHandled.resolve()
+  }
+}
+
+describe('retry with per-listener deserializers', () => {
+  it('forwards the original key and value bytes, so the retry delivery deserializes as the first did', async () => {
+    bytesSeen = []
+    keysSeen = []
+    bytesHandled = deferred<void>()
+    const key = Buffer.from([0xff, 0x00, 0x7f])
+    const value = Buffer.from('hello')
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['retry-bytes'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b').deserializers({
+          key: ((b?: Buffer) => (b === undefined ? undefined : `key:${b.toString('hex')}`)) as never,
+        }),
+      ),
+    )
+    await app.run()
+
+    try {
+      // The outbound type says string; the broker, like the library, takes bytes.
+      broker.produce({ topic: 'rb-topic', key: key as unknown as string, value })
+      await bytesHandled.promise
+
+      expect(keysSeen).toEqual(['key:ff007f', 'key:ff007f'])
+      expect(bytesSeen).toEqual([{ text: 'hello' }, { text: 'hello' }])
+      const [forwarded] = await broker.sentTo('rb-topic-rb-group-retry-0', 1)
+      expect(Buffer.compare(forwarded.key as unknown as Buffer, key)).toBe(0)
+      expect(Buffer.compare(forwarded.value as Buffer, value)).toBe(0)
+    } finally {
+      await app.close()
+    }
+  })
+})
+
+// Built from blocking retry, so the group keeps no bytes; its dispatch forwards every record.
+const composedForward: RetryStrategy = {
+  ...blockingRetry({ attempts: 1 }),
+  async dispatch(delivery) {
+    await delivery.forward('cf-out')
+    await delivery.commitAdvance()
+  },
+}
+
+@KafkaHandler()
+@Profile('composed-forward')
+class ComposedForwardConsumer {
+  @KafkaListener({
+    topic: 'cf-topic',
+    groupId: 'cf-group',
+    deserializers: { value: ((data: Buffer) => data.toString()) as never },
+  })
+  @KafkaRetry(composedForward)
+  onEvent(): void {}
+}
+
+describe('forward from a group that keeps no bytes', () => {
+  it('forwards the deserialized key and value of a strategy composed from blockingRetry', async () => {
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['composed-forward'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b')),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'cf-topic', key: 'k1', value: Buffer.from('hello') })
+
+      const [forwarded] = await broker.sentTo('cf-out', 1)
+      expect(forwarded.key).toBe('k1')
+      expect(forwarded.value).toBe('hello')
+    } finally {
+      await app.close()
+    }
   })
 })

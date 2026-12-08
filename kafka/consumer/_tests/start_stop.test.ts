@@ -19,7 +19,7 @@ class ErrBoom extends Error {
 }
 
 // --- handlers (module scope: every app in this file runs all of them; each test resets what it uses) ---------
-// Workers open in the order ss-a, ss-b, ss-b-retry, ss-pick.
+// Workers open in the order ss-a, ss-b, ss-b.ss-rt-ss-b-retry-0, ss-pick.
 
 let ssHandled: unknown[] = []
 let ssStarted = deferred<void>()
@@ -163,8 +163,8 @@ describe('start and stop', () => {
     held.resolve()
     await stopping
 
-    // r2 was never even taken from the stream.
-    expect(broker.delivered.filter(m => m.topic === 'ss-a').map(m => m.value)).toEqual(['r1'])
+    // r2 was read ahead while r1 ran, but never started.
+    expect(broker.delivered.filter(m => m.topic === 'ss-a').map(m => m.value)).toEqual(['r1', 'r2'])
 
     expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
     expect(broker.lateCommits).toEqual([])
@@ -207,7 +207,7 @@ describe('start and stop', () => {
     await flush()
 
     expect(committedOffsets(broker, 'ss-a')).toEqual([])
-    expect(broker.sent.filter(m => m.topic === 'ss-a.DLT')).toEqual([])
+    expect(broker.sent.filter(m => m.topic === 'ss-a-ss-a.DLT')).toEqual([])
   })
 
   it('ends a blocking-retry backoff when the container stops instead of retrying after it', async () => {
@@ -239,7 +239,7 @@ describe('start and stop', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     broker.produce({
-      topic: 'ss-rt-retry-0',
+      topic: 'ss-rt-ss-b-retry-0',
       value: 1,
       headers: {
         'x-original-topic': 'ss-rt',
@@ -247,7 +247,7 @@ describe('start and stop', () => {
         'x-retry-not-before': String(Date.now() + 1 * Hour),
       },
     })
-    await broker.deliveredTo('ss-rt-retry-0', 1)
+    await broker.deliveredTo('ss-rt-ss-b-retry-0', 1)
     await flush()
     expect(vi.getTimerCount()).toBe(1) // the not-before wait
 
@@ -256,7 +256,7 @@ describe('start and stop', () => {
     await flush()
 
     expect(ssRtCalls).toBe(0)
-    expect(committedOffsets(broker, 'ss-rt-retry-0')).toEqual([])
+    expect(committedOffsets(broker, 'ss-rt-ss-b-retry-0')).toEqual([])
   })
   it('waits for a commit still landing before it closes the consumer', async () => {
     ssHandled = []

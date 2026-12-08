@@ -20,7 +20,7 @@ export interface ListenerSpec {
    * commits each fetched batch as it arrives, before its records are handled. A number commits on that interval in
    * milliseconds (at least 100), whatever has been handled. `false` turns autocommit off: then only `ctx.ack()`
    * commits. Every listener of a group must set the same value; otherwise, or when it is set under another ack mode,
-   * start fails with `ErrKafkaAutocommitConflict`.
+   * start fails with `ErrKafkaGroupConflict`.
    */
   autocommit?: boolean | number
   /** Ordered parameter pickers (from `@KafkaParams`); when absent the handler receives the raw message. */
@@ -33,6 +33,20 @@ export interface ListenerSpec {
   deadLetter?: DeadLetterOptions | boolean
   /** Per-listener deserializers; groups this listener into its own consumer. */
   deserializers?: KafkaDeserializers
+  /**
+   * Records of one partition handled at once. Default 1: each partition in offset order, partitions in parallel. Above
+   * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
+   * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
+   * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
+   * no longer holds back later records of its key. Every listener of a group must resolve to the same value.
+   */
+  concurrency?: number
+  /**
+   * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
+   * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
+   * Every listener of a group must resolve to the same value.
+   */
+  maxBuffered?: number
 }
 
 /**
@@ -50,6 +64,8 @@ export class ListenerBuilder {
   #retryStrategy?: RetryStrategy
   #deadLetter?: DeadLetterOptions | boolean
   #deserializers?: KafkaDeserializers
+  #concurrency?: number
+  #maxBuffered?: number
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -98,6 +114,16 @@ export class ListenerBuilder {
     return this
   }
 
+  concurrency(concurrency: number): this {
+    this.#concurrency = concurrency
+    return this
+  }
+
+  maxBuffered(maxBuffered: number): this {
+    this.#maxBuffered = maxBuffered
+    return this
+  }
+
   toListener(): ListenerSpec {
     return {
       handlerName: this.#handlerName ?? '',
@@ -109,6 +135,8 @@ export class ListenerBuilder {
       retryStrategy: this.#retryStrategy,
       deadLetter: this.#deadLetter,
       deserializers: this.#deserializers,
+      concurrency: this.#concurrency,
+      maxBuffered: this.#maxBuffered,
     }
   }
 }

@@ -76,13 +76,54 @@ export class ErrKafkaNackExhausted extends ErrKafka {
 }
 
 /**
- * Thrown at start when listeners sharing a group id disagree on `autocommit`, or set it outside `ackMode: 'auto'`.
- * Kafka commits per group, so one listener's setting would change another's delivery.
+ * Thrown at start when listeners sharing a group id disagree on `autocommit`, `concurrency` or `maxBuffered`, or set
+ * `autocommit` outside `ackMode: 'auto'`. Kafka commits per group, so one listener's setting would change another's
+ * delivery.
  */
-export class ErrKafkaAutocommitConflict extends ErrKafka {
+export class ErrKafkaGroupConflict extends ErrKafka {
   constructor(message: string) {
-    super(message, 'ERR_KAFKA_AUTOCOMMIT_CONFLICT')
-    this.name = 'ErrKafkaAutocommitConflict'
+    super(message, 'ERR_KAFKA_GROUP_CONFLICT')
+    this.name = 'ErrKafkaGroupConflict'
+  }
+}
+
+/** Thrown when a numeric option is not a positive integer. The solutions come from the throw site. */
+export class ErrKafkaInvalidOption extends ErrKafka {
+  constructor(option: string, value: number, ...solutions: string[]) {
+    super(
+      errMessage(`Cannot configure Kafka ${option}: ${value} is not a positive integer`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidOption)
+        .build(),
+      'ERR_KAFKA_INVALID_OPTION',
+    )
+    this.name = 'ErrKafkaInvalidOption'
+  }
+}
+
+/**
+ * Passed to the recoverer when a record read from a retry topic has a missing or malformed `x-retry-attempt` header,
+ * so the listener never ran for it.
+ */
+export class ErrKafkaInvalidRetryAttempt extends ErrKafka {
+  constructor(topic: string, value: string | undefined) {
+    const detail = value === undefined ? 'is missing' : `"${value}" is not a positive integer`
+    super(
+      errMessage(`Cannot retry a record from topic "${topic}": its x-retry-attempt header ${detail}`)
+        .solutions('Publish to a retry topic only through its retry strategy, which writes the header')
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidRetryAttempt)
+        .build(),
+      'ERR_KAFKA_INVALID_RETRY_ATTEMPT',
+    )
+    this.name = 'ErrKafkaInvalidRetryAttempt'
+  }
+}
+
+/** Thrown at start when a retry or dead-letter topic name is not one Kafka accepts, or two groups map to one retry topic. */
+export class ErrKafkaInvalidTopicName extends ErrKafka {
+  constructor(message: string) {
+    super(message, 'ERR_KAFKA_INVALID_TOPIC_NAME')
+    this.name = 'ErrKafkaInvalidTopicName'
   }
 }
 

@@ -44,7 +44,7 @@ describe('listener autocommit', () => {
   it('refuses to start when listeners of one group disagree on autocommit', async () => {
     const error = await startError('auto')
 
-    expect(error.code).toBe('ERR_KAFKA_AUTOCOMMIT_CONFLICT')
+    expect(error.code).toBe('ERR_KAFKA_GROUP_CONFLICT')
     // Either listener can be met first; both diagnostics name the group, both listeners and both values.
     expect([
       'Cannot start Kafka listener "onB": its autocommit unset differs from 500 on listener "onA" in group "ac"',
@@ -57,7 +57,7 @@ describe('listener autocommit', () => {
     async ackMode => {
       const error = await startError(ackMode === 'record' ? undefined : ackMode)
 
-      expect(error.code).toBe('ERR_KAFKA_AUTOCOMMIT_CONFLICT')
+      expect(error.code).toBe('ERR_KAFKA_GROUP_CONFLICT')
       expect(firstLine(error)).toBe(
         `Cannot start Kafka listener "onA": autocommit is set but the ack mode is "${ackMode}"`,
       )

@@ -1,6 +1,8 @@
 import type { Ctor } from '@caffeinejs/di'
 
 import type { KafkaMessage } from '../config.js'
+import { rawOf } from '../consumer/deser.js'
+import { kSendBytes } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
@@ -82,7 +84,10 @@ export function buildClassifier(config: ClassifierConfig): ErrorClassifier {
 
 /** Context handed to a recoverer when retries are exhausted (or the error is not retryable). */
 export interface RecoverContext {
+  /** The 1-based attempt that failed; 0 when the record's attempt header was invalid and the listener never ran. */
   attempt: number
+  /** The topic the record was first consumed from: the source on a retry topic. */
+  sourceTopic: string
   groupId: string
   instance: string
 }
@@ -92,35 +97,42 @@ export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: Recover
 
 /** Options for the built-in dead-letter recoverer. */
 export interface DeadLetterOptions {
-  /** Target topic; defaults to `${record.topic}.DLT`. */
+  /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, string>
 }
 
 /**
- * A recoverer that republishes the failed record to a dead-letter topic (default `${topic}.DLT`) via the
+ * A recoverer that republishes the failed record to a dead-letter topic (default `${sourceTopic}-${groupId}.DLT`) via the
  * instance's {@link KafkaTemplate}, stamping exception + provenance headers.
  */
 export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetterOptions = {}): KafkaRecoverer {
   return async (record, error, ctx) => {
-    // On a retry topic the record's own topic is `${source}-retry-N`; the origin travels in the header, so the
-    // dead-letter topic and provenance track the source topic — not the last retry tier.
-    const origin = record.headers?.get('x-original-topic') ?? record.topic
-    const topic = options.topic?.(record) ?? `${origin}.DLT`
+    // On a retry topic the record's own topic is the group's retry topic; the dead-letter topic and provenance track
+    // the source topic, not the last retry tier, and the coordinates are those the first forward stamped.
+    const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupId}.DLT`
+    const original = (name: string, own: string): string =>
+      (record.topic !== ctx.sourceTopic ? record.headers.get(name) : undefined) ?? own
     const err = error instanceof Error ? error : new Error(String(error))
 
     const headers: Record<string, string> = {
       'x-exception-class': err.name,
       'x-exception-message': err.message,
-      'x-original-topic': origin,
-      'x-original-partition': String(record.partition),
-      'x-original-offset': String(record.offset),
+      'x-original-topic': ctx.sourceTopic,
+      'x-original-partition': original('x-original-partition', String(record.partition)),
+      'x-original-offset': original('x-original-offset', String(record.offset)),
       'x-attempts': String(ctx.attempt),
       ...(err.stack !== undefined ? { 'x-exception-stacktrace': err.stack } : {}),
       ...(options.headers?.(record, error) ?? {}),
     }
 
-    await template.sendMessage({ topic, key: record.key, value: record.value, headers })
+    // The bytes the broker sent when the record kept them, else its deserialized key and value.
+    const raw = rawOf(record)
+    if (raw?.captured) {
+      await template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
+    } else {
+      await template.sendMessage({ topic, key: record.key, value: record.value, headers })
+    }
   }
 }
