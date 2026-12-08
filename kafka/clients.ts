@@ -75,7 +75,6 @@ export const defaultKafkaClients: KafkaClients = {
       groupId,
       clientId: config.clientId,
       bootstrapBrokers: config.brokers,
-      deserializers: config.deserializers as never,
     })
 
     return {

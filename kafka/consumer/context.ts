@@ -123,8 +123,9 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * Acknowledges this record. Under `manual` it commits now. Under `record` it commits with the record, once every
-   * listener on it settled. Under `auto` it calls the library's commit. `message.commit()` bypasses all three.
+   * Acknowledges this record. Under `record` and `manual` it marks the record, and the engine commits it once the
+   * record and every earlier record of its partition settled; an ack after the record settled commits it only when no
+   * later commit already covers it. Under `auto` it calls the library's commit. `message.commit()` bypasses all three.
    */
   async ack(): Promise<void> {
     this[kSignals].acked = true

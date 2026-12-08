@@ -2,7 +2,7 @@ import type { Ctor } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import type { Deserializers, Message, MessageToProduce, Serializers } from '@platformatic/kafka'
 
-import { ErrKafkaInvalidDrainTimeout } from './errors.js'
+import { ErrKafkaInvalidDrainTimeout, ErrKafkaInvalidOption } from './errors.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import type { RetryStrategy } from './retry/retry.js'
 
@@ -88,7 +88,7 @@ export interface KafkaConfig {
   retryStrategy?: RetryStrategy
   /** Auto-creation of the retry/dead-letter topics a non-blocking strategy declares. */
   topicProvisioning?: TopicProvisioning
-  /** Enables dead-letter recovery (default `${topic}.DLT`). `true` uses defaults; an object customizes it. */
+  /** Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` uses defaults; an object customizes it. */
   deadLetter?: DeadLetterOptions | boolean
   /** Exceptions that must never be retried (go straight to the recoverer). */
   notRetryable?: Ctor<Error>[]
@@ -96,10 +96,44 @@ export interface KafkaConfig {
   retryable?: Ctor<Error>[]
   /** Full control over retry classification; wins over `notRetryable`/`retryable`. */
   classifier?: ErrorClassifier
-  /** Terminal recoverer invoked after retries are exhausted. Overrides the built-in dead-letter recoverer. */
+  /**
+   * Terminal recoverer invoked after retries are exhausted. Overrides the built-in dead-letter recoverer.
+   *
+   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
+   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
+   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
+   * have committed the record, so it may not be redelivered.
+   */
   recoverer?: KafkaRecoverer
-  /** Handles records that fail deserialization (routed here instead of the listener). */
+  /**
+   * Handles records that fail deserialization (routed here instead of the listener).
+   *
+   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
+   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
+   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
+   * have committed the record, so it may not be redelivered.
+   */
   onDeserializationError?: DeserializationErrorHandler
+  /**
+   * How many failed deliveries of one record recovery may have before the engine treats the record as recovered and
+   * commits it. Unset: under `record` and `manual` ack modes, a record whose recovery fails stays uncommitted until
+   * recovery succeeds, and is read again as {@link KafkaConfig.recoverer} describes.
+   */
+  maxRecoveryFailures?: number
+  /**
+   * Records of one partition handled at once. Default 1: each partition in offset order, partitions in parallel. Above
+   * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
+   * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
+   * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
+   * no longer holds back later records of its key. Every listener of a group must resolve to the same value.
+   */
+  concurrency?: number
+  /**
+   * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
+   * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
+   * Every listener of a group must resolve to the same value.
+   */
+  maxBuffered?: number
   /**
    * Observation hook invoked when the pipeline finally gives up on a message (after retries, before/around
    * recovery). Fire-and-forget — logging/metrics only; retry/skip/dead-letter decisions come from the config
@@ -128,6 +162,9 @@ export interface ResolvedKafkaConfig {
   classifier?: ErrorClassifier
   recoverer?: KafkaRecoverer
   onDeserializationError?: DeserializationErrorHandler
+  maxRecoveryFailures?: number
+  concurrency: number
+  maxBuffered: number
   onError?: (error: unknown, message: KafkaMessage) => void
 }
 
@@ -193,13 +230,18 @@ export interface KafkaClients {
   createAdmin?(config: ResolvedKafkaConfig): AdminClient
 }
 
+export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
+
 // The largest delay `setTimeout` honours; above it, the timer fires after 1 ms instead.
 const MAX_TIMER_DELAY: Duration = 2_147_483_647
+
+const MAX_BUFFERED = 1024
 
 /**
  * Normalizes user config: brokers to an array, a default client id, and default (string/JSON) serializers.
  *
  * @throws ErrKafkaInvalidDrainTimeout when `drainTimeout` is not a positive duration a timer can wait.
+ * @throws ErrKafkaInvalidOption when `maxRecoveryFailures`, `concurrency` or `maxBuffered` is not a positive integer.
  */
 export function resolveConfig(
   config: KafkaConfig,
@@ -213,6 +255,33 @@ export function resolveConfig(
   const drainTimeout = config.drainTimeout ?? 20 * Second
   if (!(drainTimeout > 0 && drainTimeout <= MAX_TIMER_DELAY)) {
     throw new ErrKafkaInvalidDrainTimeout(drainTimeout)
+  }
+
+  const { maxRecoveryFailures } = config
+  if (maxRecoveryFailures !== undefined && !isPositiveInteger(maxRecoveryFailures)) {
+    throw new ErrKafkaInvalidOption(
+      'maxRecoveryFailures',
+      maxRecoveryFailures,
+      'Set maxRecoveryFailures to a positive integer, such as k.maxRecoveryFailures(5)',
+    )
+  }
+
+  const concurrency = config.concurrency ?? 1
+  if (!isPositiveInteger(concurrency)) {
+    throw new ErrKafkaInvalidOption(
+      'concurrency',
+      concurrency,
+      'Set concurrency to a positive integer, such as k.concurrency(4)',
+    )
+  }
+
+  const maxBuffered = config.maxBuffered ?? MAX_BUFFERED
+  if (!isPositiveInteger(maxBuffered)) {
+    throw new ErrKafkaInvalidOption(
+      'maxBuffered',
+      maxBuffered,
+      'Set maxBuffered to a positive integer, such as k.maxBuffered(2048)',
+    )
   }
 
   return {
@@ -238,6 +307,9 @@ export function resolveConfig(
     classifier: config.classifier,
     recoverer: config.recoverer,
     onDeserializationError: config.onDeserializationError,
+    maxRecoveryFailures,
+    concurrency,
+    maxBuffered,
     onError: config.onError,
   }
 }

@@ -12,6 +12,7 @@ import type {
   KafkaOutboundMessage,
   TopicSpec,
 } from './config.js'
+import { kRaw } from './consumer/deser.js'
 import { KafkaBuilder } from './kafka_builder.js'
 import type { KafkaConfigurer } from './plugin.js'
 import { DEFAULT_INSTANCE } from './symbols.js'
@@ -38,6 +39,16 @@ export interface FakeBrokerOptions {
   closeGate?: Promise<void>
   /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
   consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
+  /**
+   * When it returns an error, the producer's `send` rejects with it and records nothing. `attempt` is the 1-based
+   * count of sends to `message.topic`, rejected ones included.
+   */
+  sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+}
+
+// A key or value as bytes: a Buffer stays, a string becomes its UTF-8 bytes.
+function toBytes(data: unknown): Buffer | undefined {
+  return typeof data === 'string' ? Buffer.from(data) : (data as Buffer | undefined)
 }
 
 type RawDeserializer = (data?: unknown, headers?: unknown, message?: unknown) => unknown
@@ -49,12 +60,15 @@ interface StreamHooks {
 }
 
 interface LiveConsumer {
+  readonly groupId: string
   readonly listeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]>
 }
 
 class FakeStream implements ConsumerStream {
   readonly groupId: string
   readonly topics: Set<string>
+  /** The group generation stamped as `metadata.consumer.generationId` on records delivered from now on. */
+  generation = 0
   readonly #hooks: StreamHooks
   readonly #deserializers?: KafkaDeserializers
   #queue: KafkaMessage[] = []
@@ -110,14 +124,37 @@ class FakeStream implements ConsumerStream {
       headers,
       headerEntries: Array.from(headers.entries()),
       leaderEpoch: 0,
-      metadata: {},
+      metadata: { consumer: { generationId: this.generation } },
       commit: () => this.#hooks.onCommit(message, () => this.#closed || this.#destroyed),
       toJSON: () => ({}) as never,
     }
 
-    const deserialize = this.#deserializers?.value as RawDeserializer | undefined
-    if (deserialize !== undefined) {
-      message.value = deserialize(out.value, headers, { topic: out.topic, partition, offset }) as never
+    const key = toBytes(out.key)
+    if (this.#deserializers === undefined) {
+      // Stands in for the capture the wrapped deserializers make on a real stream.
+      message.metadata = {
+        ...message.metadata,
+        [kRaw]: { captured: true, orderKey: key?.toString('latin1'), key, value: out.value as Buffer },
+      }
+    } else {
+      // As the library does: the key deserializer, then the value one, over the same `mtc`, whose metadata is merged.
+      const mtc: { topic: string; partition: number; offset: bigint; key?: Buffer; value: unknown; metadata?: object } =
+        {
+          topic: out.topic,
+          partition,
+          offset,
+          key,
+          value: out.value,
+        }
+      const deserializeKey = this.#deserializers.key as RawDeserializer | undefined
+      if (deserializeKey !== undefined) {
+        message.key = deserializeKey(mtc.key, headers, mtc) as never
+      }
+      const deserializeValue = this.#deserializers.value as RawDeserializer | undefined
+      if (deserializeValue !== undefined) {
+        message.value = deserializeValue(out.value, headers, mtc) as never
+      }
+      message.metadata = { ...message.metadata, ...mtc.metadata }
     }
 
     const waiter = this.#waiters.shift()
@@ -212,6 +249,8 @@ export class FakeBroker {
   readonly #holdCommits: boolean
   readonly #closeGate?: Promise<void>
   readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
+  readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  readonly #sendsTo = new Map<string, number>()
   #heldCommits: Array<() => void> = []
   #waits: Array<() => boolean> = []
 
@@ -222,6 +261,7 @@ export class FakeBroker {
     this.#holdCommits = options.holdCommits ?? false
     this.#closeGate = options.closeGate
     this.#consumeGate = options.consumeGate
+    this.#sendError = options.sendError
   }
 
   /** Fires a normalized lifecycle event to every live consumer's listeners (drives lifecycle/status tests). */
@@ -230,6 +270,31 @@ export class FakeBroker {
       for (const [registered, listener] of consumer.listeners) {
         if (registered === event) {
           listener({ groupId })
+        }
+      }
+    }
+  }
+
+  /**
+   * Starts a new group generation: stamps `detail.generationId` on the records `groupId`'s open streams deliver from
+   * now on, and fires `join` with `{ groupId, detail }` to that group's live consumers only.
+   */
+  rejoin(
+    groupId: string,
+    detail: { generationId: number; assignments?: Array<{ topic: string; partitions: number[] }> },
+  ): void {
+    for (const stream of this.streams) {
+      if (stream.groupId === groupId && !stream.isClosed) {
+        stream.generation = detail.generationId
+      }
+    }
+    for (const consumer of this.#liveConsumers) {
+      if (consumer.groupId !== groupId) {
+        continue
+      }
+      for (const [registered, listener] of consumer.listeners) {
+        if (registered === 'join') {
+          listener({ groupId, detail } as { groupId: string })
         }
       }
     }
@@ -278,6 +343,11 @@ export class FakeBroker {
     return this.#until(() => this.delivered.filter(m => m.topic === topic), count)
   }
 
+  /** How many commits `holdCommits` is holding. */
+  get heldCommits(): number {
+    return this.#heldCommits.length
+  }
+
   /** Lands every commit held by `holdCommits`, in order. */
   releaseCommits(): void {
     for (const land of this.#heldCommits.splice(0)) {
@@ -301,6 +371,16 @@ export class FakeBroker {
         this.openProducers++
         return {
           send: (options: { messages: KafkaOutboundMessage[] }) => {
+            const failure = options.messages
+              .map(message => {
+                const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
+                this.#sendsTo.set(message.topic, attempt)
+                return this.#sendError?.(message, attempt)
+              })
+              .find(error => error !== undefined)
+            if (failure !== undefined) {
+              return Promise.reject(failure)
+            }
             for (const message of options.messages) {
               this.sent.push(message)
               this.produce(message)
@@ -314,7 +394,7 @@ export class FakeBroker {
         }
       },
       createConsumer: (_config, groupId): ConsumerClient => {
-        const live: LiveConsumer = { listeners: [] }
+        const live: LiveConsumer = { groupId, listeners: [] }
         this.#liveConsumers.add(live)
         return {
           consume: async options => {

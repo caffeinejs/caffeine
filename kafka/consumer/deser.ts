@@ -12,29 +12,113 @@ export interface DeserError {
   raw?: Buffer
 }
 
+/**
+ * Marks, on a record's `metadata`, the {@link RawRecord} the wrapped deserializers kept: what the engine needs to
+ * forward the record as the broker sent it.
+ */
+export const kRaw = Symbol('@caffeinejs/kafka:raw')
+
+// Carries the key snapshot from the key wrapper to the value wrapper through the library's per-record input.
+const kKey = Symbol('@caffeinejs/kafka:raw-key')
+
+/**
+ * What the wrapped deserializers kept of a record: `captured` tells whether the bytes were kept (copies, so no fetch
+ * buffer stays pinned); `orderKey` is the key as `latin1`, the key the engine orders the records of a partition by.
+ */
+export interface RawRecord {
+  captured: boolean
+  orderKey?: string
+  key?: Buffer | null
+  value?: Buffer | null
+}
+
+interface RawInput {
+  topic?: string
+  key?: Buffer | null
+  value?: Buffer | null
+  metadata?: Record<PropertyKey, unknown>
+  [kKey]?: { orderKey?: string; key?: Buffer | null }
+}
+
 type RawDeserializer = (data?: Buffer, headers?: unknown, message?: unknown) => unknown
 
+const copy = (bytes?: Buffer | null): Buffer | null | undefined =>
+  bytes === null || bytes === undefined ? bytes : Buffer.from(bytes)
+
 // Wraps a deserializer so a throw becomes a sentinel value instead of crashing the stream.
-function wrap(inner: RawDeserializer): RawDeserializer {
+function wrap(inner: RawDeserializer | undefined): RawDeserializer {
   return (data, headers, message) => {
     try {
-      return inner(data, headers, message)
+      return inner === undefined ? data : inner(data, headers, message)
     } catch (error) {
       return { [kDeserError]: { error, raw: data } satisfies DeserError }
     }
   }
 }
 
-/** Wraps the key/value deserializers so failures are caught and surfaced as a sentinel on the record. */
-export function wrapDeserializers(deserializers: KafkaDeserializers): KafkaDeserializers {
-  const wrapped: KafkaDeserializers = { ...deserializers }
-  if (deserializers.value !== undefined) {
-    wrapped.value = wrap(deserializers.value as RawDeserializer) as never
+/**
+ * Wraps the key and value deserializers so failures are caught and surfaced as a sentinel on the record, and the
+ * record's raw bytes are kept on its `metadata` under {@link kRaw}: the key and value when `keepBytes`, else only the
+ * order key. A record of a topic `sources` maps (a retry topic) is deserialized as a record of the mapped topic.
+ */
+export function wrapDeserializers(
+  deserializers: KafkaDeserializers,
+  keepBytes: boolean,
+  sources?: ReadonlyMap<string, string>,
+): KafkaDeserializers {
+  const key = wrap(deserializers.key as RawDeserializer | undefined)
+  const value = wrap(deserializers.value as RawDeserializer | undefined)
+
+  // Calls `inner` with the record's topic set to its source topic, then restores it: the library reads the topic of the
+  // record it builds from its own variable, so only the deserializers see the source.
+  const asSource = (inner: RawDeserializer, data?: Buffer, headers?: unknown, input?: unknown): unknown => {
+    const raw = input as RawInput | undefined
+    const source = raw?.topic === undefined ? undefined : sources?.get(raw.topic)
+    if (raw === undefined || source === undefined) {
+      return inner(data, headers, input)
+    }
+    const topic = raw.topic
+    raw.topic = source
+    try {
+      return inner(data, headers, input)
+    } finally {
+      raw.topic = topic
+    }
   }
-  if (deserializers.key !== undefined) {
-    wrapped.key = wrap(deserializers.key as RawDeserializer) as never
+
+  // The library calls the key deserializer, then the value one, with the same `input` object.
+  const wrappedKey: RawDeserializer = (data, headers, input) => {
+    ;(input as RawInput)[kKey] = { orderKey: data?.toString('latin1'), ...(keepBytes ? { key: copy(data) } : {}) }
+    return asSource(key, data, headers, input)
+  }
+  const wrappedValue: RawDeserializer = (data, headers, input) => {
+    const bytes = keepBytes ? copy(data) : undefined
+    try {
+      return asSource(value, data, headers, input)
+    } finally {
+      const raw = input as RawInput
+      ;(raw.metadata ??= {})[kRaw] = { captured: keepBytes, ...raw[kKey], ...(keepBytes ? { value: bytes } : {}) }
+    }
+  }
+
+  const wrapped: KafkaDeserializers = { ...deserializers, key: wrappedKey as never, value: wrappedValue as never }
+  // Header deserializers take `(data, input)`: they see the source topic too, so a retry's headers read as the first's.
+  if (sources !== undefined && sources.size > 0) {
+    for (const field of ['headerKey', 'headerValue'] as const) {
+      const inner = deserializers[field] as RawDeserializer | undefined
+      if (inner !== undefined) {
+        const header: RawDeserializer = (data, input) =>
+          asSource((bytes, message) => inner(bytes, message), data, input, input)
+        wrapped[field] = header as never
+      }
+    }
   }
   return wrapped
+}
+
+/** Returns what the wrapped deserializers kept of this record, or `undefined` for a record they did not see. */
+export function rawOf(message: KafkaMessage): RawRecord | undefined {
+  return (message.metadata as Record<PropertyKey, unknown> | undefined)?.[kRaw] as RawRecord | undefined
 }
 
 /** Returns the captured deserialization error if this record's key or value failed to deserialize. */

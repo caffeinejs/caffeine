@@ -35,6 +35,23 @@ describe('@KafkaListener', () => {
     expect(bc?.autocommit).toBe(false)
   })
 
+  it('carries concurrency and maxBuffered in the spec, and leaves them unset otherwise', () => {
+    @KafkaHandler()
+    class TunedConsumer {
+      @KafkaListener({ topic: 'a', concurrency: 4, maxBuffered: 200 })
+      onA() {}
+
+      @KafkaListener({ topic: 'b' })
+      onB() {}
+    }
+
+    const specs = getHandlerListeners(TunedConsumer)
+    const a = specs.find(s => s.handlerName === 'onA')
+    const b = specs.find(s => s.handlerName === 'onB')
+    expect([a?.concurrency, a?.maxBuffered]).toEqual([4, 200])
+    expect([b?.concurrency, b?.maxBuffered]).toEqual([undefined, undefined])
+  })
+
   it('returns no specs for an undecorated class', () => {
     class Plain {}
     expect(getHandlerListeners(Plain)).toEqual([])

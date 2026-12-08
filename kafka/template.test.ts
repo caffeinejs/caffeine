@@ -1,34 +1,50 @@
 import type { Container } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
+import { noopSerializer } from '@platformatic/kafka'
 import { describe, it, expect } from 'vitest'
 
-import type { KafkaClients, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
 import type { KafkaRuntime } from './runtime.js'
+import { kSendBytes } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 interface Sent {
   messages: unknown[]
+  /** The 0-based creation order of the producer that sent them. */
+  producer: number
 }
 
-function fakeRuntime(): { runtime: KafkaRuntime; sent: Sent[]; created: () => number; closed: () => number } {
+interface FakeRuntimeOptions {
+  serializers?: KafkaSerializers
+  /** The 0-based creation order of the producers whose `close()` rejects with `Error('close <order>')`. */
+  rejectClose?: number[]
+}
+
+function fakeRuntime(options: FakeRuntimeOptions = {}): {
+  runtime: KafkaRuntime
+  sent: Sent[]
+  configs: ResolvedKafkaConfig[]
+  created: () => number
+  closed: () => number
+} {
   const sent: Sent[] = []
-  let createdCount = 0
+  const configs: ResolvedKafkaConfig[] = []
   let closedCount = 0
 
-  const producer: ProducerClient = {
-    send(options) {
-      sent.push({ messages: options.messages })
-      return Promise.resolve()
-    },
-    close() {
-      closedCount++
-      return Promise.resolve()
-    },
-  }
-
   const clients: KafkaClients = {
-    createProducer() {
-      createdCount++
+    createProducer(producerConfig) {
+      const order = configs.length
+      configs.push(producerConfig)
+      const producer: ProducerClient = {
+        send(sendOptions) {
+          sent.push({ messages: sendOptions.messages, producer: order })
+          return Promise.resolve()
+        },
+        close() {
+          closedCount++
+          return options.rejectClose?.includes(order) ? Promise.reject(new Error(`close ${order}`)) : Promise.resolve()
+        },
+      }
       return producer
     },
     createConsumer() {
@@ -42,7 +58,9 @@ function fakeRuntime(): { runtime: KafkaRuntime; sent: Sent[]; created: () => nu
     ackMode: 'auto',
     fallbackMode: 'earliest',
     drainTimeout: 20 * Second,
-    serializers: {},
+    concurrency: 1,
+    maxBuffered: 1024,
+    serializers: options.serializers ?? {},
     deserializers: {},
     topicProvisioning: { autoCreate: true, partitions: 1, replicas: 1 },
   }
@@ -50,7 +68,8 @@ function fakeRuntime(): { runtime: KafkaRuntime; sent: Sent[]; created: () => nu
   return {
     runtime: { name: 'test', container: {} as Container, config, clients },
     sent,
-    created: () => createdCount,
+    configs,
+    created: () => configs.length,
     closed: () => closedCount,
   }
 }
@@ -111,5 +130,91 @@ describe('KafkaTemplate', () => {
     await template.send('t', 1)
     await template.close()
     expect(closed()).toBe(1)
+  })
+
+  describe('[kSendBytes]', () => {
+    const headerSerializers = { headerKey: () => undefined, headerValue: () => undefined } as KafkaSerializers
+
+    it('sends bytes through one producer with pass-through key and value serializers and the instance header serializers', async () => {
+      const serializers: KafkaSerializers = {
+        key: () => undefined,
+        value: () => undefined,
+        ...headerSerializers,
+      }
+      const { runtime, sent, configs } = fakeRuntime({ serializers })
+      const template = new KafkaTemplate(runtime)
+      const key = Buffer.from('k')
+      const value = Buffer.from([0xff, 0x00])
+
+      await template[kSendBytes]({ topic: 'dlt', key, value, headers: { h: '1' } })
+      await template[kSendBytes]({ topic: 'dlt', key: null, value: null, headers: {} })
+
+      expect(configs).toHaveLength(1)
+      expect(configs[0].serializers.key).toBe(noopSerializer)
+      expect(configs[0].serializers.value).toBe(noopSerializer)
+      expect(configs[0].serializers.headerKey).toBe(serializers.headerKey)
+      expect(configs[0].serializers.headerValue).toBe(serializers.headerValue)
+      expect(sent).toEqual([
+        { producer: 0, messages: [{ topic: 'dlt', key, value, headers: { h: '1' } }] },
+        { producer: 0, messages: [{ topic: 'dlt', key: null, value: null, headers: {} }] },
+      ])
+    })
+
+    it('keeps the instance serializers on the producer of send', async () => {
+      const serializers: KafkaSerializers = { key: () => undefined, value: () => undefined }
+      const { runtime, configs } = fakeRuntime({ serializers })
+      const template = new KafkaTemplate(runtime)
+
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+      await template.send('t', 1)
+
+      expect(configs).toHaveLength(2)
+      expect(configs[1].serializers).toBe(serializers)
+    })
+
+    it('closes both producers', async () => {
+      const { runtime, closed } = fakeRuntime()
+      const template = new KafkaTemplate(runtime)
+      await template.send('t', 1)
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+      await template.close()
+      await template.close()
+
+      expect(closed()).toBe(2)
+    })
+
+    it('closes the bytes producer when closing the other rejects, and rethrows that error', async () => {
+      const { runtime, closed } = fakeRuntime({ rejectClose: [0] })
+      const template = new KafkaTemplate(runtime)
+      await template.send('t', 1)
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+      await expect(template.close()).rejects.toThrow('close 0')
+
+      expect(closed()).toBe(2)
+    })
+
+    it('rethrows the first error when both closes reject', async () => {
+      const { runtime, closed } = fakeRuntime({ rejectClose: [0, 1] })
+      const template = new KafkaTemplate(runtime)
+      await template.send('t', 1)
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+      await expect(template.close()).rejects.toThrow('close 0')
+
+      expect(closed()).toBe(2)
+    })
+
+    it('rejects with the bytes producer error when only that close rejects', async () => {
+      const { runtime, closed } = fakeRuntime({ rejectClose: [1] })
+      const template = new KafkaTemplate(runtime)
+      await template.send('t', 1)
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+      await expect(template.close()).rejects.toThrow('close 1')
+
+      expect(closed()).toBe(2)
+    })
   })
 })
