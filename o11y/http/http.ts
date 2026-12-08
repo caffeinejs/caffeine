@@ -153,16 +153,27 @@ function attempt(point: string, fn: () => void): void {
   try {
     fn()
   } catch (error) {
-    try {
-      diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
-    } catch {
-      // The application's diagnostics logger may throw.
-    }
+    report(point, error)
   }
 }
 
-function guarded<A extends unknown[]>(point: string, fn: (...args: A) => void): (...args: A) => void {
-  return (...args) => attempt(point, () => fn(...args))
+function report(point: string, error: unknown): void {
+  try {
+    diag.error(`Cannot record HTTP telemetry on "${point}"`, error)
+  } catch {
+    // The application's diagnostics logger may throw.
+  }
+}
+
+// Optional, so it fits a point that hands no second argument: `onError` and `onSend` always hand theirs.
+function guarded<T>(point: string, fn: (ctx: IContext, arg: T) => void): (ctx: IContext, arg?: T) => void {
+  return (ctx, arg) => {
+    try {
+      fn(ctx, arg as T)
+    } catch (error) {
+      report(point, error)
+    }
+  }
 }
 
 function refusal(problem: string, ...solutions: string[]): ErrConfiguration {
@@ -228,6 +239,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     duration()
   }
   const states = new WeakMap<IContext, RequestState>()
+  const recordsOwn = own.tracing || own.metrics
 
   // The server span is the active context of every continuation its request's frame carries.
   manager[kAddAmbient](frame => {
@@ -277,6 +289,16 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       requireManager()
     }
     route.options[kPolicy] = { ...setting, route: route.url, owner: states }
+
+    // With its own settings recording nothing, only a route that records needs the hooks that end a request: other
+    // routes, and requests no route matched, run none, and the server watches no client for them.
+    if (!recordsOwn && (setting.tracing || setting.metrics)) {
+      if (setting.tracing) {
+        route.onSend(sent)
+      }
+      route.onResponse(done)
+      route.onRequestAborted(gone)
+    }
   })
 
   // A request no route matched has the plugin's own.
@@ -348,10 +370,10 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   // duration.
   const finish = (ctx: IContext, aborted: boolean): void => {
     const state = aborted ? stateOf(ctx) : states.get(ctx)
-    const end = performance.now()
     if (state === undefined) {
       return
     }
+    const end = performance.now()
 
     const policy = policyOf(ctx)
     const status = ctx.statusCode
@@ -402,6 +424,25 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     }
   }
 
+  const sent = guarded('onSend', (ctx: IContext) => {
+    const span = states.get(ctx)?.span
+    if (span === undefined) {
+      return
+    }
+    // A remote context is the caller's own span, wrapped by a tracer that made none: its ids are not the server's.
+    const sc = span.spanContext()
+    if (isSpanContextValid(sc) && sc.isRemote !== true) {
+      ctx.header(
+        'traceresponse',
+        `00-${sc.traceId}-${sc.spanId}-${(sc.traceFlags & 0xff).toString(16).padStart(2, '0')}`,
+      )
+    }
+  })
+  const done = guarded('onResponse', (ctx: IContext) => finish(ctx, false))
+  const gone = guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true))
+
+  // Server-wide whatever the settings: the span starts ahead of the guards, and a request refused before its hooks ran
+  // begins in `onError`.
   context.server.onRequest(
     guarded('onRequest', (ctx: IContext) => {
       stateOf(ctx)
@@ -415,24 +456,11 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       }
     }),
   )
-  context.server.onSend(
-    guarded('onSend', (ctx: IContext) => {
-      const span = states.get(ctx)?.span
-      if (span === undefined) {
-        return
-      }
-      // A remote context is the caller's own span, wrapped by a tracer that made none: its ids are not the server's.
-      const sc = span.spanContext()
-      if (isSpanContextValid(sc) && sc.isRemote !== true) {
-        ctx.header(
-          'traceresponse',
-          `00-${sc.traceId}-${sc.spanId}-${(sc.traceFlags & 0xff).toString(16).padStart(2, '0')}`,
-        )
-      }
-    }),
-  )
-  context.server.onResponse(guarded('onResponse', (ctx: IContext) => finish(ctx, false)))
-  context.server.onRequestAborted(guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true)))
+  if (recordsOwn) {
+    context.server.onSend(sent)
+    context.server.onResponse(done)
+    context.server.onRequestAborted(gone)
+  }
 }
 
 /**

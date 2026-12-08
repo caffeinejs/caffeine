@@ -668,6 +668,39 @@ describe('o11y()', () => {
       expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
     })
 
+    it('records a route that turned telemetry on as aborted when its client leaves mid-stream, with the plugin recording nothing, once', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        plugin: o => o.tracing(false).metrics(false),
+        routers: [
+          new Router('/endless')
+            .config({ telemetry: true })
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(
+              () =>
+                new ReadableStream<Uint8Array>({
+                  pull(controller) {
+                    controller.enqueue(new Uint8Array(16 * 1024))
+                  },
+                }),
+            ),
+        ],
+      })
+
+      const socket = await connected(booted, '/endless')
+      onTestFinished(() => void socket.destroy())
+      await new Promise(resolve => socket.once('data', resolve))
+      socket.destroy()
+      await ended.promise
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+    })
+
     // A hook ahead of the plugin answered: the plugin never began the request, and the client leaving it is still one abort.
     it('records a stream a hook ahead of it answered as aborted when its client leaves mid-stream, once', async () => {
       const ended = Promise.withResolvers<void>()
@@ -786,6 +819,43 @@ describe('o11y()', () => {
 
       expect(span?.attributes['http.response.status_code']).toBe(200)
       expect(span?.attributes['error.type']).toBe(undefined)
+    })
+
+    // Recording nothing, the plugin watches no client: no more reads of the request's signal than without it.
+    it('reads the request signal no more than an application without it, when it records nothing', async () => {
+      async function reads(withPlugin: boolean): Promise<number> {
+        let count = 0
+        const request = new Request('http://localhost/s')
+        const signal = request.signal
+        Object.defineProperty(request, 'signal', {
+          get: () => {
+            count++
+            return signal
+          },
+        })
+        let built = createWebApplication({ container: new CaffeineIoC({ decorators: false }), logger: false })
+        if (withPlugin) {
+          built = built
+            .install(
+              O11y(o => {
+                h.register(o.contextManager)
+                o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+              }),
+            )
+            .use(o11y(o => o.tracing(false).metrics(false)))
+        }
+        const served = built.mount(new Router('/s').get('/').handler(() => 'ok'))
+        await served.bootstrap()
+        try {
+          const res = await served.fetch(request)
+          expect(await res.text()).toBe('ok')
+          return count
+        } finally {
+          await served.close()
+        }
+      }
+
+      expect(await reads(true)).toBe(await reads(false))
     })
   })
 
@@ -1103,6 +1173,103 @@ describe('o11y()', () => {
     await h.spans(1)
 
     expect(h.ended.map(span => span.name)).toEqual(['GET /b'])
+  })
+
+  describe('with its own settings recording nothing', () => {
+    const off: HTTPPluginConfigurer<O11yHTTPBuilder> = o => o.tracing(false).metrics(false)
+
+    it('records a route that turned telemetry on, and answers with its trace', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        plugin: off,
+        routers: [
+          new Router('/on')
+            .config({ telemetry: true })
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'on'),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/on')
+      await ended.promise
+
+      expect(res.status).toBe(200)
+      const [span] = await h.spans(1)
+      expect(span?.name).toBe('GET /on')
+      expect(span?.attributes['http.response.status_code']).toBe(200)
+      const sc = span?.spanContext()
+      expect(res.headers.get('traceresponse')).toBe(`00-${sc?.traceId}-${sc?.spanId}-01`)
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes).toMatchObject({ 'http.route': '/on', 'http.response.status_code': 200 })
+    })
+
+    it('measures a route that turned only metrics on, with no span and no traceresponse', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        plugin: off,
+        routers: [
+          new Router('/on')
+            .config({ telemetry: { metrics: true } })
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'on'),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/on')
+      await ended.promise
+
+      expect(res.headers.has('traceresponse')).toBe(false)
+      expect(h.ended).toEqual([])
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes).toMatchObject({ 'http.route': '/on', 'http.response.status_code': 200 })
+    })
+
+    it('records nothing for a request no route matched', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        plugin: off,
+        customize: a => a.onRequestEnd(() => ended.resolve()) as TestApp,
+        routers: [new Router('/on').config({ telemetry: true }).get('/', () => 'on')],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/nowhere')
+      await ended.promise
+
+      expect(res.status).toBe(404)
+      expect(h.ended).toEqual([])
+      expect(await h.points('http.server.request.duration')).toEqual([])
+    })
+
+    // The first registration owns the route; the second, recording its own, still runs its server-wide hooks over it.
+    it('records a route it owns once beside a later registration that records everything', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a => a.use(o11y(off)) as TestApp,
+        routers: [
+          new Router('/on')
+            .config({ telemetry: true })
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'on'),
+        ],
+      })
+      await booted.bootstrap()
+
+      await booted.request('/on')
+      await ended.promise
+
+      expect(h.ended.map(span => span.name)).toEqual(['GET /on'])
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.value).toMatchObject({ count: 1 })
+    })
   })
 
   describe('@RouteTelemetry', () => {
