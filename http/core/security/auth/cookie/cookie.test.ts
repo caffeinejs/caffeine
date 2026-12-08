@@ -227,6 +227,30 @@ describe('CookieAuthenticationHandler', () => {
 
       expect(ticket.properties?.tokens).toBeUndefined()
     })
+
+    // A session with no identity is malformed and fails closed, so a principal signed in without one would be signed
+    // out on its next request.
+    it('restores a principal signed in with no identity as one identity of this scheme, holding no claims', async () => {
+      // Named apart from the scheme that issued the sign-in, so the identity is seen to be this scheme's.
+      const handler = new CookieAuthenticationHandler(
+        'AppSession',
+        new CookieAuthenticationOptionsBuilder().sessionSecret(SECRET).roleClaimType('groups').build(),
+      )
+      const { ctx, setCookie } = makeCtx()
+      await handler.persist(ctx, new AuthenticationTicket(new Principal(true, []), 'Google'))
+
+      const result = await handler.authenticate(makeCtx(setCookie.mock.calls[0]![1] as string).ctx)
+
+      expect(result.succeeded).toBe(true)
+      expect(
+        result.ticket!.principal.identities.map(i => [
+          i.authenticationType,
+          i.authenticated,
+          i.roleClaimType,
+          i.claims.length,
+        ]),
+      ).toEqual([['AppSession', true, 'groups', 0]])
+    })
   })
 
   describe('persist() — provider tokens', () => {

@@ -17,7 +17,12 @@ import { AuthenticationTicket, type RemoteAuthenticationTokens } from '../ticket
 import { openSessionRef, sealSession } from './_session_cookie.js'
 import { CookieAuthenticationHandler } from './cookie.js'
 import { CookieAuthenticationOptionsBuilder } from './cookie_options.js'
-import type { CookieSession, CookieSessionStore, StoredCookieSession } from './cookie_session_store.js'
+import {
+  assertValidSession,
+  type CookieSession,
+  type CookieSessionStore,
+  type StoredCookieSession,
+} from './cookie_session_store.js'
 import { RememberMeTokenStore } from './remember_me_token_store.js'
 
 const SECRET = 'session-secret-that-is-at-least-32-bytes!'
@@ -850,5 +855,56 @@ describe('a cookie scheme with a session store', () => {
       expect(body).not.toContain(failure.message)
       expect(body).not.toContain('10.1.2.3')
     })
+  })
+})
+
+// A store's serializer is the deployment's, and a cookie may have been sealed before the session changed shape: a row
+// with any field gone must be refused here, where the scheme fails closed, never on a later read of its claims.
+describe('assertValidSession()', () => {
+  function valid(): Record<string, unknown> & { identities: Array<Record<string, unknown>> } {
+    return {
+      authenticated: true,
+      issuingScheme: 'Google',
+      identities: [
+        {
+          authenticationType: 'Google',
+          authenticated: true,
+          roleClaimType: 'roles',
+          claims: [{ type: 'sub', value: SUBJECT, issuer: 'https://accounts.google.com' }],
+        },
+      ],
+    }
+  }
+
+  function withIdentity(fields: Record<string, unknown>): unknown {
+    const session = valid()
+    session.identities[0] = { ...session.identities[0], ...fields }
+    return session
+  }
+
+  function withClaim(fields: Record<string, unknown>): unknown {
+    const claim = { type: 'sub', value: SUBJECT, issuer: 'https://accounts.google.com', ...fields }
+    return withIdentity({ claims: [claim] })
+  }
+
+  it('accepts a well-formed session', () => {
+    expect(() => assertValidSession(valid())).not.toThrow()
+  })
+
+  it.each<[string, unknown]>([
+    ['is null', null],
+    ['is not an object', 'session'],
+    ['has no identities', { ...valid(), identities: undefined }],
+    ['has an empty identities array', { ...valid(), identities: [] }],
+    ['has a null identity', { ...valid(), identities: [null] }],
+    ['has an identity with an empty authenticationType', withIdentity({ authenticationType: '' })],
+    ['has an identity with no roleClaimType', withIdentity({ roleClaimType: undefined })],
+    ['has an identity whose authenticated is not a boolean', withIdentity({ authenticated: 'true' })],
+    // An empty string iterates as no claims: only the array check refuses it.
+    ['has an identity whose claims are not an array', withIdentity({ claims: '' })],
+    ['has a claim with no type', withClaim({ type: undefined })],
+    ['has a claim whose issuer is not a string', withClaim({ issuer: 1 })],
+  ])('refuses a session that %s', (_, value) => {
+    expect(() => assertValidSession(value)).toThrow(TypeError)
   })
 })
