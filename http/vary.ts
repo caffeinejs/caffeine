@@ -12,6 +12,12 @@ export interface VaryReply {
  */
 export function appendVary(reply: VaryReply, names: readonly string[]): void {
   const current = reply.getHeader('vary')
+  // Nothing to keep and one name to add: the merge below would set that name as it stands, `*` included.
+  if (names.length === 1 && typeof current !== 'string' && !Array.isArray(current)) {
+    reply.header('vary', names[0]!)
+    return
+  }
+
   // A header set from a list is handed back as one.
   const merged = (Array.isArray(current) ? current : [current])
     .filter(value => typeof value === 'string')

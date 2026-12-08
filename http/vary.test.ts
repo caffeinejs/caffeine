@@ -59,6 +59,14 @@ describe('appendVary', () => {
     expect(reply.headers.vary).toBe('*')
   })
 
+  it('sets * when the reply has none and * is the only name', () => {
+    const reply = newReply()
+
+    appendVary(reply, ['*'])
+
+    expect(reply.headers.vary).toBe('*')
+  })
+
   it('collapses to * when one of the names is *', () => {
     const reply = newReply('Origin')
 
