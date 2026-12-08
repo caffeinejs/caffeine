@@ -11,7 +11,7 @@ import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import type { Context } from './context.js'
+import { kMultipartBody, type Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -158,6 +158,9 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
       const essence = mediaTypeEssence(type!)
       // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
       if (ctx.options[kMultipart] !== undefined && essence === 'multipart/form-data') {
+        // The type it classified, which multipartBody(ctx) and multipart()'s hook take when the wire header is the same.
+        // Never over a body an earlier hook built.
+        req[kMultipartBody] ??= type
         return
       }
 

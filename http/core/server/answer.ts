@@ -117,13 +117,8 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
     return value
   }
 
-  // The common answers need nothing here: a plain object or an array is JSON, and a view of bytes goes out as it is.
-  const prototype: unknown = Object.getPrototypeOf(value)
-  if (
-    prototype === Array.prototype ||
-    ArrayBuffer.isView(value) ||
-    ((prototype === Object.prototype || prototype === null) && !(Symbol.asyncIterator in value))
-  ) {
+  // A view of bytes goes out as it is; shapeAnswer takes a plain object or an array before this.
+  if (ArrayBuffer.isView(value)) {
     return value
   }
 
@@ -159,6 +154,15 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
   }
 
   return value
+}
+
+// A plain object or an array: JSON, with no class to tell apart. One with Symbol.asyncIterator is a chunk source.
+function isPlainJSON(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return (
+    prototype === Array.prototype ||
+    ((prototype === Object.prototype || prototype === null) && !(Symbol.asyncIterator in value))
+  )
 }
 
 /** Takes a `Response` apart onto `target` and returns its body, or `undefined` for none. Private: `payloadOf` is its only caller. */
@@ -397,6 +401,11 @@ export function shapeAnswer(
   keepStatus: boolean,
   status: number,
 ): SendPayload | HeldStream {
+  if (typeof value === 'object' && value !== null && isPlainJSON(value)) {
+    const type = ctx.getHeader('content-type')
+    return serializeJSON(ctx, value, status, type, type === undefined || isJSONType(type))
+  }
+
   const payload = payloadOf(ctx, value, keepStatus)
   return payload instanceof ChunkBody ? payload.stream(ctx, status) : serialize(ctx, payload, status)
 }
@@ -515,6 +524,17 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
     return null
   }
 
+  return serializeJSON(ctx, payload, status, type, json)
+}
+
+// JSON, under the route's serializer for `status`; refused under a type that is not JSON.
+function serializeJSON(
+  ctx: Context,
+  payload: unknown,
+  status: number,
+  type: string | undefined,
+  json: boolean,
+): SendPayload {
   if (!json) {
     throw new ErrInvalidPayloadType(
       errMessage(

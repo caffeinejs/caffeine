@@ -1048,7 +1048,7 @@ class Pipeline<N, R> {
       }
       this.#hooks.fail = fail
 
-      const settle = (next: () => R | Promise<R>): void => {
+      const settle = (failure: boolean, err?: unknown): void => {
         if (done) {
           return
         }
@@ -1059,7 +1059,7 @@ class Pipeline<N, R> {
         }
 
         try {
-          const result = next()
+          const result = failure ? this.#errorThenRespond(err) : this.#respond()
           if (isThenable(result)) {
             result.then(resolve, fail)
           } else {
@@ -1076,23 +1076,23 @@ class Pipeline<N, R> {
           timedOut = true
           ctx.expire()
           ctx.abort(err)
-          settle(() => this.#errorThenRespond(err))
+          settle(true, err)
         }, Math.ceil(timeout))
       }
 
-      ctx.onAnswered(() => settle(() => this.#respond()))
+      ctx.onAnswered(() => settle(false))
 
       pending.then(
         () => {
           if (!done) {
-            settle(() => this.#respond())
+            settle(false)
           } else if (timedOut) {
             this.#late()
           }
         },
         (err: unknown) => {
           if (!done) {
-            settle(() => this.#errorThenRespond(err))
+            settle(true, err)
           } else if (timedOut) {
             this.#late(err)
           } else {

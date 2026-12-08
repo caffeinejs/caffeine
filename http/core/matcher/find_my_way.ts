@@ -4,7 +4,7 @@ import FindMyWay from 'find-my-way'
 import type { ConstraintStrategy } from '../constraints/constraints.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
-import { ErrRouteConflict, type DerivedConstraints, type RouteMatcherFactory } from './matcher.js'
+import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcherFactory } from './matcher.js'
 
 // find-my-way calls a handler per match from `lookup` only; the engine reads the store `find` hands back.
 const NOOP = (): undefined => undefined
@@ -59,7 +59,8 @@ export const findMyWayMatcher: RouteMatcherFactory = <S>(strategies: Parameters<
         throw new ErrHTTPBadRequest(`Cannot route "${path}": the path is not a valid URL`)
       }
 
-      return { store: found.store as S, params: found.params }
+      // find-my-way's own hit: built per match, params included.
+      return found as RouteMatch<S>
     },
   }
 }

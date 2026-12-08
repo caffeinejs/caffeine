@@ -151,10 +151,8 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
           // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
           // a declared length over the limit is refused here.
           route.onBeforeHandler(ctx => {
-            if (
-              BODY_METHODS.has(ctx.req.method) &&
-              isMultipart((ctx as unknown as Context).req.wireHeader('content-type'))
-            ) {
+            const req = (ctx as unknown as Context).req
+            if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
               multipartBody(ctx)
             }
           })
@@ -192,7 +190,7 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
   }
 
   const type = req.wireHeader('content-type')
-  if (!BODY_METHODS.has(req.method) || !isMultipart(type)) {
+  if (!BODY_METHODS.has(req.method) || !isMultipartOn(req, type)) {
     throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
   }
 
@@ -205,8 +203,9 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
   return body
 }
 
-function isMultipart(type: string | undefined): type is string {
-  return type !== undefined && mediaTypeEssence(type) === MULTIPART
+// `readBody` classified `type` already when it left it on the request; otherwise its essence decides.
+function isMultipartOn(req: Context['req'], type: string | undefined): type is string {
+  return type !== undefined && (req[kMultipartBody] === type || mediaTypeEssence(type) === MULTIPART)
 }
 
 function resolveLimits(config: MultipartConfig, where: string): MultipartLimits {

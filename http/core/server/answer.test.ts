@@ -33,6 +33,15 @@ const textGen = async function* () {
 const routes = new Router('/a')
 routes.get('/text').handler(() => 'hello')
 routes.get('/object').handler(() => ({ a: 1 }))
+routes.get('/to-json').handler(() => ({ toJSON: () => ({ shown: true }) }))
+routes.get('/unserializable').handler(ctx => {
+  try {
+    ctx.body({ n: 1n })
+    return { sent: ctx.sent, error: null }
+  } catch (err) {
+    return { sent: ctx.sent, error: (err as Error).name }
+  }
+})
 routes.get('/number').handler(() => 3)
 routes.get('/true').handler(() => true)
 routes.get('/null').handler(() => null)
@@ -374,6 +383,21 @@ describe('answer shaping', () => {
 
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8')
     expect(await res.text()).toBe(body)
+  })
+
+  it("sends a plain object's toJSON form", async () => {
+    const res = await get('/to-json')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('{"shown":true}')
+  })
+
+  // Serialized before ctx is marked answered: the handler can still answer once ctx.body throws.
+  it('leaves ctx unanswered when a plain object cannot be serialized, so the handler can still answer', async () => {
+    const res = await get('/unserializable')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ sent: false, error: 'TypeError' })
   })
 
   it('adds the charset to a JSON type the route named', async () => {

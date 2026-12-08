@@ -1026,6 +1026,7 @@ export class ContextRequest implements IRequest<
    */
   [kDecodeBody]: BodyDecoder | undefined;
 
+  /** The multipart Content-Type readBody classified, then the MultipartBody multipartBody(ctx) built for it. */
   [kMultipartBody]: unknown
 
   constructor(

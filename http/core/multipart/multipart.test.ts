@@ -345,6 +345,47 @@ describe('multipart()', () => {
     expect(await res.json()).toEqual({ type: 'multipart/form-data', form: FORM_READ })
   })
 
+  // Built once per request: an onRequest hook that read it hands the same body on to the handler.
+  it('keeps the body an onRequest hook built for the handler', async () => {
+    let early: unknown
+    let title: unknown
+    const app = await served(
+      undefined,
+      new Router('/early')
+        .post('/')
+        .onRequest(async ctx => {
+          early = multipartBody(ctx)
+          title = (await multipartBody(ctx).formData()).get('title')
+        })
+        .handler(ctx => ({ same: multipartBody(ctx) === early, title })),
+    )
+    const res = await app.request('/early', upload(FORM))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ same: true, title: 'Hello' })
+  })
+
+  // The wire header decides, never the validated one: a schema cannot turn another body into an upload.
+  it('refuses with a 415 from multipartBody(ctx) a body whose wire Content-Type is not multipart, though a headers schema rewrites it to multipart', async () => {
+    const app = await served(
+      undefined,
+      new Router('/rewritten')
+        .post('/')
+        .schema({
+          headers: z.object({ 'content-type': z.string().transform(() => TYPE) }),
+        })
+        .handler(async ctx => summary(await multipartBody(ctx).formData())),
+    )
+    const res = await app.request('/rewritten', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'hello',
+    })
+
+    expect(res.status).toBe(415)
+    expect(((await res.json()) as { detail: string }).detail).toBe('The request body is not multipart/form-data')
+  })
+
   it('leaves a GET route untouched', async () => {
     const app = await served(
       undefined,

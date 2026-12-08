@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
+import { Args } from '../../decorators/args.js'
+import { Catch } from '../../decorators/catch.js'
 import { Controller } from '../../decorators/controller.js'
 import { OnRequest, OnSend } from '../../decorators/hooks.js'
 import { Prefix } from '../../decorators/prefix.js'
@@ -13,6 +15,7 @@ import { type HTTPPlugin } from '../../plugin.js'
 import { Keys } from '../../symbols.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ControllerRouteSource } from './decorated.js'
+import { $p } from './picker.js'
 
 type App = WebApplication<never, never, unknown, NodeAdapter>
 let app: App | undefined
@@ -88,6 +91,62 @@ describe('a controller with hook methods', () => {
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('early')
     expect(res.headers.get('x-stamped')).toBe(null)
+  })
+})
+
+describe('a controller with a @Catch method', () => {
+  it('hands the route the value an asynchronous picker resolved', async () => {
+    @Controller('/async-pick')
+    class AsyncPick {
+      @Get('/')
+      @Args([$p.async(() => Promise.resolve('picked'))])
+      get(value: string) {
+        return value
+      }
+
+      @Catch(Error)
+      caught() {
+        return 'caught'
+      }
+    }
+
+    const a = application(AsyncPick)
+    await a.bootstrap()
+
+    const res = await a.request('/async-pick')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('picked')
+  })
+
+  it('answers through the @Catch method an error a synchronous picker throws', async () => {
+    class ErrPicked extends Error {}
+
+    @Controller('/sync-pick')
+    class SyncPick {
+      @Get('/')
+      @Args([
+        $p.pick(() => {
+          throw new ErrPicked('bad')
+        }),
+      ])
+      get(value: string) {
+        return value
+      }
+
+      @Catch(ErrPicked)
+      caught(_ctx: IContext, err: ErrPicked) {
+        return { caught: err.message }
+      }
+    }
+
+    const a = application(SyncPick)
+    await a.bootstrap()
+
+    const res = await a.request('/sync-pick')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ caught: 'bad' })
   })
 })
 
