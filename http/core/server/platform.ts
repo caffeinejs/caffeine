@@ -63,11 +63,12 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /** Every request header, by lower-case name. */
   headers(native: N): Record<string, string>
   /**
-   * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit`, and reading it
-   * fails once {@link readBody} has read the body; the fetch platform hands over the runtime's own, which only the
-   * runtime holds, and `request()` the request it built, whose body it holds to `limit` itself.
+   * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit`, reading it
+   * fails once {@link readBody} has read the body, and its signal follows `ctx.signal`, read only then; the fetch
+   * platform hands over the runtime's own, which only the runtime holds, and `request()` the request it built, whose
+   * body it holds to `limit` itself.
    */
-  request(native: N, limit: ByteSize): Request
+  request(native: N, limit: ByteSize, ctx: { readonly signal: AbortSignal }): Request
   /**
    * Set where the body of {@link request} already fails with a 413 past the limit it is given: `ctx.req.bodyStream()`
    * then reads it as it is.
@@ -82,10 +83,11 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   bodyConsumed(native: N): boolean
   /**
    * The whole body, counted to at most `limit` bytes. Called once the engine has checked {@link bodyConsumed} and the
-   * declared `Content-Length`. Rejects with `ErrHTTPContentTooLarge` past the limit, `ErrHTTPBadRequest` for a body cut
-   * short or other than its `Content-Length`.
+   * declared `Content-Length`, which it passes as `declared`: `undefined` when the request declares none, `NaN` when
+   * it is not a number. Rejects with `ErrHTTPContentTooLarge` past the limit, `ErrHTTPBadRequest` for a body cut short
+   * or other than its `Content-Length`.
    */
-  readBody(native: N, limit: ByteSize): Promise<Uint8Array>
+  readBody(native: N, limit: ByteSize, declared: number | undefined): Promise<Uint8Array>
   /**
    * Holds what is left of the request's body to `limit` once the answer has gone: called as the answer is handed over,
    * on a platform that reads and drops that rest so its connection can serve the next request.
@@ -96,8 +98,11 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * larger than its limit before reading a byte of it. A platform that keeps no connections leaves it out.
    */
   refuseBody?(native: N): void
-  /** Aborts when the client leaves. */
-  signal(native: N): AbortSignal
+  /**
+   * Calls `onLeave` once when the client leaves, at once if it already has, with the runtime's reason where it gives
+   * one. Returns what stops watching.
+   */
+  watch(native: N, onLeave: (reason?: unknown) => void): () => void
   remoteAddress(native: N): string | undefined
   /** `extra` is what the runtime handed its entry after the request. */
   context(native: N, extra: unknown): P

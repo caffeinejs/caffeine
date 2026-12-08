@@ -184,7 +184,8 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
     )
   }
 
-  const req = (ctx as unknown as Context).req
+  const context = ctx as unknown as Context
+  const req = context.req
   const built = req[kMultipartBody]
   if (built instanceof MultipartBody) {
     return built
@@ -197,7 +198,9 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
 
   // The boundary first: a missing one answers 400 before a declared length over the limit answers 413.
   const boundary = boundaryOf(type)
-  const body = new MultipartBody(req.bodyStream(), boundary, limits)
+  // The body limit already holds every file when it is no larger than the file limit: no count per chunk.
+  const held = limits.maxFileSize !== undefined && limits.maxFileSize >= context.bodyLimit
+  const body = new MultipartBody(req.bodyStream(), boundary, held ? { ...limits, maxFileSize: undefined } : limits)
   req[kMultipartBody] = body
   return body
 }

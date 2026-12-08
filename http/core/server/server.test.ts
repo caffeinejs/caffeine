@@ -2891,22 +2891,368 @@ describe('HTTPServer completion', () => {
 })
 
 describe('HTTPServer client signal', () => {
-  function counting(): { platform: typeof fetchPlatform; reads: () => number } {
+  function counting(): { platform: typeof fetchPlatform; reads: () => number; stops: () => number } {
     let reads = 0
+    let stops = 0
     return {
       platform: {
         ...fetchPlatform,
-        signal: native => {
+        watch: (native, onLeave) => {
           reads++
-          return fetchPlatform.signal(native)
+          const unwatch = fetchPlatform.watch(native, onLeave)
+          return () => {
+            stops++
+            unwatch()
+          }
         },
       },
       reads: () => reads,
+      stops: () => stops,
     }
   }
 
-  // One client per request: every reader shares what the platform handed once.
-  it("reads the client's signal once for a request whose handler and hooks all watch it", async () => {
+  // A request over keeps no listener on its client.
+  it('stops watching the client once the request is over', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => String(ctx.signal.aborted)),
+      {
+        configure: a => a.onRequestAborted(() => undefined),
+      },
+    )
+    const { platform, reads, stops } = counting()
+
+    const res = await engine.serve(platform, new Request('http://localhost/s'), [])
+
+    expect(await res.text()).toBe('false')
+    expect([reads(), stops()]).toEqual([1, 1])
+  })
+
+  // A source a timeout's catch handler answers with is released as a forced close cuts the request, whether the close
+  // came before the source was read or after it was handed over: its caller never leaves, and no watch of the client
+  // is left behind.
+  it.each([
+    ['read before', true],
+    ['handed over after', false],
+  ])(
+    "releases the source a catch handler's %s a forced close, though its caller never leaves, and stops watching",
+    async (_name, before) => {
+      const started = latch()
+      const held = latch()
+      const reading = latch()
+      const released = latch()
+      const never = latch()
+      let nextCalls = 0
+      let returnCalls = 0
+      let releasedWith: unknown
+      let timeout: unknown
+      let context!: IContext
+      const idle: AsyncIterableIterator<unknown> = {
+        [Symbol.asyncIterator]: () => idle,
+        next: () => {
+          nextCalls++
+          reading.release()
+          return new Promise<IteratorResult<unknown>>(() => undefined)
+        },
+        return: reason => {
+          returnCalls++
+          releasedWith = reason
+          released.release()
+          return Promise.resolve({ done: true, value: undefined })
+        },
+      }
+
+      @Catch(ErrHTTPServiceUnavailable)
+      class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
+        async handle(ctx: IContext, error: ErrHTTPServiceUnavailable) {
+          timeout = error
+          context = ctx
+          started.release()
+          await held.promise
+          return idle
+        }
+      }
+
+      const router = new Router('/s').catchBy([TimeoutSource])
+      router
+        .get('/')
+        .timeout(1 * Second)
+        .handler(async () => {
+          await never.promise
+          return 'never'
+        })
+      const engine = await serveEngine(router, { logger: newNoopLogger() })
+      const { platform, reads, stops } = counting()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      try {
+        const pending = Promise.resolve(engine.serve(platform, new Request('http://localhost/s'), [])).then(
+          () => undefined,
+          (err: unknown) => err,
+        )
+        await vi.advanceTimersByTimeAsync(1 * Second)
+        await started.promise
+        if (before) {
+          held.release()
+          await reading.promise
+          engine.forceClose()
+        } else {
+          engine.forceClose()
+          held.release()
+          await released.promise
+          expect(nextCalls).toBe(0)
+        }
+        await released.promise
+        const cut = await pending
+
+        expect(returnCalls).toBe(1)
+        // The close's own error, not the timeout's: both are `ErrHTTPServiceUnavailable`.
+        expect(releasedWith).toBe(cut)
+        expect(context.signal.reason).toBe(timeout)
+        expect(stops()).toBe(reads())
+      } finally {
+        never.release()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  // `request()` counts the request toward `close()` until it is answered: the shutdown budget runs out and cuts it.
+  it("releases a timed-out catch handler's source through request() when a forced close cuts it", async () => {
+    const started = latch()
+    const held = latch()
+    const reading = latch()
+    const released = latch()
+    const never = latch()
+    let returnCalls = 0
+    let releasedWith: unknown
+    const idle: AsyncIterableIterator<unknown> = {
+      [Symbol.asyncIterator]: () => idle,
+      next: () => {
+        reading.release()
+        return new Promise<IteratorResult<unknown>>(() => undefined)
+      },
+      return: reason => {
+        returnCalls++
+        releasedWith = reason
+        released.release()
+        return Promise.resolve({ done: true, value: undefined })
+      },
+    }
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle() {
+        started.release()
+        await held.promise
+        return idle
+      }
+    }
+
+    const router = new Router('/s').catchBy([TimeoutSource])
+    router
+      .get('/')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await never.promise
+        return 'never'
+      })
+    const served = await serve(router, a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond)))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      const pending = served.request('/s').then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      await started.promise
+      held.release()
+      await reading.promise
+      const closing = served.close().then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      await vi.advanceTimersByTimeAsync(50 * Millisecond)
+      expect(((await closing) as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+      const cut = await pending
+      expect(cut).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      await released.promise
+
+      expect([returnCalls, releasedWith]).toEqual([1, cut])
+    } finally {
+      never.release()
+      vi.useRealTimers()
+    }
+  })
+
+  // Asked why only once the request is over, the platform watches for that answer alone.
+  it('stops watching a client first asked about as the answer finds it gone', async () => {
+    const started = latch()
+    const answered = latch()
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(async () => {
+        started.release()
+        await answered.promise
+        return 'late'
+      }),
+    )
+    const { platform, reads, stops } = counting()
+    const client = new AbortController()
+
+    const pending = Promise.resolve(
+      engine.serve(platform, new Request('http://localhost/s', { signal: client.signal }), []),
+    ).catch(() => undefined)
+    await started.promise
+    client.abort()
+    answered.release()
+    await pending
+
+    expect([reads(), stops()]).toEqual([1, 1])
+  })
+
+  // `null` is a reason the caller gave, not a missing one.
+  it.each([
+    ['the handler watched the client', true],
+    ['the answer finds the client gone', false],
+  ])('aborts ctx.signal with the null reason a caller aborted with, when %s', async (_name, watched) => {
+    const started = latch()
+    const answered = latch()
+    const ended = latch()
+    let reason: unknown = 'unset'
+    const served = await serve(
+      new Router('/s').get('/').handler(async ctx => {
+        if (watched) {
+          void ctx.signal
+        }
+        started.release()
+        await answered.promise
+        return 'late'
+      }),
+      a =>
+        a.onRequestEnd(ctx => {
+          reason = ctx.signal.reason
+          ended.release()
+        }),
+    )
+    const client = new AbortController()
+
+    void Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+    await started.promise
+    client.abort(null)
+    answered.release()
+    await ended.promise
+
+    expect(reason).toBe(null)
+  })
+
+  // `ctx.signal`'s reason once a caller aborted with `null` and the route's timeout fired after: the first cause the
+  // engine observes wins.
+  async function reasonAfterNullAbortThenTimeout(heard: boolean): Promise<unknown> {
+    const started = latch()
+    const never = latch()
+    const ended = latch()
+    const client = new AbortController()
+    let reason: unknown = 'unset'
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(1 * Second)
+        .handler(async () => {
+          started.release()
+          await never.promise
+          return 'late'
+        }),
+      a =>
+        (heard ? a.onRequestAborted(() => undefined) : a).onRequestEnd(ctx => {
+          reason = ctx.signal.reason
+          ended.release()
+        }),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      void Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+      await started.promise
+      client.abort(null)
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      await ended.promise
+      return reason
+    } finally {
+      never.release()
+    }
+  }
+
+  it("keeps a caller's null abort reason through the route timeout that follows, once the engine heard it", async () => {
+    expect(await reasonAfterNullAbortThenTimeout(true)).toBe(null)
+  })
+
+  it("keeps the route timeout's reason for a caller's null abort the engine never heard", async () => {
+    expect(await reasonAfterNullAbortThenTimeout(false)).toBeInstanceOf(ErrHTTPServiceUnavailable)
+  })
+
+  // A listener on the runtime's own request can answer before the engine hears the client left: the answer still
+  // gives the client's own reason.
+  it("aborts ctx.signal with the client's reason when an earlier listener answered as the client left", async () => {
+    const ended = latch()
+    const started = latch()
+    let reason: unknown
+    const served = await serve(
+      new Router('/s').get('/').handler(async ctx => {
+        const never = Promise.withResolvers<string>()
+        ctx.req.raw.signal.addEventListener('abort', () => void ctx.body('left'), { once: true })
+        void ctx.signal
+        started.release()
+        return never.promise
+      }),
+      a =>
+        a.onRequestEnd(ctx => {
+          reason = ctx.signal.reason
+          ended.release()
+        }),
+    )
+    const client = new AbortController()
+    const left = new Error('the client went away')
+
+    void Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+    await started.promise
+    client.abort(left)
+    await ended.promise
+
+    expect(reason).toBe(left)
+  })
+
+  // The engine tells the platform the length it checked, so the platform need not read the header again.
+  it.each([
+    ['declared', { 'content-length': '4' }, 4],
+    ['not declared', {}, undefined],
+    ['not a number', { 'content-length': 'four' }, Number.NaN],
+  ])('hands readBody the Content-Length the engine checked, when %s', async (_name, headers, declared) => {
+    const engine = await serveEngine(new Router('/s').post('/').handler(ctx => ctx.req.body()))
+    const seen: unknown[] = []
+    const platform: typeof fetchPlatform = {
+      ...fetchPlatform,
+      readBody: (native, limit, length) => {
+        seen.push(length)
+        return fetchPlatform.readBody(native, limit, length)
+      },
+    }
+
+    const res = await engine.serve(
+      platform,
+      new Request('http://localhost/s', {
+        method: 'POST',
+        body: 'ping',
+        headers: { 'content-type': 'text/plain', ...headers },
+      }),
+      [],
+    )
+
+    expect(await res.text()).toBe('ping')
+    expect(seen).toEqual([declared])
+  })
+
+  // One client per request: every reader shares what the platform reports once.
+  it('watches the client once for a request whose handler and hooks all watch it', async () => {
     const engine = await serveEngine(
       new Router('/s').get('/').handler(ctx => String(ctx.signal.aborted)),
       { configure: a => a.onRequestAborted(() => undefined).onRequest(ctx => void ctx.signal) },
@@ -2965,7 +3311,37 @@ describe('HTTPServer client signal', () => {
     expect(aborted).toBe(false)
   })
 
-  it('reads no client signal for a request nothing watches', async () => {
+  // Nothing watched the client while the handler ran: the answer finds it gone, and asks the platform why it left.
+  it("aborts ctx.signal with the client's own reason when the answer finds the client gone", async () => {
+    const started = latch()
+    const answered = latch()
+    const ended = latch()
+    let reason: unknown
+    const served = await serve(
+      new Router('/s').get('/').handler(async () => {
+        started.release()
+        await answered.promise
+        return 'late'
+      }),
+      a =>
+        a.onRequestEnd(ctx => {
+          reason = ctx.signal.reason
+          ended.release()
+        }),
+    )
+    const client = new AbortController()
+    const left = new Error('the client went away')
+
+    void Promise.resolve(fetchOn(served, '/s', { signal: client.signal })).catch(() => undefined)
+    await started.promise
+    client.abort(left)
+    answered.release()
+    await ended.promise
+
+    expect(reason).toBe(left)
+  })
+
+  it('watches no client for a request nothing watches', async () => {
     const engine = await serveEngine(new Router('/s').get('/').handler(() => 'ok'))
     const { platform, reads } = counting()
 

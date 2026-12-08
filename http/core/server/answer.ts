@@ -27,12 +27,27 @@ export const kResponderKit = Symbol('caffeine.http.responder.kit')
 export const kAnswer = Symbol('caffeine.http.answer')
 
 /**
- * On `Context`: the client's own signal, read once per request and shared by every reader. It aborts when the client
- * leaves, never on a timeout.
+ * On `Context`: why the client left, `undefined` while it has not. Readers share one active watch of the platform; asking
+ * once the request is over may open one again. Only the client leaving counts, never a timeout or a server close.
  */
-export const kClientSignal = Symbol('caffeine.http.client.signal')
+export const kClientLeft = Symbol('caffeine.http.client.left')
 
-/** On `Context`: the request is over, so its client no longer aborts `ctx.signal`. */
+/**
+ * On `Context`: calls a listener once when the client leaves or a server close cuts the request, at once if either
+ * happened. A listener still waiting keeps the client watched after the request is over. Returns what removes it.
+ */
+export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
+
+/**
+ * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
+ * now, and what is added later at once.
+ */
+export const kAbandon = Symbol('caffeine.http.client.abandon')
+
+/**
+ * On `Context`: the request is over, so its client no longer aborts `ctx.signal`; the listeners still waiting keep
+ * theirs.
+ */
 export const kUnlinkClient = Symbol('caffeine.http.client.unlink')
 
 // RFC 9110 §7.6.1: fields that describe one connection, never forwarded. A Node server writes its own, and HTTP/2
@@ -1035,20 +1050,18 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   const pick = (): { readonly write: CompiledSerializer | undefined } =>
     (picked ??= { write: ctx.serializerFor(ctx.statusCode) })
   // What releases the source while it is read to its first chunk, and nothing answers then: the request's signal, which
-  // aborts when the client leaves or a timeout fires, or the client's alone for a catch handler answering a timeout,
-  // which starts with the request's aborted. Aborted already, the source is released unread; during the read, a stream
-  // at once and a generator at its next `yield`.
-  const signal = expired ? ctx[kClientSignal]() : ctx.signal
-  if (signal.aborted) {
-    cursor.release(signal.reason)
+  // aborts when the client leaves or a timeout fires, or the client leaving alone for a catch handler answering a
+  // timeout, which starts with the request's signal aborted. Aborted already, the source is released unread; during the
+  // read, a stream at once and a generator at its next `yield`.
+  let abandoned = false
+  const abandon = (reason: unknown): void => {
+    abandoned = true
+    cursor.release(reason)
+  }
+  const stop = expired ? ctx[kOnClientLeave](abandon) : whenAborted(ctx.signal, abandon)
+  if (abandoned) {
     return
   }
-  let abandoned = false
-  const abandon = (): void => {
-    abandoned = true
-    cursor.release(signal.reason)
-  }
-  signal.addEventListener('abort', abandon, { once: true })
   try {
     first = await cursor.next(
       () => ctx.getHeader('content-type'),
@@ -1065,7 +1078,7 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     cursor.release(err)
     throw err
   } finally {
-    signal.removeEventListener('abort', abandon)
+    stop()
   }
 
   if (abandoned || ctx.sent || ctx.responded || (ctx.expired && !expired)) {
@@ -1074,4 +1087,15 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   }
 
   ctx.body(ChunkBody.primed(cursor, first, pick().write))
+}
+
+/** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */
+export function whenAborted(signal: AbortSignal, fn: (reason: unknown) => void): () => void {
+  if (signal.aborted) {
+    fn(signal.reason)
+    return () => undefined
+  }
+  const aborted = (): void => fn(signal.reason)
+  signal.addEventListener('abort', aborted, { once: true })
+  return () => signal.removeEventListener('abort', aborted)
 }

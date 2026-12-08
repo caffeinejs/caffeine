@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { EventEmitter, once } from 'node:events'
-import { IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
+import { createServer, IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { duplexPair, Readable } from 'node:stream'
@@ -15,7 +15,9 @@ import {
   Catch,
   Controller,
   createWebApplication,
+  ErrHTTPBadRequest,
   ErrHTTPContentTooLarge,
+  ErrHTTPServiceUnavailable,
   type ErrorHandler,
   Get,
   type IContext,
@@ -27,6 +29,7 @@ import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
+import { createNodePlatform } from './platform.js'
 
 @Controller('/peer')
 class Peer {
@@ -241,6 +244,18 @@ describe('the Node platform', () => {
     expect(await res.json()).toEqual({ body: 'ping' })
   })
 
+  it('keeps every line of a repeated field in ctx.req.raw, in the order sent', async () => {
+    const routes = new Router('/a')
+    routes.get('/repeated').handler(ctx => ctx.req.raw.headers.get('x-r'))
+    const { port } = await serve(routes)
+
+    const answer = await raw(
+      port,
+      'GET /a/repeated HTTP/1.1\r\nHost: x\r\nX-R: one\r\nX-R: two\r\nConnection: close\r\n\r\n',
+    )
+    expect(answer.endsWith('\r\n\r\none, two')).toBe(true)
+  })
+
   it('builds ctx.req.raw on localhost when the Host header names no host', async () => {
     const routes = new Router('/a')
     routes.get('/url').handler(ctx => ctx.req.raw.url)
@@ -248,6 +263,34 @@ describe('the Node platform', () => {
 
     const answer = await raw(port, 'GET /a/url HTTP/1.1\r\nHost: a@b\r\nConnection: close\r\n\r\n')
     expect(answer.endsWith('http://localhost/a/url')).toBe(true)
+  })
+
+  // `ctx.req.raw` follows `ctx.signal`: a handler watching either learns its timeout fired.
+  it("aborts ctx.req.raw's signal with ctx.signal's reason when the handler times out", async () => {
+    const started = Promise.withResolvers<void>()
+    let rawSignal: AbortSignal | undefined
+    let ctxSignal: AbortSignal | undefined
+    const routes = new Router('/a')
+    routes.get('/slow').handler(async ctx => {
+      rawSignal = ctx.req.raw.signal
+      ctxSignal = ctx.signal
+      started.resolve()
+      await new Promise(resolve => rawSignal!.addEventListener('abort', resolve, { once: true }))
+      return 'late'
+    })
+    const { port } = await serve(routes, { settings: { handlerTimeout: 1 * Second } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const answer = raw(port, 'GET /a/slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+
+      expect((await answer).startsWith('HTTP/1.1 503')).toBe(true)
+      expect(rawSignal?.aborted).toBe(true)
+      expect(rawSignal?.reason).toBe(ctxSignal?.reason)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('is ctx.platform: the Node request and its response', async () => {
@@ -1395,6 +1438,85 @@ describe('the Node platform', () => {
     expect(await (await trusted.request('/a/scheme', { headers })).text()).toBe('https')
     expect(await (await other.request('/a/scheme', { headers })).text()).toBe('http')
   })
+
+  // `res.destroyed` is still false right after its socket was destroyed: the engine must still hear the client is gone.
+  it('aborts ctx.signal at once for a client whose socket is already destroyed', async () => {
+    const seen = Promise.withResolvers<boolean>()
+    const routes = new Router('/a')
+    routes.get('/gone').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      ctx.platform.incoming.socket.destroy()
+      seen.resolve(ctx.signal.aborted)
+      return 'gone'
+    })
+    const { port } = await serve(routes)
+
+    void raw(port, 'GET /a/gone HTTP/1.1\r\nHost: x\r\n\r\n').catch(() => undefined)
+
+    expect(await seen.promise).toBe(true)
+  })
+
+  it('stops telling a watcher the client left once its watch is stopped', async () => {
+    const platform = createNodePlatform(newNoopLogger())
+    const reached = Promise.withResolvers<void>()
+    const closed = Promise.withResolvers<void>()
+    let stopped = 0
+    let kept = 0
+    const server = createServer((_, res) => {
+      const x = { res, body: undefined } as Parameters<typeof platform.watch>[0]
+      const stop = platform.watch(x, () => stopped++)
+      platform.watch(x, () => kept++)
+      stop()
+      res.once('close', () => closed.resolve())
+      reached.resolve()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+
+    try {
+      const socket = await connected(port)
+      socket.write('GET / HTTP/1.1\r\nHost: x\r\n\r\n')
+      await reached.promise
+      socket.destroy()
+      await closed.promise
+
+      expect([stopped, kept]).toEqual([0, 1])
+    } finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
+  })
+
+  it('refuses a body whose length is not the one the engine declared to readBody', async () => {
+    const platform = createNodePlatform(newNoopLogger())
+    const outcome = Promise.withResolvers<unknown>()
+    const server = createServer((_, res) => {
+      const x = { res, body: undefined } as Parameters<typeof platform.readBody>[0]
+      void platform
+        .readBody(x, 1 * MiB, 5)
+        .then(
+          () => 'resolved',
+          (err: unknown) => err,
+        )
+        .then(result => {
+          outcome.resolve(result)
+          res.end()
+        })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+
+    try {
+      void raw(port, 'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nConnection: close\r\n\r\nping')
+
+      const error = await outcome.promise
+      expect(error).toBeInstanceOf(ErrHTTPBadRequest)
+      expect((error as Error).message).toBe('The request body does not match its Content-Length')
+    } finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
+  })
 })
 
 describe('hooks on Node', () => {
@@ -1504,6 +1626,42 @@ describe('hooks on Node', () => {
     await ended
 
     expect(trace).toEqual(['onRequestAborted', 'handler', 'onRequestEnd'])
+  })
+
+  // One watch of the client serves the hook, `ctx.signal` and the signal of `ctx.req.raw` alike.
+  it('runs onRequestAborted at once when the client leaves an upload read through ctx.req.raw', async () => {
+    const trace: string[] = []
+    const started = latch()
+    const aborted = latch()
+    const { app, ended } = ending(trace)
+    const origin = await run(
+      app
+        .onRequestAborted(() => {
+          trace.push('onRequestAborted')
+          aborted.release()
+        })
+        .mount(
+          new Router('/x')
+            .post('/')
+            .body('stream')
+            .handler(async ctx => {
+              const request = ctx.req.raw
+              await request.body!.getReader().read()
+              started.release()
+              await aborted.promise
+              trace.push(`handler ${request.signal.aborted} ${ctx.signal.aborted}`)
+              return 'late'
+            }),
+        ),
+    )
+
+    const socket = await connected(Number(new URL(origin).port))
+    socket.write(`POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n${'a'.repeat(1000)}`)
+    await started.promise
+    socket.destroy()
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'handler true true', 'onRequestEnd'])
   })
 
   it('runs onRequestAborted when the client leaves a streamed answer', async () => {
@@ -1676,6 +1834,113 @@ describe('hooks on Node', () => {
     }
 
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // The forced close, not the connection it destroys, is why what the handler watches aborts.
+  it.each([
+    ['without', false],
+    ['with', true],
+  ])(
+    "aborts ctx.signal and ctx.req.raw's signal with the forced close's reason while the answer streams, %s an onRequestAborted hook",
+    async (_, hooked) => {
+      let ctxSignal: AbortSignal | undefined
+      let rawSignal: AbortSignal | undefined
+      const { app, ended } = ending([])
+      const shutting = app.shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond))
+      const origin = await run(
+        (hooked ? shutting.onRequestAborted(() => undefined) : shutting).mount(
+          new Router('/x').get('/', ctx => {
+            ctxSignal = ctx.signal
+            rawSignal = ctx.req.raw.signal
+            return new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(16 * 1024))
+              },
+            })
+          }),
+        ),
+      )
+      const socket = await connected(Number(new URL(origin).port))
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        socket.write('GET /x HTTP/1.1\r\nHost: x\r\n\r\n')
+        await receive(socket, /\r\n\r\n[\s\S]/)
+        const closing = app.close().catch(() => undefined)
+        await vi.advanceTimersByTimeAsync(50 * Millisecond)
+        await closing
+        await ended
+      } finally {
+        vi.useRealTimers()
+        socket.destroy()
+        // Closed above, and the close timed out on purpose.
+        apps.pop()
+      }
+
+      expect(ctxSignal?.reason).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      expect(rawSignal?.reason).toBe(ctxSignal?.reason)
+    },
+  )
+
+  // A forced close destroys the connection: the source a catch handler answered the timeout with is released unread.
+  it('releases the source a catch handler answers the timeout with when a forced close cuts the request', async () => {
+    const started = latch()
+    const reading = latch()
+    const released = latch()
+    const never = latch()
+    let releasedWith: unknown
+    const idle: AsyncIterableIterator<unknown> = {
+      [Symbol.asyncIterator]: () => idle,
+      next: () => {
+        reading.release()
+        return new Promise<IteratorResult<unknown>>(() => undefined)
+      },
+      return: reason => {
+        releasedWith = reason
+        released.release()
+        return Promise.resolve({ done: true, value: undefined })
+      },
+    }
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      handle() {
+        return idle
+      }
+    }
+
+    const late = new Router('/t').catchBy([TimeoutSource])
+    late
+      .get('/idle')
+      .timeout(1 * Second)
+      .handler(async () => {
+        started.release()
+        await never.promise
+        return 'never'
+      })
+    const { app } = ending([])
+    const origin = await run(app.shutdown(s => s.drainDelay(0).shutdownTimeout(50 * Millisecond)).mount(late))
+    const socket = await connected(Number(new URL(origin).port))
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      socket.write('GET /t/idle HTTP/1.1\r\nHost: x\r\n\r\n')
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      await reading.promise
+      const closing = app.close().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(50 * Millisecond)
+      await closing
+      await released.promise
+    } finally {
+      vi.useRealTimers()
+      never.release()
+      socket.destroy()
+      apps.pop()
+    }
+
+    expect(releasedWith).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    expect((releasedWith as Error).message).toBe('The server was closed')
   })
 
   // The client leaving and the answer failing to go out are one abort, not two.

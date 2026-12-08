@@ -250,6 +250,18 @@ describe('MultipartBody.parts()', () => {
 
     expect(source.cancelled()).toBe(false)
   })
+
+  it('retries the source once a reader that held it lets it go', async () => {
+    const source = chunked(encode([field('a', '1')], BOUNDARY), 1 * MiB).stream
+    const held = source.getReader()
+    const body = new MultipartBody(source, BOUNDARY, LIMITS)
+
+    await expect(body.parts().next()).rejects.toBeInstanceOf(TypeError)
+    held.releaseLock()
+
+    const next = await body.parts().next()
+    expect(next).toEqual({ done: false, value: { kind: 'field', name: 'a', value: '1', type: 'text/plain' } })
+  })
 })
 
 describe('MultipartBody.formData()', () => {
@@ -268,6 +280,26 @@ describe('MultipartBody.formData()', () => {
     expect(doc.type).toBe('application/pdf')
     expect(doc.size).toBe(3)
     expect(new Uint8Array(await doc.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]))
+  })
+
+  it.each([
+    ['one chunk', undefined],
+    ['7-byte chunks', 7],
+    ['1-byte chunks', 1],
+  ])('holds a file with its exact bytes, with the body in %s', async (_, size) => {
+    const bytes = new Uint8Array(2 * KiB).map((_byte, i) => (i % 5 === 0 ? 0x0d : i % 5 === 1 ? 0x0a : i % 251))
+    const { body } = bodyOf([field('a', '1'), file('f', 'f.bin', bytes, 'application/x-bin'), field('b', '2')], {
+      size,
+    })
+    const form = await body.formData()
+
+    const doc = form.get('f') as File
+    expect(doc.name).toBe('f.bin')
+    expect(doc.size).toBe(bytes.byteLength)
+    expect(new Uint8Array(await doc.arrayBuffer())).toEqual(bytes)
+    expect([...form.keys()]).toEqual(['a', 'f', 'b'])
+    expect(form.get('b')).toBe('2')
+    expect(await body.file('f')).toBe(doc)
   })
 
   it('reads an empty form', async () => {

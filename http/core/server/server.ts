@@ -40,7 +40,9 @@ import {
   compileSerializers,
   connectionFields,
   HeldStream,
-  kClientSignal,
+  kAbandon,
+  kClientLeft,
+  kOnClientLeave,
   kUnlinkClient,
   NO_SERIALIZER,
   type SerializerLookup,
@@ -50,7 +52,7 @@ import { answerError, configurationError, defaultProblem, sendProblem } from './
 import { compileLevel, composeRouteHooks, type LevelInput, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readInput, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
-import type { ContextPlatform, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
+import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
 /** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
@@ -308,7 +310,7 @@ export class HTTPServer {
           flight.scope = end
           flight.frame = this.#storage?.getStore()
           if (hooks.onRequestAborted.length > 0) {
-            flight.watch(current[kClientSignal]())
+            flight.watch(current)
           }
           return pipeline.run(failure)
         },
@@ -684,18 +686,9 @@ class InFlight implements SendHooks, WorkKeeper {
     this.#unread = unread
   }
 
-  /** Runs `onRequestAborted` as soon as `signal` says the client left. */
-  watch(signal: AbortSignal): void {
-    // A forced close destroys the connection: its own reason is the one to give.
-    const left = (): void => void this.#leave(this.#cutReason ?? (signal.reason as Error))
-
-    if (signal.aborted) {
-      left()
-      return
-    }
-
-    signal.addEventListener('abort', left, { once: true })
-    this.#unwatch = () => signal.removeEventListener('abort', left)
+  /** Runs `onRequestAborted` as soon as the client of `ctx` leaves. */
+  watch(ctx: Context): void {
+    this.#unwatch = ctx[kOnClientLeave](reason => void this.#leave(reason))
   }
 
   /**
@@ -726,17 +719,18 @@ class InFlight implements SendHooks, WorkKeeper {
 
   // Once: the client leaving and the answer finding it gone are one abort. `#leaving` is set before a hook runs: one that
   // answers the request comes back here, and must wait for the rest.
-  #leave(reason: Error | undefined): Promise<void> {
+  #leave(reason: unknown): Promise<void> {
     if (this.#leaving === undefined) {
       const { promise, resolve } = Promise.withResolvers<void>()
       this.#leaving = promise
-      // Found by the answer: the client's own signal gives its reason, where it has one. Read, not listened to.
-      const client = reason === undefined ? this.ctx?.[kClientSignal]() : undefined
+      // Found by the answer: the client's own reason, where the platform gives one. Read, not listened to.
+      const client = reason === undefined ? this.ctx?.[kClientLeft]() : undefined
       this.ctx?.abort(
-        reason ??
-          (client?.aborted === true
-            ? (client.reason as Error)
-            : new DOMException('This operation was aborted', 'AbortError')),
+        reason !== undefined
+          ? reason
+          : client === undefined
+            ? new DOMException('This operation was aborted', 'AbortError')
+            : client.reason,
       )
       const ran = this.#run('onRequestAborted')
       if (isThenable(ran)) {
@@ -854,8 +848,13 @@ class InFlight implements SendHooks, WorkKeeper {
     }
     this.#cutReason = reason
     this.#unread?.delete(this)
+    // Not heard as the client leaving: `sent` runs the hooks of the leave once.
+    this.#unwatch?.()
+    this.#unwatch = undefined
 
     if (this.#cancel !== undefined) {
+      // Before the connection goes: what the handler watches aborts with the close's reason, not the client leaving.
+      this.ctx?.abort(reason)
       this.#cancel(reason)
       return
     }
@@ -863,6 +862,7 @@ class InFlight implements SendHooks, WorkKeeper {
     this.ctx?.expire()
     this.ctx?.markResponded()
     this.ctx?.abort(reason)
+    this.ctx?.[kAbandon](reason)
     this.fail?.(reason)
   }
 
@@ -1373,22 +1373,13 @@ class Pipeline<N, R> {
     ctx.markResponded()
     this.#platform.holdBodyTo?.(this.#native, ctx.bodyLimit)
 
+    const answerHead: ResponseHead = trailers === undefined ? { status, headers } : { status, headers, trailers }
     let sent: R
     try {
       sent =
         payload instanceof HeldStream
-          ? this.#platform.respondStream!(
-              this.#native,
-              { status, headers, ...(trailers === undefined ? {} : { trailers }) },
-              payload.source,
-              hooks,
-            )
-          : this.#platform.respond(
-              this.#native,
-              { status, headers, ...(trailers === undefined ? {} : { trailers }) },
-              payload,
-              hooks,
-            )
+          ? this.#platform.respondStream!(this.#native, answerHead, payload.source, hooks)
+          : this.#platform.respond(this.#native, answerHead, payload, hooks)
     } catch (err) {
       this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Cannot send the answer')
       // Nothing left: `onRequestAborted` runs, not `onResponse`.
