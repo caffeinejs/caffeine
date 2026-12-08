@@ -8,6 +8,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { RetryHeaders } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import { retryTopics } from '../retry.js'
 
@@ -127,6 +128,16 @@ class ShiftingDeadLetterConsumer {
 class CoordinatesConsumer {
   @KafkaListener({ topic: 'co', groupId: 'co-g' })
   @KafkaRetry(retryTopics({ attempts: 2 }))
+  onEvent(): void {
+    throw new ErrBoom('always')
+  }
+}
+
+@KafkaHandler()
+@Profile('retry-coords')
+class RetryCoordinatesConsumer {
+  @KafkaListener({ topic: 'rc', groupId: 'rc-g' })
+  @KafkaRetry(retryTopics({ attempts: 3 }))
   onEvent(): void {
     throw new ErrBoom('always')
   }
@@ -299,6 +310,26 @@ describe('non-blocking retry topics (end to end)', () => {
 
       expect(provisioned).toHaveLength(1)
       expect(dlt.topic).toBe(provisioned[0])
+    } finally {
+      await app.close()
+    }
+  })
+
+  it("stamps a retry-topic record's own coordinates when it carries none, as it forwards it", async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['retry-coords'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'rc-rc-g-retry-0', value: { x: 1 }, headers: { [RetryHeaders.ATTEMPT]: '2' } })
+
+      const [forwarded] = await broker.sentTo('rc-rc-g-retry-1', 1)
+      const headers = forwarded.headers as Record<string, string>
+      expect(headers['x-original-partition']).toBe('0')
+      expect(headers['x-original-offset']).toBe('0')
+      expect(headers[RetryHeaders.ORIGINAL_TOPIC]).toBe('rc')
     } finally {
       await app.close()
     }

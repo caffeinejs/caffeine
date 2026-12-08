@@ -35,6 +35,8 @@ export interface FakeBrokerOptions {
   consumeError?: (groupId: string, attempt: number) => Error | undefined
   /** When true, a commit lands only on {@link FakeBroker.releaseCommits}; until then its promise stays pending. */
   holdCommits?: boolean
+  /** When it returns an error, the commit of `message` rejects with it and records nothing. */
+  commitError?: (message: KafkaMessage) => Error | undefined
   /** When set, every consumer's `close()` waits for it before it resolves. */
   closeGate?: Promise<void>
   /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
@@ -247,6 +249,7 @@ export class FakeBroker {
   readonly #partitions: Record<string, number>
   readonly #consumeError?: (groupId: string, attempt: number) => Error | undefined
   readonly #holdCommits: boolean
+  readonly #commitError?: (message: KafkaMessage) => Error | undefined
   readonly #closeGate?: Promise<void>
   readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
   readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
@@ -259,6 +262,7 @@ export class FakeBroker {
     this.#partitions = options.partitions ?? {}
     this.#consumeError = options.consumeError
     this.#holdCommits = options.holdCommits ?? false
+    this.#commitError = options.commitError
     this.#closeGate = options.closeGate
     this.#consumeGate = options.consumeGate
     this.#sendError = options.sendError
@@ -276,15 +280,15 @@ export class FakeBroker {
   }
 
   /**
-   * Starts a new group generation: stamps `detail.generationId` on the records `groupId`'s open streams deliver from
-   * now on, and fires `join` with `{ groupId, detail }` to that group's live consumers only.
+   * Starts a new group generation: stamps `detail.generationId`, when given, on the records `groupId`'s open streams
+   * deliver from now on, and fires `join` with `{ groupId, detail }` to that group's live consumers only.
    */
   rejoin(
     groupId: string,
-    detail: { generationId: number; assignments?: Array<{ topic: string; partitions: number[] }> },
+    detail: { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> },
   ): void {
     for (const stream of this.streams) {
-      if (stream.groupId === groupId && !stream.isClosed) {
+      if (detail.generationId !== undefined && stream.groupId === groupId && !stream.isClosed) {
         stream.generation = detail.generationId
       }
     }
@@ -495,6 +499,10 @@ export class FakeBroker {
   }
 
   #commit(groupId: string, message: KafkaMessage, gone: () => boolean): Promise<void> {
+    const error = this.#commitError?.(message)
+    if (error !== undefined) {
+      return Promise.reject(error)
+    }
     if (!this.#holdCommits) {
       this.#land(groupId, message, gone())
       return Promise.resolve()

@@ -73,6 +73,19 @@ class SharedDeadLetterSecondConsumer {
   onEvent(): void {}
 }
 
+// Two listeners of one group on one topic: both derive the same retry and dead-letter topics.
+@KafkaHandler()
+@Profile('same-source')
+class SameSourceConsumer {
+  @KafkaListener({ topic: 'ss-src', groupId: 'ss-g' })
+  @KafkaRetry(retryTopics({ attempts: 2 }))
+  onFirst(): void {}
+
+  @KafkaListener({ topic: 'ss-src', groupId: 'ss-g' })
+  @KafkaRetry(retryTopics({ attempts: 2 }))
+  onSecond(): void {}
+}
+
 function partitionsOf(broker: FakeBroker, topic: string): number | undefined {
   return broker.createdTopics.find(spec => spec.topic === topic)?.partitions
 }
@@ -223,6 +236,24 @@ describe('topic names', () => {
       expect(broker.consumes.filter(call => call.groupId.startsWith('sd-')).map(call => call.groupId)).toEqual([
         'sd-1',
         'sd-2',
+      ])
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('starts two listeners of one group on one topic, which share their retry and dead-letter topics', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['same-source'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+    )
+
+    try {
+      await app.run()
+
+      expect(broker.createdTopics.map(spec => spec.topic).filter(topic => topic.startsWith('ss-src'))).toEqual([
+        'ss-src-ss-g-retry-0',
+        'ss-src-ss-g.DLT',
       ])
     } finally {
       await app.close()

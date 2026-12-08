@@ -293,6 +293,34 @@ describe('Lanes', () => {
     expect(signal.aborted).toBe(true)
   })
 
+  it('keeps the signal of a record a join detached aborted once its partition comes back', () => {
+    const lanes = new Lanes(1)
+    const [o0] = partition0(lanes, 'k')
+    lanes.take()
+
+    lanes.rejoin(2, new Set(['t:1']))
+    lanes.rejoin(3, new Set(['t:0']))
+    const o1 = record(0, 1, 3)
+    lanes.push(o1, 'k')
+
+    expect(lanes.signalOf(o0).aborted).toBe(true)
+    expect(lanes.signalOf(o1).aborted).toBe(false)
+  })
+
+  it('answers a late ack for a record still running, or one a join detached, as stale', () => {
+    const lanes = new Lanes(1)
+    const [o0] = partition0(lanes, 'k')
+    const p1 = record(1, 0)
+    lanes.push(p1, 'k')
+    lanes.take()
+
+    expect(lanes.request(o0)).toBe('stale')
+    lanes.rejoin(2, new Set(['t:0']))
+    lanes.rejoin(3, new Set(['t:0', 't:1']))
+    lanes.push(record(1, 1, 3), 'k')
+    expect(lanes.request(p1)).toBe('stale')
+  })
+
   it('aborts the signal of a revoked partition only once the partition is no longer owned', () => {
     const lanes = new Lanes(1)
     const [o0] = partition0(lanes, 'k')

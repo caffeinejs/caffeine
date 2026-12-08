@@ -842,9 +842,8 @@ export class KafkaListenerContainer {
       s.interrupt?.()
       this.#wake(s)
     }
-    if (!signal.aborted) {
-      signal.addEventListener('abort', onStop, { once: true })
-    }
+    // On a signal already aborted it never fires: the loop checks the signal before each read.
+    signal.addEventListener('abort', onStop, { once: true })
     try {
       for (;;) {
         // Room for the next record: the lanes hold fewer than `maxBuffered`, and fewer commits are still landing than
@@ -873,15 +872,13 @@ export class KafkaListenerContainer {
         } finally {
           s.interrupt = undefined
         }
+        // An abandoned read needs no handler: the race already observes its rejection.
         if (result === 'interrupted') {
-          // The read is abandoned: closing the stream settles it, and a rejection then has nobody to report to.
-          read.catch(() => undefined)
           break
         }
+        // A stream that ends once the run stopped fails nothing: `#fail` reports only while the run goes on.
         if (result.done === true) {
-          if (!signal.aborted) {
-            this.#fail(w, s, new ErrKafkaStreamEnded(w.groupId))
-          }
+          this.#fail(w, s, new ErrKafkaStreamEnded(w.groupId))
           break
         }
         if (signal.aborted) {
@@ -1049,9 +1046,6 @@ export class KafkaListenerContainer {
   // A group join: with the classic protocol it names the partitions this consumer owns now. The lanes stop committing
   // for the revoked ones and drop what was fetched for a partition before it was acquired.
   #rejoined(w: Worker, lanes: Lanes, s: Session | undefined, payload: KafkaConsumerEventPayload): void {
-    if (payload.groupId !== w.groupId) {
-      return
-    }
     const detail = payload.detail as
       | { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> | null }
       | undefined
@@ -1128,11 +1122,8 @@ export class KafkaListenerContainer {
   // would defeat. A rejected commit is requeued by the library or fails the stream, so at worst the record is
   // redelivered; stop() waits for the pending ones inside the drain.
   #commit(w: Worker, s: Session, message: KafkaMessage): void {
-    if (this.#halted(w, s)) {
-      return
-    }
-    // Checked again when the commit is made: a join in between may have revoked the partition. Only a commit made counts
-    // as progress.
+    // Checked when the commit is made: a join in between may have revoked the partition. Only a commit made counts as
+    // progress.
     let made = false
     const committed = Promise.resolve().then(() => {
       if (this.#halted(w, s) || !s.lanes.owns(message)) {
@@ -1176,10 +1167,8 @@ export class KafkaListenerContainer {
     w.commits.add(landed)
     void landed.finally(() => {
       w.commits.delete(landed)
-      const s = w.session
-      if (s === undefined) {
-        return
-      }
+      // Set: a commit is made only for a record of an opened session.
+      const s = w.session!
       const [held] = s.held
       if (held !== undefined && w.commits.size < MAX_PENDING_COMMITS) {
         s.held.delete(held[0])
