@@ -155,9 +155,9 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
 
 // A body that declares its length is read whole, and refused with a 413 when it brings more than the limit; a chunked
 // one is counted as it streams, cut at the limit.
-function readBody(request: Request, limit: ByteSize): Promise<Uint8Array> {
+function readBody(request: Request, limit: ByteSize, declared: number | undefined): Promise<Uint8Array> {
   if (request.headers.get('content-length') === null) {
-    return fetchPlatform.readBody(request, limit)
+    return fetchPlatform.readBody(request, limit, declared)
   }
 
   return request.bytes().then(

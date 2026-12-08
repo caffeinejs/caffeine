@@ -25,6 +25,10 @@ const DASH = 0x2d
 const SPACE = 0x20
 const TAB = 0x09
 
+// What every delimiter starts with, and what ends a header block.
+const DELIMITER_START = new Uint8Array([CR, LF, DASH, DASH])
+const HEAD_END = new Uint8Array([CR, LF, CR, LF])
+
 const PREAMBLE = 0
 const AFTER_DELIMITER = 1
 const HEAD = 2
@@ -147,7 +151,9 @@ export class MultipartParser {
 
     // The delimiter whole, found natively: a view of the chunk, no copy.
     const view = Buffer.from(chunk.buffer, chunk.byteOffset, length)
-    const found = view.indexOf(delimiter, at)
+    // Its first four bytes are searched first: a chunk without them holds no whole delimiter.
+    const prefix = view.indexOf(DELIMITER_START, at)
+    const found = prefix === -1 ? -1 : view.indexOf(delimiter, prefix)
     if (found !== -1) {
       if (body && found > start) {
         this.#sink.onData(chunk.subarray(start, found))
@@ -167,7 +173,7 @@ export class MultipartParser {
     }
 
     if (body && end > start) {
-      this.#sink.onData(chunk.subarray(start, end))
+      this.#sink.onData(start === 0 && end === length ? chunk : chunk.subarray(start, end))
     }
     this.#matched = matched
     return length
@@ -260,6 +266,23 @@ export class MultipartParser {
 
   // Gathers one part's header block up to the empty line that ends it.
   #gatherHead(chunk: Uint8Array, from: number): number {
+    // A block that is whole in this chunk is handed over as a view of it, with no copy to the scratch.
+    if (this.#headLength === 0 && this.#headMatched === 2) {
+      if (chunk[from] === CR && chunk[from + 1] === LF) {
+        return this.#headRead(chunk.subarray(from, from), from + 2)
+      }
+      // Searched no further than the largest block and its end: past that, `#scanHead` refuses it.
+      const window = Math.min(chunk.length - from, HEAD_LIMIT + 4)
+      const found = Buffer.from(chunk.buffer, chunk.byteOffset + from, window).indexOf(HEAD_END)
+      if (found !== -1) {
+        return this.#headRead(chunk.subarray(from, from + found), from + found + 4)
+      }
+    }
+    return this.#scanHead(chunk, from)
+  }
+
+  // Gathers the block byte by byte into the scratch, across chunks.
+  #scanHead(chunk: Uint8Array, from: number): number {
     const head = (this.#head ??= new Uint8Array(HEAD_LIMIT + 4))
 
     for (let at = from; at < chunk.length; at++) {
@@ -287,14 +310,19 @@ export class MultipartParser {
 
       if (matched === 4) {
         // Without the CRLF that ends the last line and the empty line; an empty first line leaves an empty block.
-        this.#state = BODY
-        this.#matched = 2
-        this.#lent = 2
-        this.#sink.onHead(head.subarray(0, Math.max(0, length - 4)))
-        return at + 1
+        return this.#headRead(head.subarray(0, Math.max(0, length - 4)), at + 1)
       }
     }
     return chunk.length
+  }
+
+  // A part's header block is read whole: its body follows, as if the CRLF that ended its headers were its first bytes.
+  #headRead(block: Uint8Array, next: number): number {
+    this.#state = BODY
+    this.#matched = 2
+    this.#lent = 2
+    this.#sink.onHead(block)
+    return next
   }
 }
 

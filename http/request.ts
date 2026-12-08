@@ -20,6 +20,9 @@ export interface IRequest<
    * `ErrRequestBodyConsumed`, and `bodyUsed` turns `true` only with that attempt. Otherwise, `app.request()` under
    * any adapter included, `raw` is the `Request` the engine read: a body it read reports `bodyUsed` and refuses a
    * read.
+   *
+   * For a request a socket brought to `node()`, its signal follows `ctx.signal`: it also aborts when the route's
+   * timeout fires or a forced close cuts the request.
    */
   get raw(): Request
 

@@ -11,7 +11,7 @@ import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import type { Context } from './context.js'
+import { kMultipartBody, type Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -107,7 +107,7 @@ export function compileRouteInput(route: IRoute<Context>, name: string, settings
 export function readInput(ctx: Context, input: RouteInput): void | PromiseLike<void> {
   const read = BODY_METHODS.has(ctx.req.method) ? readBody(ctx, input) : undefined
 
-  return andThen(read, () => validate(ctx, input, 0))
+  return input.validators.length === 0 ? read : andThen(read, () => validate(ctx, input, 0))
 }
 
 function slotValidator(
@@ -155,12 +155,16 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
     case 'buffer':
       return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
     case 'parse': {
+      const essence = mediaTypeEssence(type!)
       // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
-      if (ctx.options[kMultipart] !== undefined && mediaTypeEssence(type!) === 'multipart/form-data') {
+      if (ctx.options[kMultipart] !== undefined && essence === 'multipart/form-data') {
+        // The type it classified, which multipartBody(ctx) and multipart()'s hook take when the wire header is the same.
+        // Never over a body an earlier hook built.
+        req[kMultipartBody] ??= type
         return
       }
 
-      const parsed = parsedMediaType(type!)
+      const parsed = parsedMediaType(essence)
       return req.readBodyBytes().then(bytes => req.setSlot('body', parseBody(parsed, bytes)))
     }
   }

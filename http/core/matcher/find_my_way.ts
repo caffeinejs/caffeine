@@ -4,7 +4,7 @@ import FindMyWay from 'find-my-way'
 import type { ConstraintStrategy } from '../constraints/constraints.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
-import { ErrRouteConflict, type DerivedConstraints, type RouteMatcherFactory } from './matcher.js'
+import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcherFactory } from './matcher.js'
 
 // find-my-way calls a handler per match from `lookup` only; the engine reads the store `find` hands back.
 const NOOP = (): undefined => undefined
@@ -59,12 +59,14 @@ export const findMyWayMatcher: RouteMatcherFactory = <S>(strategies: Parameters<
         throw new ErrHTTPBadRequest(`Cannot route "${path}": the path is not a valid URL`)
       }
 
-      return { store: found.store as S, params: found.params }
+      // find-my-way's own hit: built per match, params included.
+      return found as RouteMatch<S>
     },
   }
 }
 
-// One server's find-my-way, built with the custom strategies.
+// One server's find-my-way, built with the custom strategies. Compiled: a lookup runs generated code, compiled for a
+// method's routes on its first lookup after they change.
 function routerOf(strategies: readonly ConstraintStrategy<unknown>[]): FindMyWay.Instance<FindMyWay.HTTPVersion.V1> {
   return FindMyWay({
     // A trailing slash never makes another route.
@@ -73,7 +75,7 @@ function routerOf(strategies: readonly ConstraintStrategy<unknown>[]): FindMyWay
     querystringParser: () => NO_QUERY,
     // Set so a URL that cannot be decoded comes back as a result with no store, told apart from no route.
     onBadUrl: NOOP,
-  } as FindMyWay.Config<FindMyWay.HTTPVersion.V1>)
+  } as FindMyWay.Config<FindMyWay.HTTPVersion.V1>).compile()
 }
 
 /**

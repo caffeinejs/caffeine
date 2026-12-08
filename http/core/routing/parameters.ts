@@ -109,7 +109,7 @@ export function compileHandlerWith<REQ, RES>(
   }
 }
 
-function buildPicker<REQ, RES>(p: ParameterPickOptions<REQ>, base: BasePicker<REQ, RES>): Picker<REQ, RES> {
+export function buildPicker<REQ, RES>(p: ParameterPickOptions<REQ>, base: BasePicker<REQ, RES>): Picker<REQ, RES> {
   const picked = buildOne(p, base)
   const transform = p.transform
   if (transform === undefined) {

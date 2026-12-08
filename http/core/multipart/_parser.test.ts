@@ -302,6 +302,48 @@ describe('MultipartParser', () => {
     expect(recorded.ended).toBe(true)
   })
 
+  /** `body` written in two, cut at every byte position: what the sink was handed each time. */
+  function parseCut(body: Uint8Array | string): Recorded[] {
+    const bytes = bytesOf(body)
+    return Array.from({ length: bytes.byteLength - 1 }, (_, i) => {
+      const { sink, recorded } = recorder()
+      const parser = new MultipartParser('boundary', sink)
+      parser.write(bytes.subarray(0, i + 1))
+      parser.write(bytes.subarray(i + 1))
+      parser.end()
+      return recorded
+    })
+  }
+
+  // The head of a part written whole is read in place, one split is gathered: both hand over the same block.
+  it.each([
+    ['several lines', ['Content-Disposition: form-data; name="a"', 'Content-Type: text/plain']],
+    ['a lone CR before the empty line', ['X-A: 1\r']],
+    ['a head that is a lone CR', ['\r']],
+    ['a lone LF starting it', ['\nX-A: 1']],
+    ['a lone LF after its CRLF', ['X-A: 1\r\n\nX-B: 2']],
+  ])('reads the head the same whole and cut at every byte: %s', (_, headers) => {
+    const body = encode([{ headers, body: 'v' }], 'boundary')
+    const expected = [part(headers.join('\r\n'), 'v')]
+
+    expect(parse(body, undefined).parts).toEqual(expected)
+    for (const read of parseCut(body)) {
+      expect(read.parts).toEqual(expected)
+      expect(read.ended).toBe(true)
+    }
+  })
+
+  it('reads a text body of lines that start like the delimiter but are not it, whole and cut at every byte', () => {
+    const text = 'line\r\n--x\r\n-- \r\n--boundar\r\n--boundar y\r\n--\r\n-\r\n--boundarX'
+    const body = encode([{ headers: [disposition('f')], body: text }], 'boundary')
+    const expected = [part(disposition('f'), text)]
+
+    expect(parse(body, undefined).parts).toEqual(expected)
+    for (const read of parseCut(body)) {
+      expect(read.parts).toEqual(expected)
+    }
+  })
+
   it('hands a body of 100 lines written at once to the sink in one call', () => {
     const lines = Array.from({ length: 100 }, (_, i) => `line ${i}\r\n`).join('')
     const read = parse(encode([field('a', lines)], 'boundary'), undefined)

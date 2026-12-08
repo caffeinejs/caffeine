@@ -239,3 +239,34 @@ describe('engine compilers after the route timeout', () => {
     await expect(result).rejects.toBe(ctx.signal.reason)
   })
 })
+
+// A handler with one asynchronous argument is handed that argument alone once it settles.
+describe('engineCompilers.handler with one asynchronous argument', () => {
+  const ctx = { expired: false } as unknown as Context
+
+  it('hands the handler the argument after its transform, and answers with what the handler returns', async () => {
+    const fn = vi.fn((value: unknown) => (value as number) + 1)
+    const handle = engineCompilers.handler(
+      [
+        $p.map(
+          $p.pick(() => Promise.resolve(2), { async: true }),
+          (v: number) => v * 10,
+        ),
+      ],
+      fn,
+    )
+
+    expect(await handle(ctx, undefined)).toBe(21)
+    expect(fn).toHaveBeenCalledTimes(1)
+    expect(fn).toHaveBeenCalledWith(20)
+  })
+
+  it('rejects with the argument failure and starts no handler', async () => {
+    const err = new Error('boom')
+    const fn = vi.fn()
+    const handle = engineCompilers.handler([$p.pick(() => Promise.reject(err), { async: true })], fn)
+
+    await expect(handle(ctx, undefined)).rejects.toBe(err)
+    expect(fn).toHaveBeenCalledTimes(0)
+  })
+})

@@ -100,7 +100,10 @@ export class MultipartBody {
   // What the sink reads as heads and fields arrive.
   #files = 0
   #fields = 0
-  /** The bytes of the file being read, counted as they arrive whether or not the handler reads them. */
+  /**
+   * The bytes of the file being read, counted under a `maxFileSize` as they arrive whether or not the handler reads
+   * them.
+   */
   #fileSize = 0
   /** The head of the field being gathered. */
   #field: PartHead | undefined
@@ -226,7 +229,7 @@ export class MultipartBody {
   async #gatherFile(head: PartHead): Promise<File> {
     const chunks: Uint8Array[] = []
     for (;;) {
-      const event = await this.#take()
+      const event = this.#poll() ?? (await this.#take())
       // Its end, the only event after its bytes: a body that ends inside a file fails in `#take`.
       if (!ArrayBuffer.isView(event)) {
         // A request's bytes are never shared memory.
@@ -299,15 +302,8 @@ export class MultipartBody {
   // The next event, reading the source as needed; `undefined` once the source has ended and every event is taken.
   async #take(): Promise<Event | undefined> {
     for (;;) {
-      if (this.#failed) {
-        throw this.#failure
-      }
-      if (this.#next < this.#queue.length) {
-        const event = this.#shift()
-        if (event instanceof Failure) {
-          this.#fail(event.error)
-          throw event.error
-        }
+      const event = this.#poll()
+      if (event !== undefined) {
         return event
       }
       if (this.#ended) {
@@ -315,6 +311,22 @@ export class MultipartBody {
       }
       await this.#read()
     }
+  }
+
+  // The next queued event, without reading the source; `undefined` when none is queued.
+  #poll(): Event | undefined {
+    if (this.#failed) {
+      throw this.#failure
+    }
+    if (this.#next >= this.#queue.length) {
+      return undefined
+    }
+    const event = this.#shift()
+    if (event instanceof Failure) {
+      this.#fail(event.error)
+      throw event.error
+    }
+    return event
   }
 
   #shift(): Event {
@@ -326,54 +338,59 @@ export class MultipartBody {
     return event
   }
 
-  // The one source read: whoever needs bytes awaits it, then looks at the state again.
+  // The one source read: whoever needs bytes awaits it, then looks at the state again. The reader is taken before the
+  // read is stored: a source another reader holds refuses it now, and a later call asks again.
   #read(): Promise<void> {
-    this.#reading ??= this.#readSource().finally(() => {
-      this.#reading = undefined
-    })
+    if (this.#reading === undefined) {
+      const reader = (this.#reader ??= this.#source.getReader())
+      this.#reading = this.#readSource(reader)
+    }
     return this.#reading
   }
 
-  async #readSource(): Promise<void> {
-    const reader = (this.#reader ??= this.#source.getReader())
-
-    let result: ReadResult
+  // Clears `#reading` as it settles: its first `await` is the source's read, so that is after `#read` stored it.
+  async #readSource(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
     try {
-      result = await reader.read()
-    } catch (err) {
-      // A stream that fails part-way is a client that left; an answer the stream carries, such as a 413, stands.
-      this.#ended = true
-      this.#queue.push(
-        new Failure(
-          err instanceof ErrCaffeineWebApplication ? err : new ErrHTTPBadRequest('The request body was cut short'),
-        ),
-      )
-      return
-    }
-
-    if (result.done) {
-      this.#ended = true
-      if (!this.#closed) {
-        try {
-          this.#parser.end()
-        } catch (err) {
-          this.#queue.push(new Failure(err))
-        }
+      let result: ReadResult
+      try {
+        result = await reader.read()
+      } catch (err) {
+        // A stream that fails part-way is a client that left; an answer the stream carries, such as a 413, stands.
+        this.#ended = true
+        this.#queue.push(
+          new Failure(
+            err instanceof ErrCaffeineWebApplication ? err : new ErrHTTPBadRequest('The request body was cut short'),
+          ),
+        )
+        return
       }
-      return
-    }
 
-    // After the closing delimiter the source is still read to its end, its bytes dropped.
-    if (this.#closed) {
-      return
-    }
+      if (result.done) {
+        this.#ended = true
+        if (!this.#closed) {
+          try {
+            this.#parser.end()
+          } catch (err) {
+            this.#queue.push(new Failure(err))
+          }
+        }
+        return
+      }
 
-    try {
-      this.#parser.write(result.value)
-    } catch (err) {
-      this.#ended = true
-      this.#queue.push(new Failure(err))
-      await reader.cancel(err).catch(() => undefined)
+      // After the closing delimiter the source is still read to its end, its bytes dropped.
+      if (this.#closed) {
+        return
+      }
+
+      try {
+        this.#parser.write(result.value)
+      } catch (err) {
+        this.#ended = true
+        this.#queue.push(new Failure(err))
+        await reader.cancel(err).catch(() => undefined)
+      }
+    } finally {
+      this.#reading = undefined
     }
   }
 
@@ -416,10 +433,12 @@ export class MultipartBody {
 
   #onData(chunk: Uint8Array): void {
     if (this.#field === undefined) {
-      this.#fileSize += chunk.byteLength
       const max = this.#limits.maxFileSize
-      if (max !== undefined && this.#fileSize > max) {
-        throw new ErrMultipartLimit('maxFileSize', `A file in the multipart body is larger than ${formatBytes(max)}`)
+      if (max !== undefined) {
+        this.#fileSize += chunk.byteLength
+        if (this.#fileSize > max) {
+          throw new ErrMultipartLimit('maxFileSize', `A file in the multipart body is larger than ${formatBytes(max)}`)
+        }
       }
       this.#queue.push(chunk)
       return

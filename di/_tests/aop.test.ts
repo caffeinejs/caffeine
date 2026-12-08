@@ -2126,9 +2126,22 @@ describe('an around hook that proceeds more than once', function () {
   }
   void AsyncAgainAspect
 
+  // A retry helper takes `proceed` as a callback, away from its join point.
+  @Order(1)
+  @Aspect([$aop.forClass(Repeated, 'add')])
+  @Profile('aop-reproceed-detached')
+  class DetachedAspect implements MethodAspect<Repeated> {
+    around(jp: JoinPoint<Repeated>) {
+      const { proceed } = jp
+      proceed(1, 2)
+      return proceed(10, 20)
+    }
+  }
+  void DetachedAspect
+
   @Order(10)
   @Aspect([$aop.forClass(Repeated, ['add', 'load'])])
-  @Profile('aop-reproceed-sync', 'aop-reproceed-args', 'aop-reproceed-async')
+  @Profile('aop-reproceed-sync', 'aop-reproceed-args', 'aop-reproceed-async', 'aop-reproceed-detached')
   class InnerAspect implements MethodAspect<Repeated> {
     before(jp: JoinPoint<Repeated>) {
       innerLog.push([...jp.args])
@@ -2161,6 +2174,18 @@ describe('an around hook that proceeds more than once', function () {
     const di = await containerFor('aop-reproceed-args')
 
     expect(di.get(Repeated).add(0, 0)).toBe(30)
+    expect(innerLog).toEqual([
+      [1, 2],
+      [10, 20],
+    ])
+  })
+
+  it('runs the inner aspect on each call of a proceed taken off its join point', async function () {
+    const di = await containerFor('aop-reproceed-detached')
+    const target = di.get(Repeated)
+
+    expect(target.add(0, 0)).toBe(30)
+    expect(target.calls).toBe(2)
     expect(innerLog).toEqual([
       [1, 2],
       [10, 20],

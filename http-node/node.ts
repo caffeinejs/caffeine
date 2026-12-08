@@ -58,7 +58,10 @@ export function node(): NodeAdapter {
             emitter.on('checkContinue', listener)
             // Decided before any listener runs: Node removes a one-shot listener before calling it.
             emitter.emit = (event: string | symbol, ...args: unknown[]): boolean => {
-              const listeners = event === 'checkContinue' ? emitter.rawListeners(event) : []
+              if (event !== 'checkContinue') {
+                return emit(event, ...args)
+              }
+              const listeners = emitter.rawListeners(event)
               if (listeners.length !== 1 || listeners[0] !== listener) {
                 return emit(event, ...args)
               }

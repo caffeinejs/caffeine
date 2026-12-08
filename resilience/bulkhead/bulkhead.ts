@@ -120,6 +120,16 @@ export class Bulkhead implements Wrapper {
   #available: number
   #rejected = 0
   #disposed = false
+  // The settlement of a call that holds a free slot and reports no `finished`: nothing of the call to carry, so one
+  // pair serves every such call.
+  readonly #releaseValue = <T>(value: T): T => {
+    this.#release(undefined)
+    return value
+  }
+  readonly #releaseError = (error: unknown): never => {
+    this.#release(undefined)
+    throw error
+  }
 
   constructor(options: BulkheadOptions) {
     const o = new Options('bulkhead', options)
@@ -190,7 +200,11 @@ export class Bulkhead implements Wrapper {
           this.#emitter.emit('permitted', { name: this.#name, waited: 0 })
         }
 
-        const start = reported ? this.#clock.now() : undefined
+        if (!reported) {
+          return inner(ctx, input).then(this.#releaseValue, this.#releaseError)
+        }
+
+        const start = this.#clock.now()
         return inner(ctx, input).then(
           value => {
             this.#release(start)

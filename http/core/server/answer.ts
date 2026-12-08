@@ -20,6 +20,36 @@ import type { Context } from './context.js'
 /** The server's `ResponderKit`, on `Context`: what `answer()` hands a `Responder`. */
 export const kResponderKit = Symbol('caffeine.http.responder.kit')
 
+/**
+ * On `Context`: answers with what `answer()` resolved, which is neither a thenable nor a `Responder`, as `ctx.body`
+ * does without testing that again.
+ */
+export const kAnswer = Symbol('caffeine.http.answer')
+
+/**
+ * On `Context`: why the client left, `undefined` while it has not. Readers share one active watch of the platform; asking
+ * once the request is over may open one again. Only the client leaving counts, never a timeout or a server close.
+ */
+export const kClientLeft = Symbol('caffeine.http.client.left')
+
+/**
+ * On `Context`: calls a listener once when the client leaves or a server close cuts the request, at once if either
+ * happened. A listener still waiting keeps the client watched after the request is over. Returns what removes it.
+ */
+export const kOnClientLeave = Symbol('caffeine.http.client.on-leave')
+
+/**
+ * On `Context`: a server close cut the request before it was answered: what waits for its client to leave is called
+ * now, and what is added later at once.
+ */
+export const kAbandon = Symbol('caffeine.http.client.abandon')
+
+/**
+ * On `Context`: the request is over, so its client no longer aborts `ctx.signal`; the listeners still waiting keep
+ * theirs.
+ */
+export const kUnlinkClient = Symbol('caffeine.http.client.unlink')
+
 // RFC 9110 §7.6.1: fields that describe one connection, never forwarded. A Node server writes its own, and HTTP/2
 // refuses `connection` outright.
 const HOP_BY_HOP = new Set([
@@ -87,13 +117,8 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
     return value
   }
 
-  // The common answers need nothing here: a plain object or an array is JSON, and a view of bytes goes out as it is.
-  const prototype: unknown = Object.getPrototypeOf(value)
-  if (
-    prototype === Array.prototype ||
-    ArrayBuffer.isView(value) ||
-    ((prototype === Object.prototype || prototype === null) && !(Symbol.asyncIterator in value))
-  ) {
+  // A view of bytes goes out as it is; shapeAnswer takes a plain object or an array before this.
+  if (ArrayBuffer.isView(value)) {
     return value
   }
 
@@ -129,6 +154,15 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
   }
 
   return value
+}
+
+// A plain object or an array: JSON, with no class to tell apart. One with Symbol.asyncIterator is a chunk source.
+function isPlainJSON(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return (
+    prototype === Array.prototype ||
+    ((prototype === Object.prototype || prototype === null) && !(Symbol.asyncIterator in value))
+  )
 }
 
 /** Takes a `Response` apart onto `target` and returns its body, or `undefined` for none. Private: `payloadOf` is its only caller. */
@@ -367,6 +401,11 @@ export function shapeAnswer(
   keepStatus: boolean,
   status: number,
 ): SendPayload | HeldStream {
+  if (typeof value === 'object' && value !== null && isPlainJSON(value)) {
+    const type = ctx.getHeader('content-type')
+    return serializeJSON(ctx, value, status, type, type === undefined || isJSONType(type))
+  }
+
   const payload = payloadOf(ctx, value, keepStatus)
   return payload instanceof ChunkBody ? payload.stream(ctx, status) : serialize(ctx, payload, status)
 }
@@ -387,16 +426,20 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
     return
   }
 
-  if (!unwrapped && result instanceof Responder) {
+  if (result instanceof Responder) {
+    // One that `respond()` returned is never unwrapped again, nor read as rows: `ctx.body` refuses it.
+    if (unwrapped) {
+      ctx.body(result)
+      return
+    }
     return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true, firstPass)
   }
 
-  // A Responder that `respond()` returned is never read as rows: `ctx.body` refuses it.
-  if (isChunkSource(result) && !(result instanceof Responder)) {
+  if (isChunkSource(result)) {
     return primeChunks(ctx, result)
   }
 
-  ctx.body(result)
+  ctx[kAnswer](result)
 }
 
 /**
@@ -481,6 +524,17 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
     return null
   }
 
+  return serializeJSON(ctx, payload, status, type, json)
+}
+
+// JSON, under the route's serializer for `status`; refused under a type that is not JSON.
+function serializeJSON(
+  ctx: Context,
+  payload: unknown,
+  status: number,
+  type: string | undefined,
+  json: boolean,
+): SendPayload {
   if (!json) {
     throw new ErrInvalidPayloadType(
       errMessage(
@@ -1016,20 +1070,18 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   const pick = (): { readonly write: CompiledSerializer | undefined } =>
     (picked ??= { write: ctx.serializerFor(ctx.statusCode) })
   // What releases the source while it is read to its first chunk, and nothing answers then: the request's signal, which
-  // aborts when the client leaves or a timeout fires, or the client's alone for a catch handler answering a timeout,
-  // which starts with the request's aborted. Aborted already, the source is released unread; during the read, a stream
-  // at once and a generator at its next `yield`.
-  const signal = expired ? ctx.clientSignal : ctx.signal
-  if (signal.aborted) {
-    cursor.release(signal.reason)
+  // aborts when the client leaves or a timeout fires, or the client leaving alone for a catch handler answering a
+  // timeout, which starts with the request's signal aborted. Aborted already, the source is released unread; during the
+  // read, a stream at once and a generator at its next `yield`.
+  let abandoned = false
+  const abandon = (reason: unknown): void => {
+    abandoned = true
+    cursor.release(reason)
+  }
+  const stop = expired ? ctx[kOnClientLeave](abandon) : whenAborted(ctx.signal, abandon)
+  if (abandoned) {
     return
   }
-  let abandoned = false
-  const abandon = (): void => {
-    abandoned = true
-    cursor.release(signal.reason)
-  }
-  signal.addEventListener('abort', abandon, { once: true })
   try {
     first = await cursor.next(
       () => ctx.getHeader('content-type'),
@@ -1046,7 +1098,7 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     cursor.release(err)
     throw err
   } finally {
-    signal.removeEventListener('abort', abandon)
+    stop()
   }
 
   if (abandoned || ctx.sent || ctx.responded || (ctx.expired && !expired)) {
@@ -1055,4 +1107,15 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   }
 
   ctx.body(ChunkBody.primed(cursor, first, pick().write))
+}
+
+/** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */
+export function whenAborted(signal: AbortSignal, fn: (reason: unknown) => void): () => void {
+  if (signal.aborted) {
+    fn(signal.reason)
+    return () => undefined
+  }
+  const aborted = (): void => fn(signal.reason)
+  signal.addEventListener('abort', aborted, { once: true })
+  return () => signal.removeEventListener('abort', aborted)
 }

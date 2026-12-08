@@ -31,8 +31,19 @@ import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
-import { HeldStream, isHopByHop, kResponderKit, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
-import { contentTooLarge, declaredOver, ErrRequestBodyConsumed, limitStream } from './body.js'
+import {
+  HeldStream,
+  isHopByHop,
+  kAbandon,
+  kAnswer,
+  kClientLeft,
+  kOnClientLeave,
+  kResponderKit,
+  kUnlinkClient,
+  REPRESENTATION_HEADERS,
+  shapeAnswer,
+} from './answer.js'
+import { contentTooLarge, ErrRequestBodyConsumed, limitStream } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
 import { parseQuery } from './query.js'
@@ -85,11 +96,16 @@ export interface ServerShared extends Pick<
 
 type Params = Readonly<Record<string, string | undefined>>
 
+/** What keeps a request in its frame until a task `waitUntil` registered settles. */
+export interface WorkKeeper {
+  keep(observed: Promise<unknown>): void
+}
+
 function serverView(
   ctx: Context,
   trackWork: ServerShared['trackWork'],
   lifetime: 'local' | ServerContext['waitUntil'],
-  keep: (work: Promise<unknown>) => void,
+  keeper: WorkKeeper,
 ): ServerContext {
   const view = {
     get remoteAddress() {
@@ -105,7 +121,7 @@ function serverView(
     waitUntil(work: Promise<unknown>): void {
       // A registration refused throws here, and is never kept. Kept through what observes the task: subscribing to the
       // task again would start a lazy one twice.
-      keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
+      keeper.keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
     },
   })
 }
@@ -168,7 +184,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   readonly #query: string
   readonly #store: RouteStore
   /** Keeps the request in its frame until a `waitUntil` task settles. */
-  readonly #keep: (work: Promise<unknown>) => void
+  readonly #keeper: WorkKeeper
   readonly #acceptsWork: boolean
 
   #req?: ContextRequest
@@ -194,7 +210,17 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #sending = false
 
   #signal?: AbortController
-  #abortReason?: Error
+  /** What stops the platform watching the client: set while it watches. */
+  #unwatchClient?: () => void
+  /** Why the client left, once it has: any value the runtime gave, `null` included. */
+  #left?: { readonly reason: unknown }
+  /** Why a server close cut the request, once it has. */
+  #cut?: { readonly reason: unknown }
+  /** What runs when the client leaves, each until it is removed. */
+  #onLeave?: Array<(reason: unknown) => void>
+  #unlinked = false
+  /** Why `ctx.signal` aborts, before it was first read: the first reason given. */
+  #abortReason?: { readonly reason: unknown }
 
   constructor(
     shared: ServerShared,
@@ -209,7 +235,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     params: Params,
     query: string,
     store: RouteStore,
-    keep: (work: Promise<unknown>) => void,
+    keeper: WorkKeeper,
     acceptsWork = true,
   ) {
     this.#shared = shared
@@ -224,7 +250,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#params = params
     this.#query = query
     this.#store = store
-    this.#keep = keep
+    this.#keeper = keeper
     this.#acceptsWork = acceptsWork
   }
 
@@ -243,6 +269,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       this.bodyLimit,
       // Only a matched route reads its body, so only a matched route's name is ever read here.
       this.#store.input?.route ?? '',
+      this,
     ))
   }
 
@@ -277,7 +304,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         } else {
           binding = lifetime
         }
-        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keep)
+        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keeper)
       } catch (reason) {
         this.#serverFailure = { reason }
         throw reason
@@ -353,14 +380,12 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       this.#signal = controller
 
       if (this.#abortReason !== undefined) {
-        controller.abort(this.#abortReason)
-      } else {
-        const client = this.#platform.signal(this.#native)
-
-        if (client.aborted) {
-          controller.abort(client.reason)
-        } else {
-          client.addEventListener('abort', () => controller.abort(client.reason), { once: true })
+        controller.abort(this.#abortReason.reason)
+      } else if (!this.#unlinked) {
+        // From here on, the client leaving aborts it.
+        const left = this[kClientLeft]()
+        if (left !== undefined) {
+          controller.abort(left.reason)
         }
       }
     }
@@ -368,9 +393,80 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#signal.signal
   }
 
-  /** The client's own signal: aborts when it leaves, never on a timeout. */
-  get clientSignal(): AbortSignal {
-    return this.#platform.signal(this.#native)
+  [kClientLeft](): { readonly reason: unknown } | undefined {
+    if (this.#unwatchClient === undefined) {
+      // Set first: the platform calls back at once for a client already gone.
+      this.#unwatchClient = ignore
+      this.#unwatchClient = this.#platform.watch(this.#native, reason => this.#clientLeaves(reason))
+      this.#stopWatchingIfIdle()
+    }
+    return this.#left
+  }
+
+  [kOnClientLeave](listener: (reason: unknown) => void): () => void {
+    const over = this.#left ?? this.#cut
+    if (over !== undefined) {
+      listener(over.reason)
+      return ignore
+    }
+    // Listed before the platform is asked: a client already gone calls it at once, and the watch stays for it though
+    // the request is over.
+    this.#onLeave ??= []
+    this.#onLeave.push(listener)
+    this[kClientLeft]()
+    return () => {
+      const listeners = this.#onLeave
+      const at = listeners?.indexOf(listener) ?? -1
+      if (at !== -1) {
+        listeners!.splice(at, 1)
+      }
+      this.#stopWatchingIfIdle()
+    }
+  }
+
+  [kAbandon](reason: unknown): void {
+    this.#cut = { reason }
+    const listeners = this.#onLeave
+    this.#onLeave = undefined
+    this.#stopWatchingIfIdle()
+    for (const listener of listeners ?? []) {
+      listener(reason)
+    }
+  }
+
+  [kUnlinkClient](): void {
+    this.#unlinked = true
+    this.#stopWatchingIfIdle()
+  }
+
+  // Once the request is over, the platform watches only for the listeners still waiting, such as a source a timeout's
+  // catch handler answered with. None left, it stops, and a later ask why the client left watches anew.
+  #stopWatchingIfIdle(): void {
+    if (this.#unlinked && (this.#onLeave === undefined || this.#onLeave.length === 0)) {
+      const unwatch = this.#unwatchClient
+      this.#unwatchClient = undefined
+      unwatch?.()
+    }
+  }
+
+  // Once. A platform that gives no reason leaves the one an `AbortController` aborts with.
+  #clientLeaves(reason: unknown): void {
+    if (this.#left !== undefined) {
+      return
+    }
+    const left = {
+      reason: reason === undefined ? new DOMException('This operation was aborted', 'AbortError') : reason,
+    }
+    this.#left = left
+    if (!this.#unlinked) {
+      this.#signal?.abort(left.reason)
+    }
+    const listeners = this.#onLeave
+    this.#onLeave = undefined
+    this.#stopWatchingIfIdle()
+    for (const listener of listeners ?? []) {
+      listener(left.reason)
+    }
   }
 
   /**
@@ -529,6 +625,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#shared.responderKit
   }
 
+  [kAnswer](body: unknown): this {
+    return this.#answerWith(body)
+  }
+
   body(body?: unknown): this {
     return this.#send('body', body)
   }
@@ -677,10 +777,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
   }
 
-  /** Aborts {@link signal} with `reason`, now or when it is first read. */
-  abort(reason: Error): void {
+  /** Aborts {@link signal} with `reason`, now or when it is first read. The first reason stays, `null` included. */
+  abort(reason: unknown): void {
     if (this.#signal === undefined) {
-      this.#abortReason ??= reason
+      this.#abortReason ??= { reason }
     } else if (!this.#signal.signal.aborted) {
       this.#signal.abort(reason)
     }
@@ -778,6 +878,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       )
     }
 
+    return this.#answerWith(body, statusCode)
+  }
+
+  // `#send` past its refusals.
+  #answerWith(body: unknown, statusCode?: number): this {
     if (this.#alreadyAnswered()) {
       return this
     }
@@ -829,7 +934,16 @@ export function pathEnd(url: string): number {
  * @throws ErrHTTPBadRequest for a malformed escape, or an absolute-form target that names no path.
  */
 export function requestPath(url: string): string {
-  let path = url.slice(0, pathEnd(url))
+  return decodedPath(url.slice(0, pathEnd(url)))
+}
+
+/**
+ * {@link requestPath} of a target already cut at its `?` or `#`.
+ *
+ * @throws ErrHTTPBadRequest for a malformed escape, or an absolute-form target that names no path.
+ */
+export function decodedPath(target: string): string {
+  let path = target
 
   if (path.charCodeAt(0) !== 47) {
     const absolute = pathFromAbsoluteURL(path)
@@ -871,6 +985,9 @@ function pathFromAbsoluteURL(url: string): string | null {
   return pathStart === -1 ? '/' : url.slice(pathStart)
 }
 
+// What stops watching nothing.
+const ignore = (): void => undefined
+
 function malformedURL(): Error {
   return new ErrHTTPBadRequest('Cannot match the request path: the URL is malformed')
 }
@@ -895,6 +1012,8 @@ export class ContextRequest implements IRequest<
   readonly #limit: ByteSize
   /** The route in failures, e.g. `POST /pets`. */
   readonly #route: string
+  /** The request's context, whose signal `raw` follows. */
+  readonly #ctx: Context
 
   #parsedQuery?: Record<string, string | string[]>
   #headers?: Record<string, string>
@@ -915,6 +1034,7 @@ export class ContextRequest implements IRequest<
    */
   [kDecodeBody]: BodyDecoder | undefined;
 
+  /** The multipart Content-Type readBody classified, then the MultipartBody multipartBody(ctx) built for it. */
   [kMultipartBody]: unknown
 
   constructor(
@@ -930,6 +1050,7 @@ export class ContextRequest implements IRequest<
     query: string,
     limit: ByteSize,
     route: string,
+    ctx: Context,
   ) {
     this.#shared = shared
     this.#platform = platform
@@ -943,6 +1064,7 @@ export class ContextRequest implements IRequest<
     this.#query = query
     this.#limit = limit
     this.#route = route
+    this.#ctx = ctx
   }
 
   /**
@@ -950,10 +1072,11 @@ export class ContextRequest implements IRequest<
    * request a socket brought to `node()`, one built from Node's request. A body the engine read whole for the route,
    * parsed or as `'buffer'`, cannot be read from `raw` again: on a socket's request the first read rejects with
    * `ErrRequestBodyConsumed`, and `bodyUsed` turns `true` only with that attempt; otherwise a body the engine read
-   * already reports `bodyUsed`.
+   * already reports `bodyUsed`. The one built from Node's request has a signal that follows `ctx.signal`: it aborts
+   * when the client leaves, the route's timeout fires or a forced close cuts the request.
    */
   get raw(): Request {
-    return (this.#raw ??= this.#platform.request(this.#native, this.#limit))
+    return (this.#raw ??= this.#platform.request(this.#native, this.#limit, this.#ctx))
   }
 
   /** Whether the request declares a body. */
@@ -967,13 +1090,14 @@ export class ContextRequest implements IRequest<
    * {@link ServerPlatform.readBody} does.
    */
   readBodyBytes(): Promise<Uint8Array> {
+    let declared: number | undefined
     try {
-      this.#assertReadable()
+      declared = this.#assertReadable()
     } catch (err) {
       return Promise.reject(err)
     }
 
-    const read = this.#platform.readBody(this.#native, this.#limit)
+    const read = this.#platform.readBody(this.#native, this.#limit, declared)
     const decoder = this[kDecodeBody]
 
     return decoder === undefined ? read : read.then(bytes => decoder.bytes(bytes, this.#limit))
@@ -1173,16 +1297,20 @@ export class ContextRequest implements IRequest<
     return (this.#cookies ??= requireCookies(this.#shared.cookies, 'read cookies').parse(this.header('cookie')))
   }
 
-  // Refused before a byte is read: a body something else started reading, or one declaring more than the limit.
-  #assertReadable(): void {
+  // Refused before a byte is read: a body something else started reading, or one declaring more than the limit. The
+  // declared length, `undefined` for none.
+  #assertReadable(): number | undefined {
     if (this.#platform.bodyConsumed(this.#native)) {
       throw new ErrRequestBodyConsumed(this.#route)
     }
 
-    if (declaredOver(this.#platform.header(this.#native, 'content-length'), this.#limit)) {
+    const header = this.#platform.header(this.#native, 'content-length')
+    const declared = header === undefined ? undefined : Number(header)
+    if (declared !== undefined && declared > this.#limit) {
       this.#platform.refuseBody?.(this.#native)
       throw contentTooLarge(this.#limit)
     }
+    return declared
   }
 
   // The last entry of a forwarding header, read only when the peer is a proxy the server trusts.
