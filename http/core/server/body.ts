@@ -4,7 +4,6 @@ import sjson from 'secure-json-parse'
 
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { ErrHTTP, ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
-import { mediaTypeEssence } from '../error/serializer.js'
 import { parseQuery } from './query.js'
 
 /** The methods whose request body is read: never a GET, HEAD or TRACE body. */
@@ -86,13 +85,11 @@ export function isBodyLimit(value: unknown): value is ByteSize {
 }
 
 /**
- * The media type a body of `contentType` is parsed as.
+ * The media type a body whose `Content-Type` has `essence`, as `mediaTypeEssence` reads it, is parsed as.
  *
- * @throws ErrHTTPUnsupportedMediaType for a header that is not a media type, or one no parser reads.
+ * @throws ErrHTTPUnsupportedMediaType for an essence that is not a media type, or one no parser reads.
  */
-export function parsedMediaType(contentType: string): ParsedMediaType {
-  const essence = mediaTypeEssence(contentType)
-
+export function parsedMediaType(essence: string): ParsedMediaType {
   if (!PARSED.has(essence)) {
     throw new ErrHTTPUnsupportedMediaType(`Unsupported media type "${essence}"`)
   }

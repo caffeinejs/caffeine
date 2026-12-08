@@ -2661,3 +2661,317 @@ describe('a route that declares caching', () => {
     expect(calls).toBe(2)
   })
 })
+
+describe('HTTPServer completion', () => {
+  // Closes `served` and runs out its shutdown budget on a driven clock; what `close()` rejects with.
+  async function closedPastBudget(served: FetchApp): Promise<unknown> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const closing = served.close().catch((err: unknown) => err)
+    await vi.advanceTimersByTimeAsync(200 * Millisecond)
+    return closing
+  }
+
+  // What `request` rejects with, or `undefined` once it resolves.
+  function settledOf(request: Response | Promise<Response>): Promise<unknown> {
+    return Promise.resolve(request).then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+  }
+
+  it('answers a request an async onRequest hook answered before its promise settles', async () => {
+    const held = latch()
+    const handler = vi.fn(() => 'handler')
+    const served = await serve(new Router('/s').get('/').handler(handler), a =>
+      a.onRequest(async ctx => {
+        ctx.body('early')
+        await held.promise
+      }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(await res.text()).toBe('early')
+    held.release()
+    await tick()
+    expect(handler).toHaveBeenCalledTimes(0)
+  })
+
+  it('sends what an async onSend hook resolves after a synchronous handler', async () => {
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.onSend(async () => 'changed'),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('changed')
+  })
+
+  // The error answer gets an onSend pass of its own; failing again, it goes out as the plain 500.
+  it('answers 500 when an async onSend hook rejects', async () => {
+    const logger = capturing()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onSend(async () => {
+            throw new Error('the hook failed')
+          }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'onSend hook failed')
+  })
+
+  it('fails a request whose async onSend hook never settles when a forced close cuts it', async () => {
+    const started = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .onSend(async () => {
+            started.release()
+            await new Promise(() => undefined)
+          })
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+    )
+    // Settled with a handler already attached: the cut lands while the clock is driven.
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    const error = await closedPastBudget(served)
+
+    expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    app = undefined
+  })
+
+  it('fails a request whose async error handler never settles when a forced close cuts it', async () => {
+    const started = latch()
+    @Catch(Error)
+    class Stalled implements ErrorHandler<Error> {
+      async handle() {
+        started.release()
+        await new Promise(() => undefined)
+      }
+    }
+    const router = new Router('/s').catchBy([Stalled])
+    router.get('/').handler(() => {
+      throw new Error('the handler failed')
+    })
+    const served = await serve(router, a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)))
+    // Settled with a handler already attached: the cut lands while the clock is driven.
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    const error = await closedPastBudget(served)
+
+    expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    app = undefined
+  })
+
+  // The cut answered nothing, and the request is over: what the handler settles with later is logged, not handled.
+  it('logs a handler that rejects after a forced close cut its request, and runs no onError for it', async () => {
+    const logger = capturing()
+    const started = latch()
+    const fail = latch()
+    const onError = vi.fn()
+    const served = await serve(
+      new Router('/s').get('/').handler(async () => {
+        started.release()
+        await fail.promise
+        throw new Error('the handler failed late')
+      }),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onError(onError)
+          .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+    )
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    await closedPastBudget(served)
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    vi.useRealTimers()
+    fail.release()
+    await tick()
+
+    expect(onError).toHaveBeenCalledTimes(0)
+    const late = logger.error.mock.calls.filter(([, message]) => message === 'Handler failed after its answer was sent')
+    expect(late).toHaveLength(1)
+    expect((late[0]![0] as { err: Error }).err.message).toBe('the handler failed late')
+    app = undefined
+  })
+
+  // Reporting the failure fails too: the request still ends, once, rather than staying in flight.
+  it('rejects a request whose failing onSend hook its logger cannot report, and ends it once', async () => {
+    const logger = capturing()
+    logger.error.mockImplementation(() => {
+      throw new Error('the sink is down')
+    })
+    let ended = 0
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(logger))
+          .onSend(async () => {
+            throw new Error('the hook failed')
+          })
+          .onRequestEnd(() => {
+            ended++
+          }),
+    )
+
+    await expect(fetchOn(served, '/s')).rejects.toThrow('the sink is down')
+    await tick()
+    expect(ended).toBe(1)
+  })
+
+  it("rejects a stalled handler's request on forced close and tears its request scope down once", async () => {
+    class Session {}
+    let teardowns = 0
+    const destroyed = latch()
+    const started = latch()
+    const container = new CaffeineIoC()
+    container.bind(Session, t =>
+      t
+        .toSelf()
+        .lifetime(Scopes.REQUEST)
+        .preDestroy(() => {
+          teardowns++
+          destroyed.release()
+        }),
+    )
+    const router = new Router('/s')
+    router
+      .get('/')
+      .inject(i => ({ session: i.provide(Session) }))
+      .handler(async (_ctx, deps) => {
+        deps.session.get()
+        started.release()
+        await new Promise(() => undefined)
+      })
+    app = createWebApplication({ container })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+      .mount(router)
+    await app.bootstrap()
+    const pending = settledOf(fetchOn(app, '/s'))
+    await started.promise
+
+    await closedPastBudget(app)
+
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    await destroyed.promise
+    await tick()
+    expect(teardowns).toBe(1)
+    app = undefined
+  })
+
+  // A request target in absolute form routes by its path, and its query is read up to the fragment.
+  it('routes an absolute-form target by its path', async () => {
+    const engine = await serveEngine(new Router('/s').get('/a').handler(ctx => `${ctx.req.path}|${ctx.req.query('q')}`))
+
+    const res = await engine.serve(
+      { ...fetchPlatform, target: () => 'http://h.example/s/a?q=1#f' },
+      new Request('http://localhost/s/a?q=1'),
+      [],
+    )
+
+    expect(await res.text()).toBe('/s/a|1')
+  })
+})
+
+describe('HTTPServer client signal', () => {
+  function counting(): { platform: typeof fetchPlatform; reads: () => number } {
+    let reads = 0
+    return {
+      platform: {
+        ...fetchPlatform,
+        signal: native => {
+          reads++
+          return fetchPlatform.signal(native)
+        },
+      },
+      reads: () => reads,
+    }
+  }
+
+  // One client per request: every reader shares what the platform handed once.
+  it("reads the client's signal once for a request whose handler and hooks all watch it", async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => String(ctx.signal.aborted)),
+      { configure: a => a.onRequestAborted(() => undefined).onRequest(ctx => void ctx.signal) },
+    )
+    const { platform, reads } = counting()
+
+    const res = await engine.serve(platform, new Request('http://localhost/s'), [])
+
+    expect(await res.text()).toBe('false')
+    expect(reads()).toBe(1)
+  })
+
+  // `IContext.signal`: an answer sent in full never aborts it, though its client leaves afterwards.
+  it('never aborts ctx.signal once the answer was sent in full', async () => {
+    let signal: AbortSignal | undefined
+    const ended = latch()
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        signal = ctx.signal
+        return 'ok'
+      }),
+      a => a.onRequestEnd(() => ended.release()),
+    )
+    const client = new AbortController()
+
+    const res = await fetchOn(served, '/s', { signal: client.signal })
+    expect(await res.text()).toBe('ok')
+    await ended.promise
+    client.abort()
+
+    expect(signal?.aborted).toBe(false)
+  })
+
+  it('never aborts a ctx.signal first read once the answer was sent in full, though its client left', async () => {
+    const released = latch()
+    const ended = latch()
+    let aborted: boolean | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .onResponse(async ctx => {
+            await released.promise
+            aborted = ctx.signal.aborted
+          })
+          .onRequestEnd(() => ended.release()),
+    )
+    const client = new AbortController()
+
+    const res = await fetchOn(served, '/s', { signal: client.signal })
+    expect(await res.text()).toBe('ok')
+    client.abort()
+    released.release()
+    await ended.promise
+
+    expect(aborted).toBe(false)
+  })
+
+  it('reads no client signal for a request nothing watches', async () => {
+    const engine = await serveEngine(new Router('/s').get('/').handler(() => 'ok'))
+    const { platform, reads } = counting()
+
+    const res = await engine.serve(platform, new Request('http://localhost/s'), [])
+
+    expect(await res.text()).toBe('ok')
+    expect(reads()).toBe(0)
+  })
+})

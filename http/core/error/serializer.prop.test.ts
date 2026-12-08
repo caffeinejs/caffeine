@@ -1,7 +1,7 @@
 import { fc, it } from '@fast-check/vitest'
 import { describe, expect } from 'vitest'
 
-import { selectMediaType } from './serializer.js'
+import { mediaTypeEssence, selectMediaType } from './serializer.js'
 
 const OFFERED = ['text/html', 'text/markdown', 'text/plain', 'application/json'] as const
 
@@ -140,6 +140,17 @@ describe('selectMediaType (property)', () => {
       const selected = selectMediaType(accept, offered)
 
       expect(selected === undefined || offered.includes(selected as (typeof OFFERED)[number])).toBe(true)
+    },
+  )
+})
+
+// The header comes from the client: the essence must be what the whole text before the first `;` reads as, whatever it
+// holds, so no crafted value is classed as another type.
+describe('mediaTypeEssence', () => {
+  it.prop([fc.string({ unit: fc.constantFrom('a', 'B', '/', ';', ' ', '\t', '=', '"', 'Ä', 'ı') })])(
+    'is the text before the first ";", trimmed and lower-cased',
+    value => {
+      expect(mediaTypeEssence(value)).toBe(value.split(';', 1)[0].trim().toLowerCase())
     },
   )
 })

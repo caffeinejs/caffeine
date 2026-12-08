@@ -33,7 +33,8 @@ export function defaultProblemFormats(): Map<string, ProblemFormat> {
 
 /** The `type/subtype` of a media type, lower-cased and without its parameters. */
 export function mediaTypeEssence(mediaType: string): string {
-  return mediaType.split(';', 1)[0].trim().toLowerCase()
+  const end = mediaType.indexOf(';')
+  return (end === -1 ? mediaType : mediaType.slice(0, end)).trim().toLowerCase()
 }
 
 /**

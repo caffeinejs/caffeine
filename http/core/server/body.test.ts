@@ -3,6 +3,7 @@ import sjson from 'secure-json-parse'
 import { describe, expect, it } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import {
   declaredOver,
   ErrRequestBodyConsumed,
@@ -37,8 +38,8 @@ async function drain(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
 }
 
 describe('parsedMediaType', () => {
-  it('ignores parameters', () => {
-    expect(parsedMediaType('application/json; charset=utf-8')).toBe('application/json')
+  it('takes the essence mediaTypeEssence reads, parameters and case aside', () => {
+    expect(parsedMediaType(mediaTypeEssence('Application/JSON; charset=utf-8'))).toBe('application/json')
   })
 
   it.each(['text/plain', 'application/x-www-form-urlencoded'])('parses %s', type => {

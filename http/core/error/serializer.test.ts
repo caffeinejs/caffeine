@@ -4,7 +4,7 @@ import { createWebApplication } from '../../application.js'
 import { Router } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { ErrHTTPConflict } from './http.js'
-import { selectMediaType } from './serializer.js'
+import { mediaTypeEssence, selectMediaType } from './serializer.js'
 
 function orders() {
   return new Router('/orders').post('/:id/pay', () => {
@@ -119,5 +119,19 @@ describe('selectMediaType', () => {
     ['text/html;\tq=0, text/markdown;q=0.5', 'text/markdown'],
   ])('answers Accept %s with %s', (accept, expected) => {
     expect(selectMediaType(accept, offered)).toBe(expected)
+  })
+})
+
+describe('mediaTypeEssence', () => {
+  it.each([
+    ['application/json', 'application/json'],
+    ['Application/JSON', 'application/json'],
+    ['application/json; charset=utf-8', 'application/json'],
+    ['  Multipart/Form-Data ;boundary=X', 'multipart/form-data'],
+    ['text/plain;', 'text/plain'],
+    [';charset=utf-8', ''],
+    ['', ''],
+  ])('reads %j as %j', (value, essence) => {
+    expect(mediaTypeEssence(value)).toBe(essence)
   })
 })

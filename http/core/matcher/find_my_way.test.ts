@@ -36,6 +36,18 @@ describe('findMyWayMatcher', () => {
     expect(m.match('GET', '/a', undefined)).toEqual({ store: 'store-a', params: {} })
   })
 
+  // The factory is public: a plugin's own matcher may register after it has looked a path up.
+  it('matches a route added after the first lookup', () => {
+    const m = matcher()
+    m.add('GET', '/a', undefined, 'a')
+    expect(m.match('GET', '/b', undefined)).toBe(null)
+
+    m.add('GET', '/b', undefined, 'b')
+
+    expect(m.match('GET', '/b', undefined)?.store).toBe('b')
+    expect(m.match('GET', '/a', undefined)?.store).toBe('a')
+  })
+
   it('matches case-sensitively', () => {
     const m = matcher()
     m.add('GET', '/a', undefined, 'a')

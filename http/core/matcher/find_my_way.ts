@@ -64,7 +64,8 @@ export const findMyWayMatcher: RouteMatcherFactory = <S>(strategies: Parameters<
   }
 }
 
-// One server's find-my-way, built with the custom strategies.
+// One server's find-my-way, built with the custom strategies. Compiled: a lookup runs generated code, compiled for a
+// method's routes on its first lookup after they change.
 function routerOf(strategies: readonly ConstraintStrategy<unknown>[]): FindMyWay.Instance<FindMyWay.HTTPVersion.V1> {
   return FindMyWay({
     // A trailing slash never makes another route.
@@ -73,7 +74,7 @@ function routerOf(strategies: readonly ConstraintStrategy<unknown>[]): FindMyWay
     querystringParser: () => NO_QUERY,
     // Set so a URL that cannot be decoded comes back as a result with no store, told apart from no route.
     onBadUrl: NOOP,
-  } as FindMyWay.Config<FindMyWay.HTTPVersion.V1>)
+  } as FindMyWay.Config<FindMyWay.HTTPVersion.V1>).compile()
 }
 
 /**

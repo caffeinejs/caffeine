@@ -20,6 +20,21 @@ import type { Context } from './context.js'
 /** The server's `ResponderKit`, on `Context`: what `answer()` hands a `Responder`. */
 export const kResponderKit = Symbol('caffeine.http.responder.kit')
 
+/**
+ * On `Context`: answers with what `answer()` resolved, which is neither a thenable nor a `Responder`, as `ctx.body`
+ * does without testing that again.
+ */
+export const kAnswer = Symbol('caffeine.http.answer')
+
+/**
+ * On `Context`: the client's own signal, read once per request and shared by every reader. It aborts when the client
+ * leaves, never on a timeout.
+ */
+export const kClientSignal = Symbol('caffeine.http.client.signal')
+
+/** On `Context`: the request is over, so its client no longer aborts `ctx.signal`. */
+export const kUnlinkClient = Symbol('caffeine.http.client.unlink')
+
 // RFC 9110 §7.6.1: fields that describe one connection, never forwarded. A Node server writes its own, and HTTP/2
 // refuses `connection` outright.
 const HOP_BY_HOP = new Set([
@@ -387,16 +402,20 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
     return
   }
 
-  if (!unwrapped && result instanceof Responder) {
+  if (result instanceof Responder) {
+    // One that `respond()` returned is never unwrapped again, nor read as rows: `ctx.body` refuses it.
+    if (unwrapped) {
+      ctx.body(result)
+      return
+    }
     return answer(ctx, result.respond(ctx as unknown as IContext, ctx[kResponderKit]), true, firstPass)
   }
 
-  // A Responder that `respond()` returned is never read as rows: `ctx.body` refuses it.
-  if (isChunkSource(result) && !(result instanceof Responder)) {
+  if (isChunkSource(result)) {
     return primeChunks(ctx, result)
   }
 
-  ctx.body(result)
+  ctx[kAnswer](result)
 }
 
 /**
@@ -1019,7 +1038,7 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
   // aborts when the client leaves or a timeout fires, or the client's alone for a catch handler answering a timeout,
   // which starts with the request's aborted. Aborted already, the source is released unread; during the read, a stream
   // at once and a generator at its next `yield`.
-  const signal = expired ? ctx.clientSignal : ctx.signal
+  const signal = expired ? ctx[kClientSignal]() : ctx.signal
   if (signal.aborted) {
     cursor.release(signal.reason)
     return

@@ -31,7 +31,16 @@ import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
 import type { Principal } from '../security/identity.js'
 import type { CompiledSerializer } from '../validation/validation.js'
-import { HeldStream, isHopByHop, kResponderKit, REPRESENTATION_HEADERS, shapeAnswer } from './answer.js'
+import {
+  HeldStream,
+  isHopByHop,
+  kAnswer,
+  kClientSignal,
+  kResponderKit,
+  kUnlinkClient,
+  REPRESENTATION_HEADERS,
+  shapeAnswer,
+} from './answer.js'
 import { contentTooLarge, declaredOver, ErrRequestBodyConsumed, limitStream } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
@@ -85,11 +94,16 @@ export interface ServerShared extends Pick<
 
 type Params = Readonly<Record<string, string | undefined>>
 
+/** What keeps a request in its frame until a task `waitUntil` registered settles. */
+export interface WorkKeeper {
+  keep(observed: Promise<unknown>): void
+}
+
 function serverView(
   ctx: Context,
   trackWork: ServerShared['trackWork'],
   lifetime: 'local' | ServerContext['waitUntil'],
-  keep: (work: Promise<unknown>) => void,
+  keeper: WorkKeeper,
 ): ServerContext {
   const view = {
     get remoteAddress() {
@@ -105,7 +119,7 @@ function serverView(
     waitUntil(work: Promise<unknown>): void {
       // A registration refused throws here, and is never kept. Kept through what observes the task: subscribing to the
       // task again would start a lazy one twice.
-      keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
+      keeper.keep(trackWork(work, ctx.req.id, !ctx.responded && !ctx.expired, host))
     },
   })
 }
@@ -168,7 +182,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   readonly #query: string
   readonly #store: RouteStore
   /** Keeps the request in its frame until a `waitUntil` task settles. */
-  readonly #keep: (work: Promise<unknown>) => void
+  readonly #keeper: WorkKeeper
   readonly #acceptsWork: boolean
 
   #req?: ContextRequest
@@ -193,6 +207,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #sending = false
 
   #signal?: AbortController
+  #client?: AbortSignal
+  /** What aborts `#signal` when the client leaves, until the request is over. */
+  #forward?: () => void
+  #unlinked = false
   #abortReason?: Error
 
   constructor(
@@ -208,7 +226,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     params: Params,
     query: string,
     store: RouteStore,
-    keep: (work: Promise<unknown>) => void,
+    keeper: WorkKeeper,
     acceptsWork = true,
   ) {
     this.#shared = shared
@@ -223,7 +241,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#params = params
     this.#query = query
     this.#store = store
-    this.#keep = keep
+    this.#keeper = keeper
     this.#acceptsWork = acceptsWork
   }
 
@@ -276,7 +294,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
         } else {
           binding = lifetime
         }
-        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keep)
+        this.#server = serverView(this, this.#shared.trackWork, binding, this.#keeper)
       } catch (reason) {
         this.#serverFailure = { reason }
         throw reason
@@ -353,13 +371,14 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
       if (this.#abortReason !== undefined) {
         controller.abort(this.#abortReason)
-      } else {
-        const client = this.#platform.signal(this.#native)
+      } else if (!this.#unlinked) {
+        const client = this[kClientSignal]()
 
         if (client.aborted) {
           controller.abort(client.reason)
         } else {
-          client.addEventListener('abort', () => controller.abort(client.reason), { once: true })
+          this.#forward = () => controller.abort(client.reason)
+          client.addEventListener('abort', this.#forward, { once: true })
         }
       }
     }
@@ -367,9 +386,16 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     return this.#signal.signal
   }
 
-  /** The client's own signal: aborts when it leaves, never on a timeout. */
-  get clientSignal(): AbortSignal {
-    return this.#platform.signal(this.#native)
+  [kClientSignal](): AbortSignal {
+    return (this.#client ??= this.#platform.signal(this.#native))
+  }
+
+  [kUnlinkClient](): void {
+    this.#unlinked = true
+    if (this.#forward !== undefined) {
+      this.#client!.removeEventListener('abort', this.#forward)
+      this.#forward = undefined
+    }
   }
 
   /**
@@ -526,6 +552,10 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   get [kResponderKit](): ResponderKit {
     return this.#shared.responderKit
+  }
+
+  [kAnswer](body: unknown): this {
+    return this.#answerWith(body)
   }
 
   body(body?: unknown): this {
@@ -768,6 +798,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       )
     }
 
+    return this.#answerWith(body, statusCode)
+  }
+
+  // `#send` past its refusals.
+  #answerWith(body: unknown, statusCode?: number): this {
     if (this.#alreadyAnswered()) {
       return this
     }
@@ -819,7 +854,16 @@ export function pathEnd(url: string): number {
  * @throws ErrHTTPBadRequest for a malformed escape, or an absolute-form target that names no path.
  */
 export function requestPath(url: string): string {
-  let path = url.slice(0, pathEnd(url))
+  return decodedPath(url.slice(0, pathEnd(url)))
+}
+
+/**
+ * {@link requestPath} of a target already cut at its `?` or `#`.
+ *
+ * @throws ErrHTTPBadRequest for a malformed escape, or an absolute-form target that names no path.
+ */
+export function decodedPath(target: string): string {
+  let path = target
 
   if (path.charCodeAt(0) !== 47) {
     const absolute = pathFromAbsoluteURL(path)

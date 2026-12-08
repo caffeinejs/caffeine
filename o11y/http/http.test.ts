@@ -105,6 +105,7 @@ describe('o11y()', () => {
   })
 
   afterEach(async () => {
+    vi.useRealTimers()
     await app?.close()
     app = undefined
     await h.close()
@@ -671,12 +672,12 @@ describe('o11y()', () => {
     it('records a request aborted before its onRequest ran, once', async () => {
       const started = Promise.withResolvers<void>()
       const ended = Promise.withResolvers<void>()
-      const held = Promise.withResolvers<void>()
       const booted = build({
+        // Held until the server sees the client leave.
         customize: a =>
-          a.onRequest(() => {
+          a.onRequest(ctx => {
             started.resolve()
-            return held.promise
+            return new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }))
           }) as TestApp,
         routers: [
           new Router('/slow')
@@ -690,13 +691,189 @@ describe('o11y()', () => {
       await started.promise
       socket.destroy()
       await h.spans(1)
-      held.resolve()
       await ended.promise
 
       expect(h.ended).toHaveLength(1)
       expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
       const points = await h.points('http.server.request.duration')
       expect(points).toHaveLength(1)
+      expect(points[0]?.value).toMatchObject({ count: 1 })
+    })
+  })
+
+  describe('a request answered whole', () => {
+    // A hook ahead of the plugin answered: the plugin's hooks never began the request, so there is nothing to record.
+    it('records nothing for a request a hook registered before it answered', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a => a.onRequest(ctx => void ctx.body('early')) as TestApp,
+        routers: [
+          new Router('/s')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'late'),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/s')
+      expect(await res.text()).toBe('early')
+      await ended.promise
+
+      expect(h.ended).toHaveLength(0)
+      expect(await h.points('http.server.request.duration')).toHaveLength(0)
+    })
+
+    // Its client leaving once the answer has gone whole is no abort, though a hook ahead of the plugin still runs.
+    it('records a request answered whole as answered, though its client aborts afterwards', async () => {
+      const held = Promise.withResolvers<void>()
+      const responding = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a =>
+          a.onResponse(() => {
+            responding.resolve()
+            return held.promise
+          }) as TestApp,
+        routers: [new Router('/s').get('/').handler(() => 'ok')],
+      })
+      await booted.bootstrap()
+      const client = new AbortController()
+
+      const res = await booted.request('/s', { signal: client.signal })
+      expect(await res.text()).toBe('ok')
+      await responding.promise
+      client.abort()
+      held.resolve()
+      const [span] = await h.spans(1)
+
+      expect(span?.attributes['http.response.status_code']).toBe(200)
+      expect(span?.attributes['error.type']).toBe(undefined)
+    })
+
+    // Recording nothing, the plugin watches no client: no more reads of the request's signal than without it.
+    it('reads the request signal no more than an application without it, when it records nothing', async () => {
+      async function reads(withPlugin: boolean): Promise<number> {
+        let count = 0
+        const request = new Request('http://localhost/s')
+        const signal = request.signal
+        Object.defineProperty(request, 'signal', {
+          get: () => {
+            count++
+            return signal
+          },
+        })
+        let built = createWebApplication({ container: new CaffeineIoC({ decorators: false }), logger: false })
+        if (withPlugin) {
+          built = built
+            .install(
+              O11y(o => {
+                h.register(o.contextManager)
+                o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+              }),
+            )
+            .use(o11y(o => o.tracing(false).metrics(false)))
+        }
+        const served = built.mount(new Router('/s').get('/').handler(() => 'ok'))
+        await served.bootstrap()
+        try {
+          const res = await served.fetch(request)
+          expect(await res.text()).toBe('ok')
+          return count
+        } finally {
+          await served.close()
+        }
+      }
+
+      expect(await reads(true)).toBe(await reads(false))
+    })
+  })
+
+  describe('a request the server ends', () => {
+    // The timeout aborts the request's signal as it answers 503: an answer, not a client that left.
+    it('records a timed-out request with its 503, not as aborted', async () => {
+      const never = Promise.withResolvers<void>()
+      const booted = build({
+        routers: [
+          new Router('/slow')
+            .get('/')
+            .timeout(1 * Second)
+            .handler(async () => {
+              await never.promise
+              return 'late'
+            }),
+        ],
+      })
+      await booted.bootstrap()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const pending = booted.request('/slow')
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      const res = await pending
+      vi.useRealTimers()
+      const [span] = await h.spans(1)
+      never.resolve()
+
+      expect(res.status).toBe(503)
+      expect(span?.attributes['http.response.status_code']).toBe(503)
+      expect(span?.attributes['error.type']).toBe('ErrHTTPServiceUnavailable')
+    })
+
+    it('records a request a forced close cuts while a hook ahead of it runs, once', async () => {
+      const started = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a =>
+          a
+            .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+            .onRequest(() => {
+              started.resolve()
+              return new Promise<void>(() => undefined)
+            }) as TestApp,
+        routers: [new Router('/held').get('/').handler(() => 'never')],
+      })
+      await booted.bootstrap()
+      const pending = Promise.resolve(booted.request('/held')).catch(() => undefined)
+      await started.promise
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const closing = booted.close().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(200 * Millisecond)
+      await closing
+      vi.useRealTimers()
+      app = undefined
+      await pending
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
+      const points = await h.points('http.server.request.duration')
+      expect(points[0]?.value).toMatchObject({ count: 1 })
+    })
+
+    it('records a request a forced close cuts as aborted, once', async () => {
+      const started = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)) as TestApp,
+        routers: [
+          new Router('/stalled').get('/').handler(async () => {
+            started.resolve()
+            await new Promise(() => undefined)
+          }),
+        ],
+      })
+      await booted.bootstrap()
+      const pending = Promise.resolve(booted.request('/stalled')).catch(() => undefined)
+      await started.promise
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      const closing = booted.close().catch(() => undefined)
+      await vi.advanceTimersByTimeAsync(200 * Millisecond)
+      await closing
+      vi.useRealTimers()
+      app = undefined
+      await pending
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
+      const points = await h.points('http.server.request.duration')
       expect(points[0]?.value).toMatchObject({ count: 1 })
     })
   })

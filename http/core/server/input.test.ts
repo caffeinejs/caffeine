@@ -142,6 +142,25 @@ describe('reading the body', () => {
     expect((await problem(res)).code).toBe('ERR_HTTP_UNSUPPORTED_MEDIA_TYPE')
   })
 
+  // A media type is case-insensitive and its parameters never pick the parser (RFC 9110 §8.3.1).
+  it('parses a JSON body sent as Application/JSON with parameters', async () => {
+    const served = await serve(new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() })))
+
+    const res = await post(served, '/b', '{"a":1}', { 'content-type': 'Application/JSON ; Charset=UTF-8' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ body: { a: 1 } })
+  })
+
+  it('answers 415 naming the type without its parameters, lower-cased', async () => {
+    const served = await serve(new Router('/b').post('/').handler(() => 'ok'))
+
+    const res = await post(served, '/b', '<a/>', { 'content-type': 'Application/XML; charset=utf-8' })
+
+    expect(res.status).toBe(415)
+    expect((await problem(res)).detail).toBe('Unsupported media type "application/xml"')
+  })
+
   it('answers 415 to a body that names no Content-Type', async () => {
     const served = await serve(new Router('/b').post('/').handler(() => 'ok'))
 

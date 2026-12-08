@@ -102,6 +102,10 @@ interface RequestState {
   span: Span | undefined
   context: Context | undefined
   error: Error | undefined
+  /** Recorded already: the client leaving and the end of the request report one abort. */
+  finished: boolean
+  /** Records the client leaving, on `ctx.signal` until the request is recorded. */
+  left: (() => void) | undefined
 }
 
 /** Settings of one `o11y()`: what it records on the routes that set nothing of their own. */
@@ -296,6 +300,8 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       span: undefined,
       context: undefined,
       error: undefined,
+      finished: false,
+      left: undefined,
     }
     states.set(ctx, state)
 
@@ -320,6 +326,21 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
         parent,
       )
       state.context = trace.setSpan(parent, state.span)
+    }
+
+    // Recorded as the client leaves. A timeout and a forced close expire the request before they abort it: the first is
+    // answered, and the second ends it, both recorded then.
+    const signal = ctx.signal
+    const left = (): void => {
+      if (!ctx.expired) {
+        attempt('onRequestAborted', () => finish(ctx, true))
+      }
+    }
+    if (signal.aborted) {
+      left()
+    } else {
+      state.left = left
+      signal.addEventListener('abort', left, { once: true })
     }
 
     // Entries are never deleted: the map is weak, and work of the request reads its trace until the request is released.
@@ -348,9 +369,15 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   // duration.
   const finish = (ctx: IContext, aborted: boolean): void => {
     const state = aborted ? stateOf(ctx) : states.get(ctx)
-    const end = performance.now()
-    if (state === undefined) {
+    if (state === undefined || state.finished) {
       return
+    }
+    state.finished = true
+    const end = performance.now()
+    // Work the request started may keep its signal: the listener would keep the request.
+    if (state.left !== undefined) {
+      ctx.signal.removeEventListener('abort', state.left)
+      state.left = undefined
     }
 
     const policy = policyOf(ctx)
@@ -432,7 +459,17 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     }),
   )
   context.server.onResponse(guarded('onResponse', (ctx: IContext) => finish(ctx, false)))
-  context.server.onRequestAborted(guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true)))
+  // What no signal and no `onResponse` recorded: an answer that could not leave, or a forced close. One it never began
+  // ended there only unanswered: a hook ahead of it answered the rest. No `onRequestAborted` hook, so a request it
+  // records nothing for watches no client.
+  context.server.onRequestEnd(
+    guarded('onRequestEnd', (ctx: IContext) => {
+      const state = states.get(ctx)
+      if (state === undefined ? !ctx.sent : !state.finished) {
+        finish(ctx, true)
+      }
+    }),
+  )
 }
 
 /**
