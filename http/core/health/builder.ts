@@ -1,6 +1,6 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
 import { kHealthRegistryOptions } from '@caffeinejs/application/health'
-import type { Duration } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrHealthConfiguration } from './errors.js'
@@ -96,12 +96,34 @@ function assertBudgets(options: HealthOptions): void {
     )
   }
 
+  if (indicatorTimeout > MAX_TIMER_DELAY) {
+    throw new ErrHealthConfiguration(
+      errMessage(
+        `Cannot configure health: an indicator timeout of "${formatDuration(indicatorTimeout)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+      )
+        .solutions('Set a shorter budget, such as .indicatorTimeout(2 * Second)')
+        .reference('@caffeinejs/http', ErrHealthConfiguration)
+        .build(),
+    )
+  }
+
   if (!(probeDeadline > 0)) {
     throw new ErrHealthConfiguration(
       errMessage(
         `Cannot configure health: a probe deadline of "${probeDeadline}ms" cancels every indicator that awaits`,
       )
         .solutions('Set a budget above 0, such as .probeDeadline(3 * Second)')
+        .reference('@caffeinejs/http', ErrHealthConfiguration)
+        .build(),
+    )
+  }
+
+  if (probeDeadline > MAX_TIMER_DELAY) {
+    throw new ErrHealthConfiguration(
+      errMessage(
+        `Cannot configure health: a probe deadline of "${formatDuration(probeDeadline)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+      )
+        .solutions('Set a shorter budget, such as .probeDeadline(3 * Second)')
         .reference('@caffeinejs/http', ErrHealthConfiguration)
         .build(),
     )

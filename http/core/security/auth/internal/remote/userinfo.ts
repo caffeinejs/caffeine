@@ -1,5 +1,7 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
+import { discardBody } from './discard.js'
+
 /**
  * Fetches a provider's user information endpoint with a bearer access token.
  *
@@ -10,8 +12,11 @@ import type { Duration } from '@caffeinejs/std/duration'
 export async function fetchUserInfo(
   endpoint: string,
   accessToken: string,
-  options: { timeout: Duration; headers?: Record<string, string> },
+  options: { timeout: Duration; signal: AbortSignal; headers?: Record<string, string> },
 ): Promise<Record<string, unknown>> {
+  // The request's own signal and the deadline: whichever fires first ends the call, the body read included.
+  const callSignal = AbortSignal.any([options.signal, AbortSignal.timeout(Math.ceil(options.timeout))])
+
   let response: Response
   try {
     response = await fetch(endpoint, {
@@ -24,13 +29,14 @@ export async function fetchUserInfo(
         // identity against whatever static token was configured, i.e. the same account.
         Authorization: `Bearer ${accessToken}`,
       },
-      signal: AbortSignal.timeout(Math.ceil(options.timeout)),
+      signal: callSignal,
     })
   } catch (e) {
     throw new Error(`user info request failed: ${(e as Error).message}`, { cause: e })
   }
 
   if (!response.ok) {
+    await discardBody(response)
     throw new Error(`user info endpoint returned ${response.status}`)
   }
 
@@ -38,6 +44,10 @@ export async function fetchUserInfo(
   try {
     body = await response.json()
   } catch (e) {
+    // The read failed because the call was aborted, not because of what the provider sent.
+    if (callSignal.aborted) {
+      throw new Error(`user info request failed: ${(callSignal.reason as Error).message}`, { cause: callSignal.reason })
+    }
     throw new Error(`user info response is not JSON: ${(e as Error).message}`, { cause: e })
   }
 

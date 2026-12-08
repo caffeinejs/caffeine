@@ -2,6 +2,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { assertSecureEndpoint, DEFAULT_HTTP_TIMEOUT } from '../internal/remote/config.js'
+import { discardBody } from '../internal/remote/discard.js'
 import { ErrOIDCDiscovery } from './errors.js'
 
 export interface OIDCDiscoveryDocument {
@@ -53,6 +54,7 @@ export async function fetchDiscovery(
   }
 
   if (!response.ok) {
+    await discardBody(response)
     throw new ErrOIDCDiscovery(
       errMessage(`Cannot fetch OIDC discovery document: "${url}" returned ${response.status}`)
         .reference('@caffeinejs/http', ErrOIDCDiscovery)

@@ -1,4 +1,4 @@
-import { type Duration, formatDuration } from '@caffeinejs/std/duration'
+import { type Duration, formatDuration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 export class ErrBFF extends Error {
@@ -24,11 +24,13 @@ export class ErrBFFTimeout extends ErrBFF {
   }
 }
 
-/** `timeout` was given a duration that is not finite and greater than zero. */
+/** `timeout` was given a duration that is not finite, not above zero, or longer than {@link MAX_TIMER_DELAY}. */
 export class ErrBFFInvalidTimeout extends ErrBFF {
   constructor(limit: Duration) {
     super(
-      errMessage(`Cannot set a timeout of ${formatDuration(limit)}: a timeout must be a positive duration`)
+      errMessage(
+        `Cannot set a timeout of ${formatDuration(limit)}: a timeout must be a positive duration of at most ${formatDuration(MAX_TIMER_DELAY)}`,
+      )
         .reference('@caffeinejs/http', ErrBFFInvalidTimeout)
         .build(),
       'ERR_BFF_INVALID_TIMEOUT',

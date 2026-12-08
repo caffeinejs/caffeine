@@ -1,3 +1,4 @@
+import { MAX_TIMER_DELAY, formatDuration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { Logger } from '../logger/logger.js'
@@ -99,9 +100,21 @@ export class ConfigStore<out T> {
 
   /**
    * @throws ErrConfig `ERR_CONFIG_DUPLICATE_SOURCE` when two sources share a name.
-   * @throws ErrConfig `ERR_CONFIG_SOURCE` when a poll interval is not positive.
+   * @throws ErrConfig `ERR_CONFIG_SOURCE` when a poll interval or the load timeout is not positive or is longer than
+   *   a timer can wait.
    */
   constructor(definition: ConfigDefinition<T>, options: { profiles: readonly string[]; logger: () => Logger }) {
+    if (!(definition.loadTimeout > 0) || definition.loadTimeout > MAX_TIMER_DELAY) {
+      throw new ErrConfig(
+        errMessage(
+          `Cannot load config: the load timeout must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}, got "${formatDuration(definition.loadTimeout)}"`,
+        )
+          .solutions('Pass a load timeout such as 30 * Second to .loadTimeout(...)')
+          .reference('@caffeinejs/application', ErrConfig)
+          .build(),
+        'ERR_CONFIG_SOURCE',
+      )
+    }
     this.definition = definition
     this.#profiles = options.profiles
     this.#logger = options.logger
@@ -645,9 +658,11 @@ function stateOf(sources: readonly ConfigSource[]): SourceState[] {
     names.add(source.name)
 
     const pollMs = source.pollInterval
-    if (pollMs !== undefined && !(pollMs > 0)) {
+    if (pollMs !== undefined && (!(pollMs > 0) || pollMs > MAX_TIMER_DELAY)) {
       throw new ErrConfig(
-        errMessage(`Cannot register config source "${source.name}": the poll interval must be positive`)
+        errMessage(
+          `Cannot register config source "${source.name}": the poll interval must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}`,
+        )
           .reference('@caffeinejs/application', ErrConfig)
           .build(),
         'ERR_CONFIG_SOURCE',

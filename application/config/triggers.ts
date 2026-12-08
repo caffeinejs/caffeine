@@ -1,3 +1,5 @@
+import { MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
+
 import type { SourceState } from './store.js'
 
 /** How long a watched source stays quiet before it is reloaded: a burst of events becomes one reload. */
@@ -8,15 +10,18 @@ export const WATCH_RETRY_MS = 1_000
 
 /**
  * The delay before the next poll: the interval, doubled per consecutive failure up to 8 times, with 10 percent of
- * jitter either way so that many processes polling one server spread apart.
+ * jitter either way so that many processes polling one server spread apart. Never longer than a timer can wait.
  */
 export function pollDelay(intervalMs: number, consecutiveFailures: number, random: () => number = Math.random): number {
-  return pollBackoff(intervalMs, consecutiveFailures) * (0.9 + random() * 0.2)
+  return Math.min(pollBackoff(intervalMs, consecutiveFailures) * (0.9 + random() * 0.2), MAX_TIMER_DELAY)
 }
 
-/** The delay {@link pollDelay} centres on, without jitter. What a log reports as the next attempt. */
+/**
+ * The delay {@link pollDelay} centres on, without jitter, never longer than a timer can wait. What a log reports as
+ * the next attempt.
+ */
 export function pollBackoff(intervalMs: number, consecutiveFailures: number): number {
-  return intervalMs * Math.min(2 ** consecutiveFailures, 8)
+  return Math.min(intervalMs * Math.min(2 ** consecutiveFailures, 8), MAX_TIMER_DELAY)
 }
 
 /**

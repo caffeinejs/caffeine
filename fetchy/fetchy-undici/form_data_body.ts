@@ -25,6 +25,10 @@ async function* readPart(part: Blob, signal: AbortSignal | undefined): AsyncGene
 
   signal?.addEventListener('abort', cancel, { once: true })
 
+  if (signal?.aborted) {
+    cancel()
+  }
+
   try {
     for (;;) {
       const { done, value } = await reader.read()

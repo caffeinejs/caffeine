@@ -38,7 +38,8 @@ export interface RequestState {
   execution: IdempotentExecution<StoredResponse> | undefined
   replayed: boolean
   http: HTTPIdempotentExecution | undefined
-  // The response `executionOf(ctx).complete` stored: what goes out, under its status, and what a retry replays.
+  // The response `HTTPIdempotencyContext.execution.complete` stored: what goes out, under its status, and what a retry
+  // replays.
   completed: StoredResponse | undefined
   // The response as the handler answered it, before any other `onSend` hook transformed it; `'unavailable'` until then.
   captured: StoredResponse | 'unavailable'
@@ -49,7 +50,7 @@ export interface RequestState {
   settling: boolean
 }
 
-// Registered, so `executionOf` finds the state another loaded copy of the package wrote.
+// Registered, so `HTTPIdempotencyContext` finds the state another loaded copy of the package wrote.
 const kRequestState: unique symbol = Symbol.for('@caffeinejs/idempotency:request-state')
 
 declare module '@caffeinejs/http' {

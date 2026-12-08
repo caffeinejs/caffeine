@@ -93,6 +93,7 @@ function makeCtx(
       query: (key?: string) => (key === undefined ? query : query[key]),
       header: () => undefined,
     },
+    signal: new AbortController().signal,
     cookie,
     deleteCookie,
     redirect,

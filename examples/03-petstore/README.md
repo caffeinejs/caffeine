@@ -329,7 +329,7 @@ The first request runs and answers `201`. A retry with the same key and body ans
 - **Scope.** Keys are scoped by the signed-in caller's GitHub `sub`, so one caller's key never replays another's
   payment. The gate sets the caller in its `onRequest` hook, before the plugin claims the key in `onBeforeHandler`.
 - **Receipt and payment commit together.** The controller completes the idempotency record with
-  `executionOf(ctx).complete(payment, { transaction })` inside the payment's Prisma transaction, through
+  `HTTPIdempotencyContext.execution.complete(payment, { transaction })` inside the payment's Prisma transaction, through
   `prismaTransaction(tx)`. A process that dies after the commit leaves the receipt a retry replays; one that dies
   before it leaves neither, and the retry runs. The unique `orderId` still refuses a second payment made under another
   key.

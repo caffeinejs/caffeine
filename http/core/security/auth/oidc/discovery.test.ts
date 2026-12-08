@@ -54,10 +54,19 @@ describe('fetchDiscovery()', () => {
   })
 
   it('throws when the response is not ok', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 404 })))
     await expect(fetchDiscovery('https://example.com')).rejects.toThrow(
       '"https://example.com/.well-known/openid-configuration" returned 404',
     )
+  })
+
+  it('cancels the body of a response that is not ok, so its connection is freed', async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 503 })))
+
+    await expect(fetchDiscovery('https://example.com')).rejects.toThrow('returned 503')
+    expect(cancelled).toBe(true)
   })
 
   it('throws when a required field is missing', async () => {

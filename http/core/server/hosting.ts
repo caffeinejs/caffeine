@@ -3,6 +3,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { contextKey, ContextStorage, Scopes, type Container, type ContextKey } from '@caffeinejs/di'
 import { Second, type Duration } from '@caffeinejs/std/duration'
 
+import { kHTTPContext, type IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
 import { HookBatch } from '../lifecycle/batch.js'
@@ -177,15 +178,22 @@ export interface EngineInput {
 }
 
 /**
- * Binds `Context` request-scoped, read from the slot the engine sets in each request's frame, and returns that slot's
- * key. The key is this binding's own, so two applications on one storage never read each other's request.
+ * Binds {@link kHTTPContext} request-scoped, read from the slot the engine sets in each request's frame, and returns
+ * that slot's key. The key is this binding's own, so two applications on one storage never read each other's request.
  */
 export function bindContext(container: Container): ContextKey<Context> {
   const key = contextKey<Context>('@caffeinejs/http:context')
 
-  container.bind(Context, t =>
+  container.bind(kHTTPContext, t =>
     t
-      .toFunction((storage: ContextStorage) => storage.getStore()?.get(key) as Context, [ContextStorage])
+      .toFunction(
+        (storage: ContextStorage) => {
+          const ctx = storage.getStore()?.get(key)
+          // A scope opened after the request's own ended, from work the request left running, serves no HTTP request.
+          return (ctx?.scopeEnded === true ? undefined : ctx) as IContext
+        },
+        [ContextStorage],
+      )
       .lifetime(Scopes.REQUEST)
       .byPassPostProcessors()
       .internal(),

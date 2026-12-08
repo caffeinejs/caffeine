@@ -1,5 +1,5 @@
 import { token } from '@caffeinejs/di'
-import { type Duration, Second } from '@caffeinejs/std/duration'
+import { type Duration, MAX_TIMER_DELAY, Second, formatDuration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrShutdownConfiguration } from './errors.js'
@@ -158,6 +158,23 @@ export function validateShutdownOptions(
   env: EnvLike = hostEnv(),
   origin: { drainDelayInCode?: boolean } = {},
 ): ShutdownValidation {
+  for (const [label, value, method] of [
+    ['termination grace period', options.terminationGracePeriod, '.terminationGracePeriod(...)'],
+    ['drain delay', options.drainDelay, '.drainDelay(...)'],
+    ['shutdown timeout', options.shutdownTimeout, '.shutdownTimeout(...)'],
+  ] as const) {
+    if (value > MAX_TIMER_DELAY) {
+      throw new ErrShutdownConfiguration(
+        errMessage(
+          `Cannot configure graceful shutdown: a ${label} of "${formatDuration(value)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+        )
+          .solutions(`Lower the ${label} with ${method}, to at most ${formatDuration(MAX_TIMER_DELAY)}`)
+          .reference('@caffeinejs/application', ErrShutdownConfiguration)
+          .build(),
+      )
+    }
+  }
+
   const warnings: string[] = []
   const budget = options.drainDelay + options.shutdownTimeout
   const remaining = remainingBudget(options.drainDelay, options.terminationGracePeriod)

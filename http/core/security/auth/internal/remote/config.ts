@@ -1,4 +1,4 @@
-import { type Duration, Second } from '@caffeinejs/std/duration'
+import { type Duration, formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { resolveAppURL } from '../../../../../base_path.js'
@@ -74,6 +74,34 @@ export function remoteCookieViolation(options: {
  * reachable from every one of them.
  */
 export const DEFAULT_HTTP_TIMEOUT: Duration = 5 * Second
+
+/**
+ * The `httpTimeout` a scheme was given, or {@link DEFAULT_HTTP_TIMEOUT}.
+ *
+ * @throws `ConfigError` when it is not above 0 or is longer than {@link MAX_TIMER_DELAY}: a timer set longer fires
+ * at once.
+ */
+export function resolveHTTPTimeout(
+  timeout: Duration | undefined,
+  scheme: string,
+  ConfigError: new (message: string) => Error,
+): Duration {
+  const resolved = timeout ?? DEFAULT_HTTP_TIMEOUT
+  if (resolved > 0 && resolved <= MAX_TIMER_DELAY) {
+    return resolved
+  }
+
+  throw new ConfigError(
+    errMessage(
+      `Cannot configure ${scheme}: httpTimeout must be a duration above 0 and at most "${formatDuration(MAX_TIMER_DELAY)}", got "${formatDuration(resolved)}"`,
+    )
+      .solutions(
+        `Set httpTimeout to a positive duration of at most ${formatDuration(MAX_TIMER_DELAY)}, such as 5 * Second`,
+      )
+      .reference('@caffeinejs/http', ConfigError)
+      .build(),
+  )
+}
 
 /**
  * How an unauthenticated request is challenged by a scheme whose challenge is a redirect.

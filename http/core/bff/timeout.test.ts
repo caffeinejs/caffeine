@@ -1,4 +1,4 @@
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { Call } from './call.js'
@@ -60,5 +60,15 @@ describe('timeout', () => {
     // A caller without types handing over text is refused too, rather than read as a deadline of 0.
     expect(() => timeout('5s' as unknown as number)(call)).toThrow(ErrBFFInvalidTimeout)
     expect(called).toBe(false)
+  })
+
+  it('refuses a limit longer than a timer can wait', () => {
+    const call: Call<string> = async () => 'ok'
+
+    expect(() => timeout(MAX_TIMER_DELAY + 1)(call)).toThrow(ErrBFFInvalidTimeout)
+    expect(() => timeout(MAX_TIMER_DELAY + 1)(call)).toThrow(
+      'Cannot set a timeout of 24d20h31m23.648s: a timeout must be a positive duration of at most 24d20h31m23.647s',
+    )
+    expect(() => timeout(MAX_TIMER_DELAY)(call)).not.toThrow()
   })
 })

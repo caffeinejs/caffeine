@@ -12,15 +12,15 @@ npm install -E @caffeinejs/idempotency
 Install every `@caffeinejs/*` package at the same exact version:
 [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
-| Import                                    | What it holds                                                      |
-| ----------------------------------------- | ------------------------------------------------------------------ |
-| `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types |
-| `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `executionOf`       |
-| `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                               |
-| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, for every instance to share            |
-| `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests   |
-| `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps  |
-| `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass    |
+| Import                                    | What it holds                                                           |
+| ----------------------------------------- | ----------------------------------------------------------------------- |
+| `@caffeinejs/idempotency`                 | `Idempotency()`, `IdempotencyService`, `IdempotencyContext`, types      |
+| `@caffeinejs/idempotency/http`            | The `idempotency()` plugin, `@HTTPIdempotent`, `HTTPIdempotencyContext` |
+| `@caffeinejs/idempotency/aop`             | `@Idempotent` for any service method                                    |
+| `@caffeinejs/idempotency/store/postgres`  | `PostgresIdempotencyStore`, for every instance to share                 |
+| `@caffeinejs/idempotency/store/memory`    | `MemoryIdempotencyStore`, for one process: development and tests        |
+| `@caffeinejs/idempotency/store/encrypted` | `EncryptedIdempotencyStore`, which seals what another store keeps       |
+| `@caffeinejs/idempotency/testing`         | `idempotencyStoreContract`, the checks a custom store must pass         |
 
 ## HTTP
 
@@ -169,22 +169,29 @@ Without a transaction, a crash between the effect and the completion lets a retr
 record in the transaction that writes the effect makes both commit or roll back together:
 
 ```ts
-@HTTPIdempotent()
-@Status(201)
-@Post('/', p => [p.context(), p.body()])
-async create(ctx: IContext, body: PaymentRequest): Promise<Payment> {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const payment = await insertPayment(client, body)
-    await executionOf(ctx)!.complete(payment, { transaction: client, status: 201 })
-    await client.query('COMMIT')
-    return payment
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
+@Controller('/payments', [$i.provide(HTTPIdempotencyContext)])
+class PaymentsController {
+  constructor(private readonly idempotency: Provider<HTTPIdempotencyContext>) {}
+
+  @HTTPIdempotent()
+  @Status(201)
+  @Post('/', p => [p.body()])
+  async create(body: PaymentRequest): Promise<Payment> {
+    // Read before the first await, and kept: once the request is over, the container no longer resolves it.
+    const execution = this.idempotency.get().execution!
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const payment = await insertPayment(client, body)
+      await execution.complete(payment, { transaction: client, status: 201 })
+      await client.query('COMMIT')
+      return payment
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
   }
 }
 ```
@@ -193,9 +200,11 @@ Roll the transaction back whenever `complete` rejects, whatever the error: it re
 once the handler timeout fired, or when the lease was taken over. Pass the client that ran `BEGIN`, never the pool,
 which `PostgresIdempotencyStore` refuses. In a request, the body is JSON: the route's response serializer for the
 status writes it, so a field its schema leaves out is never stored. A string, bytes, a `Blob`, a stream, a `Response`,
-a promise and a content type that is not JSON are refused. Set the response headers on `ctx` before the call: the
-allowed ones are stored with the body, and a response that goes out under that status sends the same bytes a retry
-replays. In a service method the execution is `IdempotencyContext.execution`; in a request it is `executionOf(ctx)`.
+a promise and a content type that is not JSON are refused. Set the response headers on the request's context before
+the call: the allowed ones are stored with the body, and a response that goes out under that status sends the same
+bytes a retry replays. In a service method the execution is `IdempotencyContext.execution`, the innermost idempotent
+call's; in a request it is `HTTPIdempotencyContext.execution`, the request's own, read before the handler's first
+`await`.
 
 Once the transactional `complete` succeeds, the transaction decides. The value returned, or the response that goes
 out, is not stored over it, and a rollback lets the lease lapse so a retry runs the work again. In a request that
