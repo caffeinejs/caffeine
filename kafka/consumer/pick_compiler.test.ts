@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { KafkaMessage } from './config.js'
+import type { KafkaMessage } from '../config.js'
 import type { KafkaContext } from './context.js'
 import { compileArgs } from './pick_compiler.js'
 import { $k } from './pickers.js'
@@ -24,14 +24,7 @@ function message(): KafkaMessage {
   }
 }
 
-describe('kafka pickers', () => {
-  it('produces correctly tagged descriptors', () => {
-    expect($k.value()).toEqual({ type: 'kafka:value' })
-    expect($k.key()).toEqual({ type: 'kafka:key' })
-    expect($k.header('trace')).toEqual({ type: 'kafka:header', name: 'trace' })
-    expect($k.message()).toEqual({ type: 'kafka:message' })
-  })
-
+describe('compileArgs', () => {
   it('compiles the whole message by default (no params)', async () => {
     const msg = message()
     expect(await compileArgs(undefined)(msg, ctx)).toEqual([msg])

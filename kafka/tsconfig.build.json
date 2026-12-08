@@ -8,9 +8,6 @@
       "path": "../di/tsconfig.build.json"
     },
     {
-      "path": "../messaging/tsconfig.build.json"
-    },
-    {
       "path": "../std/tsconfig.build.json"
     },
     {

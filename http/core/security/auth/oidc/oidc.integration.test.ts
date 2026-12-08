@@ -22,6 +22,7 @@ import { authentication } from '../../security.js'
 import { encodeSession, claimsToSession } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
 import { nowSeconds } from '../internal/series_token.js'
+import type { OIDCAuthenticationOptions } from './options.js'
 
 const SESSION_SECRET = 'oidc-integration-test-secret-32ch!!'
 const CLIENT_ID = 'oidc-test-client-id'
@@ -37,10 +38,12 @@ function makeOIDCApp(
     basePath,
     callbackURL = CALLBACK_URL,
     gate,
+    onFail,
   }: {
     basePath?: string
     callbackURL?: string
     gate?: HTTPPluginConfigurer<AuthenticationGateBuilder>
+    onFail?: OIDCAuthenticationOptions['onFail']
   } = {},
 ) {
   const builder = createWebApplication({ adapter: node() })
@@ -63,6 +66,9 @@ function makeOIDCApp(
             .issuer(ISSUER)
           if (jwksResolver) {
             opts.jwksResolver(jwksResolver)
+          }
+          if (onFail) {
+            opts.onFail(onFail)
           }
         }),
       ),
@@ -172,12 +178,13 @@ describe('OIDC integration', () => {
       )
     }
 
-    it('valid callback → 302 to returnTo + session cookie set', async () => {
+    it("valid callback → 302 to returnTo, session cookie set, the flow's state cookie cleared and onFail not run", async () => {
       const nonce = 'valid-nonce'
       mockTokenEndpoint(nonce)
 
       const stateCookie = await makeStateCookie(nonce)
-      const app = makeOIDCApp(jwksResolver)
+      const onFail = vi.fn()
+      const app = makeOIDCApp(jwksResolver, { onFail })
       await app.bootstrap()
 
       const res = await app.request(`${CALLBACK_PATH}?code=code&state=oidc-st`, {
@@ -187,6 +194,9 @@ describe('OIDC integration', () => {
       expect(res.status).toBe(302)
       expect(res.headers.get('location')).toBe('/dashboard')
       expect(res.headers.get('set-cookie')).toContain('__Host-oidc_Google_session=')
+      const cleared = res.headers.getSetCookie().find(c => c.startsWith('__Host-oidc_Google_state.oidc-st='))
+      expect(cleared).toMatch(/^__Host-oidc_Google_state\.oidc-st=;.*Max-Age=0/i)
+      expect(onFail).not.toHaveBeenCalled()
     })
 
     /**

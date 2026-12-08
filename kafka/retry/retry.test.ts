@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { Minute } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
-import { blockingRetry, type RetryDelivery, retryTopics, sharedRetryTopic } from './strategy.js'
+import { blockingRetry, type RetryDelivery, retryTopics } from './retry.js'
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -36,6 +37,7 @@ class FakeDelivery implements RetryDelivery {
   readonly recovered: unknown[] = []
   readonly commits: Array<'success' | 'advance'> = []
   slept = false
+  readonly controller = new AbortController()
 
   readonly #script: Script
 
@@ -55,6 +57,10 @@ class FakeDelivery implements RetryDelivery {
     this.invocations++
     this.#script.behavior(this.currentAttempt)
     return Promise.resolve()
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal
   }
 
   classify(error: unknown, attempt: number): boolean {
@@ -86,6 +92,10 @@ class FakeDelivery implements RetryDelivery {
     return Promise.resolve()
   }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('blockingRetry', () => {
   it('re-invokes until the handler succeeds, then commits the success', async () => {
@@ -128,6 +138,30 @@ describe('blockingRetry', () => {
   it('declares no extra topics', () => {
     expect(blockingRetry({ attempts: 3 }).topics('orders')).toEqual([])
   })
+
+  it('stops at an aborted backoff without recovering or committing, so the record is redelivered', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const delivery = new FakeDelivery({ behavior: throwing('always') })
+    const reason = new Error('stopping')
+
+    const dispatched = blockingRetry({ attempts: 2, backoff: { type: 'fixed', delay: 1 * Minute } }).dispatch(delivery)
+    let outcome: { rejected: unknown } | 'resolved' | 'pending' = 'pending'
+    dispatched.then(
+      () => {
+        outcome = 'resolved'
+      },
+      (error: unknown) => {
+        outcome = { rejected: error }
+      },
+    )
+    delivery.controller.abort(reason)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(outcome).toEqual({ rejected: reason })
+    expect(delivery.invocations).toBe(1)
+    expect(delivery.recovered).toEqual([])
+    expect(delivery.commits).toEqual([])
+  })
 })
 
 describe('retryTopics', () => {
@@ -143,6 +177,7 @@ describe('retryTopics', () => {
   })
 
   it('forwards a retryable failure to the next retry topic with journey headers', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000_000 })
     const delivery = new FakeDelivery({ initialAttempt: 1, behavior: throwing('boom') })
 
     await retryTopics({ attempts: 3, backoff: { type: 'fixed', delay: 50 } }).dispatch(delivery)
@@ -153,7 +188,7 @@ describe('retryTopics', () => {
     expect(forward.topic).toBe('orders-retry-0')
     expect(forward.headers?.['x-retry-attempt']).toBe('2')
     expect(forward.headers?.['x-exception-class']).toBe('ErrBoom')
-    expect(Number(forward.headers?.['x-retry-not-before'])).toBeGreaterThan(Date.now())
+    expect(forward.headers?.['x-retry-not-before']).toBe(String(1_000_000 + 50))
     expect(delivery.commits).toEqual(['advance'])
     expect(delivery.recovered).toHaveLength(0)
   })
@@ -175,23 +210,5 @@ describe('retryTopics', () => {
 
     expect(delivery.commits).toEqual(['success'])
     expect(delivery.forwards).toHaveLength(0)
-  })
-})
-
-describe('sharedRetryTopic', () => {
-  it('declares a single retry topic', () => {
-    const strategy = sharedRetryTopic({ attempts: 3, backoff: { type: 'fixed', delay: 10 } })
-
-    expect(strategy.topics('orders')).toEqual([{ topic: 'orders-retry', delay: 0, partitions: undefined }])
-  })
-
-  it('forwards back to the one topic incrementing the attempt', async () => {
-    const delivery = new FakeDelivery({ initialAttempt: 2, behavior: throwing('boom') })
-
-    await sharedRetryTopic({ attempts: 4, backoff: { type: 'fixed', delay: 5 } }).dispatch(delivery)
-
-    expect(delivery.forwards).toHaveLength(1)
-    expect(delivery.forwards[0].topic).toBe('orders-retry')
-    expect(delivery.forwards[0].headers?.['x-retry-attempt']).toBe('3')
   })
 })

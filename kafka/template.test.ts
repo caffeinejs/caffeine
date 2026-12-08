@@ -1,4 +1,5 @@
 import type { Container } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
 import { describe, it, expect } from 'vitest'
 
 import type { KafkaClients, ProducerClient, ResolvedKafkaConfig } from './config.js'
@@ -39,6 +40,8 @@ function fakeRuntime(): { runtime: KafkaRuntime; sent: Sent[]; created: () => nu
     brokers: ['localhost:9092'],
     clientId: 'test',
     ackMode: 'auto',
+    fallbackMode: 'earliest',
+    drainTimeout: 20 * Second,
     serializers: {},
     deserializers: {},
     topicProvisioning: { autoCreate: true, partitions: 1, replicas: 1 },

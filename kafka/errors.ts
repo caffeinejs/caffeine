@@ -1,3 +1,4 @@
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 /** Base error for the Kafka integration. */
@@ -75,9 +76,44 @@ export class ErrKafkaNackExhausted extends ErrKafka {
 }
 
 /**
- * Thrown when the integration is used without a broker address. Where the brokers are set depends on whether the
- * feature or a binder asked, so the solutions come from the throw site.
+ * Thrown at start when listeners sharing a group id disagree on `autocommit`, or set it outside `ackMode: 'auto'`.
+ * Kafka commits per group, so one listener's setting would change another's delivery.
  */
+export class ErrKafkaAutocommitConflict extends ErrKafka {
+  constructor(message: string) {
+    super(message, 'ERR_KAFKA_AUTOCOMMIT_CONFLICT')
+    this.name = 'ErrKafkaAutocommitConflict'
+  }
+}
+
+/** Thrown when `drainTimeout` is not a positive duration a timer can wait (at most 2147483647ms). */
+export class ErrKafkaInvalidDrainTimeout extends ErrKafka {
+  constructor(timeout: Duration) {
+    super(
+      errMessage(`Cannot configure Kafka drainTimeout: ${timeout}ms is not a positive duration of at most 2147483647ms`)
+        .solutions('Set drainTimeout to a positive duration, such as 20 * Second')
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidDrainTimeout)
+        .build(),
+      'ERR_KAFKA_INVALID_DRAIN_TIMEOUT',
+    )
+    this.name = 'ErrKafkaInvalidDrainTimeout'
+  }
+}
+
+/** Carried by the container's `error` event when a consumer's message stream ends while the container runs. */
+export class ErrKafkaStreamEnded extends ErrKafka {
+  constructor(groupId: string) {
+    super(
+      errMessage(`Cannot consume Kafka group "${groupId}": the message stream ended while the container was running`)
+        .reference('@caffeinejs/kafka', ErrKafkaStreamEnded)
+        .build(),
+      'ERR_KAFKA_STREAM_ENDED',
+    )
+    this.name = 'ErrKafkaStreamEnded'
+  }
+}
+
+/** Thrown when the integration is used without a broker address. The solutions come from the throw site. */
 export class ErrKafkaMissingBrokers extends ErrKafka {
   constructor(...solutions: string[]) {
     super(

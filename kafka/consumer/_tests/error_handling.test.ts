@@ -1,14 +1,13 @@
 import { createApplication } from '@caffeinejs/application'
 import { describe, expect, it } from 'vitest'
 
-import { deferred, FakeBroker } from './broker.testkit.js'
-import type { KafkaMessage } from './config.js'
-import { KafkaContext } from './context.js'
-import { KafkaHandler } from './decorators/kafka_handler.js'
-import { KafkaListener } from './decorators/kafka_listener.js'
-import { KafkaParams } from './decorators/kafka_params.js'
-import { Kafka } from './plugin.js'
-import { KafkaTemplate } from './template.js'
+import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
+import type { KafkaMessage } from '../../config.js'
+import { KafkaHandler } from '../../decorators/kafka_handler.js'
+import { KafkaListener } from '../../decorators/kafka_listener.js'
+import { KafkaParams } from '../../decorators/kafka_params.js'
+import { KafkaTemplate } from '../../template.js'
+import { KafkaContext } from '../context.js'
 
 const GROUP = 'ep-group'
 
@@ -107,13 +106,11 @@ describe('error pipeline', () => {
     retryState = { attempts: 0, done: deferred(), commits: () => 0, committed: [] }
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(
-        k =>
-          k
-            .brokers('b')
-            .groupId(GROUP)
-            .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
-        { clients: broker.clients() },
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
     )
     const built = app
@@ -131,15 +128,13 @@ describe('error pipeline', () => {
     const observed = deferred<unknown>()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(
-        k =>
-          k
-            .brokers('b')
-            .groupId(GROUP)
-            .retry({ attempts: 2, backoff: { type: 'fixed', delay: 1 } })
-            .deadLetter()
-            .onError(error => observed.resolve(error)),
-        { clients: broker.clients() },
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 2, backoff: { type: 'fixed', delay: 1 } })
+          .deadLetter()
+          .onError(error => observed.resolve(error)),
       ),
     )
     const built = app
@@ -161,15 +156,13 @@ describe('error pipeline', () => {
     notRetryState = { attempts: 0, onError: deferred() }
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(
-        k =>
-          k
-            .brokers('b')
-            .groupId(GROUP)
-            .retry({ attempts: 5, backoff: { type: 'fixed', delay: 1 } })
-            .notRetryable(ErrPoison)
-            .onError(error => notRetryState.onError.resolve(error)),
-        { clients: broker.clients() },
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 5, backoff: { type: 'fixed', delay: 1 } })
+          .notRetryable(ErrPoison)
+          .onError(error => notRetryState.onError.resolve(error)),
       ),
     )
     const built = app
@@ -192,14 +185,12 @@ describe('error pipeline', () => {
       committed: [],
     }
     const app = createApplication({}).install(
-      Kafka(
-        k =>
-          k
-            .brokers('b')
-            .groupId(GROUP)
-            .ackMode('record')
-            .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
-        { clients: broker.clients() },
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .ackMode('record')
+          .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
     )
     const built = app
@@ -219,7 +210,7 @@ describe('error pipeline', () => {
     manualDone = deferred()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(k => k.brokers('b').groupId(GROUP).ackMode('manual'), { clients: broker.clients() }),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).ackMode('manual')),
     )
     const built = app
     await built.run()
@@ -236,14 +227,12 @@ describe('error pipeline', () => {
     nackState = { attempts: 0, done: deferred() }
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(
-        k =>
-          k
-            .brokers('b')
-            .groupId(GROUP)
-            .ackMode('manual')
-            .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
-        { clients: broker.clients() },
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .ackMode('manual')
+          .retry({ attempts: 3, backoff: { type: 'fixed', delay: 1 } }),
       ),
     )
     const built = app
