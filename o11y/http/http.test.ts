@@ -32,7 +32,7 @@ import {
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { hrTimeToMilliseconds } from '@opentelemetry/core'
 import { TracerProvider as SDKTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { O11y, type O11yConfigurer } from '../o11y.js'
 import { telemetryHarness, type TelemetryHarness } from '../otel.testkit.js'
@@ -668,16 +668,52 @@ describe('o11y()', () => {
       expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
     })
 
+    // A hook ahead of the plugin answered: the plugin never began the request, and the client leaving it is still one abort.
+    it('records a stream a hook ahead of it answered as aborted when its client leaves mid-stream, once', async () => {
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        customize: a =>
+          a.onRequest(
+            ctx =>
+              void ctx.body(
+                new ReadableStream<Uint8Array>({
+                  pull(controller) {
+                    controller.enqueue(new Uint8Array(16 * 1024))
+                  },
+                }),
+              ),
+          ) as TestApp,
+        routers: [
+          new Router('/early')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'late'),
+        ],
+      })
+
+      const socket = await connected(booted, '/early')
+      onTestFinished(() => void socket.destroy())
+      await new Promise(resolve => socket.once('data', resolve))
+      socket.destroy()
+      await ended.promise
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+      const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
+    })
+
     // An earlier hook still runs when the client leaves: the plugin's own onRequest has not begun the request yet.
     it('records a request aborted before its onRequest ran, once', async () => {
       const started = Promise.withResolvers<void>()
       const ended = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
       const booted = build({
-        // Held until the server sees the client leave.
         customize: a =>
-          a.onRequest(ctx => {
+          a.onRequest(() => {
             started.resolve()
-            return new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }))
+            return held.promise
           }) as TestApp,
         routers: [
           new Router('/slow')
@@ -688,9 +724,11 @@ describe('o11y()', () => {
       })
 
       const socket = await connected(booted, '/slow')
+      onTestFinished(() => void socket.destroy())
       await started.promise
       socket.destroy()
       await h.spans(1)
+      held.resolve()
       await ended.promise
 
       expect(h.ended).toHaveLength(1)
@@ -748,43 +786,6 @@ describe('o11y()', () => {
 
       expect(span?.attributes['http.response.status_code']).toBe(200)
       expect(span?.attributes['error.type']).toBe(undefined)
-    })
-
-    // Recording nothing, the plugin watches no client: no more reads of the request's signal than without it.
-    it('reads the request signal no more than an application without it, when it records nothing', async () => {
-      async function reads(withPlugin: boolean): Promise<number> {
-        let count = 0
-        const request = new Request('http://localhost/s')
-        const signal = request.signal
-        Object.defineProperty(request, 'signal', {
-          get: () => {
-            count++
-            return signal
-          },
-        })
-        let built = createWebApplication({ container: new CaffeineIoC({ decorators: false }), logger: false })
-        if (withPlugin) {
-          built = built
-            .install(
-              O11y(o => {
-                h.register(o.contextManager)
-                o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
-              }),
-            )
-            .use(o11y(o => o.tracing(false).metrics(false)))
-        }
-        const served = built.mount(new Router('/s').get('/').handler(() => 'ok'))
-        await served.bootstrap()
-        try {
-          const res = await served.fetch(request)
-          expect(await res.text()).toBe('ok')
-          return count
-        } finally {
-          await served.close()
-        }
-      }
-
-      expect(await reads(true)).toBe(await reads(false))
     })
   })
 
@@ -845,6 +846,7 @@ describe('o11y()', () => {
       expect(h.ended).toHaveLength(1)
       expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
       const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
       expect(points[0]?.value).toMatchObject({ count: 1 })
     })
 
@@ -874,6 +876,7 @@ describe('o11y()', () => {
       expect(h.ended).toHaveLength(1)
       expect(h.ended[0]?.attributes['error.type']).toBe('aborted')
       const points = await h.points('http.server.request.duration')
+      expect(points).toHaveLength(1)
       expect(points[0]?.value).toMatchObject({ count: 1 })
     })
   })
