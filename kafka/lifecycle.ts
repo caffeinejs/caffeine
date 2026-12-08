@@ -1,7 +1,7 @@
 import type { ContainerOps, OnBootstrap, OnDestroy } from '@caffeinejs/di'
 
+import type { KafkaListenerContainer } from './consumer/consumer.js'
 import { ErrKafkaUnknownInstance } from './errors.js'
-import type { KafkaListenerContainer } from './listener_container.js'
 import { DEFAULT_INSTANCE, Keys } from './symbols.js'
 
 /**
@@ -31,8 +31,17 @@ export class KafkaLifecycle implements OnBootstrap, OnDestroy {
       }
     }
 
-    for (const engine of engines) {
-      await engine.start()
+    // A failure part-way stops the instances already started before it is reported: the start failure is the cause,
+    // so an error stopping must not replace it.
+    const started: KafkaListenerContainer[] = []
+    try {
+      for (const engine of engines) {
+        started.push(engine)
+        await engine.start()
+      }
+    } catch (error) {
+      await Promise.allSettled(started.map(engine => engine.stop()))
+      throw error
     }
   }
 

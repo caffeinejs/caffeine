@@ -3,10 +3,10 @@ import { HealthIndicator, type HealthReport, up } from '@caffeinejs/application/
 import { CaffeineIoC, token } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
+import { KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, ProducerClient } from './config.js'
+import type { KafkaContainerStatus } from './consumer/consumer.js'
 import { KafkaHealthIndicator } from './health.js'
-import type { KafkaContainerStatus } from './listener_container.js'
-import { Kafka } from './plugin.js'
 import { Keys } from './symbols.js'
 
 function containerWith(statuses: Record<string, KafkaContainerStatus>): CaffeineIoC {
@@ -92,7 +92,7 @@ class Database extends HealthIndicator {
 // check of its own lost Kafka's readiness without a word. Readiness is now something each instance asks for.
 describe('Kafka(k => k.health())', () => {
   it('registers no indicator unless an instance asks for one', async () => {
-    const app = createApplication({}).install(Kafka(k => k.brokers('localhost:9092'), { clients: noopClients() }))
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('localhost:9092')))
     await app.bootstrap()
 
     expect(app.container.has(KafkaHealthIndicator)).toBe(false)
@@ -102,7 +102,7 @@ describe('Kafka(k => k.health())', () => {
 
   it('registers the indicator next to one the application bound', async () => {
     const app = createApplication({}).install(
-      Kafka(k => k.brokers('localhost:9092').health(), { clients: noopClients() }),
+      KafkaWithClients(noopClients(), k => k.brokers('localhost:9092').health()),
     )
     app.container.bind(Database, t => t.toSelf().extends(HealthIndicator))
     await app.bootstrap()
@@ -116,8 +116,8 @@ describe('Kafka(k => k.health())', () => {
 
   it('reports only the instances that asked for it', async () => {
     const app = createApplication({})
-      .install(Kafka(k => k.brokers('localhost:9092').health(), { clients: noopClients() }))
-      .install(Kafka('audit', k => k.brokers('localhost:9092'), { clients: noopClients() }))
+      .install(KafkaWithClients(noopClients(), k => k.brokers('localhost:9092').health()))
+      .install(KafkaWithClients(noopClients(), 'audit', k => k.brokers('localhost:9092')))
     await app.bootstrap()
 
     expect(Object.keys(app.container.get(KafkaHealthIndicator).check().data ?? {})).toEqual(['default'])

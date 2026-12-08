@@ -1,3 +1,5 @@
+import type { Feature } from '@caffeinejs/application'
+
 import type {
   AdminClient,
   ConsumerClient,
@@ -5,10 +7,22 @@ import type {
   KafkaClients,
   KafkaConsumerEvent,
   KafkaDeserializers,
+  KafkaFallbackMode,
   KafkaMessage,
   KafkaOutboundMessage,
   TopicSpec,
 } from './config.js'
+import { KafkaBuilder } from './kafka_builder.js'
+import type { KafkaConfigurer } from './plugin.js'
+import { DEFAULT_INSTANCE } from './symbols.js'
+
+/** One call to a fake consumer's `consume`, as the engine made it. */
+export interface ConsumeCall {
+  groupId: string
+  topics: string[]
+  autocommit?: boolean | number
+  fallbackMode?: KafkaFallbackMode
+}
 
 /** Options controlling the in-memory broker's behaviour. */
 export interface FakeBrokerOptions {
@@ -16,26 +30,62 @@ export interface FakeBrokerOptions {
   applyDeserializers?: boolean
   /** Existing topics' partition counts, returned by the fake admin's `partitionCounts` (retry-topic inheritance). */
   partitions?: Record<string, number>
+  /** Makes `consume` reject for a group: `attempt` is the 1-based consume count of that group id. */
+  consumeError?: (groupId: string, attempt: number) => Error | undefined
+  /** When true, a commit lands only on {@link FakeBroker.releaseCommits}; until then its promise stays pending. */
+  holdCommits?: boolean
+  /** When set, every consumer's `close()` waits for it before it resolves. */
+  closeGate?: Promise<void>
+  /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
+  consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
 }
 
 type RawDeserializer = (data?: unknown, headers?: unknown, message?: unknown) => unknown
 
-class FakeStream implements ConsumerStream {
-  readonly topics: Set<string>
-  readonly #deserializers?: KafkaDeserializers
-  readonly #committed: KafkaMessage[]
-  #queue: KafkaMessage[] = []
-  #waiters: Array<(r: IteratorResult<KafkaMessage>) => void> = []
-  #closed = false
+interface StreamHooks {
+  /** `gone` tells, when the commit is issued and again when it lands, whether its stream was closed or destroyed. */
+  onCommit(message: KafkaMessage, gone: () => boolean): Promise<void>
+  onDelivered(message: KafkaMessage): void
+}
 
-  constructor(topics: string[], committed: KafkaMessage[], deserializers?: KafkaDeserializers) {
+interface LiveConsumer {
+  readonly listeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]>
+}
+
+class FakeStream implements ConsumerStream {
+  readonly groupId: string
+  readonly topics: Set<string>
+  readonly #hooks: StreamHooks
+  readonly #deserializers?: KafkaDeserializers
+  #queue: KafkaMessage[] = []
+  #waiters: Array<{ resolve: (r: IteratorResult<KafkaMessage>) => void; reject: (error: unknown) => void }> = []
+  #closed = false
+  #destroyed = false
+  #paused = false
+  #ended = false
+  #failure?: { error: unknown }
+
+  constructor(groupId: string, topics: string[], hooks: StreamHooks, deserializers?: KafkaDeserializers) {
+    this.groupId = groupId
     this.topics = new Set(topics)
-    this.#committed = committed
+    this.#hooks = hooks
     this.#deserializers = deserializers
   }
 
-  deliver(out: KafkaOutboundMessage): void {
-    if (this.#closed) {
+  get isClosed(): boolean {
+    return this.#closed
+  }
+
+  get isPaused(): boolean {
+    return this.#paused
+  }
+
+  pause(): void {
+    this.#paused = true
+  }
+
+  deliver(out: KafkaOutboundMessage, offset: bigint): void {
+    if (this.#closed || this.#ended) {
       return
     }
 
@@ -55,35 +105,53 @@ class FakeStream implements ConsumerStream {
       value: out.value,
       topic: out.topic,
       partition,
-      offset: 0n,
+      offset,
       timestamp: 0n,
       headers,
       headerEntries: Array.from(headers.entries()),
       leaderEpoch: 0,
       metadata: {},
-      commit: () => {
-        this.#committed.push(message)
-      },
+      commit: () => this.#hooks.onCommit(message, () => this.#closed || this.#destroyed),
       toJSON: () => ({}) as never,
     }
 
     const deserialize = this.#deserializers?.value as RawDeserializer | undefined
     if (deserialize !== undefined) {
-      message.value = deserialize(out.value, headers, { topic: out.topic, partition, offset: 0n }) as never
+      message.value = deserialize(out.value, headers, { topic: out.topic, partition, offset }) as never
     }
 
     const waiter = this.#waiters.shift()
     if (waiter !== undefined) {
-      waiter({ value: message, done: false })
+      waiter.resolve({ value: message, done: false })
+      this.#hooks.onDelivered(message)
     } else {
       this.#queue.push(message)
+    }
+  }
+
+  /** Rejects the pending or next read with `error`. */
+  fail(error: unknown): void {
+    this.#ended = true
+    const waiter = this.#waiters.shift()
+    if (waiter !== undefined) {
+      waiter.reject(error)
+    } else {
+      this.#failure = { error }
+    }
+  }
+
+  /** Ends the pending or next read, without closing the stream. */
+  end(): void {
+    this.#ended = true
+    for (const waiter of this.#waiters.splice(0)) {
+      waiter.resolve({ value: undefined as unknown as KafkaMessage, done: true })
     }
   }
 
   close(): Promise<void> {
     this.#closed = true
     for (const waiter of this.#waiters.splice(0)) {
-      waiter({ value: undefined as unknown as KafkaMessage, done: true })
+      waiter.resolve({ value: undefined as unknown as KafkaMessage, done: true })
     }
     return Promise.resolve()
   }
@@ -91,14 +159,28 @@ class FakeStream implements ConsumerStream {
   [Symbol.asyncIterator](): AsyncIterator<KafkaMessage> {
     return {
       next: (): Promise<IteratorResult<KafkaMessage>> => {
-        const queued = this.#queue.shift()
-        if (queued !== undefined) {
-          return Promise.resolve({ value: queued, done: false })
-        }
         if (this.#closed) {
           return Promise.resolve({ value: undefined as unknown as KafkaMessage, done: true })
         }
-        return new Promise(resolve => this.#waiters.push(resolve))
+        if (this.#failure !== undefined) {
+          const { error } = this.#failure
+          this.#failure = undefined
+          return Promise.reject(error)
+        }
+        if (this.#ended) {
+          return Promise.resolve({ value: undefined as unknown as KafkaMessage, done: true })
+        }
+        const queued = this.#queue.shift()
+        if (queued !== undefined) {
+          this.#hooks.onDelivered(queued)
+          return Promise.resolve({ value: queued, done: false })
+        }
+        return new Promise((resolve, reject) => this.#waiters.push({ resolve, reject }))
+      },
+      // Leaving a `for await` early destroys a real stream: its commits still queued are lost.
+      return: (): Promise<IteratorResult<KafkaMessage>> => {
+        this.#destroyed = true
+        return Promise.resolve({ value: undefined as unknown as KafkaMessage, done: true })
       },
     }
   }
@@ -108,70 +190,175 @@ class FakeStream implements ConsumerStream {
 export class FakeBroker {
   readonly streams: FakeStream[] = []
   readonly committed: KafkaMessage[] = []
+  readonly lateCommits: KafkaMessage[] = []
   readonly sent: KafkaOutboundMessage[] = []
   readonly createdTopics: TopicSpec[] = []
-  readonly deletedTopics: string[] = []
-  // A retained per-topic log so a consumer created after a message was produced (e.g. the dead-letter manager)
-  // still reads it — the real broker's persistence, approximated.
-  readonly #log = new Map<string, KafkaOutboundMessage[]>()
-  readonly #eventListeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]> = []
+  readonly consumes: ConsumeCall[] = []
+  readonly closed: string[] = []
+  /** The records streams handed to their readers, in order. */
+  readonly delivered: KafkaMessage[] = []
+  /** Producers created and not yet closed. */
+  openProducers = 0
+  // A retained log per topic and partition: a record's offset is its index in its partition log, so a consumer
+  // created after a message was produced reads from its group's committed position — the real broker's
+  // persistence, approximated.
+  readonly #log = new Map<string, Map<number, KafkaOutboundMessage[]>>()
+  // Per group, the next offset to read of each `topic:partition` (the last committed offset + 1).
+  readonly #positions = new Map<string, Map<string, bigint>>()
+  readonly #liveConsumers = new Set<LiveConsumer>()
   readonly #applyDeserializers: boolean
   readonly #partitions: Record<string, number>
+  readonly #consumeError?: (groupId: string, attempt: number) => Error | undefined
+  readonly #holdCommits: boolean
+  readonly #closeGate?: Promise<void>
+  readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
+  #heldCommits: Array<() => void> = []
+  #waits: Array<() => boolean> = []
 
   constructor(options: FakeBrokerOptions = {}) {
     this.#applyDeserializers = options.applyDeserializers ?? false
     this.#partitions = options.partitions ?? {}
+    this.#consumeError = options.consumeError
+    this.#holdCommits = options.holdCommits ?? false
+    this.#closeGate = options.closeGate
+    this.#consumeGate = options.consumeGate
   }
 
-  /** Fires a normalized lifecycle event to every consumer listener (drives lifecycle/status tests). */
+  /** Fires a normalized lifecycle event to every live consumer's listeners (drives lifecycle/status tests). */
   fireEvent(event: KafkaConsumerEvent, groupId = 'g'): void {
-    for (const [registered, listener] of this.#eventListeners) {
-      if (registered === event) {
-        listener({ groupId })
+    for (const consumer of this.#liveConsumers) {
+      for (const [registered, listener] of consumer.listeners) {
+        if (registered === event) {
+          listener({ groupId })
+        }
       }
     }
   }
 
+  /** Appends a record to its partition log and delivers it to every open stream on its topic, as a producer's send does. */
+  produce(message: KafkaOutboundMessage): void {
+    const partition = message.partition ?? 0
+    let partitions = this.#log.get(message.topic)
+    if (partitions === undefined) {
+      partitions = new Map()
+      this.#log.set(message.topic, partitions)
+    }
+    let records = partitions.get(partition)
+    if (records === undefined) {
+      records = []
+      partitions.set(partition, records)
+    }
+    const offset = BigInt(records.length)
+    records.push(message)
+    for (const stream of this.streams) {
+      if (stream.topics.has(message.topic)) {
+        stream.deliver(message, offset)
+      }
+    }
+    this.#settle()
+  }
+
+  /** Resolves once `count` records of `topic` have been committed, with those records. */
+  committedOn(topic: string, count: number): Promise<readonly KafkaMessage[]> {
+    return this.#until(() => this.committed.filter(m => m.topic === topic), count)
+  }
+
+  /** Resolves once `count` records have been sent to `topic`, with those records. */
+  sentTo(topic: string, count: number): Promise<readonly KafkaOutboundMessage[]> {
+    return this.#until(() => this.sent.filter(m => m.topic === topic), count)
+  }
+
+  /** Resolves once `groupId` has made `count` consume calls (rejected calls count), with those calls. */
+  consumesOf(groupId: string, count: number): Promise<readonly ConsumeCall[]> {
+    return this.#until(() => this.consumes.filter(c => c.groupId === groupId), count)
+  }
+
+  /** Resolves once streams have handed out `count` records of `topic` to their readers, with those records. */
+  deliveredTo(topic: string, count: number): Promise<readonly KafkaMessage[]> {
+    return this.#until(() => this.delivered.filter(m => m.topic === topic), count)
+  }
+
+  /** Lands every commit held by `holdCommits`, in order. */
+  releaseCommits(): void {
+    for (const land of this.#heldCommits.splice(0)) {
+      land()
+    }
+  }
+
+  /** Makes the newest open stream of `groupId` reject its pending or next read with `error`. */
+  failStream(groupId: string, error: unknown): void {
+    this.#newestOpenStream(groupId).fail(error)
+  }
+
+  /** Makes the newest open stream of `groupId` end its pending or next read. */
+  endStream(groupId: string): void {
+    this.#newestOpenStream(groupId).end()
+  }
+
   clients(): KafkaClients {
     return {
-      createProducer: () => ({
-        send: (options: { messages: KafkaOutboundMessage[] }) => {
-          for (const message of options.messages) {
-            this.sent.push(message)
-            const log = this.#log.get(message.topic) ?? []
-            log.push(message)
-            this.#log.set(message.topic, log)
-            for (const stream of this.streams) {
-              if (stream.topics.has(message.topic)) {
-                stream.deliver(message)
-              }
+      createProducer: () => {
+        this.openProducers++
+        return {
+          send: (options: { messages: KafkaOutboundMessage[] }) => {
+            for (const message of options.messages) {
+              this.sent.push(message)
+              this.produce(message)
             }
-          }
-          return Promise.resolve()
-        },
-        close: () => Promise.resolve(),
-      }),
-      createConsumer: (): ConsumerClient => ({
-        consume: options => {
-          const stream = new FakeStream(
-            options.topics,
-            this.committed,
-            this.#applyDeserializers ? options.deserializers : undefined,
-          )
-          this.streams.push(stream)
-          // Replay any retained records for the subscribed topics, so late consumers still see them.
-          for (const topic of options.topics) {
-            for (const message of this.#log.get(topic) ?? []) {
-              stream.deliver(message)
+            return Promise.resolve()
+          },
+          close: () => {
+            this.openProducers--
+            return Promise.resolve()
+          },
+        }
+      },
+      createConsumer: (_config, groupId): ConsumerClient => {
+        const live: LiveConsumer = { listeners: [] }
+        this.#liveConsumers.add(live)
+        return {
+          consume: async options => {
+            this.consumes.push({
+              groupId,
+              topics: [...options.topics],
+              autocommit: options.autocommit,
+              fallbackMode: options.fallbackMode,
+            })
+            this.#settle()
+            const attempt = this.consumes.filter(c => c.groupId === groupId).length
+            await this.#consumeGate?.(groupId, attempt)
+            const error = this.#consumeError?.(groupId, attempt)
+            if (error !== undefined) {
+              throw error
             }
-          }
-          return Promise.resolve(stream)
-        },
-        close: () => Promise.resolve(),
-        on: (event, listener) => {
-          this.#eventListeners.push([event, listener as (payload: { groupId: string }) => void])
-        },
-      }),
+
+            const stream = new FakeStream(
+              groupId,
+              options.topics,
+              {
+                onCommit: (message, gone) => this.#commit(groupId, message, gone),
+                onDelivered: message => {
+                  this.delivered.push(message)
+                  this.#settle()
+                },
+              },
+              this.#applyDeserializers ? options.deserializers : undefined,
+            )
+            this.streams.push(stream)
+            this.#replay(stream, groupId, options.topics, options.fallbackMode)
+            return stream
+          },
+          close: async () => {
+            await this.#closeGate
+            live.listeners.length = 0
+            this.#liveConsumers.delete(live)
+            this.closed.push(groupId)
+          },
+          on: (event, listener) => {
+            live.listeners.push([event, listener as (payload: { groupId: string }) => void])
+          },
+        }
+      },
       createAdmin: (): AdminClient => ({
         createTopics: (topics: TopicSpec[]) => {
           this.createdTopics.push(...topics)
@@ -186,16 +373,98 @@ export class FakeBroker {
           }
           return Promise.resolve(counts)
         },
-        deleteTopics: (topics: string[]) => {
-          this.deletedTopics.push(...topics)
-          for (const topic of topics) {
-            this.#log.delete(topic)
-          }
-          return Promise.resolve()
-        },
         close: () => Promise.resolve(),
       }),
     }
+  }
+
+  // Replays each subscribed partition from the group's position. A partition without a position follows the
+  // fallback mode: `earliest` replays it all, `latest` (and the library default, `undefined`) nothing, `fail` fails
+  // the stream.
+  #replay(stream: FakeStream, groupId: string, topics: string[], fallbackMode: KafkaFallbackMode | undefined): void {
+    const positions = this.#positions.get(groupId)
+    for (const topic of topics) {
+      const logged = this.#log.get(topic)
+      const count = Math.max(this.#partitions[topic] ?? 1, ...[...(logged?.keys() ?? [])].map(p => p + 1))
+      for (let partition = 0; partition < count; partition++) {
+        const position = positions?.get(`${topic}:${partition}`)
+        let from: number
+        if (position !== undefined) {
+          from = Number(position)
+        } else if (fallbackMode === 'earliest') {
+          from = 0
+        } else if (fallbackMode === 'fail') {
+          stream.fail(new Error('no committed offset'))
+          return
+        } else {
+          continue
+        }
+        for (const [index, record] of (logged?.get(partition) ?? []).slice(from).entries()) {
+          stream.deliver(record, BigInt(from + index))
+        }
+      }
+    }
+  }
+
+  #newestOpenStream(groupId: string): FakeStream {
+    const stream = this.streams.findLast(s => s.groupId === groupId && !s.isClosed)
+    if (stream === undefined) {
+      throw new Error(`No open stream for group "${groupId}"`)
+    }
+    return stream
+  }
+
+  #commit(groupId: string, message: KafkaMessage, gone: () => boolean): Promise<void> {
+    if (!this.#holdCommits) {
+      this.#land(groupId, message, gone())
+      return Promise.resolve()
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    this.#heldCommits.push(() => {
+      this.#land(groupId, message, gone())
+      resolve()
+    })
+    return promise
+  }
+
+  // A commit whose stream is gone by the time it lands is lost, as on a real broker: it is kept in `lateCommits`.
+  #land(groupId: string, message: KafkaMessage, late: boolean): void {
+    if (late) {
+      this.lateCommits.push(message)
+      this.#settle()
+      return
+    }
+    this.committed.push(message)
+    let positions = this.#positions.get(groupId)
+    if (positions === undefined) {
+      positions = new Map()
+      this.#positions.set(groupId, positions)
+    }
+    const key = `${message.topic}:${message.partition}`
+    const next = message.offset + 1n
+    if (next > (positions.get(key) ?? 0n)) {
+      positions.set(key, next)
+    }
+    this.#settle()
+  }
+
+  #settle(): void {
+    this.#waits = this.#waits.filter(wait => !wait())
+  }
+
+  #until<T>(read: () => readonly T[], count: number): Promise<readonly T[]> {
+    const { promise, resolve } = Promise.withResolvers<readonly T[]>()
+    const check = (): boolean => {
+      if (read().length < count) {
+        return false
+      }
+      resolve(read())
+      return true
+    }
+    if (!check()) {
+      this.#waits.push(check)
+    }
+    return promise
   }
 }
 
@@ -206,4 +475,22 @@ export function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } 
     resolve = res
   })
   return { promise, resolve }
+}
+
+/** `Kafka(...)` over the given clients instead of real ones, to drive the integration without a broker. */
+export function KafkaWithClients<C = unknown>(clients: KafkaClients, configure?: KafkaConfigurer<C>): Feature<C>
+export function KafkaWithClients<C = unknown>(
+  clients: KafkaClients,
+  instance: string,
+  configure?: KafkaConfigurer<C>,
+): Feature<C>
+export function KafkaWithClients<C = unknown>(
+  clients: KafkaClients,
+  instanceOrConfigure?: string | KafkaConfigurer<C>,
+  maybeConfigure?: KafkaConfigurer<C>,
+): Feature<C> {
+  const named = typeof instanceOrConfigure === 'string'
+  const instance = named ? instanceOrConfigure : DEFAULT_INSTANCE
+  const configure = named ? maybeConfigure : instanceOrConfigure
+  return new KafkaBuilder<C>(clients, instance, configure)
 }

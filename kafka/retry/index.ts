@@ -1,9 +1,12 @@
 export {
-  type DeadLetterManager,
-  deadLetterManager,
-  type DeadLetterManagerOptions,
-  type DeadLetterRecord,
-} from './dead_letter_manager.js'
+  type BackOff,
+  type DeadLetterOptions,
+  deadLetterRecoverer,
+  type ErrorClassifier,
+  type KafkaRecoverer,
+  type RecoverContext,
+  type RetryPolicy,
+} from './error_handling.js'
 export {
   blockingRetry,
   type RetryDelivery,
@@ -11,5 +14,4 @@ export {
   type RetryTopic,
   type RetryTopicOptions,
   retryTopics,
-  sharedRetryTopic,
-} from './strategy.js'
+} from './retry.js'

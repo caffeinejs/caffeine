@@ -1,5 +1,5 @@
-import type { RetryPolicy } from '../error_handling.js'
-import type { RetryStrategy } from '../retry/strategy.js'
+import type { RetryPolicy } from '../retry/error_handling.js'
+import type { RetryStrategy } from '../retry/retry.js'
 import { configureListener } from './registrar.js'
 
 // A RetryStrategy has a `dispatch` method; a RetryPolicy is a plain `{ attempts, backoff? }` object.
@@ -9,8 +9,8 @@ function isStrategy(value: RetryPolicy | RetryStrategy): value is RetryStrategy 
 
 /**
  * Sets a per-listener retry policy or strategy, overriding the instance default from `.install(Kafka(k => k.retry(...)))`.
- * A {@link RetryPolicy} becomes blocking retry; pass a strategy (`retryTopics(...)`, `sharedRetryTopic(...)`, or a
- * custom one) for non-blocking retry on just this listener.
+ * A {@link RetryPolicy} becomes blocking retry; pass a strategy (`retryTopics(...)` or a custom
+ * one) for non-blocking retry on just this listener.
  *
  * ```ts
  * @KafkaListener({ topic: 'orders' })
