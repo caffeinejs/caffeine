@@ -63,6 +63,15 @@ describe('resolveBunServerSettings', () => {
     )
   })
 
+  it('refuses sendTimeout and names the Node adapter', () => {
+    const message = refusal({ sendTimeout: 20_000 })
+
+    expect(message.split('\n')[0]).toBe(
+      'Cannot build the server: "sendTimeout" is not a setting of the Bun application',
+    )
+    expect(message).toContain('to serve on a Node server')
+  })
+
   it('accepts http2 and http1 as booleans', () => {
     expect(resolveBunServerSettings({ http2: true, http1: false })).toMatchObject({ http2: true, http1: false })
     expect(resolveBunServerSettings({ http2: false, http1: true })).toMatchObject({ http2: false, http1: true })

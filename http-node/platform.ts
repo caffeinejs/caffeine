@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events'
 import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
 import { Socket } from 'node:net'
-import { finished, pipeline, Readable, Transform } from 'node:stream'
+import { finished, pipeline, Readable, Writable } from 'node:stream'
 import { pipeline as pipelineTo } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import type { TLSSocket } from 'node:tls'
@@ -25,7 +25,7 @@ import {
   type SendHooks,
   type ServerPlatform,
 } from '@caffeinejs/http/platform'
-import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
+import { KiB, MiB, type ByteSize } from '@caffeinejs/std/bytes'
 import { Second, type Duration } from '@caffeinejs/std/duration'
 
 /** The response of one request a Node server received, over HTTP/1.1 or HTTP/2. */
@@ -91,9 +91,14 @@ const LINGER_TIME: Duration = 5 * Second
  * in flight does not shrink with it.
  */
 const LINGER_BYTES: ByteSize = 64 * MiB
+/** The largest write a streamed answer makes: a larger chunk goes out in pieces of this size. */
+const WRITE_SIZE: ByteSize = 64 * KiB
 
-/** The Node platform of one server: `logger` hears of a streamed answer whose source failed. */
-export function createNodePlatform(logger: Logger): NodePlatform {
+/**
+ * The Node platform of one server: `logger` hears of a streamed answer whose source failed, and a write of a streamed
+ * answer that has not gone `sendTimeout` after it started cuts the answer.
+ */
+export function createNodePlatform(logger: Logger, sendTimeout: Duration): NodePlatform {
   const platform: NodePlatform = {
     name: 'node',
     lingering: new WeakSet(),
@@ -137,6 +142,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
           trailers,
           hooks,
           logger,
+          sendTimeout,
         )
         return
       }
@@ -145,7 +151,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       if (payload instanceof ReadableStream) {
         // Through a Node stream, not the web stream itself: `pipeline` reads what a `drain` event carries as a
         // failure when it pumps a web stream, and an in-process response hands `drain` the size it wants.
-        pipeTo(res, Readable.fromWeb(payload as WebReadableStream<Uint8Array>), hooks, logger)
+        pipeTo(res, Readable.fromWeb(payload as WebReadableStream<Uint8Array>), hooks, logger, sendTimeout)
       } else {
         end(res, payload ?? undefined)
         // A body already whole needs nothing of its request once Node holds it, as on the fetch platform: released at
@@ -158,11 +164,11 @@ export function createNodePlatform(logger: Logger): NodePlatform {
       const trailers = trailersOf(x.res, head)
       if (trailers !== undefined) {
         writeHead(x.res, head.status, trailerHead(x.res, head, trailers))
-        sendTrailing(x.res, stream as NodeJS.ReadableStream, trailers, hooks, logger)
+        sendTrailing(x.res, stream as NodeJS.ReadableStream, trailers, hooks, logger, sendTimeout)
         return
       }
       writeHead(x.res, head.status, head.headers as OutgoingHttpHeaders)
-      pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger)
+      pipeTo(x.res, stream as NodeJS.ReadableStream, hooks, logger, sendTimeout)
     },
   }
 
@@ -180,8 +186,17 @@ function reportFailure(res: NodeResponse, logger: Logger): (err: Error | null | 
   }
 }
 
-/** Pipes a streamed answer to `res`, logging a failure that is not the client leaving. */
-function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHooks, logger: Logger): void {
+/**
+ * Pipes a streamed answer to `res`, logging a failure that is not the client leaving. A write the client takes none of
+ * for `sendTimeout` cuts it ({@link writeClock}).
+ */
+function pipeTo(
+  res: NodeResponse,
+  source: NodeJS.ReadableStream,
+  hooks: SendHooks,
+  logger: Logger,
+  sendTimeout: Duration,
+): void {
   const failed = reportFailure(res, logger)
 
   // `pipeline` throws on a response already destroyed: the source is dropped and the answer ends cut.
@@ -194,7 +209,12 @@ function pipeTo(res: NodeResponse, source: NodeJS.ReadableStream, hooks: SendHoo
 
   hooks.cancelWith(() => destroy(res))
 
-  pipeline(source, whileConnected(res), res as NodeJS.WritableStream, failed)
+  pipeline(source, whileConnected(res, writeClock(res, sendTimeout), true), err => {
+    failed(err)
+    if (err !== null && err !== undefined) {
+      failWith(res, err)
+    }
+  })
 
   // A stream may still read from the scope until it ends.
   onceClose(res, () => hooks.sent(!cutShort(res)))
@@ -220,7 +240,8 @@ function trailerHead(res: NodeResponse, head: ResponseHead, trailers: ResponseTr
 
 /**
  * Writes the body, then the trailers, then ends the response: the trailers are computed once the last chunk has been
- * written to it. The answer has left when the response finishes; one that closes first was cut.
+ * written to it. The answer has left when the response finishes; one that closes first was cut. A write the client
+ * takes none of for `sendTimeout`, the end included, cuts it ({@link writeClock}).
  */
 function sendTrailing(
   res: NodeResponse,
@@ -228,6 +249,7 @@ function sendTrailing(
   trailers: ResponseTrailers,
   hooks: SendHooks,
   logger: Logger,
+  sendTimeout: Duration,
 ): void {
   const failed = reportFailure(res, logger)
   if (destroyed(res)) {
@@ -250,14 +272,19 @@ function sendTrailing(
   answerOf(res).once('finish', () => sent(ended))
   onceClose(res, () => sent(!cutShort(res)))
 
-  pipelineTo(source, whileConnected(res), res as NodeJS.WritableStream, { end: false })
+  const clock = writeClock(res, sendTimeout)
+  pipelineTo(source, whileConnected(res, clock, false))
+    .catch((err: Error) => {
+      failWith(res, err)
+      throw err
+    })
     .then(() => trailers.values())
     .then(values => {
       // A response the client left takes nothing more.
       if (!destroyed(res)) {
         res.addTrailers(values)
         ended = true
-        end(res)
+        endTimed(res, clock, () => undefined)
       }
     })
     .catch((err: Error) => {
@@ -266,26 +293,148 @@ function sendTrailing(
     })
 }
 
+/** Times the writes to one response that have not gone yet. */
+interface WriteClock {
+  /** A write was handed to the response. */
+  begin(): void
+  /** The oldest write not gone yet has gone. */
+  done(): void
+}
+
 /**
- * Passes a streamed answer on while its connection stands. Node's response takes writes after its socket is gone, until
- * the socket's close event runs: a source that always has a chunk ready would be read and dropped without end, and that
- * event, the whole event loop with it, would never run. The pipe fails as a client that left fails it, and the source is
- * cancelled.
+ * Times the writes to `res` that have not gone yet, oldest first: the oldest, once it has waited `sendTimeout` from the
+ * moment it became the oldest, cuts `res`, as a client that left cuts it. An HTTP/1 response queued behind another on
+ * its connection waits for its turn: its writes are timed from the moment it owns the socket.
  */
-function whileConnected(res: NodeResponse): Transform {
-  return new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
+function writeClock(res: NodeResponse, sendTimeout: Duration): WriteClock {
+  const limit = Math.ceil(sendTimeout)
+  let pending = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const queued = (): boolean => !(res instanceof Http2ServerResponse) && res.socket === null
+  const arm = (): void => {
+    if (!queued()) {
+      timer = setTimeout(() => cut(res), limit)
+    }
+  }
+  if (queued()) {
+    ;(res as EventEmitter).once('socket', () => {
+      if (pending > 0) {
+        arm()
+      }
+    })
+  }
+  onceClose(res, () => clearTimeout(timer))
+  return {
+    begin: () => {
+      pending++
+      if (pending === 1) {
+        arm()
+      }
+    },
+    done: () => {
+      pending--
+      clearTimeout(timer)
+      if (pending > 0) {
+        arm()
+      }
+    },
+  }
+}
+
+/**
+ * Passes a streamed answer on to `res` while its connection stands. Node's response takes writes after its socket is
+ * gone, until the socket's close event runs: a source that always has a chunk ready would be read and dropped without
+ * end, and that event, the whole event loop with it, would never run. The pipe fails as a client that left fails it,
+ * and the source is cancelled; it fails the same way once `res` closes before it has finished.
+ *
+ * A chunk over {@link WRITE_SIZE} is written in pieces of that size, each timed by `clock`. A piece that would leave
+ * more than {@link WRITE_SIZE} waiting in `res` is written once what waits has gone. Ends `res` once the pipe ends if
+ * `ends` is set.
+ */
+function whileConnected(res: NodeResponse, clock: WriteClock, ends: boolean): Writable {
+  let outstanding = 0
+  let whenIdle: (() => void) | undefined
+  const gone = (): void => {
+    outstanding--
+    clock.done()
+    if (outstanding === 0 && whenIdle !== undefined) {
+      const resume = whenIdle
+      whenIdle = undefined
+      resume()
+    }
+  }
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
       if (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true) {
-        callback(
-          Object.assign(new Error('The client left before the answer was sent'), {
-            code: 'ERR_STREAM_PREMATURE_CLOSE',
-          }),
-        )
+        callback(leftEarly())
         return
       }
-      callback(null, chunk)
+      let at = 0
+      const more = (): void => {
+        while (at < chunk.length) {
+          const size = Math.min(WRITE_SIZE, chunk.length - at)
+          if (outstanding > 0 && res.writableLength + size > WRITE_SIZE) {
+            whenIdle = more
+            return
+          }
+          const piece = size === chunk.length ? chunk : chunk.subarray(at, at + size)
+          at += size
+          outstanding++
+          clock.begin()
+          write(res, piece, gone)
+        }
+        callback()
+      }
+      more()
+    },
+    final(callback) {
+      if (ends) {
+        endTimed(res, clock, () => callback())
+      } else {
+        callback()
+      }
     },
   })
+  onceClose(res, () => {
+    if (!sink.writableFinished) {
+      sink.destroy(leftEarly())
+    }
+  })
+  return sink
+}
+
+/** Ends `res`, timing its end by `clock`, and calls `gone` once the answer has left. */
+function endTimed(res: NodeResponse, clock: WriteClock, gone: () => void): void {
+  clock.begin()
+  answerOf(res).once('finish', () => {
+    clock.done()
+    gone()
+  })
+  end(res)
+}
+
+/** Destroys `res` with the failure of the pipe that fed it, as the pipe destroys its own end. */
+function failWith(res: NodeResponse, err: Error): void {
+  if (res instanceof Http2ServerResponse) {
+    res.destroy(err)
+  } else {
+    res.destroy(err)
+  }
+}
+
+/** The failure of a pipe whose client left. */
+function leftEarly(): Error {
+  return Object.assign(new Error('The client left before the answer was sent'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+}
+
+// Cuts a streamed answer whose client takes none of it. An HTTP/2 stream is destroyed with a failure, so `cutShort`
+// sees it cut though its end was written: its socket reports the stream's failure.
+function cut(res: NodeResponse): void {
+  if (res instanceof Http2ServerResponse) {
+    res.stream.destroy(leftEarly())
+  } else {
+    res.destroy()
+  }
 }
 
 /**
@@ -1190,6 +1339,15 @@ function writeHead(
   headers: OutgoingHttpHeaders,
 ): void {
   res.writeHead(status, headers)
+}
+
+// The two response classes have different write() overloads, so the call branches by response type.
+function write(res: NodeResponse, chunk: Uint8Array, gone: () => void): void {
+  if (res instanceof Http2ServerResponse) {
+    res.write(chunk, gone)
+  } else {
+    res.write(chunk, gone)
+  }
 }
 
 // The two response classes have different end() overloads, so the call branches by response type.

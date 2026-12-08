@@ -16,6 +16,8 @@ export type { HTTPServer } from '../core/server/server.js'
 export {
   assertObjectSections,
   isOptions,
+  isTimeout,
+  MAX_TIMEOUT,
   NODE_SECTIONS,
   resolveServerSettings,
   SOCKET_SECTIONS,

@@ -108,8 +108,8 @@ const SETTINGS = [
   'bodyLimit',
   'schemaCompiler',
 ]
-/** The settings sections the Node adapter takes: what Node itself configures. */
-export const NODE_SECTIONS: ReadonlySet<string> = new Set(['listen', 'http', 'https', 'http2'])
+/** The settings the Node adapter takes beyond the engine's; `sendTimeout` only it takes. */
+export const NODE_SECTIONS: ReadonlySet<string> = new Set(['listen', 'http', 'https', 'http2', 'sendTimeout'])
 /** The sections every adapter that listens takes: where, and the TLS it serves. */
 export const SOCKET_SECTIONS: ReadonlySet<string> = new Set(['listen', 'https'])
 

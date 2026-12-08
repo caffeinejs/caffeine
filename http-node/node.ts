@@ -28,12 +28,12 @@ export type NodeAdapter = ServerAdapter<NodeServerSettings, NodeHTTPServer, List
 export function node(): NodeAdapter {
   return {
     [kHosting]: settings => {
-      const { engine, listen, createServer } = resolveNodeServerSettings(settings)
+      const { engine, listen, createServer, sendTimeout } = resolveNodeServerSettings(settings)
 
       return {
         settings: engine,
         serve: async (server, context, customize) => {
-          const platform = createNodePlatform(context.logger)
+          const platform = createNodePlatform(context.logger, sendTimeout)
           const http = createServer((_req, res) => serveNode(server, platform, res))
           // Tracked first: a callback may make the server listen, and every connection it then accepts must be one a
           // close can end.
