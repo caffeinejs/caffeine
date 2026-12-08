@@ -46,6 +46,7 @@ function makeCtx(
     cookies: Record<string, string>
     query: Record<string, string>
     headers: Record<string, string>
+    signal: AbortSignal
   }> = {},
 ): {
   ctx: IContext
@@ -76,6 +77,7 @@ function makeCtx(
       query: (key?: string) => (key === undefined ? query : query[key]),
       header: (name?: string) => (name === undefined ? headers : headers[name]),
     },
+    signal: overrides.signal ?? new AbortController().signal,
     cookie,
     deleteCookie,
     redirect,
@@ -1336,7 +1338,7 @@ describe('OIDCAuthenticationHandler', () => {
 
         const outages: Array<[string, () => unknown]> = [
           ['is unreachable', () => Promise.reject(new Error('connect ECONNREFUSED 10.0.0.7:443'))],
-          ['answers with an error status', () => ({ ok: false, status: 503 })],
+          ['answers with an error status', () => ({ ok: false, status: 503, body: null })],
           [
             'answers with a page that is not JSON',
             () => ({ ok: true, json: () => Promise.reject(new Error('<html>')) }),
@@ -1356,7 +1358,7 @@ describe('OIDCAuthenticationHandler', () => {
         })
 
         it('has nothing to go on with when the very first fetch fails', async () => {
-          const provider = providerThatGoesDown(() => ({ ok: false, status: 503 }))
+          const provider = providerThatGoesDown(() => ({ ok: false, status: 503, body: null }))
           provider.down = true
 
           const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
@@ -1372,7 +1374,7 @@ describe('OIDCAuthenticationHandler', () => {
           vi.useFakeTimers({ toFake: ['Date'] })
 
           try {
-            const provider = providerThatGoesDown(() => ({ ok: false, status: 503 }))
+            const provider = providerThatGoesDown(() => ({ ok: false, status: 503, body: null }))
             const handler = new OIDCAuthenticationHandler(
               'OIDC',
               makeBaseOptions({ jwksResolver, discoveryCacheTTL: 0 }),
@@ -1800,7 +1802,9 @@ describe('OIDCAuthenticationHandler', () => {
             }
             if (url === USERINFO) {
               seen.push((opts?.headers as Record<string, string>)?.Authorization ?? '')
-              return { ok: status < 400, status, json: () => Promise.resolve(userInfo) }
+              return status < 400
+                ? { ok: true, status, json: () => Promise.resolve(userInfo) }
+                : new Response(null, { status })
             }
             if (opts?.method === 'POST') {
               const idToken = await signIDToken(nonce)
@@ -1942,6 +1946,138 @@ describe('OIDCAuthenticationHandler', () => {
         })
 
         await expect(handler.processCallback(ctx)).rejects.toThrow('user info endpoint returned 503')
+      })
+    })
+
+    // The provider's answer arrives after the client has left: the sign-in stops there, not at `httpTimeout`.
+    describe('the request signal', () => {
+      const USERINFO = `${ISSUER}/userinfo`
+      const LEFT = new Error('client left')
+
+      /** A provider whose `silent` endpoint answers only when the call is aborted. */
+      function providerSilentAt(silent: 'token' | 'userinfo', nonce: string): Promise<void> {
+        let reached!: () => void
+        const requested = new Promise<void>(resolve => (reached = resolve))
+        const never = (opts?: RequestInit) =>
+          new Promise<never>((_, reject) => {
+            const signal = opts!.signal!
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+            reached()
+          })
+
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (url: string, opts?: RequestInit) => {
+            if (url.includes('.well-known')) {
+              return {
+                ok: true,
+                json: () => Promise.resolve({ ...DISCOVERY_DOCUMENT, userinfo_endpoint: USERINFO }),
+              }
+            }
+            if (url === USERINFO) {
+              return silent === 'userinfo' ? never(opts) : Response.json({ sub: 'user123' })
+            }
+            if (opts?.method === 'POST') {
+              if (silent === 'token') {
+                return never(opts)
+              }
+              const idToken = await signIDToken(nonce)
+              return {
+                ok: true,
+                json: () => Promise.resolve({ id_token: idToken, access_token: 'at', token_type: 'Bearer' }),
+              }
+            }
+            return { ok: false, status: 404, body: null }
+          }),
+        )
+
+        return requested
+      }
+
+      it.each(['token', 'userinfo'] as const)(
+        'stops waiting for the %s endpoint once the client has left',
+        async silent => {
+          const requested = providerSilentAt(silent, 'n')
+          const handler = new OIDCAuthenticationHandler(
+            'OIDC',
+            makeBaseOptions({ jwksResolver, httpTimeout: 60 * Second, getClaimsFromUserInfoEndpoint: true }),
+          )
+          const request = new AbortController()
+          const { ctx } = makeCtx({
+            signal: request.signal,
+            cookies: { '__oidc_state.st': await makeStateCookie('n') },
+            query: { code: 'c', state: 'st' },
+          })
+
+          const outcome = expect(handler.processCallback(ctx)).rejects.toThrow('client left')
+          await requested
+          request.abort(LEFT)
+
+          await outcome
+        },
+      )
+
+      it('stops reading the token answer once the client has left', async () => {
+        let reached!: () => void
+        const requested = new Promise<void>(resolve => (reached = resolve))
+        // A real body errors with the call's reason when the call is aborted: this one does too.
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (url: string, opts?: RequestInit) => {
+            if (url.includes('.well-known')) {
+              return { ok: true, json: () => Promise.resolve(DISCOVERY_DOCUMENT) }
+            }
+            const signal = opts!.signal!
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+                  reached()
+                },
+              }),
+              { status: 200 },
+            )
+          }),
+        )
+        const handler = new OIDCAuthenticationHandler(
+          'OIDC',
+          makeBaseOptions({ jwksResolver, httpTimeout: 60 * Second }),
+        )
+        const request = new AbortController()
+        const { ctx } = makeCtx({
+          signal: request.signal,
+          cookies: { '__oidc_state.st': await makeStateCookie('n') },
+          query: { code: 'c', state: 'st' },
+        })
+
+        // Reported as an abort during the call itself is: the provider sent nothing wrong.
+        const outcome = expect(handler.processCallback(ctx)).rejects.toThrow('token exchange failed: client left')
+        await requested
+        request.abort(LEFT)
+
+        await outcome
+      })
+
+      it('ends the token exchange at httpTimeout while the client waits', async () => {
+        void providerSilentAt('token', 'n')
+        const handler = new OIDCAuthenticationHandler(
+          'OIDC',
+          makeBaseOptions({ jwksResolver, httpTimeout: 50 * Millisecond }),
+        )
+        const { ctx } = makeCtx({
+          cookies: { '__oidc_state.st': await makeStateCookie('n') },
+          query: { code: 'c', state: 'st' },
+        })
+
+        const failure = await handler.processCallback(ctx).then(
+          () => undefined,
+          (e: unknown) => e as Error,
+        )
+
+        const tokenCall = vi.mocked(fetch).mock.calls.find(([, opts]) => opts?.method === 'POST')!
+        const reason = (tokenCall[1] as RequestInit).signal!.reason as Error
+        expect(reason.name).toBe('TimeoutError')
+        expect(failure?.message).toBe(`Cannot process callback for "OIDC": token exchange failed: ${reason.message}`)
       })
     })
 

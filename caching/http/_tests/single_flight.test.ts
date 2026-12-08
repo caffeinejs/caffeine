@@ -2,9 +2,9 @@ import { connect } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Controller, Get, Head, Header, Router, createWebApplication } from '@caffeinejs/http'
+import { Controller, ErrConfiguration, Get, Head, Header, Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import { type Duration, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
+import { type Duration, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
@@ -1090,5 +1090,29 @@ describe('lockTimeout', () => {
     close = () => app.close()
 
     await expect(app.bootstrap()).rejects.toThrow(/lockTimeout must be a positive duration/)
+  })
+
+  it('is refused when it is longer than a timer can wait', async () => {
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).lockTimeout(MAX_TIMER_DELAY + 1)),
+    )
+    close = () => app.close()
+
+    const failure = await app.bootstrap().catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
+    expect((failure as ErrConfiguration).message).toContain(
+      'Cannot install HTTP caching: lockTimeout must be a positive duration of at most 24d20h31m23.647s such as 250 * Millisecond, got "24d20h31m23.648s"',
+    )
+  })
+
+  it('accepts a lockTimeout of exactly the longest a timer can wait', async () => {
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).lockTimeout(MAX_TIMER_DELAY)),
+    )
+    close = () => app.close()
+
+    await expect(app.bootstrap()).resolves.toBeUndefined()
   })
 })

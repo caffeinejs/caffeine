@@ -2,7 +2,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Minute, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Backend } from './backend.js'
@@ -10,7 +10,7 @@ import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import type { DistLock } from './distlock.js'
-import { ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
 import { kDistLock } from './keys.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
@@ -151,6 +151,19 @@ describe('distlock diagnostics channels', () => {
       'error',
       'asyncEnd',
     ])
+  })
+
+  // A refused call never reaches the backend. An acquire event for it would carry no outcome, no attempts and
+  // no wait, and every metric built from the channel would read them as zero.
+  it('a refused retryDelay starts no acquisition: no acquire event', async () => {
+    const { lock } = await newApp()
+    const published = record(lock)
+
+    await expect(lock.acquire('a', { retryDelay: MAX_TIMER_DELAY + 1 })).rejects.toBeInstanceOf(
+      ErrDistLockConfiguration,
+    )
+
+    expect(published.filter(p => p.channel === 'acquire')).toHaveLength(0)
   })
 
   // `attempts` is what an acquisition histogram records; it has to agree with what the contention counter saw.

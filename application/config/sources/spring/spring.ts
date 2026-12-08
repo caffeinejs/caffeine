@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { type Duration, Second } from '@caffeinejs/std/duration'
+import { type Duration, MAX_TIMER_DELAY, Second, formatDuration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrConfig, messageOf } from '../../errors.js'
@@ -63,6 +63,20 @@ export class SpringCloudConfigSource implements ConfigSource {
     this.name = options.name ?? 'spring-cloud-config'
     this.optional = options.optional ?? false
     this.pollInterval = options.pollInterval
+
+    const timeout = options.timeout ?? 10 * Second
+    if (!(timeout > 0) || timeout > MAX_TIMER_DELAY) {
+      throw new ErrConfig(
+        errMessage(
+          `Cannot create config source "${this.name}": timeout must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}, got "${formatDuration(timeout)}"`,
+        )
+          .solutions('Pass a timeout such as 10 * Second')
+          .reference('@caffeinejs/application', ErrConfig)
+          .build(),
+        'ERR_CONFIG_SOURCE',
+      )
+    }
+
     this.#options = {
       ...options,
       baseURLs: options.baseURLs.map(url => {
@@ -73,7 +87,7 @@ export class SpringCloudConfigSource implements ConfigSource {
         return url.slice(0, end)
       }),
       retries: options.retries ?? 3,
-      timeout: options.timeout ?? 10 * Second,
+      timeout,
       includeMetadata: options.includeMetadata ?? true,
     }
   }
@@ -149,6 +163,8 @@ export class SpringCloudConfigSource implements ConfigSource {
         return (await response.json()) as ConfigServerResponse
       }
 
+      await discardBody(response)
+
       const failure = new Error(`the config server answered ${response.status} ${response.statusText} for ${url}`)
       if (response.status < 500) {
         throw failure
@@ -191,6 +207,13 @@ export class SpringCloudConfigSource implements ConfigSource {
     }
 
     return layers
+  }
+}
+
+// Nobody will read this body: an unread one holds its connection. One a reader holds is left to it.
+async function discardBody(response: Response): Promise<void> {
+  if (response.body !== null && !response.body.locked) {
+    await response.body.cancel().catch(() => undefined)
   }
 }
 

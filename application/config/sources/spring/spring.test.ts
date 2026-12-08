@@ -1,4 +1,4 @@
-import { Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Second, formatDuration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mergeLayers } from '../../merge.js'
@@ -17,6 +17,7 @@ function respond(responses: { ok: boolean; status?: number; body?: unknown }[]) 
       ok: r.ok,
       status: r.status ?? (r.ok ? 200 : 500),
       statusText: r.ok ? 'OK' : 'Internal Server Error',
+      body: null,
       json: async () => r.body,
     }
   })
@@ -142,6 +143,22 @@ describe('SpringCloudConfigSource', () => {
     }
   })
 
+  it.each([0, -1, Number.NaN, MAX_TIMER_DELAY + 1])('refuses a timeout of %s, which a timer cannot wait', timeout => {
+    expect(() => source({ name: 'remote-config', timeout })).toThrow(
+      expect.objectContaining({
+        name: 'ErrConfig',
+        code: 'ERR_CONFIG_SOURCE',
+        message: expect.stringContaining(
+          `Cannot create config source "remote-config": timeout must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}, got "${formatDuration(timeout)}"`,
+        ),
+      }),
+    )
+  })
+
+  it('accepts a timeout at the bound', () => {
+    expect(() => source({ timeout: MAX_TIMER_DELAY })).not.toThrow()
+  })
+
   it('sends the profiles comma-separated, and default when there is none', async () => {
     const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => body })
     vi.stubGlobal('fetch', fetch)
@@ -172,6 +189,38 @@ describe('SpringCloudConfigSource', () => {
 
     await expect(source({ retries: 3 }).load(context())).rejects.toThrow('answered 401')
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  // An unread body holds its connection: an answer nobody will read is cancelled.
+  it('cancels the body of a 4xx it will not read', async () => {
+    let cancelled = 0
+    const fetch = vi.fn(
+      async () =>
+        new Response(new ReadableStream({ cancel: () => void cancelled++ }), { status: 404, statusText: 'Not Found' }),
+    )
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(source({ retries: 3 }).load(context())).rejects.toThrow('answered 404')
+
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(cancelled).toBe(1)
+  })
+
+  it('cancels the body of every 5xx, the retried ones and the last', async () => {
+    let cancelled = 0
+    const fetch = vi.fn(
+      async () =>
+        new Response(new ReadableStream({ cancel: () => void cancelled++ }), {
+          status: 503,
+          statusText: 'Service Unavailable',
+        }),
+    )
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(source({ retries: 1 }).load(context())).rejects.toThrow('answered 503')
+
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(cancelled).toBe(2)
   })
 
   it('retries a 5xx, calling beforeRequest before every attempt', async () => {

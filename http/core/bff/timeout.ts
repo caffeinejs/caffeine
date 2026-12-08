@@ -1,4 +1,4 @@
-import type { Duration } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 
 import type { Call } from './call.js'
 import { ErrBFFInvalidTimeout, ErrBFFTimeout } from './errors.js'
@@ -9,11 +9,11 @@ import { ErrBFFInvalidTimeout, ErrBFFTimeout } from './errors.js'
  * The timer stays referenced. It is what settles a call that ignores the signal, and it is cleared when the
  * call settles, so it does not hold the process afterwards.
  *
- * @throws {@link ErrBFFInvalidTimeout} when `limit` is not a finite duration above zero: a `0`ms timer would abort
- * every call.
+ * @throws {@link ErrBFFInvalidTimeout} when `limit` is not a finite duration above zero and at most
+ * {@link MAX_TIMER_DELAY}: a `0`ms timer would abort every call.
  */
 export function timeout<T>(limit: Duration): (call: Call<T>) => Call<T> {
-  if (!Number.isFinite(limit) || limit <= 0) {
+  if (!Number.isFinite(limit) || limit <= 0 || limit > MAX_TIMER_DELAY) {
     throw new ErrBFFInvalidTimeout(limit)
   }
 

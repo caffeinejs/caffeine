@@ -23,6 +23,14 @@ export const Hour: Duration = 3_600_000
 export const Day: Duration = 86_400_000
 
 /**
+ * The longest delay a timer waits: 2,147,483,647 ms, about 24.8 days.
+ *
+ * A timer set longer does not wait at all. Node.js fires it after 1 ms, with a `TimeoutOverflowWarning`. Check a
+ * configurable delay against this bound before you arm a timer with it.
+ */
+export const MAX_TIMER_DELAY: Duration = 2_147_483_647 * Millisecond
+
+/**
  * JSON Schema `pattern` for duration text in configuration.
  *
  * Anchored: the grammar {@link parseDuration} reads, without a sign, so it admits no negative span.

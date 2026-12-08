@@ -10,8 +10,12 @@ export const kIdempotentExecution = contextKey<IdempotentExecution>('@caffeinejs
  * with `@Idempotent`, or the function given to `IdempotencyService.run`, completes its record inside its own
  * transaction through it.
  *
- * Inside an HTTP request protected by `idempotency()` it is `undefined`: read the execution with `executionOf(ctx)`
- * from `@caffeinejs/idempotency/http` there, and pass it down to a service used from both.
+ * Inside an HTTP request protected by `idempotency()`, and outside every idempotent call it makes, it is `undefined`:
+ * the request's own execution is `HTTPIdempotencyContext.execution`, from `@caffeinejs/idempotency/http`. Inside an
+ * idempotent call the request makes, this one is that call's, and `HTTPIdempotencyContext` still holds the request's.
+ * A service also called outside every request scope takes the execution as a parameter: in an HTTP application,
+ * resolving `HTTPIdempotencyContext` there throws `ErrOutOfScope`, and a container that serves no HTTP request has no
+ * binding for it.
  *
  * ```ts
  * @Injectable([IdempotencyContext])

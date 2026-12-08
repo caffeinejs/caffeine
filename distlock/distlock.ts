@@ -1,11 +1,12 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import { type OnDestroy } from '@caffeinejs/di'
-import type { Duration } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
 import { type Backend, type LockLease } from './backend.js'
-import { ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
   AcquireMode,
@@ -211,6 +212,18 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   #acquireTraced(key: string, options: AcquireOptions, parent?: WithLockContext): Promise<HeldLock> {
     const ttl = options.ttl ?? this.options.ttl
     const wait = options.wait ?? this.options.wait
+    const retryDelay = options.retryDelay ?? this.options.retryDelay
+
+    if (retryDelay > MAX_TIMER_DELAY) {
+      throw new ErrDistLockConfiguration(
+        errMessage(
+          `Cannot acquire lock "${key}": retry delay "${formatDuration(retryDelay)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+        )
+          .solutions('Pass a shorter delay, for example { retryDelay: 100 * Millisecond }')
+          .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+          .build(),
+      )
+    }
 
     return traced(
       acquireChannel,
@@ -302,7 +315,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         return undefined
       }
 
-      await sleep(Math.min(jittered(retryDelay, this.options.retryJitter), deadline - now), signal)
+      await sleep(Math.min(jittered(retryDelay, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY), signal)
     }
   }
 

@@ -6,6 +6,7 @@ import {
   type OutgoingHttpHeaders,
   type Settings,
 } from 'node:http2'
+import type { Writable } from 'node:stream'
 
 import type { Served } from './serve.js'
 
@@ -113,12 +114,33 @@ async function writeBody(
     stream.end(body)
   } else {
     for await (const chunk of body) {
-      if (!stream.write(chunk)) {
-        await new Promise<void>(resolve => stream.once('drain', resolve))
+      if (stream.destroyed) {
+        return
+      }
+      if (!stream.write(chunk) && (stream.destroyed || (await writable(stream)) !== 'drain')) {
+        return
       }
     }
     stream.end()
   }
+}
+
+/** Resolves with the event that ended the wait for `stream` to take more; leaves no listener behind. */
+function writable(stream: Writable): Promise<'drain' | 'error' | 'close'> {
+  return new Promise(resolve => {
+    const settle = (event: 'drain' | 'error' | 'close') => () => {
+      stream.off('drain', onDrain)
+      stream.off('error', onError)
+      stream.off('close', onClose)
+      resolve(event)
+    }
+    const onDrain = settle('drain')
+    const onError = settle('error')
+    const onClose = settle('close')
+    stream.on('drain', onDrain)
+    stream.on('error', onError)
+    stream.on('close', onClose)
+  })
 }
 
 /** Resolves with the first GOAWAY the server sends on `session`. */

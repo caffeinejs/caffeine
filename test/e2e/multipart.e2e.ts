@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from 'node:child_process'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, type Hash } from 'node:crypto'
 import { once } from 'node:events'
 import { createReadStream, createWriteStream, openAsBlob } from 'node:fs'
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
@@ -43,6 +43,44 @@ async function fileSha256(path: string): Promise<string> {
     hash.update(chunk as Buffer)
   }
   return hash.digest('hex')
+}
+
+/** Resolves once `stream` can take more or has closed; rejects with its error; leaves no listener behind. */
+function drained(stream: Writable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      stream.off('drain', onDone)
+      stream.off('error', onError)
+      stream.off('close', onDone)
+    }
+    const onDone = () => {
+      leave()
+      resolve()
+    }
+    const onError = (err: Error) => {
+      leave()
+      reject(err)
+    }
+    stream.on('drain', onDone)
+    stream.on('error', onError)
+    stream.on('close', onDone)
+  })
+}
+
+/** Writes `size` random bytes to `out` in 64 KiB chunks, waiting out backpressure, and feeds each chunk to `hash`. */
+async function writeRandomFile(out: Writable, size: number, hash: Hash): Promise<void> {
+  for (let written = 0; written < size; written += 64 * KiB) {
+    const chunk = randomBytes(64 * KiB)
+    hash.update(chunk)
+    if (!out.write(chunk)) {
+      await drained(out)
+      if (out.destroyed) {
+        throw new Error('the file stream closed before the upload was written')
+      }
+    }
+  }
+  out.end()
+  await once(out, 'finish')
 }
 
 function routes(dir: string): Router<any, any, any, any, any>[] {
@@ -184,16 +222,7 @@ describe('multipart uploads from real clients', () => {
   it('streams a 256 MiB local file posted with openAsBlob to disk, byte for byte', async () => {
     const path = join(dir, 'backup.tar')
     const hash = createHash('sha256')
-    const out = createWriteStream(path)
-    for (let written = 0; written < 256 * MiB; written += 64 * KiB) {
-      const chunk = randomBytes(64 * KiB)
-      hash.update(chunk)
-      if (!out.write(chunk)) {
-        await once(out, 'drain')
-      }
-    }
-    out.end()
-    await once(out, 'finish')
+    await writeRandomFile(createWriteStream(path), 256 * MiB, hash)
 
     const form = new FormData()
     form.append('note', 'nightly')
@@ -483,5 +512,24 @@ describe('multipart uploads over HTTP/2', () => {
       vi.useRealTimers()
       await timed.close()
     }
+  })
+})
+
+describe('writeRandomFile', () => {
+  it('rejects when the file stream is destroyed while it waits out backpressure', async () => {
+    const out = createWriteStream(join(dir, 'destroyed.bin'))
+    const write = out.write.bind(out) as (chunk: Buffer) => boolean
+    // The first write that reports backpressure is the one that ends the stream.
+    out.write = ((chunk: Buffer) => {
+      const accepted = write(chunk)
+      if (!accepted) {
+        out.destroy()
+      }
+      return accepted
+    }) as typeof out.write
+
+    await expect(writeRandomFile(out, 256 * MiB, createHash('sha256'))).rejects.toThrow(
+      'the file stream closed before the upload was written',
+    )
   })
 })
