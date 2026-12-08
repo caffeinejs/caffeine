@@ -118,6 +118,8 @@ export interface KafkaConfig {
    * How many failed deliveries of one record recovery may have before the engine treats the record as recovered and
    * commits it. Unset: under `record` and `manual` ack modes, a record whose recovery fails stays uncommitted until
    * recovery succeeds, and is read again as {@link KafkaConfig.recoverer} describes.
+   *
+   * Counted while the record's partition stays with this consumer: a partition it loses starts the count over.
    */
   maxRecoveryFailures?: number
   /**

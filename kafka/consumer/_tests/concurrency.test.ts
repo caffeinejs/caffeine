@@ -1,6 +1,6 @@
 import { type Application, createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
@@ -198,13 +198,25 @@ class Script {
     return promise
   }
 
-  async handle(ctx: KafkaContext): Promise<void> {
-    const value = String(ctx.value)
+  /** A gate the test opens, opened by `releaseAll` too, so a failed test never leaves a close waiting on it. */
+  gate(): PromiseWithResolvers<void> {
+    const gate = Promise.withResolvers<void>()
+    this.#gates.push(gate)
+    return gate
+  }
+
+  /** Waits for the release of the next hold of `value`, if any, as a handler of it does. */
+  async wait(value: string): Promise<void> {
     const gate = this.#holds.get(value)?.shift()
     if (gate !== undefined) {
       gate.started.resolve()
       await gate.held.promise
     }
+  }
+
+  async handle(ctx: KafkaContext): Promise<void> {
+    const value = String(ctx.value)
+    await this.wait(value)
     this.handled.push(value)
     this.#waits = this.#waits.filter(wait => !wait())
 
@@ -260,6 +272,33 @@ scenario('late-revoke', 'plr')
 scenario('failed-drain', 'pfd')
 scenario('auto-ack', 'paa')
 scenario('stale-reject', 'psr')
+scenario('revoked-recover', 'prv')
+scenario('recount', 'prc')
+scenario('auto-reacquired', 'pra')
+scenario('revoked-forward', 'pfw')
+scenario('auto-join', 'paj')
+scenario('skipped-commit', 'psk')
+
+@KafkaHandler()
+@Profile('revoked-args')
+class RevokedArgs {
+  @KafkaListener({ topic: 'pag', groupId: 'revoked-args-g' })
+  @KafkaParams(k => [k.context(), k.pick(() => script.wait('args'), { async: true })])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return script.handle(ctx)
+  }
+}
+
+@KafkaHandler()
+@Profile('revoked-retry')
+class RevokedRetry {
+  @KafkaListener({ topic: 'prr', groupId: 'revoked-retry-g' })
+  @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 10 * Second } })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return script.handle(ctx)
+  }
+}
 
 @KafkaHandler()
 @Profile('two-closing')
@@ -580,6 +619,226 @@ describe('the pump', () => {
     expect(offsetsOf(broker, 'prj')).toEqual([])
   })
 
+  it('does not run a record again once a join revoked its partition while it waited to retry', async () => {
+    const { broker, errors } = await start('revoked-retry')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    script.fail('x', () => new ErrBoom('again'))
+
+    broker.produce({ topic: 'prr', value: 'x' })
+    await script.until(value => value === 'x', 1)
+    await flush()
+    broker.rejoin('revoked-retry-g', { generationId: 2, assignments: [{ topic: 'prr', partitions: [1] }] })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flush()
+
+    expect(script.handled).toEqual(['x'])
+    expect(errors).toEqual([])
+  })
+
+  it('ends the retry wait of a record once a join revoked its partition', async () => {
+    const { broker } = await start('revoked-retry')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    script.fail('x', () => new ErrBoom('again'))
+
+    broker.produce({ topic: 'prr', value: 'x' })
+    await script.until(value => value === 'x', 1)
+    await flush()
+    // The only timer is the record's 10 s backoff.
+    expect(vi.getTimerCount()).toBe(1)
+    broker.rejoin('revoked-retry-g', { generationId: 2, assignments: [{ topic: 'prr', partitions: [1] }] })
+    await flush()
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('counts recovery failures afresh once a join revoked the partition', async () => {
+    const { broker, engine, errors, errored } = await start('recount', k =>
+      k.maxRecoveryFailures(2).recoverer(() => Promise.reject(new ErrBoom('down'))),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    script.fail('x', () => new ErrFatal('poison'))
+
+    // The first delivery's recovery fails once; the replay is held while a join revokes the partition.
+    broker.produce({ topic: 'prc', value: 'x' })
+    await errored
+    const replay = script.hold('x')
+    await vi.advanceTimersByTimeAsync(1000)
+    await replay.started
+    broker.rejoin('recount-g', { generationId: 2, assignments: [{ topic: 'prc', partitions: [1] }] })
+    replay.release()
+    await script.until(value => value === 'x', 2)
+    await flush()
+
+    // The partition comes back; a failed read replays x on a reopened stream.
+    broker.rejoin('recount-g', { generationId: 3, assignments: [{ topic: 'prc', partitions: [0] }] })
+    const failed = Promise.withResolvers<void>()
+    engine.on('error', () => failed.resolve())
+    broker.failStream('recount-g', new ErrBoom('read failed'))
+    await failed.promise
+    await vi.advanceTimersByTimeAsync(2000)
+    await script.until(value => value === 'x', 3)
+    await flush()
+
+    // Its first failure since the partition came back: one, below the cap of two.
+    expect(offsetsOf(broker, 'prc')).toEqual([])
+    expect(errors).toHaveLength(3)
+  })
+
+  it('commits nothing for an ack under auto of a record fetched before its partition was revoked and acquired again', async () => {
+    const { broker } = await start('auto-reacquired', k => k.ackMode('auto'))
+    script.leaveUnacked('a')
+
+    broker.produce({ topic: 'pra', value: 'a' })
+    await script.until(value => value === 'a', 1)
+    await flush()
+    broker.rejoin('auto-reacquired-g', { generationId: 2, assignments: [{ topic: 'pra', partitions: [1] }] })
+    broker.rejoin('auto-reacquired-g', { generationId: 3, assignments: [{ topic: 'pra', partitions: [0] }] })
+    await script.saved.get('a')!.ack()
+    // A record fetched after the partition came back acks as usual.
+    broker.produce({ topic: 'pra', value: 'b', headers: { 'x-ack': 'self' } })
+    await script.until(value => value === 'b', 1)
+    await flush()
+
+    expect(offsetsOf(broker, 'pra')).toEqual([1n])
+  })
+
+  it('commits nothing for an ack under auto made by a join listener of the join that revokes the partition', async () => {
+    const { broker, engine } = await start('auto-join', k => k.ackMode('auto'))
+    script.leaveUnacked('a')
+
+    broker.produce({ topic: 'paj', value: 'a' })
+    await script.until(value => value === 'a', 1)
+    await flush()
+    engine.on('join', () => {
+      void script.saved.get('a')!.ack()
+    })
+    broker.rejoin('auto-join-g', { generationId: 2, assignments: [{ topic: 'paj', partitions: [1] }] })
+    await flush()
+
+    expect(offsetsOf(broker, 'paj')).toEqual([])
+  })
+
+  it('keeps the restart backoff when the commit of the record that failed is dropped for a revoked partition', async () => {
+    let deliveries = 0
+    const { broker, engine, errored } = await start('skipped-commit', k =>
+      k.ackMode('manual').recoverer(() => Promise.reject(new ErrBoom('down'))),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    script.fail('x', () => (++deliveries === 1 ? new ErrFatal('poison') : undefined))
+    script.leaveUnacked('x')
+
+    broker.produce({ topic: 'psk', value: 'x' })
+    await errored
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('skipped-commit-g', 2)
+    await script.until(value => value === 'x', 2)
+    await flush()
+    // The late ack issues the commit; the partition is revoked and acquired again before it is made.
+    const acked = script.saved.get('x')!.ack()
+    broker.rejoin('skipped-commit-g', { generationId: 2, assignments: [{ topic: 'psk', partitions: [1] }] })
+    broker.rejoin('skipped-commit-g', { generationId: 3, assignments: [{ topic: 'psk', partitions: [0] }] })
+    await acked
+    await flush()
+    expect(offsetsOf(broker, 'psk')).toEqual([])
+
+    // No commit passed x: the second failure waits 2 s, not 1 s.
+    const second = Promise.withResolvers<void>()
+    engine.on('error', () => second.resolve())
+    broker.failStream('skipped-commit-g', new ErrBoom('read failed'))
+    await second.promise
+    let reopened = false
+    void broker.consumesOf('skipped-commit-g', 3).then(() => {
+      reopened = true
+    })
+    await vi.advanceTimersByTimeAsync(1999)
+    await flush()
+    expect(reopened).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await broker.consumesOf('skipped-commit-g', 3)
+  })
+
+  it('forwards nothing to a retry topic for a record whose partition a join revoked', async () => {
+    const { broker } = await start('revoked-forward', k =>
+      k.retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }),
+    )
+    const f = script.hold('f')
+    script.fail('f', () => new ErrBoom('again'))
+
+    broker.produce({ topic: 'pfw', value: 'f' })
+    await f.started
+    broker.rejoin('revoked-forward-g', { generationId: 2, assignments: [{ topic: 'pfw', partitions: [1] }] })
+    f.release()
+    await script.until(value => value === 'f', 1)
+    await flush()
+    await flush()
+
+    expect(broker.sent.filter(m => m.topic === 'pfw-revoked-forward-g-retry-0')).toEqual([])
+  })
+
+  it('ends the retry-topic wait of a record once a join revoked its partition', async () => {
+    const retryTopic = 'pfw-revoked-forward-g-retry-0'
+    const { broker } = await start('revoked-forward', k =>
+      k.retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    broker.produce({
+      topic: retryTopic,
+      value: 'w',
+      headers: { 'x-retry-attempt': '2', 'x-retry-not-before': String(Date.now() + 10_000) },
+    })
+    await broker.deliveredTo(retryTopic, 1)
+    await flush()
+    // The only timer is the record's wait for its not-before time.
+    expect(vi.getTimerCount()).toBe(1)
+    broker.rejoin(`revoked-forward-g.${retryTopic}`, {
+      generationId: 2,
+      assignments: [{ topic: retryTopic, partitions: [1] }],
+    })
+    await flush()
+
+    expect(vi.getTimerCount()).toBe(0)
+    expect(script.handled).toEqual([])
+  })
+
+  it('starts no handler whose partition a join revoked while its arguments resolved', async () => {
+    const { broker } = await start('revoked-args')
+    const resolving = script.hold('args')
+
+    broker.produce({ topic: 'pag', value: 'a' })
+    await resolving.started
+    broker.rejoin('revoked-args-g', { generationId: 2, assignments: [{ topic: 'pag', partitions: [1] }] })
+    resolving.release()
+    await flush()
+    await flush()
+
+    expect(script.handled).toEqual([])
+  })
+
+  it('neither recovers nor fails the consumer for a record whose partition a join revoked', async () => {
+    let recovered = 0
+    const { broker, errors } = await start('revoked-recover', k =>
+      k.recoverer(() => {
+        recovered++
+        return Promise.reject(new ErrBoom('down'))
+      }),
+    )
+    const y = script.hold('y')
+    script.fail('y', () => new ErrFatal('poison'))
+
+    broker.produce({ topic: 'prv', value: 'y' })
+    await y.started
+    broker.rejoin('revoked-recover-g', { generationId: 2, assignments: [{ topic: 'prv', partitions: [1] }] })
+    y.release()
+    await script.until(value => value === 'y', 1)
+    await flush()
+    await flush()
+
+    expect(recovered).toBe(0)
+    expect(errors).toEqual([])
+    expect(broker.closed).toEqual([])
+  })
+
   it('commits a late ack through the watermark', async () => {
     const { app, broker } = await start('late-ack', k => k.ackMode('manual').concurrency(2))
     const a = script.hold('a0')
@@ -820,7 +1079,7 @@ describe('the pump', () => {
   })
 
   it('commits nothing for an ack on one consumer while another consumer of the engine is still closing', async () => {
-    const gate = Promise.withResolvers<void>()
+    const gate = script.gate()
     const { broker, engine } = await start('two-closing', k => k.ackMode('manual'), { closeGate: gate.promise })
     script.leaveUnacked('b0')
 

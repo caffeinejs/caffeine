@@ -53,6 +53,16 @@ describe('Lanes', () => {
     expect(lanes.take()).toEqual([o2])
   })
 
+  it('starts at most concurrency records of a partition at once', () => {
+    const lanes = new Lanes(3)
+    const [o0, o1, o2, o3] = partition0(lanes, 'a', 'b', 'c', 'd')
+
+    expect(lanes.take()).toEqual([o0, o1, o2])
+    expect(lanes.take()).toEqual([])
+    expect(lanes.settle(o1, true)).toBeUndefined()
+    expect(lanes.take()).toEqual([o3])
+  })
+
   it('does not hold back a later record of a key behind a settled one', () => {
     const lanes = new Lanes(3)
     const [o0, o1, o2] = partition0(lanes, 'k1', 'k2', 'k2')
@@ -241,6 +251,59 @@ describe('Lanes', () => {
     expect(lanes.owns(record(0, 0))).toBe(true)
     lanes.rejoin(2, new Set(['t:1']))
     expect(lanes.owns(record(0, 0))).toBe(false)
-    expect(lanes.owns(record(1, 0))).toBe(true)
+    expect(lanes.owns(record(1, 0, 2))).toBe(true)
+  })
+
+  it('does not own a record fetched before its partition was revoked and acquired again', () => {
+    const lanes = new Lanes(1)
+    lanes.rejoin(1, new Set(['t:0']))
+    const before = record(0, 0, 1)
+
+    expect(lanes.owns(before)).toBe(true)
+    lanes.rejoin(2, new Set(['t:1']))
+    lanes.rejoin(3, new Set(['t:0']))
+    expect(lanes.owns(before)).toBe(false)
+    expect(lanes.owns(record(0, 1, 3))).toBe(true)
+  })
+
+  it('aborts the signal of a partition a join revokes, and not of one it keeps', () => {
+    const lanes = new Lanes(1)
+    const [p0, p1] = [record(0, 0), record(1, 0)]
+    lanes.push(p0, 'k')
+    lanes.push(p1, 'k')
+    lanes.take()
+    const [s0, s1] = [lanes.signalOf(p0), lanes.signalOf(p1)]
+
+    lanes.rejoin(2, new Set(['t:1']))
+
+    expect(s0.aborted).toBe(true)
+    expect(s1.aborted).toBe(false)
+  })
+
+  it('aborts every partition signal with the signal it was made with', () => {
+    const parent = new AbortController()
+    const lanes = new Lanes(1, parent.signal)
+    const [o0] = partition0(lanes, 'k')
+    lanes.take()
+    const signal = lanes.signalOf(o0)
+    expect(signal.aborted).toBe(false)
+
+    parent.abort()
+
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('aborts the signal of a revoked partition only once the partition is no longer owned', () => {
+    const lanes = new Lanes(1)
+    const [o0] = partition0(lanes, 'k')
+    lanes.take()
+    let ownedOnAbort: boolean | undefined
+    lanes.signalOf(o0).addEventListener('abort', () => {
+      ownedOnAbort = lanes.owns(o0)
+    })
+
+    lanes.rejoin(2, new Set(['t:1']))
+
+    expect(ownedOnAbort).toBe(false)
   })
 })

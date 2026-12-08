@@ -205,7 +205,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** How many failed deliveries of one record recovery may have before the engine commits it as recovered. */
+  /**
+   * How many failed deliveries of one record recovery may have before the engine commits it as recovered.
+   *
+   * Counted while the record's partition stays with this consumer: a partition it loses starts the count over.
+   */
   maxRecoveryFailures(count: number): this {
     this.#maxRecoveryFailures = count
     return this

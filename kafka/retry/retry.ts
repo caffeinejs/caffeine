@@ -38,8 +38,8 @@ export interface RetryDelivery {
   /** The delay (ms) the handler requested via `ctx.nack(delay)`, if any. */
   readonly nackDelay?: number
   /**
-   * Aborted when the container starts to stop. A strategy passes it to every wait; a wait it ends rejects, and the
-   * record stays uncommitted for redelivery.
+   * Aborted when the container starts to stop, the consumer fails, or a join revokes the record's partition. A strategy
+   * passes it to every wait; a wait it ends rejects, and the record stays uncommitted for redelivery.
    */
   readonly signal: AbortSignal
   /** Resets the per-attempt signal state and sets the current 1-based attempt (drives `ctx.attempt`). */

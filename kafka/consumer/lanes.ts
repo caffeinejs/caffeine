@@ -23,6 +23,9 @@ interface Lane {
   committed: bigint
   // Records the watermark passed, for late acks. Weak, so a record is kept only while something still holds it.
   readonly passed: WeakSet<KafkaMessage>
+  // Aborted when a join revokes the partition.
+  readonly abort: AbortController
+  readonly signal: AbortSignal
 }
 
 /** The group generation the library stamps on a record (`metadata.consumer.generationId`); 0 when absent. */
@@ -43,6 +46,7 @@ const laneKey = (message: KafkaMessage): string => `${message.topic}:${message.p
  */
 export class Lanes {
   readonly #concurrency: number
+  readonly #parent?: AbortSignal
   readonly #lanes = new Map<string, Lane>()
   // Running records whose partition was revoked: they settle without naming a commit.
   readonly #detached = new Set<KafkaMessage>()
@@ -50,8 +54,10 @@ export class Lanes {
   readonly #since = new Map<string, number>()
   #assigned?: ReadonlySet<string>
 
-  constructor(concurrency: number) {
+  /** `signal`, when given, aborts every partition's signal with it. */
+  constructor(concurrency: number, signal?: AbortSignal) {
     this.#concurrency = concurrency
+    this.#parent = signal
   }
 
   /** Records read and not started, plus records settled while an earlier one of their partition still runs. */
@@ -78,7 +84,9 @@ export class Lanes {
     }
     let lane = this.#lanes.get(id)
     if (lane === undefined) {
-      lane = { entries: [], highest: -1n, committed: -1n, passed: new WeakSet() }
+      const abort = new AbortController()
+      const signal = this.#parent === undefined ? abort.signal : AbortSignal.any([this.#parent, abort.signal])
+      lane = { entries: [], highest: -1n, committed: -1n, passed: new WeakSet(), abort, signal }
       this.#lanes.set(id, lane)
     }
     if (message.offset <= lane.highest) {
@@ -149,9 +157,25 @@ export class Lanes {
     return entry?.state === 'running'
   }
 
-  /** Whether this consumer owns the partition of `message`: every partition until a join assigns some. */
+  /**
+   * The signal of the record's partition: aborted when a join revokes it, or with the signal the lanes were made with.
+   * Already aborted for a record a join detached.
+   */
+  signalOf(message: KafkaMessage): AbortSignal {
+    const lane = this.#detached.has(message) ? undefined : this.#lanes.get(laneKey(message))
+    return lane?.signal ?? AbortSignal.abort()
+  }
+
+  /**
+   * Whether this consumer owns the partition of `message`, and has since the record was fetched: every partition until
+   * a join assigns some.
+   */
   owns(message: KafkaMessage): boolean {
-    return this.#assigned === undefined || this.#assigned.has(laneKey(message))
+    const id = laneKey(message)
+    if (this.#assigned !== undefined && !this.#assigned.has(id)) {
+      return false
+    }
+    return generationOf(message) >= (this.#since.get(id) ?? 0)
   }
 
   /** A late ack for a settled record. */
@@ -189,6 +213,7 @@ export class Lanes {
         this.#since.set(id, generation)
       }
     }
+    const revoked: Lane[] = []
     for (const [id, lane] of this.#lanes) {
       if (assigned.has(id)) {
         continue
@@ -198,6 +223,7 @@ export class Lanes {
           this.#detached.add(entry.message)
         }
       }
+      revoked.push(lane)
       this.#lanes.delete(id)
     }
     for (const id of this.#since.keys()) {
@@ -206,6 +232,10 @@ export class Lanes {
       }
     }
     this.#assigned = assigned
+    // Aborted last: a listener of the signal already sees the partition as revoked.
+    for (const lane of revoked) {
+      lane.abort.abort()
+    }
   }
 
   // Removes the settled records at the head of the lane and names the latest of them that asked for a commit.

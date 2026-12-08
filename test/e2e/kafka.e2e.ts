@@ -420,8 +420,8 @@ describe.skipIf(!up)('kafka', () => {
 
     it('loses nothing when a consumer stops in the middle of a batch', async context => {
       const group = `caffeine-e2e-midbatch-${RUN}`
-      const hold = recorder.hold('c2', context)
       const first = await startDelivery(context, group)
+      const hold = recorder.hold('c2', context)
 
       await send(MIDBATCH, 'c1', 'c2', 'c3', 'c4')
       await hold.started
@@ -456,8 +456,8 @@ describe.skipIf(!up)('kafka', () => {
 
     it('drains an in-flight record when the application closes, and commits it', async context => {
       const group = `caffeine-e2e-drain-${RUN}`
-      const hold = recorder.hold('d1', context)
       const { app: delivery, handler, engine } = await startDelivery(context, group)
+      const hold = recorder.hold('d1', context)
 
       await send(DRAIN, 'd1')
       await hold.started
@@ -484,9 +484,9 @@ describe.skipIf(!up)('kafka', () => {
 
   describe('concurrency', () => {
     it('runs records of different partitions at once', async context => {
+      await startDelivery(context, `caffeine-e2e-parts-${RUN}`, k => k, 'kafka-parts')
       const p0 = recorder.hold('p0', context)
       const p1 = recorder.hold('p1', context)
-      await startDelivery(context, `caffeine-e2e-parts-${RUN}`, k => k, 'kafka-parts')
 
       await sendMessages([
         { topic: PARTS, value: 'p0', partition: 0 },
@@ -499,13 +499,13 @@ describe.skipIf(!up)('kafka', () => {
     })
 
     it('keeps one key in order at concurrency 4', async context => {
-      const held = recorder.hold('k1-0', context)
       const { app: keyed } = await startDelivery(
         context,
         `caffeine-e2e-keys-${RUN}`,
         k => k.concurrency(4),
         'kafka-keys',
       )
+      const held = recorder.hold('k1-0', context)
       const handler = keyed.container.get(KeysConsumer)
       const byKey = (key: string): string[] => recorder.values(handler, KEYS).filter(value => value.startsWith(key))
 
@@ -584,12 +584,17 @@ describe.skipIf(!up)('kafka', () => {
   })
 
   describe('retry', () => {
-    it('retries in place and commits once', async context => {
+    it('retries in place and commits only after the last attempt', async context => {
       const group = `caffeine-e2e-inplace-${RUN}`
       const { app: retrying } = await startDelivery(context, group, k => k, 'kafka-inplace')
       const handler = retrying.container.get(InPlaceConsumer)
+      const last = recorder.hold('x#3', context)
 
       await send(INPLACE, 'x')
+      await last.started
+      // The last attempt is held after two failed ones: nothing may be committed before it succeeds.
+      expect(await committedOffset(group, INPLACE)).toBe(-1n)
+      last.release()
       expect(await recorder.received(handler, INPLACE, 3)).toEqual(['x#1', 'x#2', 'x#3'])
       await retrying.close()
 
@@ -711,14 +716,15 @@ describe.skipIf(!up)('kafka', () => {
         const group = `caffeine-e2e-recover-${RUN}`
         const { app: recovering } = await startDelivery(context, group, k => k, 'kafka-recover')
         const handler = recovering.container.get(RecoverConsumer)
-        // Registered after the application's close, so it runs before it: the close needs the broker.
-        context.onTestFinished(() => upBroker())
+        // Registered after the application's close, so it runs before it: the close needs the broker. The teardown
+        // outlives the test's signal, so it has its own deadline.
+        context.onTestFinished(() => upBroker(AbortSignal.timeout(60_000)))
 
         // The handler holds r3, so r4 and r5 are still pending behind it when the broker restarts.
         const hold = recorder.hold('r3', context)
         await send(RECOVER, 'r1', 'r2', 'r3', 'r4', 'r5')
         await hold.started
-        await restartBroker()
+        await restartBroker(context.signal)
         hold.release()
         await send(RECOVER, 'r6', 'r7', 'r8', 'r9', 'r10')
 

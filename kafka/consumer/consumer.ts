@@ -103,16 +103,12 @@ interface GroupSettings {
 /** One start-to-stop lifetime of the container. */
 interface Run {
   readonly abort: AbortController
-  /** Resolves when `abort` aborts, for waits that must end with the run. */
-  readonly stopped: Promise<void>
   /** The stop of the run before this one, still finishing when this one started; this run's stop waits for it. */
   readonly after?: Promise<void>
   expired: boolean
   readonly workers: Worker[]
   readonly loops: Set<Promise<void>>
   readonly failed: Set<Worker>
-  /** Failed deliveries of each record whose recovery rejected, kept only under `maxRecoveryFailures`. */
-  readonly recoveryFailures: Map<string, number>
 }
 
 /** Where a record failed, for the restart backoff: it resets once a commit passes that record. */
@@ -131,9 +127,8 @@ interface Session {
   readonly stream: ConsumerStream
   readonly lanes: Lanes
   readonly running: Set<Promise<void>>
-  /** Aborted when the session fails, so its records' waits end; the run's stop aborts it too. */
+  /** Aborted when the session fails, so its records' waits end; the run's stop aborts them too. */
   readonly abort: AbortController
-  readonly signal: AbortSignal
   retired: boolean
   failure?: { readonly error: unknown }
   /** Ends the read the pump is waiting on. */
@@ -160,6 +155,11 @@ interface Worker {
   failures: number
   /** The record whose failure grew the backoff; unset when the failure had no record. */
   backoffUntil?: FailedAt
+  /**
+   * Failed deliveries of each record whose recovery rejected, by partition and offset, least recently failed first;
+   * kept only under `maxRecoveryFailures`, for at most `concurrency` records per owned partition.
+   */
+  readonly recoveryFailures: Map<string, Map<bigint, number>>
 }
 
 // What Kafka accepts as a topic name: 1 to 249 of letters, digits, '.', '_' and '-', and neither '.' nor '..'.
@@ -193,9 +193,6 @@ function checkTopicName(topic: string, groupId: string): void {
       .build(),
   )
 }
-
-const recoveryKey = (w: Worker, message: KafkaMessage): string =>
-  `${w.groupId}\0${message.topic}\0${message.partition}\0${message.offset}`
 
 // The attempt a retry-topic record's header names: a positive safe integer in plain decimal, else undefined.
 function parseAttempt(value: string | undefined): number | undefined {
@@ -296,19 +293,13 @@ export class KafkaListenerContainer {
     this.#running = true
     const previous = this.#stopping
     this.#stopping = undefined
-    const abort = new AbortController()
-    const stopped = new Promise<void>(resolve =>
-      abort.signal.addEventListener('abort', () => resolve(), { once: true }),
-    )
     const run: Run = {
-      abort,
-      stopped,
+      abort: new AbortController(),
       after: previous,
       expired: false,
       workers: [],
       loops: new Set(),
       failed: new Set(),
-      recoveryFailures: new Map(),
     }
     this.#run = run
     this.#status = 'starting'
@@ -427,6 +418,7 @@ export class KafkaListenerContainer {
       fallbackMode,
       commits: new Set(),
       failures: 0,
+      recoveryFailures: new Map(),
     }
     run.workers.push(worker)
     return worker
@@ -437,11 +429,14 @@ export class KafkaListenerContainer {
   async #open(w: Worker, supervise = true): Promise<void> {
     const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupId)
     w.consumer = consumer
-    this.#forwardEvents(consumer)
-    // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called.
-    const lanes = new Lanes(w.group.concurrency)
+    // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called; and
+    // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
+    const abort = new AbortController()
+    const signal = AbortSignal.any([w.run.abort.signal, abort.signal])
+    const lanes = new Lanes(w.group.concurrency, signal)
     let session: Session | undefined
     consumer.on?.('join', payload => this.#rejoined(w, lanes, session, payload))
+    this.#forwardEvents(consumer)
 
     const stream = await consumer.consume({
       topics: w.topics,
@@ -450,14 +445,12 @@ export class KafkaListenerContainer {
       fallbackMode: w.fallbackMode,
     })
     w.stream = stream
-    const abort = new AbortController()
     session = {
       consumer,
       stream,
       lanes,
       running: new Set(),
       abort,
-      signal: AbortSignal.any([w.run.abort.signal, abort.signal]),
       retired: false,
       held: new Map(),
     }
@@ -969,6 +962,11 @@ export class KafkaListenerContainer {
     return w.run.expired || s.retired || s !== w.session
   }
 
+  // True while a record may act: its session is live and its partition is still this consumer's.
+  #acts(w: Worker, s: Session, message: KafkaMessage): boolean {
+    return !this.#halted(w, s) && s.lanes.holds(message)
+  }
+
   // Starts every record the lanes allow, unless the run stopped, the session failed or too many commits are landing.
   #schedule(w: Worker, s: Session): void {
     if (
@@ -993,6 +991,11 @@ export class KafkaListenerContainer {
     try {
       await this.#deliver(w, s, message, pending)
     } catch (error) {
+      // A record a join detached fails nothing: the partition's new owner handles it.
+      if (!this.#halted(w, s) && !s.lanes.holds(message)) {
+        s.lanes.settle(message, false)
+        return
+      }
       this.#fail(w, s, error, { topic: message.topic, partition: message.partition, offset: message.offset })
       return
     }
@@ -1002,7 +1005,11 @@ export class KafkaListenerContainer {
     }
     // A record whose partition a join detached is not this consumer's any more: its replay keeps its own count.
     if (s.lanes.holds(message)) {
-      w.run.recoveryFailures.delete(recoveryKey(w, message))
+      const id = partitionKey(message)
+      const counts = w.recoveryFailures.get(id)
+      if (counts?.delete(message.offset) === true && counts.size === 0) {
+        w.recoveryFailures.delete(id)
+      }
     }
 
     const target = s.lanes.settle(message, pending.requested)
@@ -1055,6 +1062,12 @@ export class KafkaListenerContainer {
       detail.assignments.flatMap(({ topic, partitions }) => partitions.map(partition => `${topic}:${partition}`)),
     )
     lanes.rejoin(detail.generationId ?? 0, assigned)
+    // A partition this consumer lost counts its records' recovery failures afresh if it comes back.
+    for (const id of [...w.recoveryFailures.keys()]) {
+      if (!assigned.has(id)) {
+        w.recoveryFailures.delete(id)
+      }
+    }
     if (s !== undefined) {
       // A commit waiting for a slot is no longer this consumer's to make once its partition is revoked.
       for (const id of [...s.held.keys()]) {
@@ -1093,8 +1106,8 @@ export class KafkaListenerContainer {
     // Every route runs in order and the record is committed once, after the last. A route that rejects ends the
     // record: later routes do not run, nothing is committed, and the rejection fails the loop.
     for (const route of routes) {
-      // Once the session is retired or the drain gave up, nothing more is dispatched: the record is redelivered.
-      if (this.#halted(w, s)) {
+      // Once the session is retired, the drain gave up or a join revoked the partition, nothing more is dispatched.
+      if (!this.#acts(w, s, message)) {
         return
       }
       const context = new KafkaContext({
@@ -1118,12 +1131,22 @@ export class KafkaListenerContainer {
     if (this.#halted(w, s)) {
       return
     }
-    // Checked again when the commit is made: a join in between may have revoked the partition.
-    const committed = Promise.resolve().then(() =>
-      this.#halted(w, s) || !s.lanes.owns(message) ? undefined : message.commit(),
-    )
+    // Checked again when the commit is made: a join in between may have revoked the partition. Only a commit made counts
+    // as progress.
+    let made = false
+    const committed = Promise.resolve().then(() => {
+      if (this.#halted(w, s) || !s.lanes.owns(message)) {
+        return undefined
+      }
+      made = true
+      return message.commit()
+    })
     void committed.then(
-      () => this.#progressed(w, s, message),
+      () => {
+        if (made) {
+          this.#progressed(w, s, message)
+        }
+      },
       () => undefined,
     )
     this.#track(w, committed)
@@ -1232,13 +1255,15 @@ export class KafkaListenerContainer {
   ): Promise<void> {
     const eh = route.errorHandling
     const signals = context[kSignals]
+    // Ends the record's waits when the session fails or stops, or a join revokes its partition.
+    const signal = s.lanes.signalOf(message)
 
     // Under `record` and `manual`, `ctx.ack()` joins the record's one commit while the record runs; after it settled,
     // the lanes decide, so an ack never commits past an earlier record still running nor below a commit made. Under
     // `auto` it calls the record's own commit, unless the session can no longer act.
     if (eh.ackMode === 'auto') {
       signals.commit = (): Promise<void> => {
-        if (this.#halted(w, s)) {
+        if (this.#halted(w, s) || !s.lanes.owns(message)) {
           return Promise.resolve()
         }
         const committed = Promise.resolve(message.commit())
@@ -1265,7 +1290,7 @@ export class KafkaListenerContainer {
       sourceTopic,
       groupId: w.group.groupId,
       initialAttempt: attempt ?? 0,
-      signal: s.signal,
+      signal,
       get acked(): boolean {
         return signals.acked
       },
@@ -1293,10 +1318,10 @@ export class KafkaListenerContainer {
         if (notBefore === undefined || !onRetryConsumer || !w.group.retryTopics.has(message.topic)) {
           return
         }
-        await sleep(Number(notBefore) - Date.now(), s.signal)
+        await sleep(Number(notBefore) - Date.now(), signal)
       },
       forward: async (topic: string, extra?: Record<string, string>): Promise<void> => {
-        if (this.#halted(w, s)) {
+        if (!this.#acts(w, s, message)) {
           return
         }
         const headers: Record<string, string> = {}
@@ -1324,8 +1349,9 @@ export class KafkaListenerContainer {
         }
       },
       recover: async (error: unknown): Promise<void> => {
-        // After an expired drain, or once the session is retired, the record is redelivered: nothing to recover.
-        if (this.#halted(w, s)) {
+        // After an expired drain, once the session is retired or once a join revoked the partition, the record is
+        // redelivered: nothing to recover.
+        if (!this.#acts(w, s, message)) {
           return
         }
         eh.onError?.(error, message)
@@ -1370,12 +1396,13 @@ export class KafkaListenerContainer {
 
   #invoke(w: Worker, s: Session, route: Route, message: KafkaMessage, context: KafkaContext): Promise<void> {
     const run = async (): Promise<void> => {
-      if (this.#halted(w, s)) {
+      if (!this.#acts(w, s, message)) {
         return
       }
       const args = await route.extract(message, context)
-      // Arguments can resolve after the drain gave up on this run; the handler then never starts.
-      if (this.#halted(w, s)) {
+      // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
+      // never starts.
+      if (!this.#acts(w, s, message)) {
         return
       }
       const instance = route.provider.get()
@@ -1402,9 +1429,22 @@ export class KafkaListenerContainer {
     // One count per delivery of the record, whichever of its listeners failed recovery; the record's count is cleared
     // once it settles.
     if (pending.capped === undefined) {
-      const key = recoveryKey(w, message)
-      const failures = (w.run.recoveryFailures.get(key) ?? 0) + 1
-      w.run.recoveryFailures.set(key, failures)
+      const id = partitionKey(message)
+      let counts = w.recoveryFailures.get(id)
+      if (counts === undefined) {
+        counts = new Map()
+        w.recoveryFailures.set(id, counts)
+      }
+      const failures = (counts.get(message.offset) ?? 0) + 1
+      // Re-inserted, so the map runs from the least to the most recently failed record.
+      counts.delete(message.offset)
+      counts.set(message.offset, failures)
+      // At most `concurrency` records of a partition run, and fail, in one session: past that, the least recently
+      // failed one is not being read again.
+      if (counts.size > w.group.concurrency) {
+        const [stale] = counts.keys()
+        counts.delete(stale)
+      }
       pending.capped = failures >= maxRecoveryFailures
     }
     if (!pending.capped) {

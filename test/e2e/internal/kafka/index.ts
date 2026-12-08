@@ -92,8 +92,11 @@ export async function produceRaw(topic: string, values: Buffer[]): Promise<void>
 export async function readRecords(
   topic: string,
   count: number,
-  { onTestFinished }: TestContext,
+  { onTestFinished, signal }: TestContext,
 ): Promise<Message<Buffer, Buffer, string, string>[]> {
+  // A call that outlives the test's timeout must not open a consumer the next test would inherit.
+  signal.throwIfAborted()
+
   const consumer = new Consumer<Buffer, Buffer, string, string>({
     groupId: `caffeine-e2e-read-${randomUUID()}`,
     clientId: 'caffeine-e2e-read',
@@ -137,13 +140,13 @@ export async function groupAssignment(groupId: string): Promise<Map<string, numb
 const execFileAsync = promisify(execFile)
 const COMPOSE_FILE = fileURLToPath(new URL('../../../services/kafka/docker-compose.yml', import.meta.url))
 
-/** Starts the compose broker when it is down and waits until it is healthy. */
-export async function upBroker(): Promise<void> {
-  await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'up', '-d', '--wait'])
+/** Starts the compose broker when it is down and waits until it is healthy. Ends the command when `signal` aborts. */
+export async function upBroker(signal: AbortSignal): Promise<void> {
+  await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'up', '-d', '--wait'], { signal })
 }
 
-/** Restarts the compose broker and waits until it is healthy again. */
-export async function restartBroker(): Promise<void> {
-  await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'restart', 'kafka'])
-  await upBroker()
+/** Restarts the compose broker and waits until it is healthy again. Ends the command when `signal` aborts. */
+export async function restartBroker(signal: AbortSignal): Promise<void> {
+  await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'restart', 'kafka'], { signal })
+  await upBroker(signal)
 }
