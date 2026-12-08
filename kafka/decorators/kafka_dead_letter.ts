@@ -1,4 +1,4 @@
-import type { DeadLetterOptions } from '../error_handling.js'
+import type { DeadLetterOptions } from '../retry/error_handling.js'
 import { configureListener } from './registrar.js'
 
 /**

@@ -1,12 +1,13 @@
 import { createApplication } from '@caffeinejs/application'
 import { describe, it, expect } from 'vitest'
 
-import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from './config.js'
-import { KafkaHandler } from './decorators/kafka_handler.js'
-import { KafkaListener } from './decorators/kafka_listener.js'
-import { Kafka, type KafkaConfigurer } from './plugin.js'
-import { kafkaTemplate } from './symbols.js'
-import { KafkaTemplate } from './template.js'
+import { KafkaWithClients } from '../broker.testkit.js'
+import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from '../config.js'
+import { KafkaHandler } from '../decorators/kafka_handler.js'
+import { KafkaListener } from '../decorators/kafka_listener.js'
+import type { KafkaConfigurer } from '../plugin.js'
+import { kafkaTemplate } from '../symbols.js'
+import { KafkaTemplate } from '../template.js'
 
 // A minimal in-memory broker delivering producer sends to consumer streams by topic (isolated per file).
 function toMessage(out: KafkaOutboundMessage): KafkaMessage {
@@ -120,9 +121,7 @@ describe('named kafka instances', () => {
   it('routes to a named handler through the named instance and its own template', async () => {
     const broker = new FakeBroker()
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined
-        ? Kafka(configure, { clients: broker.clients() })
-        : Kafka(i, configure, { clients: broker.clients() })
+      i === undefined ? KafkaWithClients(broker.clients(), configure) : KafkaWithClients(broker.clients(), i, configure)
     const app = createApplication({})
       .install(kfk(k => k.brokers('localhost:9092').groupId('default-group')))
       .install(kfk(k => k.brokers('localhost:9092').groupId('orders-group'), 'orders'))

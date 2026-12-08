@@ -1,7 +1,7 @@
 import type { Ctor } from '@caffeinejs/di'
 
-import type { KafkaMessage } from './config.js'
-import type { KafkaTemplate } from './template.js'
+import type { KafkaMessage } from '../config.js'
+import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
 export type BackOff =
@@ -27,12 +27,28 @@ export function delayFor(backoff: BackOff | undefined, attempt: number): number 
   return backoff.max !== undefined ? Math.min(raw, backoff.max) : raw
 }
 
-/** Resolves after `ms` (immediately for non-positive values). */
-export function sleep(ms: number): Promise<void> {
+/**
+ * Resolves after `ms` (immediately for non-positive values). Rejects with `signal.reason` once `signal` aborts, at once
+ * when it already has.
+ */
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason)
+  }
   if (ms <= 0) {
     return Promise.resolve()
   }
-  return new Promise(resolve => setTimeout(resolve, ms))
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /** Decides whether a thrown error is worth retrying. `true` = retry, `false` = go straight to the recoverer. */

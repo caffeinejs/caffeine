@@ -1,4 +1,4 @@
-import { $k, type KafkaPickers, type Picks } from '../pickers.js'
+import { $k, type KafkaPickers, type Picks } from '../consumer/pickers.js'
 import { configureListener } from './registrar.js'
 
 /**

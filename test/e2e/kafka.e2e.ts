@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
 
 import { createApplication } from '@caffeinejs/application'
-import { Kafka, KafkaHandler, KafkaListener, KafkaRetry, KafkaTemplate, retryTopics } from '@caffeinejs/kafka'
+import { Profile } from '@caffeinejs/di'
+import {
+  Kafka,
+  type KafkaBuilder,
+  type KafkaContext,
+  KafkaHandler,
+  KafkaListener,
+  KafkaListenerContainer,
+  KafkaParams,
+  KafkaRetry,
+  KafkaTemplate,
+  retryTopics,
+} from '@caffeinejs/kafka'
 import {
   Admin,
   Consumer,
@@ -10,33 +22,126 @@ import {
   MessagesStreamModes,
   stringDeserializer,
 } from '@platformatic/kafka'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest'
 
-import { createTopics, deleteTopics, KAFKA_BROKER, reachable } from './internal/kafka/index.js'
+import { committedOffset, createTopics, deleteTopics, KAFKA_BROKER, reachable } from './internal/kafka/index.js'
 import { required } from './internal/strict.js'
 
 // Unique per run, so a rerun never meets what a previous one left behind; every topic name carries it, for cleanup.
 const RUN = randomUUID()
 const SENT = `caffeine-e2e-sent-${RUN}`
 const SOURCE = `caffeine-e2e-source-${RUN}`
+const ROUNDTRIP = `caffeine-e2e-delivery-roundtrip-${RUN}`
+const RESTART = `caffeine-e2e-delivery-restart-${RUN}`
+const MIDBATCH = `caffeine-e2e-delivery-midbatch-${RUN}`
+const START = `caffeine-e2e-delivery-start-${RUN}`
+const DRAIN = `caffeine-e2e-delivery-drain-${RUN}`
 
+// Profiles keep each application to its own handlers: the suite app runs `SourceConsumer`, the delivery apps
+// `DeliveryConsumer`, and the start-position app that must fail `StartFailConsumer` alone.
 @KafkaHandler()
+@Profile('kafka-suite')
 class SourceConsumer {
   @KafkaListener({ topic: SOURCE })
   @KafkaRetry(retryTopics({ attempts: 3, backoff: { type: 'fixed', delay: 200 } }))
   onEvent(): void {}
 }
 
+interface Hold {
+  readonly started: Promise<void>
+  release(): void
+}
+
+/**
+ * What each application's `DeliveryConsumer` handled, keyed by that handler instance: two applications of one group
+ * are told apart by which instance handled a record, not by when it arrived.
+ */
+class Recorder {
+  readonly #values = new Map<object, Map<string, string[]>>()
+  #waits: Array<() => boolean> = []
+  readonly #holds = new Map<string, { started: PromiseWithResolvers<void>; held: PromiseWithResolvers<void> }>()
+
+  async record(handler: object, topic: string, value: string): Promise<void> {
+    let topics = this.#values.get(handler)
+    if (topics === undefined) {
+      topics = new Map()
+      this.#values.set(handler, topics)
+    }
+    topics.set(topic, [...(topics.get(topic) ?? []), value])
+    this.#waits = this.#waits.filter(wait => !wait())
+
+    const hold = this.#holds.get(value)
+    if (hold !== undefined) {
+      hold.started.resolve()
+      await hold.held.promise
+    }
+  }
+
+  values(handler: object, topic: string): string[] {
+    return this.#values.get(handler)?.get(topic) ?? []
+  }
+
+  /** Resolves with what `handler` handled on `topic` once it holds `count` records. */
+  received(handler: object, topic: string, count: number): Promise<string[]> {
+    const { promise, resolve } = Promise.withResolvers<string[]>()
+    const check = (): boolean => {
+      const values = this.values(handler, topic)
+      if (values.length < count) {
+        return false
+      }
+      resolve(values)
+      return true
+    }
+    if (!check()) {
+      this.#waits.push(check)
+    }
+    return promise
+  }
+
+  /** Holds the handler that receives `value` until `release()`; `started` resolves once it has it. */
+  hold(value: string, { onTestFinished }: TestContext): Hold {
+    const entry = { started: Promise.withResolvers<void>(), held: Promise.withResolvers<void>() }
+    this.#holds.set(value, entry)
+    const release = (): void => {
+      this.#holds.delete(value)
+      entry.held.resolve()
+    }
+    // Released on a failure or a timeout too, so a held handler never blocks the close that follows.
+    onTestFinished(release)
+    return { started: entry.started.promise, release }
+  }
+}
+
+const recorder = new Recorder()
+
+@KafkaHandler()
+@Profile('kafka-delivery')
+class DeliveryConsumer {
+  @KafkaListener({ topics: [ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN] })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-start-fail')
+class StartFailConsumer {
+  @KafkaListener({ topic: START })
+  onRecord(): void {}
+}
+
 const up = required('kafka', await reachable(KAFKA_BROKER))
 
 describe.skipIf(!up)('kafka', () => {
-  const app = createApplication({}).install(
+  const app = createApplication({ profiles: ['kafka-suite'] }).install(
     Kafka(k => k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(`caffeine-e2e-${RUN}`)),
   )
 
   beforeAll(async () => {
     await createTopics([SENT], 1)
     await createTopics([SOURCE], 3)
+    await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN], 1)
     await app.run()
   })
 
@@ -47,6 +152,28 @@ describe.skipIf(!up)('kafka', () => {
       await deleteTopics(RUN)
     }
   })
+
+  const send = (topic: string, ...values: string[]): Promise<void> =>
+    app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+
+  // A delivery application in its own group, closed when the test finishes.
+  async function startDelivery(
+    { onTestFinished }: TestContext,
+    group: string,
+    configure: (k: KafkaBuilder) => KafkaBuilder = k => k,
+    profile = 'kafka-delivery',
+  ) {
+    const delivery = createApplication({ profiles: [profile] }).install(
+      Kafka(k => configure(k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(group))),
+    )
+    onTestFinished(() => delivery.close())
+    await delivery.run()
+    return {
+      app: delivery,
+      handler: profile === 'kafka-delivery' ? delivery.container.get(DeliveryConsumer) : undefined,
+      engine: delivery.container.get(KafkaListenerContainer),
+    }
+  }
 
   it('writes what KafkaTemplate sends with its key, value and headers', async ({ onTestFinished, signal }) => {
     await app.container
@@ -94,5 +221,94 @@ describe.skipIf(!up)('kafka', () => {
     } finally {
       await admin.close()
     }
+  })
+
+  describe('delivery', () => {
+    it('hands a listener what was produced', async context => {
+      const { handler } = await startDelivery(context, `caffeine-e2e-roundtrip-${RUN}`)
+
+      await send(ROUNDTRIP, 'r1', 'r2', 'r3')
+
+      expect(await recorder.received(handler!, ROUNDTRIP, 3)).toEqual(['r1', 'r2', 'r3'])
+    })
+
+    it('resumes from the committed offset after a restart', async context => {
+      const group = `caffeine-e2e-restart-${RUN}`
+      const first = await startDelivery(context, group)
+      await send(RESTART, 'b1', 'b2')
+      await recorder.received(first.handler!, RESTART, 2)
+      await first.app.close()
+
+      expect(await committedOffset(group, RESTART)).toBe(2n)
+
+      await send(RESTART, 'b3', 'b4')
+      const second = await startDelivery(context, group)
+
+      expect(await recorder.received(second.handler!, RESTART, 2)).toEqual(['b3', 'b4'])
+      expect(recorder.values(first.handler!, RESTART)).toEqual(['b1', 'b2'])
+    })
+
+    it('loses nothing when a consumer stops in the middle of a batch', async context => {
+      const group = `caffeine-e2e-midbatch-${RUN}`
+      const hold = recorder.hold('c2', context)
+      const first = await startDelivery(context, group)
+
+      await send(MIDBATCH, 'c1', 'c2', 'c3', 'c4')
+      await hold.started
+      const stopping = first.engine.stop()
+      hold.release()
+      await stopping
+
+      expect(recorder.values(first.handler!, MIDBATCH)).toEqual(['c1', 'c2'])
+      expect(await committedOffset(group, MIDBATCH)).toBe(2n)
+
+      const second = await startDelivery(context, group)
+      expect(await recorder.received(second.handler!, MIDBATCH, 2)).toEqual(['c3', 'c4'])
+    })
+
+    it("honours a new group's configured start position", async context => {
+      await send(START, 'f1', 'f2')
+
+      const earliest = await startDelivery(context, `caffeine-e2e-start-${RUN}`)
+      expect(await recorder.received(earliest.handler!, START, 2)).toEqual(['f1', 'f2'])
+
+      const failGroup = `caffeine-e2e-start-fail-${RUN}`
+      const failing = await startDelivery(context, failGroup, k => k.fallbackMode('fail'), 'kafka-start-fail')
+      // The error recurs on every backoff, so waiting for the next one cannot miss it.
+      const { promise: failed, resolve } = Promise.withResolvers<unknown>()
+      failing.engine.on('error', payload => resolve(payload.error))
+
+      expect(((await failed) as Error).message).toBe(
+        `Topic ${START} has no committed offset on partition 0 for group ${failGroup}.`,
+      )
+      expect(failing.engine.status()).toBe('failed')
+    })
+
+    it('drains an in-flight record when the application closes, and commits it', async context => {
+      const group = `caffeine-e2e-drain-${RUN}`
+      const hold = recorder.hold('d1', context)
+      const { app: delivery, handler, engine } = await startDelivery(context, group)
+
+      await send(DRAIN, 'd1')
+      await hold.started
+      // Held in the handler: nothing is committed yet, so the commit below is the drain's.
+      expect(await committedOffset(group, DRAIN)).toBe(-1n)
+
+      // Released only once the application's shutdown has reached the engine, so the drain is what lets it finish.
+      const reached = Promise.withResolvers<void>()
+      const stop = engine.stop.bind(engine)
+      engine.stop = () => {
+        const stopping = stop()
+        reached.resolve()
+        return stopping
+      }
+      const closing = delivery.close()
+      await reached.promise
+      hold.release()
+      await closing
+
+      expect(recorder.values(handler!, DRAIN)).toEqual(['d1'])
+      expect(await committedOffset(group, DRAIN)).toBe(1n)
+    })
   })
 })

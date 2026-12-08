@@ -1,0 +1,518 @@
+import { createApplication } from '@caffeinejs/application'
+import { Hour, Minute, Second } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { deferred, FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
+import { KafkaHandler } from '../../decorators/kafka_handler.js'
+import { KafkaListener } from '../../decorators/kafka_listener.js'
+import { KafkaParams } from '../../decorators/kafka_params.js'
+import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import type { KafkaBuilder } from '../../kafka_builder.js'
+import { retryTopics } from '../../retry/retry.js'
+import { containerKey } from '../../symbols.js'
+import { KafkaTemplate } from '../../template.js'
+import type { KafkaListenerContainer } from '../consumer.js'
+import type { KafkaContext } from '../context.js'
+
+class ErrBoom extends Error {
+  override name = 'ErrBoom'
+}
+
+// --- handlers (module scope: every app in this file runs all of them; each test resets what it uses) ---------
+// Workers open in the order ss-a, ss-b, ss-b-retry, ss-pick.
+
+let ssHandled: unknown[] = []
+let ssStarted = deferred<void>()
+let ssHeld: Promise<void> = Promise.resolve()
+let ssThrow = false
+let ssAck = false
+let ssAckDetached = false
+let ssFinished = deferred<void>()
+
+@KafkaHandler()
+class SsA {
+  @KafkaListener({ topic: 'ss-a', groupId: 'ss-a' })
+  @KafkaParams(k => [k.context()])
+  async onA(ctx: KafkaContext): Promise<void> {
+    try {
+      ssHandled.push(ctx.value)
+      ssStarted.resolve()
+      await ssHeld
+      if (ssAck) {
+        await ctx.ack()
+      }
+      if (ssAckDetached) {
+        // Acknowledged without waiting for the commit to land.
+        ctx.ack().catch(() => undefined)
+      }
+      if (ssThrow) {
+        throw new ErrBoom('failed after the drain gave up')
+      }
+    } finally {
+      ssFinished.resolve()
+    }
+  }
+}
+
+let ssbAttempts = 0
+let ssbFailed = deferred<void>()
+
+@KafkaHandler()
+class SsB {
+  @KafkaListener({ topic: 'ss-b', groupId: 'ss-b' })
+  @KafkaRetry({ attempts: 3, backoff: { type: 'fixed', delay: 1 * Minute } })
+  onB(): void {
+    ssbAttempts++
+    ssbFailed.resolve()
+    throw new ErrBoom('always fails')
+  }
+}
+
+let ssRtCalls = 0
+
+@KafkaHandler()
+class SsRt {
+  @KafkaListener({ topic: 'ss-rt', groupId: 'ss-b' })
+  @KafkaRetry(retryTopics({ attempts: 2 }))
+  onRt(): void {
+    ssRtCalls++
+  }
+}
+
+let ssPickCalls = 0
+let ssPickStarted = deferred<void>()
+let ssPickHeld: Promise<void> = Promise.resolve()
+
+@KafkaHandler()
+class SsPick {
+  @KafkaListener({ topic: 'ss-pick', groupId: 'ss-pick' })
+  @KafkaParams(k => [
+    k.pick(
+      async message => {
+        ssPickStarted.resolve()
+        await ssPickHeld
+        return message.value
+      },
+      { async: true },
+    ),
+  ])
+  onPick(): void {
+    ssPickCalls++
+  }
+}
+
+// Runs every pending microtask chain; `setImmediate` is never faked in this file.
+function flush(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve))
+}
+
+let app: ReturnType<typeof createApplication> | undefined
+
+async function boot(options: FakeBrokerOptions = {}, configure: (k: KafkaBuilder) => KafkaBuilder = k => k) {
+  const broker = new FakeBroker(options)
+  app = createApplication({}).install(KafkaWithClients(broker.clients(), k => configure(k.brokers('b'))))
+  return { broker, app }
+}
+
+// Every commit the broker saw for `topic`, on time or after its stream closed, as offsets.
+function committedOffsets(broker: FakeBroker, topic: string): bigint[] {
+  return [...broker.committed, ...broker.lateCommits].filter(m => m.topic === topic).map(m => m.offset)
+}
+
+const countOf = (values: readonly string[], value: string) => values.filter(v => v === value).length
+
+function engineOf(application: ReturnType<typeof createApplication>): KafkaListenerContainer {
+  return application.container.get<KafkaListenerContainer>(containerKey('default'))
+}
+
+describe('start and stop', () => {
+  afterEach(async () => {
+    vi.useRealTimers()
+    await app?.close()
+    app = undefined
+  })
+
+  it('closes the consumers it already opened when a later one fails to open', async () => {
+    const boom = new ErrBoom('cannot open ss-b')
+    const { broker, app } = await boot({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
+
+    await expect(app.run()).rejects.toBe(boom)
+
+    expect([...broker.closed].sort()).toEqual(['ss-a', 'ss-b'])
+    expect(engineOf(app).status()).toBe('stopped')
+  })
+
+  it('lets an in-flight handler finish and commits it before closing', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot()
+    await app.run()
+    const engine = engineOf(app)
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    broker.produce({ topic: 'ss-a', value: 'r2' })
+    await ssStarted.promise
+
+    const stopping = engine.stop()
+    // Stopping stops fetching at once, before the drain.
+    expect(broker.streams.filter(s => s.groupId === 'ss-a').map(s => s.isPaused)).toEqual([true])
+    held.resolve()
+    await stopping
+
+    // r2 was never even taken from the stream.
+    expect(broker.delivered.filter(m => m.topic === 'ss-a').map(m => m.value)).toEqual(['r1'])
+
+    expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
+    expect(broker.lateCommits).toEqual([])
+    expect(broker.closed).toContain('ss-a')
+    // Stopping dispatches nothing more: r2 stays uncommitted for the next consumer of the group.
+    expect(ssHandled).toEqual(['r1'])
+  })
+
+  it('closes without committing or recovering a handler that outlives drainTimeout', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssFinished = deferred()
+    ssThrow = true
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot({}, k => k.drainTimeout(1 * Second).deadLetter())
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const engine = engineOf(app)
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+
+    let settled = false
+    const stopping = engine.stop().then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await stopping
+
+    expect(committedOffsets(broker, 'ss-a')).toEqual([])
+    expect(broker.closed).toContain('ss-a')
+
+    // The handler outlives the drain and then fails: the container neither commits nor dead-letters it.
+    held.resolve()
+    await ssFinished.promise
+    await flush()
+
+    expect(committedOffsets(broker, 'ss-a')).toEqual([])
+    expect(broker.sent.filter(m => m.topic === 'ss-a.DLT')).toEqual([])
+  })
+
+  it('ends a blocking-retry backoff when the container stops instead of retrying after it', async () => {
+    ssbAttempts = 0
+    ssbFailed = deferred()
+    const errors: unknown[] = []
+    const { broker, app } = await boot({}, k => k.onError(error => errors.push(error)))
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.produce({ topic: 'ss-b', value: 1 })
+    await ssbFailed.promise
+    await flush()
+    expect(vi.getTimerCount()).toBe(1) // the backoff before attempt 2
+
+    await app.close()
+    await vi.advanceTimersByTimeAsync(1 * Minute)
+    await flush()
+
+    expect(ssbAttempts).toBe(1)
+    expect(committedOffsets(broker, 'ss-b')).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  it('ends a retry-topic delay when the container stops instead of handling the record after it', async () => {
+    ssRtCalls = 0
+    const { broker, app } = await boot()
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.produce({
+      topic: 'ss-rt-retry-0',
+      value: 1,
+      headers: {
+        'x-original-topic': 'ss-rt',
+        'x-retry-attempt': '2',
+        'x-retry-not-before': String(Date.now() + 1 * Hour),
+      },
+    })
+    await broker.deliveredTo('ss-rt-retry-0', 1)
+    await flush()
+    expect(vi.getTimerCount()).toBe(1) // the not-before wait
+
+    await app.close()
+    await vi.advanceTimersByTimeAsync(1 * Hour)
+    await flush()
+
+    expect(ssRtCalls).toBe(0)
+    expect(committedOffsets(broker, 'ss-rt-retry-0')).toEqual([])
+  })
+  it('waits for a commit still landing before it closes the consumer', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssHeld = Promise.resolve()
+    ssThrow = false
+    ssAck = false
+    const { broker, app } = await boot({ holdCommits: true })
+    await app.run()
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    broker.produce({ topic: 'ss-a', value: 'r2' })
+    await flush()
+    // The commits are issued, not awaited: r2 is handled while r1's commit is still landing.
+    expect(ssHandled).toEqual(['r1', 'r2'])
+
+    let settled = false
+    const stopping = engineOf(app)
+      .stop()
+      .then(() => {
+        settled = true
+      })
+    await flush()
+    expect(settled).toBe(false)
+    expect(broker.closed).not.toContain('ss-a')
+
+    broker.releaseCommits()
+    await stopping
+    expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n, 1n])
+    expect(broker.closed).toContain('ss-a')
+  })
+
+  it('joins a second start made while the first is under way instead of opening a second run', async () => {
+    const { broker, app } = await boot()
+    await app.run()
+    const engine = engineOf(app)
+    await engine.stop()
+
+    await Promise.all([engine.start(), engine.start()])
+    await engine.stop()
+
+    const groups = broker.consumes.map(c => c.groupId)
+    expect(countOf(groups, 'ss-a')).toBe(2)
+    expect(countOf(broker.closed, 'ss-a')).toBe(2)
+    expect(engine.status()).toBe('stopped')
+  })
+
+  it('stops a start called just before it', async () => {
+    const { broker, app } = await boot()
+    await app.run()
+    const engine = engineOf(app)
+    await engine.stop()
+
+    await Promise.allSettled([engine.start(), engine.stop()])
+
+    const groups = broker.consumes.map(c => c.groupId)
+    expect(countOf(broker.closed, 'ss-a')).toBe(countOf(groups, 'ss-a'))
+    expect(engine.status()).toBe('stopped')
+  })
+
+  it('makes no commit for ctx.ack() under ackMode auto once the drain gave up', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssFinished = deferred()
+    ssThrow = false
+    ssAck = true
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot({}, k => k.ackMode('auto').drainTimeout(1 * Second))
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+    const stopping = engineOf(app).stop()
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await stopping
+
+    held.resolve()
+    await ssFinished.promise
+    await flush()
+
+    expect(broker.lateCommits).toEqual([])
+  })
+
+  it('never starts a handler whose arguments resolve after the drain gave up', async () => {
+    ssPickCalls = 0
+    ssPickStarted = deferred()
+    const held = deferred<void>()
+    ssPickHeld = held.promise
+    const { broker, app } = await boot({}, k => k.drainTimeout(1 * Second))
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.produce({ topic: 'ss-pick', value: 'p1' })
+    await ssPickStarted.promise
+    const stopping = engineOf(app).stop()
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await stopping
+
+    held.resolve()
+    await flush()
+
+    expect(ssPickCalls).toBe(0)
+    expect(committedOffsets(broker, 'ss-pick')).toEqual([])
+  })
+
+  it('closes a producer opened after the container stopped when the application closes', async () => {
+    const { broker, app } = await boot()
+    await app.run()
+    await engineOf(app).stop()
+
+    await app.container.get<KafkaTemplate>(KafkaTemplate).send('ss-a', 1)
+    await app.close()
+
+    expect(broker.openProducers).toBe(0)
+  })
+  it('leaves a run that has already been replaced alone when its late start fails', async () => {
+    const boom = new ErrBoom('the first open fails late')
+    const gate = deferred<void>()
+    const { broker, app } = await boot({
+      consumeGate: (groupId, attempt) => (groupId === 'ss-a' && attempt === 2 ? gate.promise : undefined),
+      consumeError: (groupId, attempt) => (groupId === 'ss-a' && attempt === 2 ? boom : undefined),
+    })
+    await app.run()
+    const engine = engineOf(app)
+    await engine.stop()
+
+    const stale = engine.start().catch((error: unknown) => error)
+    await flush()
+    await engine.stop()
+    await engine.start()
+    expect(engine.status()).toBe('running')
+
+    gate.resolve()
+    expect(await stale).toBe(boom)
+
+    expect(engine.status()).toBe('running')
+    expect(
+      countOf(
+        broker.consumes.map(c => c.groupId),
+        'ss-a',
+      ) - countOf(broker.closed, 'ss-a'),
+    ).toBe(1)
+  })
+
+  it('makes every later start wait for a stop still closing, even when a queued start was stopped', async () => {
+    const gate = deferred<void>()
+    const { broker, app } = await boot({ closeGate: gate.promise })
+    await app.run()
+    const engine = engineOf(app)
+
+    const first = engine.stop()
+    const queued = engine.start()
+    const second = engine.stop()
+    const restarted = engine.start()
+    await flush()
+
+    expect(
+      countOf(
+        broker.consumes.map(c => c.groupId),
+        'ss-a',
+      ),
+    ).toBe(1)
+
+    gate.resolve()
+    await Promise.all([first, queued, second, restarted])
+    expect(
+      countOf(
+        broker.consumes.map(c => c.groupId),
+        'ss-a',
+      ),
+    ).toBe(2)
+    expect(engine.status()).toBe('running')
+  })
+
+  it('waits for the commit a manual ctx.ack() issued before it closes the consumer', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssFinished = deferred()
+    ssHeld = Promise.resolve()
+    ssThrow = false
+    ssAck = false
+    ssAckDetached = true
+    const { broker, app } = await boot({ holdCommits: true }, k => k.ackMode('manual'))
+    await app.run()
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssFinished.promise
+    await flush()
+
+    let settled = false
+    const stopping = engineOf(app)
+      .stop()
+      .then(() => {
+        settled = true
+      })
+    await flush()
+    expect(settled).toBe(false)
+
+    broker.releaseCommits()
+    await stopping
+    ssAckDetached = false
+    expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
+  })
+
+  it('keeps the stream until a record handled during the drain has committed', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssFinished = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot({ holdCommits: true })
+    await app.run()
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+    const stopping = engineOf(app).stop()
+    held.resolve()
+    await ssFinished.promise
+    await flush()
+
+    broker.releaseCommits()
+    await stopping
+
+    expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
+    expect(broker.lateCommits).toEqual([])
+  })
+
+  it('rounds a fractional drainTimeout up to the next millisecond', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot({}, k => k.drainTimeout(1.5))
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+    let settled = false
+    const stopping = engineOf(app)
+      .stop()
+      .then(() => {
+        settled = true
+      })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await stopping
+    expect(settled).toBe(true)
+
+    held.resolve()
+  })
+})

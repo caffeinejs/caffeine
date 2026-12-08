@@ -4,11 +4,13 @@ import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import type { Container } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
+import { KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, ProducerClient, ResolvedKafkaConfig } from './config.js'
-import { Kafka, type KafkaConfigurer } from './plugin.js'
+import type { KafkaConfigurer } from './plugin.js'
 import type { KafkaRuntime } from './runtime.js'
 import { runtimeKey } from './symbols.js'
 
@@ -39,7 +41,7 @@ const env = (values: Record<string, string>) => new EnvConfigSource({ env: value
 describe('kafka configuration', () => {
   it('reads brokers from the configuration tree with no builder call at all', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { default: { brokers: ['from-config:9092'], groupId: 'from-config' } } }))
       .build().config
@@ -58,7 +60,7 @@ describe('kafka configuration', () => {
   // Named exception: kafka is config-wins once `config(...)` is wired.
   it('lets the environment override a builder-set broker list', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(env({ KAFKA__DEFAULT__BROKERS: 'prod-1:9092,prod-2:9092' }))
       .build().config
@@ -78,7 +80,7 @@ describe('kafka configuration', () => {
 
   it('keeps named instances apart, the unnamed one at kafka.default', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     // `GROUP_ID`, not `GROUPID`: the env provider folds underscores *within* a segment into camelCase, so an
     // all-uppercase run has no word boundary to find and `GROUPID` would resolve to `groupid`.
     const conf = newConfiguration(rootSchema)
@@ -110,7 +112,7 @@ describe('kafka configuration', () => {
     })
 
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ app: { events: { groupId: 'from-moved-path' } } }))
       .build().config
@@ -134,7 +136,7 @@ describe('kafka configuration', () => {
     const onError = (): void => undefined
 
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(env({ KAFKA__DEFAULT__BROKERS: 'from-env:9092' }))
       .build().config
@@ -158,7 +160,7 @@ describe('kafka configuration', () => {
     const topic = (): string => 'custom.DLT'
 
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], deadLetter: true } } }))
       .build().config
@@ -176,7 +178,7 @@ describe('kafka configuration', () => {
 
   it('honours a configured deadLetter: false when code set no object', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], deadLetter: false } } }))
       .build().config
@@ -195,7 +197,7 @@ describe('kafka configuration', () => {
   // `.deadLetter(false)` is an explicit disable, not an unset scalar that configuration may turn back on.
   it('keeps an explicit deadLetter(false) against a configured true', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], deadLetter: true } } }))
       .build().config
@@ -214,7 +216,7 @@ describe('kafka configuration', () => {
   // `.deadLetter(false)` is an explicit disable, not an unset scalar that configuration may turn back on.
   it('keeps an explicit deadLetter(false) against a configured true', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], deadLetter: true } } }))
       .build().config
@@ -233,7 +235,7 @@ describe('kafka configuration', () => {
   // Activation is the builder call, never the tree.
   it('configures nothing for an instance the application never declared', async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? Kafka(configure, { clients: noopClients() }) : Kafka(i, configure, { clients: noopClients() })
+      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ kafka: { ghost: { brokers: ['nobody:9092'] } } }))
       .build().config
@@ -248,4 +250,45 @@ describe('kafka configuration', () => {
 
     await built.close()
   })
+
+  it('reads fallbackMode and drainTimeout from the configuration tree', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__FALLBACK_MODE: 'latest', KAFKA__DEFAULT__DRAIN_TIMEOUT: '5s' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.fallbackMode).toBe('latest')
+    expect(config.drainTimeout).toBe(5 * Second)
+
+    await app.close()
+  })
+
+  it('defaults to record, earliest and a 20 second drain, so delivery is at least once', async () => {
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.ackMode).toBe('record')
+    expect(config.fallbackMode).toBe('earliest')
+    expect(config.drainTimeout).toBe(20 * Second)
+
+    await app.close()
+  })
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'refuses a drainTimeout of %s, which no timer can wait',
+    async drainTimeout => {
+      const app = createApplication({}).install(
+        KafkaWithClients(noopClients(), k => k.brokers('b:9092').drainTimeout(drainTimeout)),
+      )
+
+      await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_KAFKA_INVALID_DRAIN_TIMEOUT' })
+
+      await app.close()
+    },
+  )
 })

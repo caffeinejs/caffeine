@@ -1,7 +1,7 @@
 import { HealthIndicator, type HealthReport } from '@caffeinejs/application/health'
 import type { Container } from '@caffeinejs/di'
 
-import type { KafkaContainerStatus, KafkaListenerContainer } from './listener_container.js'
+import type { KafkaContainerStatus, KafkaListenerContainer } from './consumer/consumer.js'
 import { Keys } from './symbols.js'
 
 /** The states in which an instance is considered able to consume. */
