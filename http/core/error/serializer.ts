@@ -54,8 +54,9 @@ export function selectMediaType(accept: string | undefined, offered: readonly st
 }
 
 /**
- * Picks the format `accept` prefers among `formats`: the highest `q`, then an exact type over a wildcard, then the
- * first listed. Parameters other than `q` are ignored, so `text/markdown; charset=utf-8` asks for Markdown.
+ * Picks the format `accept` prefers among `formats`, whose keys are `essences` in order: the highest `q`, then an
+ * exact type over a wildcard, then the first listed. Parameters other than `q` are ignored, so
+ * `text/markdown; charset=utf-8` asks for Markdown.
  *
  * The first format when the header is absent, is a lone wildcard, or names nothing offered: an error is answered
  * whatever the client accepts.
@@ -63,10 +64,12 @@ export function selectMediaType(accept: string | undefined, offered: readonly st
 export function negotiateProblemFormat(
   accept: string | undefined,
   formats: ReadonlyMap<string, ProblemFormat>,
+  essences: readonly string[],
 ): ProblemFormat {
-  const essences = [...formats.keys()]
+  const essence =
+    accept === undefined || accept === '*/*' ? essences[0] : (selectMediaType(accept, essences) ?? essences[0])
 
-  return formats.get(selectMediaType(accept, essences) ?? essences[0]!) as ProblemFormat
+  return formats.get(essence!) as ProblemFormat
 }
 
 /**
