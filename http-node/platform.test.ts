@@ -244,6 +244,16 @@ describe('the Node platform', () => {
     expect(await res.json()).toEqual({ body: 'ping' })
   })
 
+  it('reads an empty ctx.req.raw body for a POST that declares none', async () => {
+    const routes = new Router('/a')
+    routes.post('/none').handler(async ctx => JSON.stringify(await ctx.req.raw.text()))
+    const { port } = await serve(routes)
+
+    const answer = await raw(port, 'POST /a/none HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+    expect(answer.startsWith('HTTP/1.1 200')).toBe(true)
+    expect(answer.endsWith('""')).toBe(true)
+  })
+
   it('keeps every line of a repeated field in ctx.req.raw, in the order sent', async () => {
     const routes = new Router('/a')
     routes.get('/repeated').handler(ctx => ctx.req.raw.headers.get('x-r'))
@@ -1268,6 +1278,35 @@ describe('the Node platform', () => {
     client.write('POST /a/cancel HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
 
     expect(await destroyed.promise).toBe(true)
+    client.destroy()
+  })
+
+  it('destroys the request of a connection that is no socket when the route cancels a ctx.req.raw read still waiting for the body', async () => {
+    const outcome = Promise.withResolvers<{ read: unknown; destroyed: boolean }>()
+    const routes = new Router('/a')
+    routes
+      .post('/wait')
+      .body('stream')
+      .handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        const reader = ctx.req.raw.body!.getReader()
+        await reader.read()
+        const pending = reader.read()
+        // The stream asks its source for the next chunk once the first pull has settled: cancelled after, the read
+        // waits on the request.
+        await new Promise(resolve => setImmediate(resolve))
+        await reader.cancel()
+        outcome.resolve({ read: await pending, destroyed: ctx.platform.incoming.destroyed })
+        return 'cancelled'
+      })
+    const { app } = await serve(routes)
+    const [client, server] = duplexPair()
+    client.on('error', () => undefined)
+
+    ;(app.instance as NetServer).emit('connection', server)
+    client.write('POST /a/wait HTTP/1.1\r\nHost: x\r\nContent-Length: 8\r\n\r\npi')
+
+    expect(await outcome.promise).toEqual({ read: { done: true, value: undefined }, destroyed: true })
     client.destroy()
   })
 

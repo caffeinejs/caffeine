@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm'
 
-import { KiB, MiB } from '@caffeinejs/std/bytes'
+import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
 import { describe, expect, it } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
@@ -212,6 +212,24 @@ describe('MultipartBody.parts()', () => {
     source.release(bytes.subarray(cut))
     await new Promise(resolve => setImmediate(resolve))
     expect((await parts.next()).value).toEqual({ kind: 'field', name: 'after', value: 'ok', type: 'text/plain' })
+  })
+
+  it('serves a next part asked for while a cancelled file still waits on the source', async () => {
+    const bytes = encode([file('f', 'f.bin', 'x'.repeat(32)), field('after', 'ok')], BOUNDARY)
+    const cut = bytes.indexOf(0x78) + 4
+    const source = latched(bytes.subarray(0, cut))
+    const parts = new MultipartBody(source.stream, BOUNDARY, { ...LIMITS, maxFileSize: 32 * Byte }).parts()
+
+    const reader = ((await parts.next()).value as { stream: ReadableStream<Uint8Array> }).stream.getReader()
+    expect((await reader.read()).value).toEqual(text('xxxx'))
+    const waiting = reader.read()
+    await source.held
+    await reader.cancel()
+    expect(await waiting).toEqual({ done: true, value: undefined })
+
+    const next = parts.next()
+    source.release(bytes.subarray(cut))
+    expect((await next).value).toEqual({ kind: 'field', name: 'after', value: 'ok', type: 'text/plain' })
   })
 
   it('ends the pass only once the source has ended', async () => {

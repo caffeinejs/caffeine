@@ -510,6 +510,22 @@ describe('multipart() and bodyLimit', () => {
     expect(((await res.json()) as [string, { size: number }][])[0][1].size).toBe(32 * KiB)
   })
 
+  it('holds a body to bodyLimit when maxFileSize is no smaller', async () => {
+    const app = await served(m => m.maxFileSize(1 * KiB), formRoute().bodyLimit(1 * KiB))
+
+    const within = await app.request('/form', upload([file('f', 'f.bin', 'x'.repeat(100))]))
+    expect(within.status).toBe(200)
+    expect(((await within.json()) as [string, { size: number }][])[0][1].size).toBe(100)
+
+    // Each file is within maxFileSize: only the body as a whole is over the limit.
+    const over = await app.request(
+      '/form',
+      upload([file('a', 'a.bin', 'x'.repeat(600)), file('b', 'b.bin', 'x'.repeat(600))]),
+    )
+    expect(over.status).toBe(413)
+    expect(((await over.json()) as { code: string }).code).toBe('ERR_HTTP_CONTENT_TOO_LARGE')
+  })
+
   it('holds the decoded bytes of a gzip body to the limit', async () => {
     const app = await serve(
       createWebApplication({ adapter: node() })

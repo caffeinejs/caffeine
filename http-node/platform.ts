@@ -421,7 +421,7 @@ function requestOf(x: NodeExchange, protocol: string, signal: AbortSignal, limit
     url.host = authority
   }
 
-  const method = incoming.method ?? 'GET'
+  const method = incoming.method!
   const init: RequestInit & { duplex?: 'half' } = { method, signal }
 
   if (method !== 'GET' && method !== 'HEAD') {

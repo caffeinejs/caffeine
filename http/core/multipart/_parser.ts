@@ -271,14 +271,18 @@ export class MultipartParser {
       if (chunk[from] === CR && chunk[from + 1] === LF) {
         return this.#headRead(chunk.subarray(from, from), from + 2)
       }
-      // Searched no further than the largest block and its end: past that, the loop below refuses it.
+      // Searched no further than the largest block and its end: past that, `#scanHead` refuses it.
       const window = Math.min(chunk.length - from, HEAD_LIMIT + 4)
       const found = Buffer.from(chunk.buffer, chunk.byteOffset + from, window).indexOf(HEAD_END)
       if (found !== -1) {
         return this.#headRead(chunk.subarray(from, from + found), from + found + 4)
       }
     }
+    return this.#scanHead(chunk, from)
+  }
 
+  // Gathers the block byte by byte into the scratch, across chunks.
+  #scanHead(chunk: Uint8Array, from: number): number {
     const head = (this.#head ??= new Uint8Array(HEAD_LIMIT + 4))
 
     for (let at = from; at < chunk.length; at++) {

@@ -411,7 +411,8 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     }
     // Listed before the platform is asked: a client already gone calls it at once, and the watch stays for it though
     // the request is over.
-    ;(this.#onLeave ??= []).push(listener)
+    this.#onLeave ??= []
+    this.#onLeave.push(listener)
     this[kClientLeft]()
     return () => {
       const listeners = this.#onLeave
@@ -424,9 +425,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   [kAbandon](reason: unknown): void {
-    if (this.#cut !== undefined) {
-      return
-    }
     this.#cut = { reason }
     const listeners = this.#onLeave
     this.#onLeave = undefined

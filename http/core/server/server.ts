@@ -724,14 +724,12 @@ class InFlight implements SendHooks, WorkKeeper {
       const { promise, resolve } = Promise.withResolvers<void>()
       this.#leaving = promise
       // Found by the answer: the client's own reason, where the platform gives one. Read, not listened to.
-      const client = reason === undefined ? this.ctx?.[kClientLeft]() : undefined
-      this.ctx?.abort(
-        reason !== undefined
-          ? reason
-          : client === undefined
-            ? new DOMException('This operation was aborted', 'AbortError')
-            : client.reason,
-      )
+      let why = reason
+      if (why === undefined) {
+        const client = this.ctx?.[kClientLeft]()
+        why = client === undefined ? new DOMException('This operation was aborted', 'AbortError') : client.reason
+      }
+      this.ctx?.abort(why)
       const ran = this.#run('onRequestAborted')
       if (isThenable(ran)) {
         const settle = (): void => resolve()

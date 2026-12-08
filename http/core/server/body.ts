@@ -122,7 +122,7 @@ export function parseBody(type: ParsedMediaType, bytes: Uint8Array): unknown {
     // Both forbidden keys, `__proto__` and `prototype`, hold `proto`, and JSON spells a letter or `_` either as itself
     // or as a `\u` escape: a text with neither holds no forbidden key, and `JSON.parse` returns what the secure parser
     // would. A leading BOM, which the secure parser strips and `JSON.parse` refuses, goes to the secure parser too.
-    if (text.charCodeAt(0) !== 0xfeff && !text.includes('proto') && !text.includes('\\u')) {
+    if (text.charCodeAt(0) !== 0xfeff && !text.includes('proto') && !text.includes(String.raw`\u`)) {
       return JSON.parse(text) as unknown
     }
     return sjson.parse(text, undefined, PARSE_OPTIONS) as unknown
