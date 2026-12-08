@@ -1,6 +1,11 @@
 import type { EventEmitter } from 'node:events'
-import type { IncomingMessage, OutgoingHttpHeaders } from 'node:http'
-import { constants as http2Constants, Http2ServerResponse, type Http2ServerRequest } from 'node:http2'
+import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http'
+import {
+  constants as http2Constants,
+  Http2ServerResponse,
+  type Http2ServerRequest,
+  type ServerHttp2Stream,
+} from 'node:http2'
 import { Socket } from 'node:net'
 import { finished, pipeline, Readable, Transform } from 'node:stream'
 import { pipeline as pipelineTo } from 'node:stream/promises'
@@ -276,9 +281,11 @@ function sendTrailing(
  * cancelled.
  */
 function whileConnected(res: NodeResponse): Transform {
+  // An HTTP/2 stream is destroyed with its session: only an HTTP/1 socket goes before its response knows.
+  const http1 = res instanceof Http2ServerResponse ? undefined : res
   return new Transform({
     transform(chunk: Buffer, _encoding, callback) {
-      if (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true) {
+      if (http1?.socket?.destroyed === true) {
         callback(
           Object.assign(new Error('The client left before the answer was sent'), {
             code: 'ERR_STREAM_PREMATURE_CLOSE',
@@ -297,16 +304,13 @@ function whileConnected(res: NodeResponse): Transform {
  */
 export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
   let answer: void | Promise<void>
+  const h2 = res instanceof Http2ServerResponse
 
   // A connection closing after a refused body processes no request that follows on it (RFC 9112 §9.6). While the answer
   // in flight is still going out, it is left to close as it already does once that answer has gone ({@link linger},
   // {@link stop}): destroyed now, it would cut the answer. Once the answer has gone whole, it is closed now, rather than
   // read on for a request it will not answer.
-  if (
-    !(res instanceof Http2ServerResponse) &&
-    res.req.socket instanceof Socket &&
-    platform.lingering.has(res.req.socket)
-  ) {
+  if (!h2 && res.req.socket instanceof Socket && platform.lingering.has(res.req.socket)) {
     if (res.req.socket.writableFinished) {
       res.req.socket.destroy()
     }
@@ -318,7 +322,7 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   // closed.
   // HTTP/2 sends a body without declaring a length: a stream its HEADERS frame did not end carries one.
   const exchange: NodeExchange = { res, body: undefined }
-  if (res instanceof Http2ServerResponse) {
+  if (h2) {
     if (!res.stream.endAfterHeaders) {
       exchange.body = {}
     }
@@ -472,9 +476,11 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
   // Whether the stream still takes chunks: not once it is closed, failed, cancelled or its rest discarded.
   let taking = true
   let cancelled = false
-  let inFlight: Promise<void> | undefined
+  let inFlight: void | Promise<void>
   // The body is over: read whole, refused, or its read cancelled.
   let over = false
+  // What reports the answer gone, after which a held body's rest is discarded ({@link keepWhileRead}).
+  const answer = answerOf(res)
   const take = (): BodyReader => readerOf(incoming as Readable)
 
   // A read stopped short holds the request through its reader: what is left is read through it and dropped as the
@@ -499,9 +505,15 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
     return true
   }
 
-  // Moves one chunk from `incoming` into the stream, or drops it once the stream takes none.
-  const step = async (): Promise<void> => {
-    const { done, value } = await reader!.read()
+  // Moves one chunk from `incoming` into the stream, or drops it once the stream takes none: at once when a chunk
+  // waits, once it comes otherwise. Once the answer has gone, a chunk waiting lands after the discard that follows,
+  // as one still to come does: a read started then fails rather than serve the rest.
+  const step = (): void | Promise<void> => {
+    const next = reader!.read()
+    return isThenable(next) || answer.writableFinished ? Promise.resolve(next).then(settle) : settle(next)
+  }
+
+  const settle = ({ done, value }: ChunkResult): void => {
     if (cancelled) {
       over = true
       return
@@ -568,7 +580,7 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
           reader = take()
         }
 
-        // Handed back, not awaited: one promise per chunk fewer.
+        // A chunk already waiting is enqueued here; a read still to come is handed back, not awaited.
         inFlight = step()
         return inFlight
       },
@@ -632,10 +644,16 @@ function lazyBody(x: NodeExchange, limit: ByteSize): ReadableStream<Uint8Array> 
   return stream
 }
 
-/** What {@link lazyBody} reads a request through: one chunk at a time; `cancel` destroys the request. */
-type BodyReader = Pick<ReadableStreamDefaultReader<Uint8Array | string>, 'read' | 'cancel'>
+type ChunkResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array | string>['read']>>
 
-type ChunkResult = Awaited<ReturnType<BodyReader['read']>>
+/**
+ * What {@link lazyBody} reads a request through: one chunk at a time, at once when one waits; `cancel` destroys the
+ * request.
+ */
+interface BodyReader {
+  read(): ChunkResult | Promise<ChunkResult>
+  cancel(reason?: unknown): Promise<void>
+}
 
 const BODY_DONE: ChunkResult = { done: true, value: undefined }
 
@@ -646,9 +664,10 @@ interface QueuedText {
 }
 
 /**
- * Reads `incoming` one chunk at a time, as a reader of `Readable.toWeb(incoming)` does, without the copy it makes of
- * each chunk that is its buffer whole: such a chunk is handed on as a `Uint8Array` over the bytes Node read. A chunk
- * that is part of a larger buffer, as an HTTP/2 stream's are, is copied: that buffer can hold another request's bytes.
+ * Reads `incoming` one chunk at a time, as a reader of `Readable.toWeb(incoming)` does, handing over a chunk or the end
+ * already waiting at once rather than in a promise, and without the copy it makes of each chunk that is its buffer
+ * whole: such a chunk is handed on as a `Uint8Array` over the bytes Node read. A chunk that is part of a larger buffer,
+ * as an HTTP/2 stream's are, is copied: that buffer can hold another request's bytes.
  * Text, once something set an encoding, is handed on as it is. The request is paused from here on, as Node sees a body
  * being read, and flows while fewer than its high-water mark of bytes wait to be read. A request that fails or closes
  * before its end fails the reads, dropping what was waiting; one closed without an error fails them with an
@@ -724,10 +743,10 @@ function readerOf(incoming: Readable): BodyReader {
         if (queued < highWaterMark && !ended && incoming.isPaused()) {
           incoming.resume()
         }
-        return Promise.resolve({ done: false, value: bytes ? next : next.text })
+        return { done: false, value: bytes ? next : next.text }
       }
       if (ended || cancelled) {
-        return Promise.resolve(BODY_DONE)
+        return BODY_DONE
       }
       waiting = Promise.withResolvers<ChunkResult>()
       if (incoming.isPaused()) {
@@ -767,6 +786,7 @@ function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined
   return new Promise<Uint8Array>((resolve, reject) => {
     const chunks: Uint8Array[] = []
     let received = 0
+    const answer = answerOf(res)
 
     // Kept for `ctx.req.raw`, which must not serve the rest of a body as if it were whole.
     const fail = (err: Error): void => {
@@ -779,7 +799,7 @@ function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined
       incoming.off('end', onEnd)
       incoming.off('error', onCut)
       incoming.off('close', onCut)
-      answerOf(res).off('finish', onAnswered)
+      answer.off('finish', onAnswered)
     }
 
     const onData = (chunk: Buffer | string): void => {
@@ -841,7 +861,7 @@ function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined
     incoming.on('end', onEnd)
     incoming.on('error', onCut)
     incoming.on('close', onCut)
-    answerOf(res).once('finish', onAnswered)
+    answer.once('finish', onAnswered)
   })
 }
 
@@ -1231,7 +1251,7 @@ function end(res: NodeResponse, chunk?: string | Uint8Array): void {
 
 // What reports the answer leaving with `finish`: over HTTP/2 the stream, as the response reports it only as the stream
 // closes, which a client still sending holds open.
-function answerOf(res: NodeResponse): EventEmitter {
+function answerOf(res: NodeResponse): ServerResponse | ServerHttp2Stream {
   return res instanceof Http2ServerResponse ? res.stream : res
 }
 
@@ -1247,7 +1267,7 @@ function destroyed(res: NodeResponse): boolean {
 
 // Whether the client is gone: the response destroyed, or an HTTP/1 socket destroyed before the response closed.
 function clientGone(res: NodeResponse): boolean {
-  return destroyed(res) || (!(res instanceof Http2ServerResponse) && res.socket?.destroyed === true)
+  return res instanceof Http2ServerResponse ? res.stream.destroyed : res.destroyed || res.socket?.destroyed === true
 }
 
 function destroy(res: NodeResponse): void {
