@@ -178,7 +178,7 @@ postgres-down: ## stop PostgreSQL
 	@docker compose -f test/services/postgres/docker-compose.yml down
 
 .PHONY: test-e2e
-test-e2e: oauthserver-up configserver-up redis-up postgres-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey and PostgreSQL
+test-e2e: oauthserver-up configserver-up redis-up postgres-up kafka-up ## run the e2e against a real Spring Authorization Server, Config Server, Redis, Valkey, PostgreSQL and Kafka
 	@status=0; npm run test:e2e || status=$$?; \
 		POSTGRES_URL=postgres://caffeine@127.0.0.1:5432/caffeine CAFFEINE_E2E_STRICT=1 \
 			npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false || status=$$?; \
@@ -186,22 +186,17 @@ test-e2e: oauthserver-up configserver-up redis-up postgres-up ## run the e2e aga
 		docker compose -f test/services/configserver/docker-compose.yml down; \
 		docker compose -f test/services/redis/docker-compose.yml down; \
 		docker compose -f test/services/postgres/docker-compose.yml down; \
+		docker compose -f test/services/kafka/docker-compose.yml down; \
 		exit $$status
 
 .PHONY: kafka-up
 kafka-up: ## spin up a single-node Kafka broker locally (Docker)
-	@docker compose -f kafka/docker-compose.yml up -d
-	@echo "waiting for kafka on localhost:9092 ..."
-	@until docker compose -f kafka/docker-compose.yml exec -T kafka /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1; do sleep 2; done
-	@echo "kafka is up"
+	@docker compose -f test/services/kafka/docker-compose.yml up -d --wait
+	@echo "kafka is up on 9092"
 
 .PHONY: kafka-down
 kafka-down: ## stop the local Kafka broker
-	@docker compose -f kafka/docker-compose.yml down
-
-.PHONY: test-kafka
-test-kafka: kafka-up ## run the kafka integration tests against a real broker
-	@status=0; npx vitest run --project kafka || status=$$?; docker compose -f kafka/docker-compose.yml down; exit $$status
+	@docker compose -f test/services/kafka/docker-compose.yml down
 
 # .
 # Miscellaneous

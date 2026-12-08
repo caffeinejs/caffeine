@@ -64,7 +64,6 @@ describe('non-blocking retry topics (end to end)', () => {
 
   it('dead-letters a poison record after exhausting the retry topics', async () => {
     poisonSeen = deferred()
-    const dltReceived = deferred<Record<string, string>>()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       Kafka(k => k.brokers('b').groupId(GROUP).deadLetter(), { clients: broker.clients() }),
@@ -75,22 +74,14 @@ describe('non-blocking retry topics (end to end)', () => {
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('poison', { x: 1 })
     await poisonSeen.promise
 
-    // Wait for the DLT publish (after the last retry tier fails).
-    const deadline = Date.now() + 5000
-    let dlt: Record<string, string> | undefined
-    while (dlt === undefined && Date.now() < deadline) {
-      const message = broker.sent.find(m => m.topic === 'poison.DLT')
-      if (message !== undefined) {
-        dlt = message.headers as Record<string, string>
-        dltReceived.resolve(dlt)
-      } else {
-        await new Promise(resolve => setTimeout(resolve, 20))
-      }
-    }
-
-    const headers = await dltReceived.promise
+    const [dlt] = await broker.sentTo('poison.DLT', 1)
+    // The record walked the one retry tier before it was dead-lettered.
+    expect(broker.sent.map(message => message.topic)).toEqual(['poison', 'poison-retry-0', 'poison.DLT'])
+    expect((broker.sent[1].headers as Record<string, string>)['x-retry-attempt']).toBe('2')
+    const headers = dlt.headers as Record<string, string>
     expect(headers['x-exception-class']).toBe('ErrBoom')
     expect(headers['x-original-topic']).toBe('poison')
+    expect(headers['x-attempts']).toBe('2')
 
     await built.close()
   })

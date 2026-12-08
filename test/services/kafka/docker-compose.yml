@@ -1,11 +1,10 @@
-# Single-node Kafka (KRaft, no ZooKeeper) for the kafka package integration tests.
-# Brought up by `make kafka-up`; the integration specs skip themselves when it is not reachable.
+# Single-node Kafka (KRaft, no ZooKeeper) for the e2e suite. Started by `make kafka-up` and `make test-e2e`;
+# a spec skips when it is not reachable, unless CAFFEINE_E2E_STRICT=1, which fails it instead.
 services:
   kafka:
     image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
-    container_name: caffeine-kafka
     ports:
-      - '9092:9092'
+      - '127.0.0.1:9092:9092'
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller

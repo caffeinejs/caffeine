@@ -11,7 +11,8 @@ import { defineConfig } from 'vitest/config'
 // (test/services/configserver), and the resilience strategies against a scripted dependency on a local socket
 // (resilience_*.e2e.ts), which needs no service, multipart uploads from real clients (multipart.e2e.ts), which needs
 // none either, and idempotency against the dockerized PostgreSQL (test/services/postgres): its store
-// (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts). Specs skip when their
+// (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts), and the Kafka
+// producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts). Specs skip when their
 // service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead.
 export default defineConfig({
   plugins: [
@@ -59,6 +60,7 @@ export default defineConfig({
         new URL('../../distlock/backend/redis/index.ts', import.meta.url),
       ),
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
+      '@caffeinejs/kafka': fileURLToPath(new URL('../../kafka/index.ts', import.meta.url)),
       // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
       '@caffeinejs/static/build': fileURLToPath(new URL('../../static/build/index.ts', import.meta.url)),
       '@caffeinejs/static': fileURLToPath(new URL('../../static/index.ts', import.meta.url)),

@@ -23,14 +23,14 @@ type RawDeserializer = (data?: unknown, headers?: unknown, message?: unknown) =>
 class FakeStream implements ConsumerStream {
   readonly topics: Set<string>
   readonly #deserializers?: KafkaDeserializers
-  readonly #committed: KafkaMessage[]
+  readonly #onCommit: (message: KafkaMessage) => void
   #queue: KafkaMessage[] = []
   #waiters: Array<(r: IteratorResult<KafkaMessage>) => void> = []
   #closed = false
 
-  constructor(topics: string[], committed: KafkaMessage[], deserializers?: KafkaDeserializers) {
+  constructor(topics: string[], onCommit: (message: KafkaMessage) => void, deserializers?: KafkaDeserializers) {
     this.topics = new Set(topics)
-    this.#committed = committed
+    this.#onCommit = onCommit
     this.#deserializers = deserializers
   }
 
@@ -62,7 +62,7 @@ class FakeStream implements ConsumerStream {
       leaderEpoch: 0,
       metadata: {},
       commit: () => {
-        this.#committed.push(message)
+        this.#onCommit(message)
       },
       toJSON: () => ({}) as never,
     }
@@ -117,6 +117,7 @@ export class FakeBroker {
   readonly #eventListeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]> = []
   readonly #applyDeserializers: boolean
   readonly #partitions: Record<string, number>
+  #waits: Array<() => boolean> = []
 
   constructor(options: FakeBrokerOptions = {}) {
     this.#applyDeserializers = options.applyDeserializers ?? false
@@ -130,6 +131,16 @@ export class FakeBroker {
         listener({ groupId })
       }
     }
+  }
+
+  /** Resolves once `count` records of `topic` have been committed, with those records. */
+  committedOn(topic: string, count: number): Promise<readonly KafkaMessage[]> {
+    return this.#until(() => this.committed.filter(m => m.topic === topic), count)
+  }
+
+  /** Resolves once `count` records have been sent to `topic`, with those records. */
+  sentTo(topic: string, count: number): Promise<readonly KafkaOutboundMessage[]> {
+    return this.#until(() => this.sent.filter(m => m.topic === topic), count)
   }
 
   clients(): KafkaClients {
@@ -147,6 +158,7 @@ export class FakeBroker {
               }
             }
           }
+          this.#settle()
           return Promise.resolve()
         },
         close: () => Promise.resolve(),
@@ -155,7 +167,7 @@ export class FakeBroker {
         consume: options => {
           const stream = new FakeStream(
             options.topics,
-            this.committed,
+            message => this.#commit(message),
             this.#applyDeserializers ? options.deserializers : undefined,
           )
           this.streams.push(stream)
@@ -196,6 +208,30 @@ export class FakeBroker {
         close: () => Promise.resolve(),
       }),
     }
+  }
+
+  #commit(message: KafkaMessage): void {
+    this.committed.push(message)
+    this.#settle()
+  }
+
+  #settle(): void {
+    this.#waits = this.#waits.filter(wait => !wait())
+  }
+
+  #until<T>(read: () => readonly T[], count: number): Promise<readonly T[]> {
+    const { promise, resolve } = Promise.withResolvers<readonly T[]>()
+    const check = (): boolean => {
+      if (read().length < count) {
+        return false
+      }
+      resolve(read())
+      return true
+    }
+    if (!check()) {
+      this.#waits.push(check)
+    }
+    return promise
   }
 }
 
