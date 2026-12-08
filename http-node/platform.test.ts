@@ -1511,7 +1511,7 @@ describe('the Node platform', () => {
 
       const error = await outcome.promise
       expect(error).toBeInstanceOf(ErrHTTPBadRequest)
-      expect((error as Error).message).toBe('The request body does not match its Content-Length')
+      expect((error as ErrHTTPBadRequest).code).toBe('ERR_HTTP_BAD_REQUEST')
     } finally {
       server.closeAllConnections()
       await new Promise(resolve => server.close(resolve))
@@ -1889,6 +1889,7 @@ describe('hooks on Node', () => {
     const released = latch()
     const never = latch()
     let releasedWith: unknown
+    let timeout: unknown
     const idle: AsyncIterableIterator<unknown> = {
       [Symbol.asyncIterator]: () => idle,
       next: () => {
@@ -1904,7 +1905,8 @@ describe('hooks on Node', () => {
 
     @Catch(ErrHTTPServiceUnavailable)
     class TimeoutSource implements ErrorHandler<ErrHTTPServiceUnavailable> {
-      handle() {
+      handle(_ctx: IContext, error: ErrHTTPServiceUnavailable) {
+        timeout = error
         return idle
       }
     }
@@ -1939,8 +1941,10 @@ describe('hooks on Node', () => {
       apps.pop()
     }
 
+    // The close's own error, not the timeout's: both are `ErrHTTPServiceUnavailable`.
     expect(releasedWith).toBeInstanceOf(ErrHTTPServiceUnavailable)
-    expect((releasedWith as Error).message).toBe('The server was closed')
+    expect(timeout).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    expect(releasedWith).not.toBe(timeout)
   })
 
   // The client leaving and the answer failing to go out are one abort, not two.

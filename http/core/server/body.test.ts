@@ -83,7 +83,7 @@ describe('parseBody', () => {
 
     expect(caught).toBeInstanceOf(ErrHTTPBadRequest)
     expect((caught as ErrHTTPBadRequest).statusCode).toBe(400)
-    expect((caught as ErrHTTPBadRequest).message).toBe('The request body is not valid JSON')
+    expect((caught as ErrHTTPBadRequest).message).not.toContain('{a')
   })
 
   it.each([

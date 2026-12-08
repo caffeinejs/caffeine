@@ -101,7 +101,7 @@ describe('a controller with a @Catch method', () => {
       @Get('/')
       @Args([$p.async(() => Promise.resolve('picked'))])
       get(value: string) {
-        return value
+        return value.toUpperCase()
       }
 
       @Catch(Error)
@@ -116,7 +116,7 @@ describe('a controller with a @Catch method', () => {
     const res = await a.request('/async-pick')
 
     expect(res.status).toBe(200)
-    expect(await res.text()).toBe('picked')
+    expect(await res.text()).toBe('PICKED')
   })
 
   it('answers through the @Catch method an error a synchronous picker throws', async () => {

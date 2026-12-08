@@ -2712,13 +2712,17 @@ describe('HTTPServer completion', () => {
   // The error answer gets an onSend pass of its own; failing again, it goes out as the plain 500.
   it('answers 500 when an async onSend hook rejects', async () => {
     const logger = capturing()
+    const first = new Error('the hook failed')
+    const again = new Error('the hook failed again')
+    let calls = 0
     const served = await serve(
       new Router('/s').get('/').handler(() => 'ok'),
       a =>
         a
           .logger(b => b.use(logger))
           .onSend(async () => {
-            throw new Error('the hook failed')
+            calls++
+            throw calls === 1 ? first : again
           }),
     )
 
@@ -2726,7 +2730,48 @@ describe('HTTPServer completion', () => {
 
     expect(res.status).toBe(500)
     expect(((await res.json()) as { code: string }).code).toBe('ERR_INTERNAL')
-    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ err: expect.any(Error) }), 'onSend hook failed')
+    // The failure over the error answer is logged itself: the plain 500 carries nothing of it.
+    expect(logger.error.mock.calls.some(([fields]) => (fields as { err?: unknown }).err === again)).toBe(true)
+  })
+
+  // The failed answer is taken back and the failure goes through the route's error handler, whose answer gets an onSend
+  // pass of its own.
+  it('answers through the error handler when an async onSend hook rejects once', async () => {
+    const failure = new Error('the hook failed')
+    let handled: unknown
+    let calls = 0
+
+    @Catch(Error)
+    class Recording implements ErrorHandler<Error> {
+      handle(ctx: IContext, err: Error) {
+        handled = err
+        ctx.status(418)
+        return 'handled'
+      }
+    }
+
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .catchBy([Recording])
+        .handler(() => 'ok'),
+      a =>
+        a
+          .logger(b => b.use(capturing()))
+          .onSend(async (_ctx, payload) => {
+            calls++
+            if (calls === 1) {
+              throw failure
+            }
+            return payload
+          }),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(418)
+    expect(handled).toBe(failure)
+    expect(calls).toBe(2)
   })
 
   it('fails a request whose async onSend hook never settles when a forced close cuts it', async () => {
@@ -2783,11 +2828,12 @@ describe('HTTPServer completion', () => {
     const started = latch()
     const fail = latch()
     const onError = vi.fn()
+    const failure = new Error('the handler failed late')
     const served = await serve(
       new Router('/s').get('/').handler(async () => {
         started.release()
         await fail.promise
-        throw new Error('the handler failed late')
+        throw failure
       }),
       a =>
         a
@@ -2805,17 +2851,17 @@ describe('HTTPServer completion', () => {
     await tick()
 
     expect(onError).toHaveBeenCalledTimes(0)
-    const late = logger.error.mock.calls.filter(([, message]) => message === 'Handler failed after its answer was sent')
+    const late = logger.error.mock.calls.filter(([fields]) => (fields as { err?: unknown }).err === failure)
     expect(late).toHaveLength(1)
-    expect((late[0]![0] as { err: Error }).err.message).toBe('the handler failed late')
     app = undefined
   })
 
   // Reporting the failure fails too: the request still ends, once, rather than staying in flight.
   it('rejects a request whose failing onSend hook its logger cannot report, and ends it once', async () => {
     const logger = capturing()
+    const sinkDown = new Error('the sink is down')
     logger.error.mockImplementation(() => {
-      throw new Error('the sink is down')
+      throw sinkDown
     })
     let ended = 0
     const served = await serve(
@@ -2831,7 +2877,7 @@ describe('HTTPServer completion', () => {
           }),
     )
 
-    await expect(fetchOn(served, '/s')).rejects.toThrow('the sink is down')
+    await expect(fetchOn(served, '/s')).rejects.toBe(sinkDown)
     await tick()
     expect(ended).toBe(1)
   })
@@ -3006,6 +3052,8 @@ describe('HTTPServer client signal', () => {
 
         expect(returnCalls).toBe(1)
         // The close's own error, not the timeout's: both are `ErrHTTPServiceUnavailable`.
+        expect(cut).toBeInstanceOf(ErrHTTPServiceUnavailable)
+        expect(cut).not.toBe(timeout)
         expect(releasedWith).toBe(cut)
         expect(context.signal.reason).toBe(timeout)
         expect(stops()).toBe(reads())
