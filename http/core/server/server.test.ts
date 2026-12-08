@@ -17,7 +17,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { ErrWaitUntilClosed, type IContext } from '../../context.js'
+import { ErrWaitUntilClosed, kHTTPContext, type IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
 import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -817,16 +817,67 @@ describe('HTTPServer', () => {
     expect(await res.json()).toEqual({ caught: 'boom' })
   })
 
-  it('resolves Context from the container within the request', async () => {
+  it('resolves kHTTPContext from the container within the request', async () => {
     let same: boolean | undefined
     const served = await serve(
       new Router('/s').get('/').handler(ctx => {
-        same = served.container.get(Context) === (ctx as unknown as Context)
+        same = served.container.get(kHTTPContext) === (ctx as unknown as Context)
         return 'ok'
       }),
     )
 
     await fetchOn(served, '/s')
+
+    expect(same).toBe(true)
+  })
+
+  it('resolves no request context in a request scope opened by work the request left running', async () => {
+    // Torn down with the request's scope: its destroy hook says the scope is over.
+    class RequestEnd {}
+    const ended = latch()
+    let late: Promise<IContext | undefined> | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        served.container.get(RequestEnd)
+        late = ended.promise.then(() =>
+          served.container.requestScopeManager.run(() => served.container.get(kHTTPContext) as IContext | undefined),
+        )
+        ctx.server.waitUntil!(late)
+        return 'ok'
+      }),
+      a => {
+        a.container.bind(RequestEnd, t =>
+          t
+            .toSelf()
+            .lifetime(Scopes.REQUEST)
+            .preDestroy(() => ended.release()),
+        )
+        return a
+      },
+    )
+
+    try {
+      expect(await (await served.request('/s')).text()).toBe('ok')
+      expect(await late).toBe(undefined)
+    } finally {
+      ended.release()
+    }
+  })
+
+  it('resolves the request context in its end hooks, the last code its scope runs', async () => {
+    const endRan = latch()
+    let same: boolean | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a.onRequestEnd(ctx => {
+          same = served.container.get(kHTTPContext) === (ctx as unknown as Context)
+          endRan.release()
+        }),
+    )
+
+    expect(await (await served.request('/s')).text()).toBe('ok')
+    await endRan.promise
 
     expect(same).toBe(true)
   })
@@ -1573,9 +1624,10 @@ describe('HTTPServer', () => {
   })
 
   it('drains and reports rejected work when the container does not expose context storage', async () => {
-    // The request scope owns its storage. This container exposes neither the storage nor its dependent Context binding.
+    // The request scope owns its storage. This container exposes neither the storage nor its dependent kHTTPContext
+    // binding.
     const container = new CaffeineIoC().overrides(ops => {
-      ops.unbind(Context)
+      ops.unbind(kHTTPContext)
       ops.unbind(ContextStorage)
     })
     const work = Promise.withResolvers<void>()

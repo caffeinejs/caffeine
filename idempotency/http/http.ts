@@ -1,5 +1,6 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
-import { RouteOptions, type HTTPPlugin, type HTTPPluginConfigurer, type IContext } from '@caffeinejs/http'
+import { Conditional, Injectable, Lifetime, Scopes } from '@caffeinejs/di'
+import { kHTTPContext, RouteOptions, type HTTPPlugin, type HTTPPluginConfigurer, type IContext } from '@caffeinejs/http'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -64,7 +65,7 @@ export function HTTPIdempotent(options: HTTPIdempotentOptions | false = {}) {
   return RouteOptions({ idempotency: options })
 }
 
-/** The execution of a protected request, from {@link executionOf}. */
+/** The execution of a protected request, from {@link HTTPIdempotencyContext}. */
 export interface HTTPIdempotentExecution {
   readonly key: string
   /** Aborted when the lease is found taken over, or when `maxLockHold` passes. Advice: nothing is cancelled for you. */
@@ -91,14 +92,34 @@ export interface HTTPIdempotentExecution {
 }
 
 /**
- * The execution of the request `ctx` serves, or `undefined` when the request is not protected or is a replay.
+ * The execution of the request being served, from the container. Request-scoped: a class that is not injects it with
+ * `$i.provide(HTTPIdempotencyContext)` and calls `get()` while the request runs.
  *
- * Inside a request `IdempotencyContext.execution` is `undefined`: the plugin runs as hooks around the handler, never
- * as a frame of the context storage. A service used from a request and from elsewhere takes the execution as a
- * parameter.
+ * Read the execution before the handler's first `await`, and keep it. From the moment the handler timeout fires, a
+ * kept execution's `complete` rejects with `ErrIdempotencyLeaseLost`; once the request's end hooks have run,
+ * resolving this class throws `ErrOutOfScope`.
+ *
+ * Registered by its decorator in a container that binds {@link kHTTPContext}, as an HTTP application does. A container
+ * built with `decorators: false` binds it with
+ * `container.bind(HTTPIdempotencyContext, t => t.toSelf([kHTTPContext]).lifetime(Scopes.REQUEST))`.
  */
-export function executionOf(ctx: IContext): HTTPIdempotentExecution | undefined {
-  return stateOf(ctx)?.http
+@Conditional(c => c.present(kHTTPContext))
+@Injectable([kHTTPContext])
+@Lifetime(Scopes.REQUEST)
+export class HTTPIdempotencyContext {
+  readonly #ctx: IContext | undefined
+
+  constructor(ctx: IContext | undefined) {
+    this.#ctx = ctx
+  }
+
+  /**
+   * `undefined` when this request claimed no key: its route is not protected, it carried no key where none is
+   * required, it is a replay, or the request scope serves no HTTP request.
+   */
+  get execution(): HTTPIdempotentExecution | undefined {
+    return this.#ctx === undefined ? undefined : stateOf(this.#ctx)?.http
+  }
 }
 
 /** What the plugin was configured with, validated. Read by the plugin, not exported from the barrel. */
@@ -237,7 +258,9 @@ export class IdempotencyHTTPBuilder {
  * - An `onSend` hook that throws keeps the response from being stored: the record is completed without it, and a retry
  *   is refused with 409 rather than run again, unless `storeIf` answers `false`.
  * - A handler that outlives the server's handler timeout has the 503 stored: a retry replays it and the handler does
- *   not run again, and the late handler's `executionOf(ctx).complete(...)` is refused from the moment the timeout fires.
+ *   not run again, and the late handler's `execution.complete(...)` is refused from the moment the timeout fires;
+ *   once the request's end hooks have run, resolving `HTTPIdempotencyContext` throws `ErrOutOfScope`, so the handler
+ *   reads the execution before its first `await`.
  *   A transactional `complete` that resolved just before it can still commit behind the 503: a retry then receives the
  *   committed response.
  * - A `multipart/form-data` body `multipart()` leaves unread cannot be fingerprinted: it is answered 415 unless the route

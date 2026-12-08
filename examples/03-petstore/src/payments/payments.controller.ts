@@ -1,5 +1,6 @@
+import { $i, type Provider } from '@caffeinejs/di'
 import { Authorize, Controller, ErrHTTPNotFound, Get, Post, Schema, Status, type IContext } from '@caffeinejs/http'
-import { executionOf, HTTPIdempotent } from '@caffeinejs/idempotency/http'
+import { HTTPIdempotencyContext, HTTPIdempotent } from '@caffeinejs/idempotency/http'
 import { APIGroup, Operation } from '@caffeinejs/openapi'
 
 import { customerOf } from '../util/customer/index.js'
@@ -34,9 +35,12 @@ const IDEMPOTENCY_KEY_HEADER = {
 @APIGroup({ name: 'Payments', description: 'Pay adoption orders, safely retried with an Idempotency-Key.' })
 @HTTPIdempotent()
 @Authorize()
-@Controller('/payments', [PaymentsRepository])
+@Controller('/payments', [PaymentsRepository, $i.provide(HTTPIdempotencyContext)])
 export class PaymentsController {
-  constructor(private readonly payments: PaymentsRepository) {}
+  constructor(
+    private readonly payments: PaymentsRepository,
+    private readonly idempotency: Provider<HTTPIdempotencyContext>,
+  ) {}
 
   @Post('/', p => [p.body(), p.context()])
   @Status(201)
@@ -58,7 +62,7 @@ export class PaymentsController {
     },
   })
   pay(dto: CreatePaymentDTO, ctx: IContext) {
-    const execution = executionOf(ctx)
+    const execution = this.idempotency.get().execution
     return this.payments.pay(
       dto,
       customerOf(ctx),
