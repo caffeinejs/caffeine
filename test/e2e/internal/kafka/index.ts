@@ -1,6 +1,6 @@
 import { connect } from 'node:net'
 
-import { Admin, parseBroker } from '@platformatic/kafka'
+import { Admin, Consumer, parseBroker } from '@platformatic/kafka'
 
 export const KAFKA_BROKER = process.env.KAFKA_BROKER ?? 'localhost:9092'
 
@@ -43,5 +43,20 @@ export async function deleteTopics(run: string): Promise<void> {
     }
   } finally {
     await admin.close()
+  }
+}
+
+/**
+ * The next offset `groupId` committed on partition 0 of `topic`, or `-1n` when it committed none. Reads the group's
+ * commits without joining it, so it never takes a partition from a consumer of that group.
+ */
+export async function committedOffset(groupId: string, topic: string): Promise<bigint> {
+  const consumer = new Consumer({ groupId, clientId: 'caffeine-e2e-offsets', bootstrapBrokers: [KAFKA_BROKER] })
+
+  try {
+    const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+    return offsets.get(topic)?.[0] ?? -1n
+  } finally {
+    await consumer.close()
   }
 }

@@ -1,8 +1,30 @@
-import { describe, expect, it, vi } from 'vitest'
+import { Minute, Second } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
 import type { KafkaTemplate } from '../template.js'
-import { buildClassifier, deadLetterRecoverer, delayFor } from './error_handling.js'
+import { buildClassifier, deadLetterRecoverer, delayFor, sleep } from './error_handling.js'
+
+type Outcome = { state: 'pending' } | { state: 'resolved' } | { state: 'rejected'; reason: unknown }
+
+// Tracks how a promise settled, so a test can read it after a flush instead of awaiting something that may never end.
+function track(promise: Promise<unknown>): { readonly outcome: Outcome } {
+  const tracked: { outcome: Outcome } = { outcome: { state: 'pending' } }
+  promise.then(
+    () => {
+      tracked.outcome = { state: 'resolved' }
+    },
+    (reason: unknown) => {
+      tracked.outcome = { state: 'rejected', reason }
+    },
+  )
+  return tracked
+}
+
+// Runs every pending microtask chain; `setImmediate` is never faked in this file.
+function flush(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve))
+}
 
 class ErrBad extends Error {
   override name = 'ErrBad'
@@ -45,6 +67,47 @@ describe('delayFor', () => {
 
   it('is zero without a backoff', () => {
     expect(delayFor(undefined, 3)).toBe(0)
+  })
+})
+
+describe('sleep', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('resolves after its delay', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const slept = track(sleep(1 * Second))
+
+    await vi.advanceTimersByTimeAsync(999)
+    expect(slept.outcome).toEqual({ state: 'pending' })
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(slept.outcome).toEqual({ state: 'resolved' })
+  })
+
+  it("rejects with the signal's reason when aborted mid-wait, so a stop never waits out a backoff", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const controller = new AbortController()
+    const reason = new Error('stopping')
+    const slept = track(sleep(1 * Minute, controller.signal))
+
+    controller.abort(reason)
+    await flush()
+
+    expect(slept.outcome).toEqual({ state: 'rejected', reason })
+  })
+
+  it('rejects at once when the signal is already aborted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const controller = new AbortController()
+    const reason = new Error('stopped')
+    controller.abort(reason)
+
+    const slept = track(sleep(1 * Minute, controller.signal))
+    await flush()
+
+    expect(slept.outcome).toEqual({ state: 'rejected', reason })
   })
 })
 

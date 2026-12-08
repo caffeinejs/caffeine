@@ -4,6 +4,7 @@ import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import type { Container } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
@@ -249,4 +250,45 @@ describe('kafka configuration', () => {
 
     await built.close()
   })
+
+  it('reads fallbackMode and drainTimeout from the configuration tree', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__FALLBACK_MODE: 'latest', KAFKA__DEFAULT__DRAIN_TIMEOUT: '5s' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.fallbackMode).toBe('latest')
+    expect(config.drainTimeout).toBe(5 * Second)
+
+    await app.close()
+  })
+
+  it('defaults to record, earliest and a 20 second drain, so delivery is at least once', async () => {
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.ackMode).toBe('record')
+    expect(config.fallbackMode).toBe('earliest')
+    expect(config.drainTimeout).toBe(20 * Second)
+
+    await app.close()
+  })
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'refuses a drainTimeout of %s, which no timer can wait',
+    async drainTimeout => {
+      const app = createApplication({}).install(
+        KafkaWithClients(noopClients(), k => k.brokers('b:9092').drainTimeout(drainTimeout)),
+      )
+
+      await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_KAFKA_INVALID_DRAIN_TIMEOUT' })
+
+      await app.close()
+    },
+  )
 })

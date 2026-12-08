@@ -1,6 +1,7 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit, type FeatureConfigurer } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import type { Container, Ctor } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
@@ -9,6 +10,7 @@ import {
   type KafkaClients,
   type KafkaConfig,
   type KafkaDeserializers,
+  type KafkaFallbackMode,
   type KafkaMessage,
   type ResolvedKafkaConfig,
   type KafkaSerializers,
@@ -49,6 +51,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
   #ackMode?: KafkaAckMode
+  #drainTimeout?: Duration
+  #fallbackMode?: KafkaFallbackMode
   #retry?: RetryPolicy
   #retryStrategy?: RetryStrategy
   #topicProvisioning?: TopicProvisioning
@@ -110,9 +114,30 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Commit strategy: `auto` (default), `record` (commit after each success), or `manual` (`ctx.ack()`). */
+  /**
+   * Commit strategy: `record` (default) commits each record once every listener on it settled, `manual` commits on
+   * `ctx.ack()`, and `auto` hands offsets to `@platformatic/kafka` autocommit.
+   */
   ackMode(mode: KafkaAckMode): this {
     this.#ackMode = mode
+    return this
+  }
+
+  /**
+   * Where a consumer group with no committed offset starts reading. Default `earliest`. Retry consumers fall back to
+   * `earliest` regardless.
+   */
+  fallbackMode(mode: KafkaFallbackMode): this {
+    this.#fallbackMode = mode
+    return this
+  }
+
+  /**
+   * How long `stop()` waits for in-flight records and their commits before closing the consumers. Default
+   * `20 * Second`; keep it inside the application's `shutdownTimeout`.
+   */
+  drainTimeout(timeout: Duration): this {
+    this.#drainTimeout = timeout
     return this
   }
 
@@ -272,6 +297,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         clientId: this.#config?.clientId ?? this.#clientId,
         groupId: this.#config?.groupId ?? this.#groupId,
         ackMode: this.#config?.ackMode ?? this.#ackMode,
+        drainTimeout: this.#config?.drainTimeout ?? this.#drainTimeout,
+        fallbackMode: this.#config?.fallbackMode ?? this.#fallbackMode,
         retry: this.#config?.retry ?? this.#retry,
         topicProvisioning: this.#config?.topicProvisioning ?? this.#topicProvisioning,
         serializers: this.#config?.serializers ?? this.#serializers,

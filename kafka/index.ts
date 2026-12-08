@@ -5,6 +5,7 @@ export type {
   DeserializationErrorRecord,
   KafkaAckMode,
   KafkaConfig,
+  KafkaFallbackMode,
   KafkaConsumerEvent,
   KafkaConsumerEventPayload,
   KafkaDeserializers,

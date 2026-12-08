@@ -3,6 +3,8 @@ import {
   Consumer,
   jsonDeserializer,
   jsonSerializer,
+  type MessagesStreamFallbackModeValue,
+  MessagesStreamModes,
   Producer,
   stringDeserializer,
   stringSerializer,
@@ -78,7 +80,15 @@ export const defaultKafkaClients: KafkaClients = {
 
     return {
       async consume(options): Promise<ConsumerStream> {
-        const consumeOptions: Record<string, unknown> = { topics: options.topics, autocommit: options.autocommit }
+        // Typed with the library's own union, so a value it does not accept fails the build, not a consumer.
+        const fallbackMode: MessagesStreamFallbackModeValue = options.fallbackMode
+        // `committed` resumes from the group's committed offsets; `fallbackMode` covers partitions without one.
+        const consumeOptions: Record<string, unknown> = {
+          topics: options.topics,
+          autocommit: options.autocommit,
+          mode: MessagesStreamModes.COMMITTED,
+          fallbackMode,
+        }
         if (options.deserializers !== undefined) {
           consumeOptions.deserializers = options.deserializers
         }

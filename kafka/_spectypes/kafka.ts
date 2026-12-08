@@ -30,6 +30,8 @@ export const KafkaConfigSchema = $t.Object({
   clientId: $t.Optional($t.String()),
   groupId: $t.Optional($t.String()),
   ackMode: $t.Optional($t.UnionEnum(['auto', 'record', 'manual'])),
+  drainTimeout: $t.Optional($t.Duration()),
+  fallbackMode: $t.Optional($t.UnionEnum(['earliest', 'latest', 'fail'])),
   retry: $t.Optional($t.Object({ attempts: $t.Number(), backoff: $t.Optional(backoffSchema) })),
   topicProvisioning: $t.Optional(
     $t.Object({

@@ -16,3 +16,11 @@ kafka.Kafka('orders', k => k, { clients })
 
 // @ts-expect-error — the builder is a type only.
 void kafka.KafkaBuilder
+
+// The start position is published with the entry, so an application can type the value it configures.
+const fallbackMode: kafka.KafkaFallbackMode = 'earliest'
+void fallbackMode
+
+// @ts-expect-error — only the start positions `@platformatic/kafka` knows are accepted.
+const unknownFallbackMode: kafka.KafkaFallbackMode = 'committed'
+void unknownFallbackMode

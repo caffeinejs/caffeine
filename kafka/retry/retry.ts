@@ -32,6 +32,11 @@ export interface RetryDelivery {
   readonly nacked: boolean
   /** The delay (ms) the handler requested via `ctx.nack(delay)`, if any. */
   readonly nackDelay?: number
+  /**
+   * Aborted when the container starts to stop. A strategy passes it to every wait; a wait it ends rejects, and the
+   * record stays uncommitted for redelivery.
+   */
+  readonly signal: AbortSignal
   /** Resets the per-attempt signal state and sets the current 1-based attempt (drives `ctx.attempt`). */
   reset(attempt: number): void
   /** Runs the handler once (request-scoped when applicable). Throws whatever the handler throws. */
@@ -44,9 +49,15 @@ export interface RetryDelivery {
   forward(topic: string, headers?: Record<string, string>): Promise<void>
   /** Terminal path: fires the `onError` observation hook and the resolved recoverer. Does not commit. */
   recover(error: unknown): Promise<void>
-  /** Commits after a successful handler run, honouring the ack mode (`record` commits; `auto`/`manual` do not). */
+  /**
+   * Marks the record for commit after a successful handler run, honouring the ack mode (`record` marks it; `auto` and
+   * `manual` do not). The container commits once, after every listener on the record has settled.
+   */
   commitSuccess(): Promise<void>
-  /** Advances past this record after forwarding/recovery, honouring the ack mode (`auto` leaves it to autocommit). */
+  /**
+   * Marks the record for commit after forwarding or recovery, honouring the ack mode (`auto` leaves it to autocommit).
+   * The container commits once, after every listener on the record has settled.
+   */
   commitAdvance(): Promise<void>
 }
 
@@ -93,7 +104,7 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
           await delivery.invoke()
         } catch (error) {
           if (delivery.classify(error, attempt) && attempt < attempts) {
-            await sleep(delayFor(policy.backoff, attempt))
+            await sleep(delayFor(policy.backoff, attempt), delivery.signal)
             continue
           }
           await delivery.recover(error)
@@ -103,7 +114,7 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
 
         if (delivery.nacked) {
           if (attempt < attempts) {
-            await sleep(delivery.nackDelay ?? delayFor(policy.backoff, attempt))
+            await sleep(delivery.nackDelay ?? delayFor(policy.backoff, attempt), delivery.signal)
             continue
           }
           await delivery.recover(new ErrKafkaNackExhausted(delivery.sourceTopic, attempt))

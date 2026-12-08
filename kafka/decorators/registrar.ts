@@ -15,7 +15,13 @@ export interface ListenerSpec {
   topics: string[]
   /** Consumer group id; falls back to the plugin default when omitted. */
   groupId?: string
-  /** Overrides the consumer autocommit behaviour for this listener. */
+  /**
+   * The `@platformatic/kafka` autocommit of this listener's group, used only under `ackMode: 'auto'`. Unset or `true`
+   * commits each fetched batch as it arrives, before its records are handled. A number commits on that interval in
+   * milliseconds (at least 100), whatever has been handled. `false` turns autocommit off: then only `ctx.ack()`
+   * commits. Every listener of a group must set the same value; otherwise, or when it is set under another ack mode,
+   * start fails with `ErrKafkaAutocommitConflict`.
+   */
   autocommit?: boolean | number
   /** Ordered parameter pickers (from `@KafkaParams`); when absent the handler receives the raw message. */
   parameters?: ParameterPickOptions<KafkaMessage>[]

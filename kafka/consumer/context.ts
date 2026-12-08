@@ -13,6 +13,8 @@ export interface ContextSignals {
   nacked: boolean
   nackDelay?: number
   attempt: number
+  /** How `ack()` commits under the current ack mode; unset means the record's own `commit()`. */
+  commit?: () => Promise<void>
 }
 
 /** Construction input for a {@link KafkaContext}. */
@@ -120,10 +122,13 @@ export class KafkaContext<Value = unknown> {
     return this.#stream
   }
 
-  /** Commits this message's offset. Meaningful in `manual` ack mode. */
+  /**
+   * Acknowledges this record. Under `manual` it commits now. Under `record` it commits with the record, once every
+   * listener on it settled. Under `auto` it calls the library's commit. `message.commit()` bypasses all three.
+   */
   async ack(): Promise<void> {
     this[kSignals].acked = true
-    await this.#message.commit()
+    await (this[kSignals].commit?.() ?? this.#message.commit())
   }
 
   /** Alias of {@link ack}. */
