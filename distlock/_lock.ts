@@ -1,5 +1,5 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import type { Duration } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 
 import { extendChannel, publishLost, releaseChannel, traced, type Writable } from './_channels.js'
 import type { Backend, LockLease } from './backend.js'
@@ -143,7 +143,7 @@ export class HeldLock implements Lock {
     }
 
     // A third of what is left: two renewals may fail before the lease actually lapses.
-    const delay = Math.max(1, Math.floor((this.#lease.expiresAt - Date.now()) / 3))
+    const delay = Math.min(MAX_TIMER_DELAY, Math.max(1, Math.floor((this.#lease.expiresAt - Date.now()) / 3)))
 
     this.#timer = setTimeout(() => {
       this.#renewal = this.#renew().finally(() => {

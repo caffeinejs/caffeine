@@ -169,7 +169,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
       throw this.callbackFailure('iss does not match the provider issuer')
     }
 
-    const tokens = await this.#exchangeCode(code, stored.codeVerifier, discovery)
+    const tokens = await this.#exchangeCode(code, stored.codeVerifier, discovery, ctx.signal)
 
     // Every time claim counts whole seconds, and so does the leeway on them: one value for both checks below.
     const tolerance = Math.floor(this.options.clockTolerance / Second)
@@ -251,7 +251,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     await this.options.onTokenValidated?.(ctx, payload, tokens)
 
     const merged = this.options.getClaimsFromUserInfoEndpoint
-      ? await this.#mergeUserInfo(payload, tokens, discovery)
+      ? await this.#mergeUserInfo(payload, tokens, discovery, ctx.signal)
       : payload
 
     // `claimActions.remove` applies to a custom mapper's output too: it is an explicit "do not
@@ -336,6 +336,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     payload: Record<string, unknown>,
     tokens: OIDCTokens,
     discovery: OIDCDiscoveryDocument,
+    signal: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const endpoint = this.options.userInfoEndpoint ?? discovery.userinfo_endpoint
     if (!endpoint) {
@@ -352,6 +353,7 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     try {
       userInfo = await fetchUserInfo(endpoint, tokens.accessToken, {
         timeout: this.options.httpTimeout,
+        signal,
       })
     } catch (e) {
       throw this.callbackFailure((e as Error).message)
@@ -372,7 +374,12 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     return { ...userInfo, ...payload }
   }
 
-  async #exchangeCode(code: string, codeVerifier: string, discovery: OIDCDiscoveryDocument): Promise<OIDCTokens> {
+  async #exchangeCode(
+    code: string,
+    codeVerifier: string,
+    discovery: OIDCDiscoveryDocument,
+    signal: AbortSignal,
+  ): Promise<OIDCTokens> {
     const method = this.#resolveTokenAuthMethod(discovery)
 
     const body = new URLSearchParams({
@@ -395,13 +402,16 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
       body.set('client_secret', this.options.clientSecret)
     }
 
+    // The request's own signal and the deadline: whichever fires first ends the call, the body read included.
+    const callSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(this.options.httpTimeout))])
+
     let response: Response
     try {
       response = await fetch(discovery.token_endpoint, {
         method: 'POST',
         headers,
         body,
-        signal: AbortSignal.timeout(Math.ceil(this.options.httpTimeout)),
+        signal: callSignal,
       })
     } catch (e) {
       throw this.callbackFailure(`token exchange failed: ${(e as Error).message}`)
@@ -411,7 +421,13 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
     // defensively so a proxy error page does not surface as a parse failure. The `?? {}` also
     // covers a literal `null` body, which parses without throwing and would otherwise make the
     // `.error` access below a TypeError — the OAuth2 handler guards the same spot the same way.
-    const tokenResponse = ((await response.json().catch(() => ({}))) ?? {}) as {
+    const tokenResponse = ((await response.json().catch(() => {
+      // The read failed because the call was aborted, not because of what the provider sent.
+      if (callSignal.aborted) {
+        throw this.callbackFailure(`token exchange failed: ${(callSignal.reason as Error).message}`)
+      }
+      return {}
+    })) ?? {}) as {
       id_token?: string
       access_token?: string
       refresh_token?: string

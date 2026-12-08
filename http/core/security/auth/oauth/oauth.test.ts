@@ -36,6 +36,7 @@ function makeCtx(
     cookies: Record<string, string>
     query: Record<string, string>
     headers: Record<string, string>
+    signal: AbortSignal
   }> = {},
 ) {
   const cookies = overrides.cookies ?? {}
@@ -55,6 +56,7 @@ function makeCtx(
       query: (key?: string) => (key === undefined ? query : query[key]),
       header: (name?: string) => (name === undefined ? headers : headers[name]),
     },
+    signal: overrides.signal ?? new AbortController().signal,
     cookie,
     deleteCookie,
     redirect,
@@ -545,6 +547,144 @@ describe('OAuth2AuthenticationHandler', () => {
       expect(result.ticket!.principal.hasClaim('sub', '583231')).toBe(true)
       // Only the identifier: a number that is a number stays one.
       expect(result.ticket!.principal.findFirst('followers')?.value).toBe(12)
+    })
+  })
+
+  // The provider's answer arrives after the client has left: the sign-in stops there, not at `httpTimeout`.
+  describe('the request signal', () => {
+    const LEFT = new Error('client left')
+
+    /** A provider whose `silent` endpoint answers only when the call is aborted. */
+    function providerSilentAt(silent: 'token' | 'userinfo'): Promise<void> {
+      let reached!: () => void
+      const requested = new Promise<void>(resolve => (reached = resolve))
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const endpoint = url.endsWith('/token') ? 'token' : 'userinfo'
+          if (endpoint === silent) {
+            return new Promise<never>((_, reject) => {
+              const signal = init!.signal!
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+              reached()
+            })
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(endpoint === 'token' ? { access_token: 'at' } : { id: 'u1' }),
+          }
+        }),
+      )
+
+      return requested
+    }
+
+    async function callbackOf(request: AbortController) {
+      return makeCtx({
+        signal: request.signal,
+        cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
+        query: { code: 'c', state: 'st' },
+      }).ctx
+    }
+
+    it.each(['token', 'userinfo'] as const)(
+      'stops waiting for the %s endpoint once the client has left',
+      async silent => {
+        const requested = providerSilentAt(silent)
+        const handler = new OAuth2AuthenticationHandler(SCHEME, options({ httpTimeout: 60 * Second }))
+        const request = new AbortController()
+
+        const outcome = expect(handler.processCallback(await callbackOf(request))).rejects.toThrow('client left')
+        await requested
+        request.abort(LEFT)
+
+        await outcome
+      },
+    )
+
+    it('stops reading the token answer once the client has left', async () => {
+      let reached!: () => void
+      const requested = new Promise<void>(resolve => (reached = resolve))
+      // A real body errors with the call's reason when the call is aborted: this one does too.
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          const signal = init!.signal!
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+                reached()
+              },
+            }),
+            { status: 200 },
+          )
+        }),
+      )
+      const handler = new OAuth2AuthenticationHandler(SCHEME, options({ httpTimeout: 60 * Second }))
+      const request = new AbortController()
+
+      // Reported as an abort during the call itself is: the provider sent nothing wrong.
+      const outcome = expect(handler.processCallback(await callbackOf(request))).rejects.toThrow(
+        'token exchange failed: client left',
+      )
+      await requested
+      request.abort(LEFT)
+
+      await outcome
+    })
+
+    it('ends the token exchange at httpTimeout while the client waits', async () => {
+      void providerSilentAt('token')
+      const handler = new OAuth2AuthenticationHandler(SCHEME, options({ httpTimeout: 50 * Millisecond }))
+
+      const failure = await handler.processCallback(await callbackOf(new AbortController())).then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      )
+
+      const reason = (vi.mocked(fetch).mock.calls[0]![1] as RequestInit).signal!.reason as Error
+      expect(reason.name).toBe('TimeoutError')
+      expect(failure?.message).toBe(`Cannot process callback for "Provider": token exchange failed: ${reason.message}`)
+    })
+
+    it("hands the request's signal to enrichUserInfo, which aborts with the request", async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(url.endsWith('/token') ? { access_token: 'at' } : { id: 'u1' }),
+        })),
+      )
+      let reached!: () => void
+      const hookRan = new Promise<void>(resolve => (reached = resolve))
+      let received: AbortSignal | undefined
+      const enrichUserInfo = (
+        userInfo: Record<string, unknown>,
+        _tokens: RemoteAuthenticationTokens,
+        signal: AbortSignal,
+      ) =>
+        new Promise<Record<string, unknown>>(resolve => {
+          received = signal
+          signal.addEventListener('abort', () => resolve(userInfo), { once: true })
+          reached()
+        })
+      const handler = new OAuth2AuthenticationHandler(SCHEME, options({ enrichUserInfo }))
+      const request = new AbortController()
+
+      const outcome = handler.processCallback(await callbackOf(request))
+      await hookRan
+      expect(received).toBeInstanceOf(AbortSignal)
+      expect(received!.aborted).toBe(false)
+
+      request.abort(LEFT)
+
+      expect(received!.aborted).toBe(true)
+      expect(received!.reason).toBe(LEFT)
+      await outcome
     })
   })
 })

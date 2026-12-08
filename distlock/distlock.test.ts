@@ -1,12 +1,12 @@
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Minute, Second, type Duration } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Backend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLock } from './distlock.js'
-import { ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
 import { kDistLock } from './keys.js'
 import { DistributedLock } from './plugin.js'
 
@@ -35,6 +35,7 @@ let close: (() => Promise<unknown>) | undefined
 
 afterEach(async () => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
   await close?.()
   close = undefined
 })
@@ -87,6 +88,65 @@ describe('distributed lock', () => {
     expect(error).toBeInstanceOf(ErrLockNotAcquired)
     expect((error as ErrLockNotAcquired).code).toBe('ERR_LOCK_NOT_ACQUIRED')
     expect((error as Error).message).toContain('"orders:rebuild"')
+  })
+
+  // A timer longer than the range fires after 1 ms, so such a delay would turn every pause into a spin.
+  it('refuses a per-call retryDelay longer than a timer can wait', async () => {
+    const lock = await newLock()
+    await lock.acquire('orders:rebuild', { ttl: 1 * Minute })
+
+    const error = await lock
+      .acquire('orders:rebuild', { wait: 50, retryDelay: MAX_TIMER_DELAY + 1 })
+      .catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrDistLockConfiguration)
+    expect((error as Error).message).toContain('Cannot acquire lock "orders:rebuild": retry delay')
+  })
+
+  it('accepts a per-call retryDelay of exactly what a timer can wait', async () => {
+    const lock = await newLock()
+
+    const held = await lock.acquire('orders:rebuild', { retryDelay: MAX_TIMER_DELAY })
+
+    expect(held.key).toBe('orders:rebuild')
+  })
+
+  // Jitter adds up to a whole retryDelay on top of it. Past the timer range the pause fires after 1 ms, so a
+  // key held for hours would be polled in a spin.
+  it('keeps a jittered pause inside the range a timer can wait', async () => {
+    const backend = new RecordingBackend()
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
+      DistributedLock(d => d.backend(backend).retryJitter(1)),
+    )
+
+    await app.bootstrap()
+    close = () => app.close()
+    const lock = app.container.get(kDistLock)
+    // The holder's lease outlasts the whole test, so every attempt finds the key taken.
+    await lock.acquire('orders:rebuild', { ttl: 4 * MAX_TIMER_DELAY })
+    backend.signals.length = 0
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    // Half a delay of jitter on top of a delay at the bound always crosses it.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const controller = new AbortController()
+    const waiting = lock.acquire('orders:rebuild', {
+      wait: 3 * MAX_TIMER_DELAY,
+      retryDelay: MAX_TIMER_DELAY,
+      signal: controller.signal,
+    })
+    const reason = new Error('test over')
+
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY - 1)
+
+    expect(backend.signals).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(backend.signals).toHaveLength(2)
+
+    controller.abort(reason)
+    await expect(waiting).rejects.toBe(reason)
   })
 
   it('makes a single attempt when the wait budget is zero', async () => {
@@ -162,6 +222,24 @@ describe('distributed lock', () => {
     await vi.advanceTimersByTimeAsync(150)
 
     expect(await lock.tryAcquire('orders:rebuild')).toBeUndefined()
+  })
+
+  // A third of a lease past the timer range would fire after 1 ms, renewing a lease that has hours to run.
+  it('does not renew early a lease whose third is longer than a timer can wait', async () => {
+    const lock = await newLock()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const held = await lock.acquire('orders:rebuild', { ttl: 4 * MAX_TIMER_DELAY, renew: true })
+    const expiresAt = held.expiresAt
+
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY - 1)
+
+    expect(held.expiresAt).toBe(expiresAt)
+
+    await vi.advanceTimersByTimeAsync(1)
+
+    // A renewal re-grants the lease from the moment it runs, which moves its expiry.
+    expect(held.expiresAt).toBe(expiresAt + MAX_TIMER_DELAY)
   })
 
   // An explicit extend is a decision about this lock, not about this one tick of it: renewal must carry the

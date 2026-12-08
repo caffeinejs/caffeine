@@ -1,3 +1,4 @@
+import { MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { loadConfig } from '../load.js'
@@ -67,6 +68,33 @@ describe('polling', () => {
 
     await vi.advanceTimersByTimeAsync(1_000)
     expect(state.loads).toBe(3)
+  })
+
+  // A timer waits at most MAX_TIMER_DELAY: a longer delay fires after 1 ms, and the jitter alone takes an interval at
+  // the bound past it.
+  it('waits for a poll interval at the bound, jitter included, instead of polling at once', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999_999)
+    const { source, state } = polled(MAX_TIMER_DELAY)
+    await loadConfig(definition([source]))
+    expect(state.loads).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY - 1)
+    expect(state.loads).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state.loads).toBe(2)
+  })
+
+  it('reports the capped delay as the next attempt of a source polled at the bound', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+    const logger = new RecordingLogger()
+    const { source, state } = polled(MAX_TIMER_DELAY)
+    await loadConfig(definition([source]), { logger })
+
+    state.fail = true
+    await vi.advanceTimersByTimeAsync(MAX_TIMER_DELAY)
+
+    expect(logger.at('warn').map(r => r.fields.nextAttemptMs)).toEqual([MAX_TIMER_DELAY])
   })
 
   it('backs off while the source fails, and returns to its period once it recovers', async () => {

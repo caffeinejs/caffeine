@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events'
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
 import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { isValidKey, Scopes, type ContainerOps, type InjectionToken } from '@caffeinejs/di'
-import type { Duration } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { Backend } from './backend.js'
@@ -130,6 +130,17 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
       throw new ErrDistLockConfiguration(
         errMessage(`Cannot install distributed locking: retry jitter "${options.retryJitter}" is outside 0..1`)
           .solutions('Pass a fraction of the retry delay, for example .retryJitter(0.5)')
+          .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+          .build(),
+      )
+    }
+
+    if (options.retryDelay > MAX_TIMER_DELAY) {
+      throw new ErrDistLockConfiguration(
+        errMessage(
+          `Cannot install distributed locking: retry delay "${formatDuration(options.retryDelay)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+        )
+          .solutions('Pass a shorter delay, for example .retryDelay(100 * Millisecond)')
           .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
           .build(),
       )

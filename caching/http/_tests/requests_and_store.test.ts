@@ -3,7 +3,7 @@ import { brotliCompressSync, gzipSync } from 'node:zlib'
 
 import { Controller, ErrConfiguration, Get, Header, Post, Status, cors, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { LRUCache } from 'lru-cache'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -724,6 +724,30 @@ describe('a store that never answers', () => {
     close = () => app.close()
 
     await expect(app.bootstrap()).rejects.toThrow(/storeTimeout must be a positive duration/)
+  })
+
+  it('refuses a storeTimeout longer than a timer can wait', async () => {
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).storeTimeout(MAX_TIMER_DELAY + 1)),
+    )
+    close = () => app.close()
+
+    const failure = await app.bootstrap().catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
+    expect((failure as ErrConfiguration).message).toContain(
+      'Cannot install HTTP caching: storeTimeout must be a positive duration of at most 24d20h31m23.647s such as 250 * Millisecond, got "24d20h31m23.648s"',
+    )
+  })
+
+  it('accepts a storeTimeout of exactly the longest a timer can wait', async () => {
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).storeTimeout(MAX_TIMER_DELAY)),
+    )
+    close = () => app.close()
+
+    await expect(app.bootstrap()).resolves.toBeUndefined()
   })
 })
 

@@ -1,3 +1,4 @@
+import { MAX_TIMER_DELAY, formatDuration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
@@ -115,6 +116,37 @@ describe('loadConfig', () => {
     await expect(loadConfig(definition([source('remote', {}, { pollInterval: 0 })]))).rejects.toMatchObject({
       code: 'ERR_CONFIG_SOURCE',
     })
+  })
+
+  it('refuses a poll interval longer than a timer can wait', async () => {
+    await expect(
+      loadConfig(definition([source('remote', {}, { pollInterval: MAX_TIMER_DELAY + 1 })])),
+    ).rejects.toMatchObject({
+      name: 'ErrConfig',
+      code: 'ERR_CONFIG_SOURCE',
+      message: expect.stringContaining(
+        `Cannot register config source "remote": the poll interval must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}`,
+      ),
+    })
+  })
+
+  it.each([0, -1, Number.NaN, MAX_TIMER_DELAY + 1])(
+    'refuses a load timeout of %s, which a timer cannot wait',
+    async loadTimeout => {
+      await expect(loadConfig(definition([source('remote', {})], undefined, loadTimeout))).rejects.toMatchObject({
+        name: 'ErrConfig',
+        code: 'ERR_CONFIG_SOURCE',
+        message: expect.stringContaining(
+          `Cannot load config: the load timeout must be positive and at most ${formatDuration(MAX_TIMER_DELAY)}`,
+        ),
+      })
+    },
+  )
+
+  it('accepts a load timeout at what a timer can wait', async () => {
+    const store = await loadConfig(definition([source('remote', { a: 1 })], undefined, MAX_TIMER_DELAY))
+
+    expect(store.current).toEqual({ a: 1 })
   })
 
   it('fails the load when a source fails, and names the source', async () => {
