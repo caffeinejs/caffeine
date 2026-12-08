@@ -7,7 +7,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { Router, version, type IContext } from '@caffeinejs/http'
 import { Idempotency } from '@caffeinejs/idempotency'
 import { Idempotent } from '@caffeinejs/idempotency/aop'
-import { executionOf, idempotency } from '@caffeinejs/idempotency/http'
+import { HTTPIdempotencyContext, idempotency } from '@caffeinejs/idempotency/http'
 import { EncryptedIdempotencyStore } from '@caffeinejs/idempotency/store/encrypted'
 import { PostgresIdempotencyStore } from '@caffeinejs/idempotency/store/postgres'
 import { Resilience, Retry } from '@caffeinejs/resilience/aop'
@@ -164,15 +164,14 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
   async function start(options: Options = {}): Promise<RunningApp> {
     const behavior = options.behavior ?? {}
     const db = options.pool ?? pool
-    const handler = async (ctx: IContext) => {
+    const handler = async (ctx: IContext, deps: { readonly idempotency: HTTPIdempotencyContext }) => {
+      const execution = deps.idempotency.execution!
       runs.count++
       const merchant = ctx.req.header('x-merchant')!
       const key = ctx.req.header('idempotency-key')!
       const { amount } = ctx.req.body() as { amount: number }
       // The key the plugin claimed, as it read it, beside the merchant: one tuple, never two strings run together.
-      await (behavior.reference
-        ? chargeOnce(amount, JSON.stringify([merchant, executionOf(ctx)!.key]))
-        : charge(amount))
+      await (behavior.reference ? chargeOnce(amount, JSON.stringify([merchant, execution.key])) : charge(amount))
       if (behavior.failAfterCharge) {
         throw new Error('Cannot record the payment: the ledger write failed after the charge')
       }
@@ -191,7 +190,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
         const payment = behavior.secret ? { ...written, secret: 'card on file' } : written
         await behavior.hold?.()
         try {
-          await executionOf(ctx)!.complete(payment, { transaction: client, status: 201 })
+          await execution.complete(payment, { transaction: client, status: 201 })
         } catch (error) {
           behavior.refused?.((error as { code?: string }).code)
           throw error
@@ -213,7 +212,11 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
 
     const routers = (options.versions ?? [undefined]).map((v, at) => {
       const router = v === undefined ? new Router('') : new Router('').name(`PaymentsV${at}`).config(version(v))
-      const route = router.post('/payments').status(201).config({ idempotency: {} })
+      const route = router
+        .post('/payments')
+        .status(201)
+        .config({ idempotency: {} })
+        .inject({ idempotency: HTTPIdempotencyContext })
       if (options.schema) {
         route.schema({
           response: { 201: $t.Object({ id: $t.String(), merchant: $t.String(), amount: $t.Number() }) },

@@ -1,6 +1,7 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
 import { DEFAULT_HTTP_TIMEOUT } from '../../internal/remote/config.js'
+import { discardBody } from '../../internal/remote/discard.js'
 import type { RemoteAuthenticationTokens } from '../../internal/remote/remote.js'
 import type { OAuth2AuthenticationOptions } from '../options.js'
 
@@ -88,14 +89,18 @@ export function githubOAuth2Preset(opts: GithubInput & GithubPresetOptions): OAu
     },
     // The caller's own enrichment runs second, so it sees the email this one found.
     enrichUserInfo: includeEmail
-      ? async (userInfo, tokens) => {
+      ? async (userInfo, tokens, signal) => {
           const withEmail = {
             ...userInfo,
             email:
-              userInfo.email ?? (await fetchPrimaryEmail(tokens, userAgent, rest.httpTimeout ?? DEFAULT_HTTP_TIMEOUT)),
+              userInfo.email ??
+              (await fetchPrimaryEmail(tokens, userAgent, rest.httpTimeout ?? DEFAULT_HTTP_TIMEOUT, signal)),
           }
+          // The lookup answers `undefined` for a failure it forgives, and a client that left is not one: signing in
+          // would store a session whose cookie nobody receives.
+          signal.throwIfAborted()
 
-          return rest.enrichUserInfo === undefined ? withEmail : rest.enrichUserInfo(withEmail, tokens)
+          return rest.enrichUserInfo === undefined ? withEmail : rest.enrichUserInfo(withEmail, tokens, signal)
         }
       : rest.enrichUserInfo,
   }
@@ -117,6 +122,7 @@ async function fetchPrimaryEmail(
   tokens: RemoteAuthenticationTokens,
   userAgent: string,
   timeout: Duration,
+  signal: AbortSignal,
 ): Promise<string | undefined> {
   if (!tokens.accessToken) {
     return undefined
@@ -133,13 +139,14 @@ async function fetchPrimaryEmail(
       // Every other provider call in the flow carries a deadline; without one here a hung
       // endpoint holds the callback request open, and the email is an optional supplement
       // that is not worth blocking a sign-in for.
-      signal: AbortSignal.timeout(Math.ceil(timeout)),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(timeout))]),
     })
   } catch {
     return undefined
   }
 
   if (!response.ok) {
+    await discardBody(response)
     return undefined
   }
 

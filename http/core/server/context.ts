@@ -201,6 +201,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #held: HeldStream | undefined
   #answered = false
   #responded = false
+  #scopeEnded = false
   #expired = false
   #onAnswered: (() => void) | undefined
   #connectionFields = false
@@ -707,6 +708,15 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   markResponded(): void {
     this.#responded = true
+  }
+
+  /** Whether this request's scope is over: a request scope opened later, from work it left running, serves another. */
+  get scopeEnded(): boolean {
+    return this.#scopeEnded
+  }
+
+  markScopeEnded(): void {
+    this.#scopeEnded = true
   }
 
   /** Answers with `body` under `status`, which stands over a `Response`'s own: an error's body. */

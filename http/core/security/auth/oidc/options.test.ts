@@ -1,6 +1,7 @@
-import { Hour, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
+import { Hour, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { describe, it, expect } from 'vitest'
 
+import { ErrOIDCConfiguration } from './errors.js'
 import { OIDCAuthenticationOptionsBuilder } from './options.js'
 
 /** Cookie defaults are namespaced by strategy, so build() needs the scheme. */
@@ -239,6 +240,24 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
       ],
     ])('%s', (_what, configure, message) => {
       expect(() => configure(minimal()).build(SCHEME)).toThrow(`Cannot configure OIDC: ${message}`)
+    })
+  })
+
+  describe('httpTimeout', () => {
+    it.each([
+      [0, '0s'],
+      [MAX_TIMER_DELAY + 1, '24d20h31m23.648s'],
+    ])('refuses %s ms, which a timer cannot wait', (timeout, printed) => {
+      const build = () => minimal().httpTimeout(timeout).build(SCHEME)
+
+      expect(build).toThrow(ErrOIDCConfiguration)
+      expect(build).toThrow(
+        `Cannot configure OIDC: httpTimeout must be a duration above 0 and at most "24d20h31m23.647s", got "${printed}"`,
+      )
+    })
+
+    it('accepts the longest delay a timer can wait', () => {
+      expect(minimal().httpTimeout(MAX_TIMER_DELAY).build(SCHEME).httpTimeout).toBe(MAX_TIMER_DELAY)
     })
   })
 

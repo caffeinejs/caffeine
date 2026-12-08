@@ -10,10 +10,10 @@ import type { TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
 import {
   assertSecureEndpoint,
   cookieName,
-  DEFAULT_HTTP_TIMEOUT,
   defaultSecureCookie,
   isSafeReturnPath,
   remoteCookieViolation,
+  resolveHTTPTimeout,
   sessionSecretViolation,
 } from '../internal/remote/config.js'
 import { ErrOAuthConfiguration } from '../internal/remote/errors.js'
@@ -131,10 +131,14 @@ export interface ResolvedOAuth2AuthenticationOptions {
    *
    * GitHub, for instance, omits the email unless it is public; this is where the extra
    * `/user/emails` call belongs. Runs with the access token, before claims are mapped.
+   *
+   * `signal` is the request's: it aborts when the client leaves or the request times out. Pass it to every call the
+   * hook makes for this request.
    */
   enrichUserInfo?: (
     userInfo: Record<string, unknown>,
     tokens: RemoteAuthenticationTokens,
+    signal: AbortSignal,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>
 
   ticketStore?: RemoteAuthenticationTicketStore
@@ -208,6 +212,8 @@ export function resolveOAuth2Options(
         .build(),
     )
   }
+
+  const httpTimeout = resolveHTTPTimeout(input.httpTimeout, 'OAuth2', ErrOAuthConfiguration)
 
   // The callback carries the authorization code and the endpoints carry the token and the
   // access token; over plain http every one of them is interceptable.
@@ -287,7 +293,7 @@ export function resolveOAuth2Options(
     sessionCookieName,
     stateCookieName,
     sessionCookieTTL: input.sessionCookieTTL ?? 1 * Hour,
-    httpTimeout: input.httpTimeout ?? DEFAULT_HTTP_TIMEOUT,
+    httpTimeout,
     showPii: input.showPii ?? false,
     challengeMode: input.challengeMode ?? 'auto',
     usePKCE: input.usePKCE ?? true,

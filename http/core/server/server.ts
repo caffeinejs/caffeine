@@ -82,7 +82,7 @@ export interface HTTPServerInput {
   readonly settings: ResolvedServerSettings
   readonly basePath: string | undefined
   readonly container: Container
-  /** The slot of each request's frame that holds its context: what the container resolves `Context` from. */
+  /** The slot of each request's frame that holds its context: what the container resolves `kHTTPContext` from. */
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
   /**
@@ -772,6 +772,7 @@ class InFlight implements SendHooks, WorkKeeper {
   }
 
   #release(): void {
+    this.ctx?.markScopeEnded()
     const ended = this.#endScope()
     this.#flights.delete(this)
 

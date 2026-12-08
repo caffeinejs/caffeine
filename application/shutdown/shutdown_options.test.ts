@@ -1,4 +1,4 @@
-import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { Day, MAX_TIMER_DELAY, Millisecond, Second, formatDuration } from '@caffeinejs/std/duration'
 import { describe, it, expect } from 'vitest'
 
 import { ErrShutdownConfiguration } from './errors.js'
@@ -107,6 +107,50 @@ describe('validateShutdownOptions', () => {
 
   it('throws when the drain delay alone cannot fit the grace period', () => {
     expect(() => validateShutdownOptions(budget(30_000, 1_000, 20_000), {})).toThrow(ErrShutdownConfiguration)
+  })
+
+  it.each([
+    ['drain delay', 'drainDelay', '.drainDelay(...)'],
+    ['shutdown timeout', 'shutdownTimeout', '.shutdownTimeout(...)'],
+    ['termination grace period', 'terminationGracePeriod', '.terminationGracePeriod(...)'],
+  ] as const)('throws when the %s is longer than a timer can wait', (label, option, method) => {
+    const options = { ...budget(5_000, 20_000, 30_000), [option]: MAX_TIMER_DELAY + 1 }
+
+    expect(() => validateShutdownOptions(options, {})).toThrow(ErrShutdownConfiguration)
+    expect(() => validateShutdownOptions(options, {})).toThrow(
+      `Cannot configure graceful shutdown: a ${label} of "${formatDuration(MAX_TIMER_DELAY + 1)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+    )
+    expect(() => validateShutdownOptions(options, {})).toThrow(method)
+  })
+
+  // The timeout is derived from the grace period, so lowering it would not help: the error names the one to lower.
+  it('names the termination grace period when only it is set past what a timer can wait', () => {
+    const merged = mergeShutdownConfig({ drainDelay: 0, terminationGracePeriod: 30 * Day })
+
+    expect(merged.shutdownTimeout).toBeGreaterThan(MAX_TIMER_DELAY)
+    expect(() => validateShutdownOptions(merged, {})).toThrow(
+      `Cannot configure graceful shutdown: a termination grace period of "${formatDuration(30 * Day)}" is longer than a timer can wait`,
+    )
+    expect(() => validateShutdownOptions(merged, {})).toThrow('.terminationGracePeriod(...)')
+  })
+
+  it('accepts a termination grace period at what a timer can wait', () => {
+    const merged = mergeShutdownConfig({ drainDelay: 5 * Second, terminationGracePeriod: MAX_TIMER_DELAY })
+
+    expect(validateShutdownOptions(merged, {}).warnings).toEqual([])
+  })
+
+  it('does not refuse a shutdown timeout at what a timer can wait, and clamps it to the grace period', () => {
+    const validated = validateShutdownOptions(budget(5_000, MAX_TIMER_DELAY, 30_000), {})
+
+    expect(validated.options.shutdownTimeout).toBe(23_000)
+    expect(validated.warnings[0]).toContain('exceeds the termination grace period')
+  })
+
+  it('reports a drain delay at what a timer can wait as not fitting the grace period', () => {
+    expect(() => validateShutdownOptions(budget(MAX_TIMER_DELAY, 1_000, 30_000), {})).toThrow(
+      'does not fit in a termination grace period',
+    )
   })
 
   it('warns about a zero drain delay inside a pod', () => {

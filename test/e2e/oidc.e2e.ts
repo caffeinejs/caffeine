@@ -219,14 +219,16 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
         const { loginURL } = (await browser.xhr(`${ORIGIN}/me`)).json<{ loginURL: string }>()
 
         const firstTab = await browser.navigate(loginURL)
-        const secondTab = await browser.navigate(loginURL)
+        await browser.navigate(loginURL)
         expect(await stateCookies(browser)).toHaveLength(2)
 
+        // Spring resumes one authorization request per session, the last one: the form finishes the second tab's flow.
         expect((await springLogin(browser, firstTab, 'alice', 'wonderland')).url).toBe(`${ORIGIN}/me`)
-        // The provider remembers the user by now, so the second tab's round trip needs no form.
-        const second = await browser.navigate(secondTab.hops.find(hop => hop.url.includes('/oauth2/authorize'))!.url)
-        expect(second.url).toBe(`${ORIGIN}/me`)
-        expect(second.status).toBe(200)
+        // The provider remembers the user by now, so the first tab's round trip needs no form.
+        const first = await browser.navigate(firstTab.hops.find(hop => hop.url.includes('/oauth2/authorize'))!.url)
+        expect(first.url).toBe(`${ORIGIN}/me`)
+        expect(first.status).toBe(200)
+        expect(await stateCookies(browser)).toEqual([])
       })
 
       // A navigation always starts a flow of its own. What bounds those is a cap.

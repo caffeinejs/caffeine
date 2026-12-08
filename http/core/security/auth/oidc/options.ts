@@ -13,8 +13,8 @@ import {
   cookieName,
   defaultSecureCookie,
   isSafeReturnPath,
-  DEFAULT_HTTP_TIMEOUT,
   remoteCookieViolation,
+  resolveHTTPTimeout,
   sessionSecretViolation,
 } from '../internal/remote/config.js'
 import type { RemoteChallengeMode } from '../internal/remote/remote.js'
@@ -342,6 +342,9 @@ export function resolveOIDCOptions(
         .build(),
     )
   }
+
+  const httpTimeout = resolveHTTPTimeout(input.httpTimeout, 'OIDC', ErrOIDCConfiguration)
+
   if (!callbackURL) {
     throw new ErrOIDCConfiguration(
       errMessage('Cannot configure OIDC: callbackURL is required')
@@ -464,7 +467,7 @@ export function resolveOIDCOptions(
     roleClaimType: input.roleClaimType ?? 'roles',
     allowPlainPKCE: input.allowPlainPKCE ?? false,
     clockTolerance: input.clockTolerance ?? 1 * Minute,
-    httpTimeout: input.httpTimeout ?? DEFAULT_HTTP_TIMEOUT,
+    httpTimeout,
     discoveryCacheTTL: input.discoveryCacheTTL ?? 1 * Hour,
     tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? 'auto',
     showPii: input.showPii ?? false,

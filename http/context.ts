@@ -1,4 +1,5 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
+import { token } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { CookieSerializeOptions } from './core/cookie/options.js'
@@ -318,3 +319,12 @@ export interface IContext<
    */
   redirect(url: string, status?: number): this
 }
+
+/**
+ * The request the current code serves, resolved from the container. Request-scoped: a class that is not injects it
+ * with `$i.provide(kHTTPContext)` and calls `get()` while the request runs. Once the request is answered and its end
+ * hooks have run, resolving it throws `ErrOutOfScope`.
+ *
+ * Inside a request scope that serves no HTTP request it is `undefined`: code that also runs there checks for it.
+ */
+export const kHTTPContext = token<IContext>(Symbol.for('@caffeinejs/http:context'))
