@@ -1,6 +1,11 @@
-import type { ConsumerClient, ConsumerStream, KafkaMessage } from './config.js'
-import { kSignals } from './symbols.js'
-import type { KafkaTemplate, SendOptions } from './template.js'
+import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
+import type { KafkaTemplate, SendOptions } from '../template.js'
+
+/**
+ * Internal key for the engine-facing ack/nack/attempt state carried on a `KafkaContext`. Kept off the
+ * documented public surface so `KafkaContext` stays a single class the runtime engine can read from.
+ */
+export const kSignals = Symbol('@caffeinejs/kafka:context-signals')
 
 /** Engine-facing per-dispatch state, read by the listener container to drive commit/retry. */
 export interface ContextSignals {
@@ -8,6 +13,8 @@ export interface ContextSignals {
   nacked: boolean
   nackDelay?: number
   attempt: number
+  /** How `ack()` commits under the current ack mode; unset means the record's own `commit()`. */
+  commit?: () => Promise<void>
 }
 
 /** Construction input for a {@link KafkaContext}. */
@@ -115,10 +122,13 @@ export class KafkaContext<Value = unknown> {
     return this.#stream
   }
 
-  /** Commits this message's offset. Meaningful in `manual` ack mode. */
+  /**
+   * Acknowledges this record. Under `manual` it commits now. Under `record` it commits with the record, once every
+   * listener on it settled. Under `auto` it calls the library's commit. `message.commit()` bypasses all three.
+   */
   async ack(): Promise<void> {
     this[kSignals].acked = true
-    await this.#message.commit()
+    await (this[kSignals].commit?.() ?? this.#message.commit())
   }
 
   /** Alias of {@link ack}. */

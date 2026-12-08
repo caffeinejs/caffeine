@@ -1,12 +1,10 @@
-import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
-import { Keys } from '../symbols.js'
 import { KafkaHandler } from './kafka_handler.js'
 import { KafkaListener } from './kafka_listener.js'
 import { getHandlerListeners } from './registrar.js'
 
-describe('@KafkaHandler / @KafkaListener', () => {
+describe('@KafkaListener', () => {
   it('records a listener spec per decorated method', () => {
     @KafkaHandler()
     class OrdersConsumer {
@@ -35,34 +33,6 @@ describe('@KafkaHandler / @KafkaListener', () => {
     const bc = specs.find(s => s.handlerName === 'onBC')
     expect(bc?.topics).toEqual(['b', 'c'])
     expect(bc?.autocommit).toBe(false)
-  })
-
-  it('labels the class for discovery and tags it with the default instance', async () => {
-    @KafkaHandler()
-    class LabelledConsumer {
-      @KafkaListener({ topic: 't' })
-      on() {}
-    }
-
-    const container = new CaffeineIoC()
-    await container.compile()
-    const discovered = container.getBindingsByLabel(Keys.KAFKA_HANDLER)
-    const found = discovered.find(d => d.binding.type === LabelledConsumer)
-    expect(found).toBeDefined()
-    expect(found!.binding.tags.get(Keys.KAFKA_INSTANCE)).toBe('default')
-  })
-
-  it('tags the class with an explicit instance name', async () => {
-    @KafkaHandler({ instance: 'orders' })
-    class OrdersScoped {
-      @KafkaListener({ topic: 't' })
-      on() {}
-    }
-
-    const container = new CaffeineIoC()
-    await container.compile()
-    const found = container.getBindingsByLabel(Keys.KAFKA_HANDLER).find(d => d.binding.type === OrdersScoped)
-    expect(found!.binding.tags.get(Keys.KAFKA_INSTANCE)).toBe('orders')
   })
 
   it('returns no specs for an undecorated class', () => {

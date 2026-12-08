@@ -1,13 +1,12 @@
 import { createApplication } from '@caffeinejs/application'
 import { describe, expect, it } from 'vitest'
 
-import { deferred, FakeBroker } from '../broker.testkit.js'
-import { KafkaHandler } from '../decorators/kafka_handler.js'
-import { KafkaListener } from '../decorators/kafka_listener.js'
-import { KafkaRetry } from '../decorators/kafka_retry.js'
-import { Kafka } from '../plugin.js'
-import { KafkaTemplate } from '../template.js'
-import { retryTopics } from './strategy.js'
+import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
+import { KafkaHandler } from '../../decorators/kafka_handler.js'
+import { KafkaListener } from '../../decorators/kafka_listener.js'
+import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { KafkaTemplate } from '../../template.js'
+import { retryTopics } from '../retry.js'
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -48,7 +47,7 @@ describe('non-blocking retry topics (end to end)', () => {
   it('walks a failing record through the retry topics until it succeeds', async () => {
     flowState = { attempts: 0, done: deferred() }
     const broker = new FakeBroker()
-    const app = createApplication({}).install(Kafka(k => k.brokers('b').groupId(GROUP), { clients: broker.clients() }))
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)))
     const built = app
     await built.run()
 
@@ -66,7 +65,7 @@ describe('non-blocking retry topics (end to end)', () => {
     poisonSeen = deferred()
     const broker = new FakeBroker()
     const app = createApplication({}).install(
-      Kafka(k => k.brokers('b').groupId(GROUP).deadLetter(), { clients: broker.clients() }),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).deadLetter()),
     )
     const built = app
     await built.run()

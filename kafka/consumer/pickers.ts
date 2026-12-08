@@ -1,6 +1,6 @@
 import type { ParameterPicker, ParameterPickOptions } from '@caffeinejs/application/framework'
 
-import type { KafkaMessage } from './config.js'
+import type { KafkaMessage } from '../config.js'
 
 /**
  * The built-in Kafka parameter pickers, mirroring the HTTP `$p` catalog. Each factory returns a tagged
