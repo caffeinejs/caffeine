@@ -112,8 +112,17 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
                     : null,
                 ),
             )
-            // GitHub OAuth 2.0 browser login, and the application default: every route that does not name a
-            // scheme authenticates with it. Two routes come with it: the callback, from callbackURL, and the one
+            // The session cookie: the application default, so every route that does not name a scheme
+            // authenticates with it, and the scheme GitHub signs users in to. Secure follows the callback URL, so
+            // a local run over http still receives the cookie.
+            .addCookie(c =>
+              c
+                .sessionSecret(config.auth.github.sessionSecret)
+                .cookieName(GITHUB_SESSION_COOKIE)
+                .secure(new URL(config.auth.github.callbackUrl).protocol === 'https:'),
+            )
+            // GitHub OAuth 2.0 browser login. It keeps no session of its own: the callback signs the user in to
+            // the default scheme (Cookie). Two routes come with it: the callback, from callbackURL, and the one
             // that starts a sign-in, at loginPath. includeEmail fetches the verified primary email (adds the
             // user:email scope).
             .addGithub(
@@ -124,7 +133,6 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
                   .clientSecret(config.auth.github.clientSecret)
                   .callbackURL(config.auth.github.callbackUrl)
                   .sessionSecret(config.auth.github.sessionSecret)
-                  .sessionCookieName(GITHUB_SESSION_COOKIE)
                   .stateCookieName(GITHUB_STATE_COOKIE)
                   .defaultRedirectPath('/dashboard')
                   // Where the homepage's "Sign in" button points, and what a 401 names in `location`: going there
@@ -156,10 +164,12 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
                   }),
               { includeEmail: true },
             )
-            // GitHub is the default, so no controller in this application has to name a scheme. Anonymous
-            // requests to a guarded route are redirected into the OAuth flow rather than answered 401 — this is
-            // a browser-first demo, and the documentation (Basic) is the one place that differs.
-            .default('GitHub'),
+            // Cookie is the default, so no controller in this application has to name a scheme, and GitHub is the
+            // default challenge: anonymous requests to a guarded route are redirected into the OAuth flow rather
+            // than answered 401 — this is a browser-first demo, and the documentation (Basic) is the one place
+            // that differs.
+            .default('Cookie')
+            .defaultChallenge('GitHub'),
         ),
       )
       // The devtools, on their own port, never the one users reach: http://127.0.0.1:9090/devtools by default. Values
@@ -209,7 +219,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
             // cookie: a cross-origin request would send none.
             .server('/', 'This server')
             // The one place in this application that names an authentication scheme. Everything else runs on the
-            // default (GitHub), so only the documentation asks for something different — and because a route's
+            // default (Cookie), so only the documentation asks for something different — and because a route's
             // named schemes are the only ones it accepts, a live GitHub session does not open the docs.
             //
             // The reverse also holds, and the UI cannot paper over it: GitHub sign-in is a browser round trip that

@@ -422,6 +422,7 @@ describe('authentication configuration', () => {
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret('a-perfectly-long-session-secret-value!!').secure(false))
               .addOAuth2('oauth', o =>
                 o
                   .clientID('code-client')
@@ -431,7 +432,9 @@ describe('authentication configuration', () => {
                   .tokenEndpoint('https://provider.test/token')
                   .userInfoEndpoint('https://provider.test/userinfo')
                   .callbackURL('https://app.test/auth/callback'),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oauth'),
           ),
         )
         .use(authentication())

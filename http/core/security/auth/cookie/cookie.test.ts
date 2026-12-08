@@ -3,11 +3,13 @@ import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
 import { Claim, Identity, Principal } from '../../index.js'
+import { ErrAuthConfiguration } from '../errors.js'
 import { nowSeconds } from '../internal/series_token.js'
 import { AuthenticationTicket } from '../ticket.js'
 import { openSession, sealSession } from './_session_cookie.js'
 import { CookieAuthenticationHandler } from './cookie.js'
 import { CookieAuthenticationOptionsBuilder } from './cookie_options.js'
+import type { CookieSession } from './cookie_session_store.js'
 
 const SECRET = 'session-secret-that-is-at-least-32-bytes!'
 
@@ -115,6 +117,128 @@ describe('CookieAuthenticationHandler', () => {
         'the user store is unreachable',
       )
       expect(deleteCookie).not.toHaveBeenCalled()
+    })
+
+    // Sealed before the session recorded its identity types and issuing scheme: it can never be restored as signed in.
+    it('treats a session sealed without an identity type as unreadable: fails, clears it, and reports it', async () => {
+      const legacy = await sealSession(
+        {
+          scheme: 'Cookie',
+          claims: [{ type: 'sub', value: 'u1', issuer: '' }],
+          roleClaimType: 'roles',
+          persistent: false,
+        },
+        SECRET,
+        'Cookie',
+        nowSeconds() + (1 * Hour) / Second,
+      )
+      const { ctx, deleteCookie } = makeCtx(legacy)
+      const onFail = vi.fn()
+
+      const result = await makeHandler(o => o.onFail(onFail)).authenticate(ctx)
+
+      expect(result.succeeded).toBe(false)
+      expect(result.error).toBeInstanceOf(Error)
+      expect(onFail).toHaveBeenCalledOnce()
+      expect(onFail.mock.calls[0]![1]).toBe(result.error)
+      expect(deleteCookie).toHaveBeenCalledWith('caf.session', CLEARED_WITH)
+    })
+  })
+
+  // The cookie restores the principal as the sign-in built it, not as this scheme would have built it.
+  describe('what a session restores', () => {
+    async function restored(ticket: AuthenticationTicket) {
+      const { ctx, setCookie } = makeCtx()
+      await makeHandler().persist(ctx, ticket)
+
+      const result = await makeHandler().authenticate(makeCtx(setCookie.mock.calls[0]![1] as string).ctx)
+      return result.ticket!
+    }
+
+    it('restores the identity type and role claim type it persisted', async () => {
+      const signedIn = new Principal(
+        true,
+        new Identity('Credentials', true, [new Claim('sub', 'u1', ''), new Claim('groups', 'admin', '')], 'groups'),
+      )
+
+      const ticket = await restored(new AuthenticationTicket(signedIn, 'Cookie'))
+
+      expect(ticket.principal.identities.map(i => [i.authenticationType, i.roleClaimType])).toEqual([
+        ['Credentials', 'groups'],
+      ])
+      // The scheme's own role claim type is `roles`: reading roles from `groups` is what the persisted one says.
+      expect(ticket.principal.isInRole('admin')).toBe(true)
+    })
+
+    it('restores each identity with its own role claim type', async () => {
+      const signedIn = new Principal(true, [
+        new Identity('Google', true, [new Claim('sub', 'u1', ''), new Claim('groups', 'admin', '')], 'groups'),
+        new Identity('Credentials', true, [new Claim('roles', 'editor', '')], 'roles'),
+      ])
+
+      const ticket = await restored(new AuthenticationTicket(signedIn, 'Cookie'))
+
+      expect(ticket.principal.identities.map(i => [i.authenticationType, i.roleClaimType])).toEqual([
+        ['Google', 'groups'],
+        ['Credentials', 'roles'],
+      ])
+      expect(ticket.principal.isInRole('admin')).toBe(true)
+      expect(ticket.principal.isInRole('editor')).toBe(true)
+      expect(ticket.principal.identities[0]!.claims.map(c => c.value)).toEqual(['u1', 'admin'])
+      expect(ticket.principal.identities[1]!.claims.map(c => c.value)).toEqual(['editor'])
+    })
+
+    // A principal that was not authenticated must not come back authenticated from the cookie.
+    it('restores whether the principal was authenticated', async () => {
+      const signedIn = new Principal(false, [new Identity('Google', false, [new Claim('sub', 'u1', '')], 'roles')])
+
+      const ticket = await restored(new AuthenticationTicket(signedIn, 'Cookie'))
+
+      expect(ticket.principal.authenticated).toBe(false)
+    })
+
+    // An identity that was not authenticated must not come back authenticated from the cookie.
+    it('restores whether each identity was authenticated', async () => {
+      const signedIn = new Principal(true, [
+        new Identity('Google', true, [new Claim('sub', 'u1', '')], 'roles'),
+        new Identity('Referral', false, [new Claim('campaign', 'spring', '')], 'roles'),
+      ])
+
+      const ticket = await restored(new AuthenticationTicket(signedIn, 'Cookie'))
+
+      expect(ticket.principal.identities.map(i => i.authenticated)).toEqual([true, false])
+    })
+
+    it('records the scheme whose sign-in wrote the session', async () => {
+      const ticket = await restored(new AuthenticationTicket(principal(), 'Google'))
+
+      expect(ticket.scheme).toBe('Cookie')
+      expect(ticket.properties?.issuingScheme).toBe('Google')
+    })
+
+    it('keeps the issuing scheme of a ticket persisted again', async () => {
+      const ticket = await restored(new AuthenticationTicket(principal(), 'Cookie', { issuingScheme: 'Google' }))
+
+      expect(ticket.properties?.issuingScheme).toBe('Google')
+    })
+
+    it('holds no provider tokens', async () => {
+      const ticket = await restored(new AuthenticationTicket(principal(), 'Cookie'))
+
+      expect(ticket.properties?.tokens).toBeUndefined()
+    })
+  })
+
+  describe('persist() — provider tokens', () => {
+    // A refresh token is the longest-lived credential there is, and the cookie is in the client's hands.
+    it('refuses to write provider tokens into a cookie', async () => {
+      const { ctx, setCookie } = makeCtx()
+      const ticket = new AuthenticationTicket(principal(), 'Cookie', {
+        tokens: { accessToken: 'access-token', refreshToken: 'refresh-token' },
+      })
+
+      await expect(makeHandler().persist(ctx, ticket)).rejects.toBeInstanceOf(ErrAuthConfiguration)
+      expect(setCookie).not.toHaveBeenCalled()
     })
   })
 
@@ -677,24 +801,55 @@ describe('CookieAuthenticationHandler', () => {
 
       await rotated(o => o.validatePrincipal(() => swapped)).authenticate(ctx)
 
-      const resealed = await openSession<{ claims: Array<{ value: unknown }> }>(
-        setCookie.mock.calls[0]![1] as string,
-        NEWER,
-        'Cookie',
-      )
-      expect(resealed.claims.claims.map(claim => claim.value)).toEqual(['u1', 'admin'])
+      const resealed = await openSession<CookieSession>(setCookie.mock.calls[0]![1] as string, NEWER, 'Cookie')
+      expect(resealed.claims.identities.flatMap(i => i.claims.map(claim => claim.value))).toEqual(['u1', 'admin'])
     })
 
-    // Sealed by a version that did not record persistence. Its lifetime cannot tell it once `maxAge` may have changed,
+    // What the session says about who signed it in is not something the secret it was sealed under has a say in.
+    it('keeps the issuing scheme and identity type across a secret rotation', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+
+      try {
+        vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+        const signIn = makeCtx()
+        const signedIn = new Principal(true, new Identity('Google', true, [new Claim('sub', 'u1', '')]))
+        await makeHandler().persist(signIn.ctx, new AuthenticationTicket(signedIn, 'Google'))
+
+        vi.setSystemTime(new Date('2026-01-01T01:00:00Z'))
+        const renewing = makeCtx(signIn.setCookie.mock.calls[0]![1] as string)
+        expect((await rotated().authenticate(renewing.ctx)).succeeded).toBe(true)
+
+        const next = makeCtx(renewing.setCookie.mock.calls[0]![1] as string)
+        const result = await makeHandler(o => o.sessionSecret(NEWER)).authenticate(next.ctx)
+
+        expect(result.ticket!.properties?.issuingScheme).toBe('Google')
+        expect(result.ticket!.principal.identities.map(i => i.authenticationType)).toEqual(['Google'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    // Sealed in the current shape, without `persistent`. Its lifetime cannot tell it once `maxAge` may have changed,
     // and guessing wrong would keep a session cookie past the browser: it opens with the older secret until it expires.
     it('leaves a session sealed before its persistence was recorded as it is', async () => {
-      const legacy = await sealSession(
-        { scheme: 'Cookie', claims: [{ type: 'sub', value: 'u1', issuer: '' }], roleClaimType: 'roles' },
+      const unrecorded = await sealSession(
+        {
+          authenticated: true,
+          identities: [
+            {
+              authenticationType: 'Cookie',
+              authenticated: true,
+              roleClaimType: 'roles',
+              claims: [{ type: 'sub', value: 'u1', issuer: '' }],
+            },
+          ],
+          issuingScheme: 'Cookie',
+        },
         SECRET,
         'Cookie',
         nowSeconds() + THIRTY_DAYS / Second,
       )
-      const { ctx, setCookie } = makeCtx(legacy)
+      const { ctx, setCookie } = makeCtx(unrecorded)
 
       expect((await rotated().authenticate(ctx)).succeeded).toBe(true)
       expect(setCookie).not.toHaveBeenCalled()

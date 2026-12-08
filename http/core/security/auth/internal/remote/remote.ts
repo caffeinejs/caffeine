@@ -1,17 +1,24 @@
 import { randomBytes } from 'node:crypto'
 
-import { type Duration, Second, truncate } from '@caffeinejs/std/duration'
+import type { Provider } from '@caffeinejs/di'
+import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { resolveAppURL } from '../../../../../base_path.js'
 import type { IContext } from '../../../../../context.js'
 import type { CookiePriority, CookieSerializeOptions } from '../../../../cookie/options.js'
 import type { CookieSecret } from '../../../../cookie/signer.js'
-import { Claim, Identity, Principal } from '../../../identity.js'
-import { BaseAuthenticationHandler } from '../../handler.js'
-import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket } from '../../ticket.js'
+import { type Claim, Identity, Principal } from '../../../identity.js'
+import { ErrAuthConfiguration, ErrAuthSessionStoreUnavailable } from '../../errors.js'
+import { type AuthenticationHandler, BaseAuthenticationHandler, isSignInHandler } from '../../handler.js'
+import type { AuthenticationService } from '../../service.js'
+import {
+  AuthenticateResult,
+  type AuthenticationProperties,
+  AuthenticationTicket,
+  type RemoteAuthenticationTokens,
+} from '../../ticket.js'
 import { noStore } from '../no_store.js'
-import { nowSeconds } from '../series_token.js'
 import {
   challengeHeaders,
   type ChallengeMode,
@@ -19,48 +26,19 @@ import {
   returnTargetOf,
   shouldRedirectChallenge,
 } from './config.js'
-import { ErrOAuthCallback, ErrOAuthConfiguration, ErrOAuthSession } from './errors.js'
+import { ErrOAuthCallback, ErrOAuthConfiguration } from './errors.js'
 import { redactPii } from './pii.js'
 import { generateCodeChallenge, generateCodeVerifier } from './pkce.js'
-import {
-  assertValidSession,
-  claimsToSession,
-  decodeTicketRef,
-  encodeSession,
-  encodeTicketRef,
-  openSessionCookie,
-  openTicketRef,
-} from './session_store.js'
-import type { RemoteAuthenticationSession } from './session_store.js'
 import { decodeState, encodeState, STATE_TTL_SECONDS } from './state_store.js'
 import type { RemoteAuthenticationState } from './state_store.js'
-import type { RemoteAuthenticationTicket, RemoteAuthenticationTicketStore } from './ticket_store.js'
-
-/** Raw tokens from the token endpoint. */
-export interface RemoteAuthenticationTokens {
-  accessToken?: string
-  refreshToken?: string
-  tokenType?: string
-  /** How long the access token lasts: the token response's `expires_in`, which counts seconds, as a `Duration`. */
-  expiresIn?: Duration
-  scope?: string
-  /** Present only for OpenID Connect providers. */
-  idToken?: string
-}
 
 /** The principal material a protocol produces from a token response. */
 export interface RemoteAuthenticationIdentity {
   claims: Claim[]
-  /** The stable per-user identifier the ticket store indexes by. Must be non-empty. */
+  /** The provider's stable identifier for the user. Must be non-empty. */
   subject: string
-  /**
-   * Tokens to persist with the server-side ticket.
-   *
-   * Set only when the strategy is configured to keep them. Silently ignored without a ticket
-   * store — which is why the option that produces them refuses to configure without one,
-   * rather than quietly degrading to a session that cannot do what was asked of it.
-   */
-  tokens?: RemoteAuthenticationTokens
+  /** The token endpoint's answer. Kept on the signed-in ticket only with `saveTokens`. */
+  tokens: RemoteAuthenticationTokens
 }
 
 /**
@@ -90,10 +68,8 @@ export interface RemoteAuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /** One secret, or several: the first seals, and any of them opens. */
+  /** Seals the state cookie. One secret, or several: the first seals, and any of them opens. */
   sessionSecret: CookieSecret
-  sessionCookieName: string
-  sessionCookieTTL: Duration
   stateCookieName: string
   secureCookie: boolean
   cookieDomain?: string
@@ -114,9 +90,31 @@ export interface RemoteAuthenticationOptions {
    */
   loginPath?: string
 
-  ticketStore?: RemoteAuthenticationTicketStore
+  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  signInScheme?: string
   /**
-   * Called when a session cookie is refused and when a callback fails, with the diagnostic error.
+   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`. The sign-in scheme must keep them
+   * server-side: a cookie scheme needs a session store.
+   */
+  saveTokens: boolean
+  /**
+   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
+   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
+   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
+   *
+   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me is remembered by its `sub`, which the
+   * application's `UserProvider` looks up later: return a principal whose `sub` is the application's own user id.
+   *
+   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
+   * callback whose client left before its ticket is signed in signs nobody in.
+   */
+  onTicketReceived?: (
+    ctx: IContext,
+    ticket: AuthenticationTicket,
+    tokens: RemoteAuthenticationTokens,
+  ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
+  /**
+   * Called when a callback fails, with the diagnostic error.
    *
    * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
    * what goes out. Left unanswered, the callback responds `400` with a generic body.
@@ -131,11 +129,11 @@ export interface RemoteAuthenticationOptions {
 /**
  * The machinery shared by the OpenID Connect and plain OAuth 2.0 strategies.
  *
- * Everything here is protocol-independent: reading a session, minting and validating state,
- * the PKCE round trip, writing the session cookie or ticket, and signing out. What differs
- * between the two protocols is confined to the abstract members below, so the guarantees this
- * class enforces — fail-closed session reads, the strategy binding on state, an unguessable
- * ticket key — hold for every strategy rather than being reimplemented per protocol.
+ * Everything here is protocol-independent: minting and validating state, the PKCE round trip, and signing the user
+ * in to the strategy's sign-in scheme, which keeps the session. A strategy keeps none of its own: it authenticates a
+ * request through its sign-in scheme, and only a session it signed in counts. What differs between the two protocols
+ * is confined to the abstract members below, so the guarantees this class enforces — the strategy binding on state,
+ * the issuing scheme on what it signs in — hold for every strategy rather than being reimplemented per protocol.
  */
 export abstract class RemoteAuthenticationHandler<
   O extends RemoteAuthenticationOptions,
@@ -143,6 +141,8 @@ export abstract class RemoteAuthenticationHandler<
   protected readonly name: string
   readonly #callbackPath: string
   readonly #loginPath: string
+  #signIn: { service: AuthenticationService; scheme: string; target: Provider<AuthenticationHandler> } | undefined
+  #signInChecked = false
 
   constructor(name: string, options: O) {
     super(options)
@@ -176,11 +176,6 @@ export abstract class RemoteAuthenticationHandler<
   /** The path of the route that starts a sign-in. See {@link RemoteAuthenticationOptions.loginPath}. */
   get loginPath(): string {
     return this.#loginPath
-  }
-
-  /** Exposed so startup can reject two strategies writing the same cookie. */
-  get sessionCookieName(): string {
-    return this.options.sessionCookieName
   }
 
   get stateCookieName(): string {
@@ -217,11 +212,6 @@ export abstract class RemoteAuthenticationHandler<
     return new ErrOAuthCallback(errMessage(message).reference('@caffeinejs/http', ErrOAuthCallback).build())
   }
 
-  /** Wraps a session-read failure in the protocol's error type. */
-  protected sessionError(message: string): Error {
-    return new ErrOAuthSession(errMessage(message).reference('@caffeinejs/http', ErrOAuthSession).build())
-  }
-
   /**
    * A callback failure, named by the strategy that raised it.
    *
@@ -233,95 +223,77 @@ export abstract class RemoteAuthenticationHandler<
     return this.callbackError(`Cannot process callback for "${this.name}": ${detail}`)
   }
 
-  // ---------------------------------------------------------------- shared behaviour
+  // ---------------------------------------------------------------- the sign-in scheme
 
-  async authenticate(ctx: IContext): Promise<AuthenticateResult> {
-    const cookie = ctx.req.cookie(this.options.sessionCookieName)
-    if (!cookie) {
-      return AuthenticateResult.none()
-    }
-
-    let session: RemoteAuthenticationSession
-    // Set when an older secret opened the cookie: how to seal it again with the current one, before it expires.
-    let reseal: { exp: number; seal: () => Promise<string> } | undefined
-    try {
-      if (this.options.ticketStore) {
-        const ref = await openTicketRef(cookie, this.options.sessionSecret, this.name)
-        session = await this.#retrieveTicket(ref.key)
-
-        if (ref.renew) {
-          reseal = {
-            exp: ref.exp,
-            seal: () => encodeTicketRef(ref.key, this.options.sessionSecret, this.name, ref.exp),
-          }
-        }
-      } else {
-        const opened = await openSessionCookie(cookie, this.options.sessionSecret, this.name)
-        session = opened.claims
-
-        if (opened.renew) {
-          const sealed = { claims: opened.claims.claims, scheme: opened.claims.scheme }
-          reseal = {
-            exp: opened.exp,
-            seal: () => encodeSession(sealed, this.options.sessionSecret, this.name, opened.exp),
-          }
-        }
-      }
-    } catch (e) {
-      // A cookie was presented and it did not resolve to a session — expired, tampered,
-      // revoked, or a cookie of another purpose replayed as a session. That is a failure,
-      // not an absent credential.
-      const detail = redactPii('session cookie', (e as Error).message, this.options.showPii)
-      const error = this.sessionError(`Cannot read session cookie for "${this.name}": ${detail}`)
-      await this.options.onFail?.(ctx, error)
-      return AuthenticateResult.fail(error)
-    }
-
-    // Unreachable once cookie names and derived keys are both namespaced by strategy — which
-    // is the point. It is the backstop for a deployment that sets the same cookie name on two
-    // handlers explicitly. Not a failure: another strategy's session is simply not this
-    // handler's credential to judge, and under a Forward default the right one still runs.
-    if (session.scheme !== this.name) {
-      return AuthenticateResult.none()
-    }
-
-    const claims = session.claims.map(c => new Claim(c.type, c.value, c.issuer))
-    const identity = new Identity(session.scheme, true, claims, this.options.roleClaimType)
-    const principal = new Principal(true, identity)
-
-    // Sealed again with the current secret, keeping its expiry, so a retired secret can go once the longest
-    // session has run out.
-    const ttl = reseal === undefined ? 0 : reseal.exp - nowSeconds()
-    if (reseal !== undefined && ttl > 0) {
-      ctx.cookie(this.options.sessionCookieName, await reseal.seal(), this.cookieOpts(ttl * Second))
-      noStore(ctx)
-    }
-
-    return AuthenticateResult.success(new AuthenticationTicket(principal, session.scheme))
+  /**
+   * Wires the scheme the callback signs the user in to, and the service it is reached through. Called by the
+   * authentication builder; `target` is the scheme's handler, whose contract is checked on first use.
+   */
+  setSignIn(service: AuthenticationService, scheme: string, target: Provider<AuthenticationHandler>): void {
+    this.#signIn = { service, scheme, target }
+    this.#signInChecked = false
   }
 
   /**
-   * Resolves a reference cookie's key against the ticket store.
+   * The wired sign-in scheme, and the service it is reached through.
    *
-   * Every path out of here other than a live ticket throws, so authentication fails closed:
-   * a store that is down or throwing must never be the reason someone is let in.
+   * @throws ErrAuthConfiguration when the strategy was not registered through `Authentication(...)`, or its sign-in
+   * scheme keeps no session.
    */
-  async #retrieveTicket(key: string): Promise<RemoteAuthenticationSession> {
-    let ticket: Awaited<ReturnType<RemoteAuthenticationTicketStore['retrieve']>>
-    try {
-      ticket = await this.options.ticketStore!.retrieve(key)
-    } catch (e) {
-      throw new Error(`ticket store is unavailable: ${(e as Error).message}`, { cause: e })
+  protected signIn(): { service: AuthenticationService; scheme: string } {
+    const signIn = this.#signIn
+    if (signIn === undefined) {
+      throw new ErrAuthConfiguration(
+        errMessage(`Cannot use OAuth strategy "${this.name}": no sign-in scheme is wired`)
+          .solutions('Register the strategy with "Authentication(...)"')
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
     }
 
-    if (!ticket) {
-      throw new Error('session was revoked or has expired')
+    // A scheme registered by container key is resolved only now, so its contract is checked here, once.
+    if (!this.#signInChecked) {
+      if (!isSignInHandler(signIn.target.get())) {
+        throw new ErrAuthConfiguration(
+          errMessage(`Cannot use OAuth strategy "${this.name}": its sign-in scheme "${signIn.scheme}" keeps no session`)
+            .solutions(
+              'Name a cookie scheme with "signInScheme(...)" on the strategy',
+              'Or register one with "addCookie(...)" and make it the default with "default(...)"',
+            )
+            .reference('@caffeinejs/http', ErrAuthConfiguration)
+            .build(),
+        )
+      }
+      this.#signInChecked = true
     }
 
-    // The store is deployment-supplied; a malformed return must fail closed here, inside the
-    // caller's try, rather than surface as a TypeError on the later claims.map.
-    assertValidSession(ticket.session)
-    return ticket.session
+    return { service: signIn.service, scheme: signIn.scheme }
+  }
+
+  /**
+   * What the sign-in scheme decided for this request, and whether the session it holds is one this strategy signed
+   * in.
+   */
+  protected async issuedHere(ctx: IContext): Promise<{ result: AuthenticateResult; ours: boolean }> {
+    const { service, scheme } = this.signIn()
+    const result = await service.authenticate(ctx, scheme)
+
+    return { result, ours: result.succeeded && result.ticket!.properties?.issuingScheme === this.name }
+  }
+
+  // ---------------------------------------------------------------- shared behaviour
+
+  /**
+   * Authenticates through the sign-in scheme. A session another scheme signed in is not this strategy's: the request
+   * is then not authenticated here.
+   */
+  async authenticate(ctx: IContext): Promise<AuthenticateResult> {
+    const { result, ours } = await this.issuedHere(ctx)
+    if (!result.succeeded) {
+      return result
+    }
+
+    return ours ? result : AuthenticateResult.none()
   }
 
   /**
@@ -565,68 +537,20 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Ends the sign-in for this strategy: drops the server-side ticket, if any, and clears the
-   * cookie.
+   * Ends the session this strategy signed in, through its sign-in scheme. A session another scheme signed in is left
+   * alone, and so is one that cannot be read, which no request is let in with.
    *
-   * How complete that is depends on whether a `ticketStore` is configured. With one, the
-   * session stops working everywhere immediately, and `RemoteAuthenticationTicketStore.removeBySubject` ends
-   * every session the user holds. Without one the sealed cookie *is* the session: this clears
-   * the responding browser's copy and nothing more, so any other copy — a synced profile, a
-   * captured header — stays valid until `sessionCookieTTL` elapses.
-   *
-   * The cookie is cleared unconditionally: a store that throws must not leave the browser
-   * holding something that still looks like a session. The store failure is propagated, since
-   * a sign-out that did not actually revoke must not report success.
+   * @throws ErrAuthSessionStoreUnavailable when the sign-in scheme's session store cannot be read: whose session the
+   * cookie holds cannot be told, so nothing is ended, and the sign-out does not report success.
    */
-  override async revoke(ctx: IContext, _properties?: AuthenticationProperties): Promise<void> {
-    try {
-      const key = await this.ticketKey(ctx)
-      if (key) {
-        await this.options.ticketStore!.remove(key)
-      }
-    } finally {
-      ctx.deleteCookie(this.options.sessionCookieName, this.cookieOpts())
-      noStore(ctx)
+  override async revoke(ctx: IContext, properties?: AuthenticationProperties): Promise<void> {
+    const { result, ours } = await this.issuedHere(ctx)
+    if (result.error instanceof ErrAuthSessionStoreUnavailable) {
+      throw result.error
     }
-  }
-
-  /**
-   * The stored ticket key the request is carrying, or undefined if there is nothing to act on.
-   *
-   * An unreadable cookie is not an error here: there is no ticket to remove either way. A
-   * store that throws, on the other hand, is propagated — a sign-out that did not actually
-   * revoke must not report success.
-   */
-  protected async ticketKey(ctx: IContext): Promise<string | undefined> {
-    const cookie = ctx.req.cookie(this.options.sessionCookieName)
-    if (!this.options.ticketStore || !cookie) {
-      return undefined
-    }
-
-    try {
-      return await decodeTicketRef(cookie, this.options.sessionSecret, this.name)
-    } catch {
-      return undefined
-    }
-  }
-
-  /**
-   * The stored ticket the request is carrying, or undefined.
-   *
-   * Unlike `authenticate()`, a store failure is not fatal here: callers use this to read
-   * material *about* a session they have already been granted — the saved tokens for a logout
-   * redirect — rather than to decide whether to grant one.
-   */
-  protected async currentTicket(ctx: IContext): Promise<RemoteAuthenticationTicket | undefined> {
-    const key = await this.ticketKey(ctx)
-    if (!key) {
-      return undefined
-    }
-
-    try {
-      return await this.options.ticketStore!.retrieve(key)
-    } catch {
-      return undefined
+    if (ours) {
+      const { service, scheme } = this.signIn()
+      await service.revoke(ctx, scheme, properties)
     }
   }
 
@@ -725,13 +649,13 @@ export abstract class RemoteAuthenticationHandler<
 
     const identity = await this.exchangeAndBuildIdentity(ctx, code, stored)
 
-    // Mirrors the OIDC `sub` requirement: without a stable identifier the ticket store cannot
-    // revoke by user, so "sign out everywhere" and erasure both silently stop working.
+    // Mirrors the OIDC `sub` requirement: a provider that names no stable identifier gives nothing to recognise the
+    // same user by on the next sign-in.
     if (!identity.subject) {
       throw this.callbackFailure('the provider returned no stable user identifier')
     }
 
-    await this.writeSession(ctx, identity)
+    await this.#signInTicket(ctx, identity)
 
     const fallback = ctx.req.basePath + this.options.defaultRedirectPath
     const returnTo =
@@ -743,34 +667,34 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Persists the principal: a server-side ticket when a store is configured, otherwise a
-   * self-contained sealed cookie.
+   * Signs the provider's identity in to the sign-in scheme, or the ticket `onTicketReceived` returns instead. Either
+   * way the session records this strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
    */
-  protected async writeSession(ctx: IContext, identity: RemoteAuthenticationIdentity): Promise<void> {
-    // The sealed cookie counts whole seconds, and the ticket lasts as long as the cookie.
-    const ttl = truncate(this.options.sessionCookieTTL, Second)
-    const session = claimsToSession(identity.claims, this.name)
-    const store = this.options.ticketStore
+  async #signInTicket(ctx: IContext, identity: RemoteAuthenticationIdentity): Promise<void> {
+    const { service, scheme } = this.signIn()
+    const ticket = new AuthenticationTicket(
+      new Principal(true, new Identity(this.name, true, identity.claims, this.options.roleClaimType)),
+      this.name,
+    )
 
-    let cookieValue: string
-    if (store) {
-      // Signing in again while already signed in would otherwise orphan the previous ticket
-      // for the rest of its TTL, leaving a revocable session nobody holds a cookie for.
-      const previous = await this.ticketKey(ctx)
-      if (previous) {
-        await store.remove(previous)
-      }
-
-      // The handler owns key generation: the key is the bearer credential for the whole
-      // session, so its entropy cannot be left to the store implementation.
-      const key = randomBytes(32).toString('base64url')
-      await store.store(key, { session, subject: identity.subject, tokens: identity.tokens }, ttl)
-      cookieValue = await encodeTicketRef(key, this.options.sessionSecret, this.name, nowSeconds() + ttl / Second)
-    } else {
-      cookieValue = await encodeSession(session, this.options.sessionSecret, this.name, nowSeconds() + ttl / Second)
+    const returned = await this.options.onTicketReceived?.(ctx, ticket, identity.tokens)
+    const chosen: unknown = returned === undefined ? ticket : returned
+    if (!(chosen instanceof AuthenticationTicket)) {
+      throw this.callbackFailure('onTicketReceived returned something other than an AuthenticationTicket')
     }
 
-    ctx.cookie(this.options.sessionCookieName, cookieValue, this.cookieOpts(ttl))
+    // A client that left would never receive the cookie, and a session store would keep a session nobody holds.
+    ctx.signal.throwIfAborted()
+
+    await service.persist(
+      ctx,
+      scheme,
+      new AuthenticationTicket(chosen.principal, chosen.scheme, {
+        ...chosen.properties,
+        issuingScheme: this.name,
+        tokens: this.options.saveTokens ? identity.tokens : undefined,
+      }),
+    )
     noStore(ctx)
   }
 

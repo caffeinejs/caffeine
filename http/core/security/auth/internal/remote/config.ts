@@ -32,11 +32,10 @@ export function sessionSecretViolation(secret: SealingSecrets): string | undefin
 }
 
 /**
- * Why a browser would drop a strategy's session or state cookie, or `undefined`. Checked at start-up, so a name or an
- * attribute that cannot work fails there rather than as a sign-in that never sticks.
+ * Why a browser would drop a strategy's state cookie, or `undefined`. Checked at start-up, so a name or an attribute
+ * that cannot work fails there rather than as a sign-in that never finishes.
  */
 export function remoteCookieViolation(options: {
-  sessionCookieName: string
   stateCookieName: string
   secureCookie: boolean
   cookieDomain?: string
@@ -52,17 +51,8 @@ export function remoteCookieViolation(options: {
   } as const
 
   // A state cookie is named for its flow, so the name is checked with a state appended.
-  for (const [option, name, written] of [
-    ['sessionCookieName', options.sessionCookieName, options.sessionCookieName],
-    ['stateCookieName', options.stateCookieName, `${options.stateCookieName}.state`],
-  ] as const) {
-    const violation = cookieRuleViolation(written, attributes)
-    if (violation !== undefined) {
-      return `${option} "${name}": ${violation}`
-    }
-  }
-
-  return undefined
+  const violation = cookieRuleViolation(`${options.stateCookieName}.state`, attributes)
+  return violation === undefined ? undefined : `stateCookieName "${options.stateCookieName}": ${violation}`
 }
 
 /**
@@ -261,13 +251,7 @@ export function sanitizeSchemeName(scheme: string): string {
  * cookie to the exact origin with `Path=/` and no `Domain`, and is only legal on a Secure cookie.
  * A cookie given a domain cannot carry it, and takes `__Secure-` instead.
  */
-export function cookieName(
-  kind: 'session' | 'state',
-  scheme: string,
-  secure: boolean,
-  protocol: string,
-  domain?: string,
-): string {
+export function cookieName(kind: 'state', scheme: string, secure: boolean, protocol: string, domain?: string): string {
   return `${cookiePrefix(secure, domain)}${protocol}_${sanitizeSchemeName(scheme)}_${kind}`
 }
 

@@ -52,13 +52,6 @@
         "type": "string"
       }
     },
-    "sessionCookieName": {
-      "type": "string"
-    },
-    "sessionCookieTtl": {
-      "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
-      "type": "string"
-    },
     "stateCookieName": {
       "type": "string"
     },
@@ -88,6 +81,9 @@
       ]
     },
     "roleClaimType": {
+      "type": "string"
+    },
+    "signInScheme": {
       "type": "string"
     },
     "allowPlainPkce": {

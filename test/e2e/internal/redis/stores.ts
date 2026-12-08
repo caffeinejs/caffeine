@@ -2,16 +2,16 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import {
   Claim,
+  type CookieSessionStore,
   Identity,
   OpaqueTokenStore,
   Principal,
   RefreshTokenStore,
   RememberMeTokenStore,
-  type RemoteAuthenticationTicket,
-  type RemoteAuthenticationTicketStore,
   type SeriesTokenRecord,
   type SeriesTokenRotation,
   type SeriesTokenStore,
+  type StoredCookieSession,
 } from '@caffeinejs/http'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
@@ -40,8 +40,8 @@ function digest(secret: string): string {
   return createHash('sha256').update(secret).digest('base64url')
 }
 
-/** Sessions of the OpenID Connect and OAuth 2.0 strategies, held server-side so they can be revoked. */
-export class RedisTicketStore implements RemoteAuthenticationTicketStore {
+/** Cookie sessions, held server-side so they can be revoked. */
+export class RedisCookieSessionStore implements CookieSessionStore {
   readonly #redis: RedisClient
   readonly #prefix: string
 
@@ -51,39 +51,50 @@ export class RedisTicketStore implements RemoteAuthenticationTicketStore {
     this.#prefix = prefix
   }
 
-  async store(key: string, ticket: RemoteAuthenticationTicket, ttl: Duration): Promise<void> {
+  async store(key: string, session: StoredCookieSession, ttl: Duration): Promise<void> {
     const id = digest(key)
-    const index = this.#subject(ticket.subject)
+    const index = this.#subject(session.subject)
     const ttlSeconds = Math.ceil(ttl / Second)
 
     await this.#redis
       .multi()
-      .set(this.#ticket(id), JSON.stringify(ticket), { EX: ttlSeconds })
+      .set(this.#session(id), JSON.stringify(session), { EX: ttlSeconds })
       .sAdd(index, id)
-      // The index outlives its longest ticket and no longer; a stale member is harmless, since its ticket is gone.
+      // The index outlives its longest session and no longer; a stale member is harmless, since its session is gone.
       .expire(index, ttlSeconds, 'GT')
       .expire(index, ttlSeconds, 'NX')
       .exec()
   }
 
-  async retrieve(key: string): Promise<RemoteAuthenticationTicket | undefined> {
-    const value = await this.#redis.get(this.#ticket(digest(key)))
-    return value === null ? undefined : (JSON.parse(value) as RemoteAuthenticationTicket)
+  async retrieve(key: string): Promise<StoredCookieSession | undefined> {
+    const value = await this.#redis.get(this.#session(digest(key)))
+    return value === null ? undefined : (JSON.parse(value) as StoredCookieSession)
   }
 
   async remove(key: string): Promise<void> {
-    await this.#redis.del(this.#ticket(digest(key)))
+    await this.#redis.del(this.#session(digest(key)))
   }
 
-  async removeBySubject(subject: string): Promise<void> {
+  async removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
     const index = this.#subject(subject)
     const ids = await this.#redis.sMembers(index)
 
-    await this.#redis.del([index, ...ids.map(id => this.#ticket(id))])
+    if (issuingScheme === undefined) {
+      await this.#redis.del([index, ...ids.map(id => this.#session(id))])
+      return
+    }
+
+    // Two providers may each have a user with this subject: only the sessions `issuingScheme` signed in go.
+    for (const id of ids) {
+      const value = await this.#redis.get(this.#session(id))
+      if (value !== null && (JSON.parse(value) as StoredCookieSession).session.issuingScheme === issuingScheme) {
+        await this.#redis.multi().del(this.#session(id)).sRem(index, id).exec()
+      }
+    }
   }
 
-  #ticket(id: string): string {
-    return `${this.#prefix}:ticket:${id}`
+  #session(id: string): string {
+    return `${this.#prefix}:session:${id}`
   }
 
   #subject(subject: string): string {

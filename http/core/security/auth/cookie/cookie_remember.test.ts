@@ -105,6 +105,35 @@ describe('CookieAuthenticationHandler — durable remember-me', () => {
     expect(store.map.has(parseToken(jar[REMEMBER])!.series)).toBe(true)
   })
 
+  // Signing someone else in on a browser that remembers a user must not let that user come back once the new
+  // session ends.
+  it('retires the remember-me credential a browser holds when another sign-in replaces it', async () => {
+    const { handler, store } = makeHandler()
+    const first = makeCtx()
+    await handler.persist(first.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+    const remembered = first.jar[REMEMBER]!
+
+    const bob = new Principal(true, new Identity('Google', true, [new Claim('sub', 'bob', '')]))
+    const second = makeCtx({ [REMEMBER]: remembered })
+    await handler.persist(second.ctx, new AuthenticationTicket(bob, 'Google'))
+
+    expect(store.map.has(parseToken(remembered)!.series)).toBe(false)
+    expect(second.jar[REMEMBER]).toBeUndefined()
+    expect(store.map.size).toBe(0)
+  })
+
+  // A session that cannot be read says nothing of whose it was: with no credential to restore from, the failure
+  // stands rather than reading as no session at all.
+  it('fails for an unreadable session cookie when there is no remember-me credential to restore from', async () => {
+    const { handler } = makeHandler()
+    const { ctx } = makeCtx({ [SESSION]: 'not-a-sealed-session' })
+
+    const result = await handler.authenticate(ctx)
+
+    expect(result.succeeded).toBe(false)
+    expect(result.error).toBeInstanceOf(Error)
+  })
+
   it('persist(rememberMe:false) sets only a session cookie, no remember record', async () => {
     const { handler, store } = makeHandler()
     const { ctx, jar } = makeCtx()
@@ -150,6 +179,28 @@ describe('CookieAuthenticationHandler — durable remember-me', () => {
     expect(parseToken(rememberAfter!)!.series).toBe(seriesBefore.series)
     // a fresh session cookie was established
     expect(jar[SESSION]).toBeDefined()
+  })
+
+  // The scheme rebuilt the session from its own credential, whichever scheme signed the user in the first time: it is
+  // the cookie's own, and holds no provider tokens.
+  it("hands back a session restored from remember-me as the cookie's own, without provider tokens", async () => {
+    const { handler } = makeHandler()
+    const signIn = makeCtx()
+    await handler.persist(
+      signIn.ctx,
+      new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true, issuingScheme: 'Google' }),
+    )
+
+    const restored = makeCtx({ [REMEMBER]: signIn.jar[REMEMBER] })
+    const result = await handler.authenticate(restored.ctx)
+
+    expect(result.ticket!.properties?.issuingScheme).toBe('Cookie')
+    expect(result.ticket!.properties?.tokens).toBeUndefined()
+
+    // The session cookie it minted says the same on the requests that follow.
+    const next = await handler.authenticate(makeCtx({ [SESSION]: restored.jar[SESSION] }).ctx)
+    expect(next.ticket!.properties?.issuingScheme).toBe('Cookie')
+    expect(next.ticket!.properties?.tokens).toBeUndefined()
   })
 
   it('detects token theft: known series with a wrong token removes the series and fails', async () => {

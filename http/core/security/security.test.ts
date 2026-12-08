@@ -286,17 +286,21 @@ describe('OIDC routes on the engine', () => {
 
   function oidc() {
     return Authentication(auth =>
-      auth.addOIDC('Google', opts => {
-        opts
-          .clientID('oidc-test-client-id')
-          .clientSecret('oidc-client-secret')
-          .sessionSecret('oidc-integration-test-secret-32ch!!')
-          .callbackURL('https://oidc-app.example.com/oidc/callback')
-          .authorizationEndpoint(`${ISSUER}/auth`)
-          .tokenEndpoint(`${ISSUER}/token`)
-          .jwksURI(`${ISSUER}/jwks`)
-          .issuer(ISSUER)
-      }),
+      auth
+        .addCookie(c => c.sessionSecret('oidc-integration-test-secret-32ch!!').secure(false))
+        .addOIDC('Google', opts => {
+          opts
+            .clientID('oidc-test-client-id')
+            .clientSecret('oidc-client-secret')
+            .sessionSecret('oidc-integration-test-secret-32ch!!')
+            .callbackURL('https://oidc-app.example.com/oidc/callback')
+            .authorizationEndpoint(`${ISSUER}/auth`)
+            .tokenEndpoint(`${ISSUER}/token`)
+            .jwksURI(`${ISSUER}/jwks`)
+            .issuer(ISSUER)
+        })
+        .default('Cookie')
+        .defaultChallenge('Google'),
     )
   }
 

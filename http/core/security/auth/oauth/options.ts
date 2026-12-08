@@ -1,11 +1,10 @@
-import { type Duration, Hour } from '@caffeinejs/std/duration'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
 import type { CookiePriority } from '../../../cookie/options.js'
 import type { CookieSecret } from '../../../cookie/signer.js'
 import type { Claim } from '../../identity.js'
-import { lifetimeViolation } from '../internal/lifetime.js'
 import type { TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
 import {
   assertSecureEndpoint,
@@ -17,17 +16,15 @@ import {
   sessionSecretViolation,
 } from '../internal/remote/config.js'
 import { ErrOAuthConfiguration } from '../internal/remote/errors.js'
-import type { RemoteAuthenticationTokens, RemoteChallengeMode } from '../internal/remote/remote.js'
-import type { RemoteAuthenticationTicketStore } from '../internal/remote/ticket_store.js'
+import type { RemoteChallengeMode } from '../internal/remote/remote.js'
+import type { AuthenticationTicket, RemoteAuthenticationTokens } from '../ticket.js'
 
 type PartialBy<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>
 
 type DefaultedKey =
   | 'defaultRedirectPath'
   | 'scopes'
-  | 'sessionCookieName'
   | 'stateCookieName'
-  | 'sessionCookieTTL'
   | 'secureCookie'
   | 'roleClaimType'
   | 'httpTimeout'
@@ -36,6 +33,7 @@ type DefaultedKey =
   | 'usePKCE'
   | 'subjectClaim'
   | 'tokenEndpointAuthMethod'
+  | 'saveTokens'
 
 /**
  * A plain OAuth 2.0 strategy, for providers that do not implement OpenID Connect.
@@ -58,14 +56,8 @@ export interface ResolvedOAuth2AuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /**
-   * Seals the session and state cookies. An array rotates secrets: the first seals, and any of them opens. A
-   * session opened with an older one is sealed again with the first, keeping its expiry.
-   */
+  /** Seals the state cookie. An array rotates secrets: the first seals, and any of them opens. */
   sessionSecret: CookieSecret
-  sessionCookieName: string
-  /** How long a sign-in lasts: the session cookie and its sealed token. At least one second. */
-  sessionCookieTTL: Duration
   stateCookieName: string
   secureCookie: boolean
   /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
@@ -141,14 +133,36 @@ export interface ResolvedOAuth2AuthenticationOptions {
     signal: AbortSignal,
   ) => Promise<Record<string, unknown>> | Record<string, unknown>
 
-  ticketStore?: RemoteAuthenticationTicketStore
+  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  signInScheme?: string
+  /**
+   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`. The sign-in scheme must keep them
+   * server-side: a cookie scheme needs a session store, and start-up fails without one.
+   */
+  saveTokens: boolean
+  /**
+   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
+   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
+   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
+   *
+   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me is remembered by its `sub`, which the
+   * application's `UserProvider` looks up later: return a principal whose `sub` is the application's own user id.
+   *
+   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
+   * callback whose client left before its ticket is signed in signs nobody in.
+   */
+  onTicketReceived?: (
+    ctx: IContext,
+    ticket: AuthenticationTicket,
+    tokens: RemoteAuthenticationTokens,
+  ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
   onTokenValidated?: (
     ctx: IContext,
     userInfo: Record<string, unknown>,
     tokens: RemoteAuthenticationTokens,
   ) => Promise<void> | void
   /**
-   * Called when a session cookie is refused and when a callback fails, with the diagnostic error.
+   * Called when a callback fails, with the diagnostic error.
    *
    * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
    * what goes out. Left unanswered, the callback responds `400` with a generic body.
@@ -203,16 +217,6 @@ export function resolveOAuth2Options(
     )
   }
 
-  const lifetime = lifetimeViolation('sessionCookieTTL', input.sessionCookieTTL)
-  if (lifetime !== undefined) {
-    throw new ErrOAuthConfiguration(
-      errMessage(`Cannot configure OAuth2: ${lifetime}`)
-        .solutions('Write it with the constants, such as 1 * Hour')
-        .reference('@caffeinejs/http', ErrOAuthConfiguration)
-        .build(),
-    )
-  }
-
   const httpTimeout = resolveHTTPTimeout(input.httpTimeout, 'OAuth2', ErrOAuthConfiguration)
 
   // The callback carries the authorization code and the endpoints carry the token and the
@@ -233,12 +237,10 @@ export function resolveOAuth2Options(
   }
 
   const secureCookie = input.secureCookie ?? defaultSecureCookie(input.callbackURL!)
-  const sessionCookieName =
-    input.sessionCookieName ?? cookieName('session', scheme, secureCookie, 'oauth2', input.cookieDomain)
   const stateCookieName =
     input.stateCookieName ?? cookieName('state', scheme, secureCookie, 'oauth2', input.cookieDomain)
 
-  const cookieViolation = remoteCookieViolation({ ...input, sessionCookieName, stateCookieName, secureCookie })
+  const cookieViolation = remoteCookieViolation({ ...input, stateCookieName, secureCookie })
   if (cookieViolation !== undefined) {
     throw new ErrOAuthConfiguration(
       errMessage(`Cannot configure OAuth2: ${cookieViolation}`)
@@ -290,14 +292,13 @@ export function resolveOAuth2Options(
     defaultRedirectPath,
     scopes: input.scopes ?? [],
     secureCookie,
-    sessionCookieName,
     stateCookieName,
-    sessionCookieTTL: input.sessionCookieTTL ?? 1 * Hour,
     httpTimeout,
     showPii: input.showPii ?? false,
     challengeMode: input.challengeMode ?? 'auto',
     usePKCE: input.usePKCE ?? true,
     tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? 'client_secret_post',
+    saveTokens: input.saveTokens ?? false,
   }
 }
 
@@ -355,18 +356,8 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  sessionCookieName(name: string): this {
-    this.#options.sessionCookieName = name
-    return this
-  }
-
   stateCookieName(name: string): this {
     this.#options.stateCookieName = name
-    return this
-  }
-
-  sessionCookieTTL(ttl: Duration): this {
-    this.#options.sessionCookieTTL = ttl
     return this
   }
 
@@ -475,8 +466,21 @@ export class OAuth2AuthenticationOptionsBuilder {
     return this
   }
 
-  ticketStore(store: RemoteAuthenticationTicketStore): this {
-    this.#options.ticketStore = store
+  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  signInScheme(name: string): this {
+    this.#options.signInScheme = name
+    return this
+  }
+
+  /** Puts the provider's tokens on the signed-in ticket. See the option docs. */
+  saveTokens(save = true): this {
+    this.#options.saveTokens = save
+    return this
+  }
+
+  /** Runs last on a successful callback, and may return the ticket to sign in instead. See the option docs. */
+  onTicketReceived(cb: NonNullable<OAuth2AuthenticationOptions['onTicketReceived']>): this {
+    this.#options.onTicketReceived = cb
     return this
   }
 

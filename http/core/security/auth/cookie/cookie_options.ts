@@ -9,6 +9,7 @@ import { ErrAuthConfiguration } from '../errors.js'
 import { lifetimeViolation } from '../internal/lifetime.js'
 import { sessionSecretViolation, type ChallengeMode } from '../internal/remote/config.js'
 import type { SealingSecrets } from '../internal/sealed_jwt.js'
+import type { CookieSessionStore } from './cookie_session_store.js'
 
 export interface CookieAuthenticationOptions {
   /**
@@ -124,8 +125,17 @@ export interface CookieAuthenticationOptions {
   partitioned?: boolean
   /** Cookie `Priority`. */
   priority?: CookiePriority
-  /** Claim type treated as the role claim on the rebuilt identity. Default `'roles'`. */
+  /**
+   * The role claim type of a principal this scheme builds itself, on a remember-me restore. Default `'roles'`. A
+   * persisted principal keeps the role claim type of its own identity.
+   */
   roleClaimType?: string
+  /**
+   * Keeps sessions server-side: the cookie then carries only an opaque key, and a session can be revoked before it
+   * expires, by `revoke` or by `CookieSessionStore.removeBySubject`. Required to sign in through an OAuth strategy
+   * that saves the provider's tokens. No production store ships with this package.
+   */
+  sessionStore?: CookieSessionStore
   /**
    * Overrides the challenge.
    *
@@ -259,6 +269,12 @@ export class CookieAuthenticationOptionsBuilder {
     return this
   }
 
+  /** Keeps sessions server-side, behind an opaque key in the cookie. See the option docs. */
+  sessionStore(store: CookieSessionStore): this {
+    this.#options.sessionStore = store
+    return this
+  }
+
   /** Overrides the challenge, handed the login URL a navigation would have been sent to. See the option docs. */
   onChallenge(onChallenge: NonNullable<CookieAuthenticationOptions['onChallenge']>): this {
     this.#options.onChallenge = onChallenge
@@ -380,6 +396,7 @@ export class CookieAuthenticationOptionsBuilder {
       partitioned: this.#options.partitioned,
       priority: this.#options.priority,
       roleClaimType: this.#options.roleClaimType ?? 'roles',
+      sessionStore: this.#options.sessionStore,
       onChallenge: this.#options.onChallenge,
     }
   }

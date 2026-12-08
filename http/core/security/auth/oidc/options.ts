@@ -6,7 +6,6 @@ import type { IContext } from '../../../../context.js'
 import type { CookiePriority } from '../../../cookie/options.js'
 import type { CookieSecret } from '../../../cookie/signer.js'
 import type { Claim } from '../../identity.js'
-import { lifetimeViolation } from '../internal/lifetime.js'
 import type { TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
 import {
   assertSecureEndpoint,
@@ -18,7 +17,7 @@ import {
   sessionSecretViolation,
 } from '../internal/remote/config.js'
 import type { RemoteChallengeMode } from '../internal/remote/remote.js'
-import type { RemoteAuthenticationTicketStore } from '../internal/remote/ticket_store.js'
+import type { AuthenticationTicket, RemoteAuthenticationTokens } from '../ticket.js'
 import { ErrOIDCConfiguration } from './errors.js'
 
 /** The `openid` scope is REQUIRED by OpenID Connect Core — without it no id_token is issued. */
@@ -26,7 +25,7 @@ const REQUIRED_SCOPE = 'openid'
 
 /**
  * Data minimisation by default: `openid` alone yields essentially `sub`, and `mapClaims`
- * strips registered claims, so nothing personal reaches the cookie unless it was asked for.
+ * strips registered claims, so nothing personal reaches the session unless it was asked for.
  * Opt back in explicitly, e.g. `opts.scopes('openid', 'email')`.
  */
 const DEFAULT_SCOPES = [REQUIRED_SCOPE]
@@ -54,9 +53,7 @@ export interface OIDCTokens {
 type DefaultedKey =
   | 'defaultRedirectPath'
   | 'scopes'
-  | 'sessionCookieName'
   | 'stateCookieName'
-  | 'sessionCookieTTL'
   | 'secureCookie'
   | 'roleClaimType'
   | 'allowPlainPKCE'
@@ -89,14 +86,8 @@ export interface ResolvedOIDCAuthenticationOptions {
   defaultRedirectPath: string
   scopes: string[]
 
-  /**
-   * Seals the session and state cookies. An array rotates secrets: the first seals, and any of them opens. A
-   * session opened with an older one is sealed again with the first, keeping its expiry.
-   */
+  /** Seals the state cookie. An array rotates secrets: the first seals, and any of them opens. */
   sessionSecret: CookieSecret
-  sessionCookieName: string
-  /** How long a sign-in lasts: the session cookie and its sealed token. At least one second. */
-  sessionCookieTTL: Duration
   stateCookieName: string
   secureCookie: boolean
   /** The cookies' `Domain`. A derived cookie name takes `__Secure-` rather than `__Host-` with one. */
@@ -176,12 +167,11 @@ export interface ResolvedOIDCAuthenticationOptions {
   userInfoEndpoint?: string
 
   /**
-   * Keeps the provider's tokens on the server-side ticket.
+   * Puts the provider's tokens on the signed-in ticket, as `properties.tokens`.
    *
-   * Required for `signOut()`, which needs the id_token as `id_token_hint`. Refusing to
-   * configure without a `ticketStore` is deliberate: the alternative home for the tokens is the
-   * session cookie, and a refresh token is a long-lived credential that does not belong in
-   * something the client holds.
+   * `signOut()` sends the saved id_token as `id_token_hint`. The sign-in scheme must keep the tokens server-side: a
+   * cookie scheme needs a session store, and start-up fails without one, since a refresh token is a long-lived
+   * credential that does not belong in something the client holds.
    */
   saveTokens: boolean
 
@@ -245,22 +235,31 @@ export interface ResolvedOIDCAuthenticationOptions {
    */
   onRedirectToProvider?: (ctx: IContext, url: URL) => Promise<void> | void
 
+  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  signInScheme?: string
+
   /**
-   * Holds sessions server-side; the cookie then carries only an opaque key.
+   * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
+   * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
+   * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
    *
-   * Without one the sealed cookie is the session
-   * and cannot be revoked before its TTL expires. Deliberately not defaulted, and no
-   * production implementation ships: supply one backed by whatever the deployment already
-   * shares. `TestOIDCTicketStore` in `@caffeinejs/testing/http` covers tests.
+   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me is remembered by its `sub`, which the
+   * application's `UserProvider` looks up later: return a principal whose `sub` is the application's own user id.
+   *
+   * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
+   * callback whose client left before its ticket is signed in signs nobody in.
    */
-  ticketStore?: RemoteAuthenticationTicketStore
+  onTicketReceived?: (
+    ctx: IContext,
+    ticket: AuthenticationTicket,
+    tokens: RemoteAuthenticationTokens,
+  ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
 
   /**
    * Fires after the id_token is fully validated, with the raw tokens from the exchange.
    *
-   * The tokens are intentionally not persisted in the session cookie: refresh tokens are
-   * long-lived, high-value credentials and the cookie is client-side and size-capped.
-   * Store them server-side here if the application needs them.
+   * The tokens reach the session only with `saveTokens`. Store them server-side here if the application keeps them
+   * elsewhere.
    */
   onTokenValidated?: (
     ctx: IContext,
@@ -268,7 +267,7 @@ export interface ResolvedOIDCAuthenticationOptions {
     tokens: OIDCTokens,
   ) => Promise<void> | void
   /**
-   * Called when a session cookie is refused and when a callback fails, with the diagnostic error.
+   * Called when a callback fails, with the diagnostic error.
    *
    * On a failed callback it may answer the request — `ctx.redirect('~/sign-in?failed=1')` — and what it answered is
    * what goes out. Left unanswered, the callback responds `400` with a generic body.
@@ -328,16 +327,6 @@ export function resolveOIDCOptions(
   if (secretViolation !== undefined) {
     throw new ErrOIDCConfiguration(
       errMessage(`Cannot configure OIDC: ${secretViolation}`)
-        .reference('@caffeinejs/http', ErrOIDCConfiguration)
-        .build(),
-    )
-  }
-
-  const lifetime = lifetimeViolation('sessionCookieTTL', input.sessionCookieTTL)
-  if (lifetime !== undefined) {
-    throw new ErrOIDCConfiguration(
-      errMessage(`Cannot configure OIDC: ${lifetime}`)
-        .solutions('Write it with the constants, such as 1 * Hour')
         .reference('@caffeinejs/http', ErrOIDCConfiguration)
         .build(),
     )
@@ -420,26 +409,12 @@ export function resolveOIDCOptions(
     )
   }
 
-  // Without a store the only place left to put the tokens is the session cookie, and a
-  // refresh token is the longest-lived credential the flow produces. Refusing here rather
-  // than dropping them silently: a sign-out that needs `id_token_hint` would otherwise fail
-  // at logout time, long after the misconfiguration was introduced.
-  if (input.saveTokens && !input.ticketStore) {
-    throw new ErrOIDCConfiguration(
-      errMessage('Cannot configure OIDC: saveTokens requires a ticketStore')
-        .reference('@caffeinejs/http', ErrOIDCConfiguration)
-        .build(),
-    )
-  }
-
   const secureCookie = input.secureCookie ?? defaultSecureCookie(callback.href)
   // __Host- binds the cookie to the exact origin with Path=/ and no Domain, which the handler already satisfies
   // unless a domain is configured. The prefix is only legal on a Secure cookie.
-  const sessionCookieName =
-    input.sessionCookieName ?? cookieName('session', scheme, secureCookie, 'oidc', input.cookieDomain)
   const stateCookieName = input.stateCookieName ?? cookieName('state', scheme, secureCookie, 'oidc', input.cookieDomain)
 
-  const cookieViolation = remoteCookieViolation({ ...input, sessionCookieName, stateCookieName, secureCookie })
+  const cookieViolation = remoteCookieViolation({ ...input, stateCookieName, secureCookie })
   if (cookieViolation !== undefined) {
     throw new ErrOIDCConfiguration(
       errMessage(`Cannot configure OIDC: ${cookieViolation}`)
@@ -461,9 +436,7 @@ export function resolveOIDCOptions(
     // Always namespaced by strategy, not only when several are registered: two handlers on
     // default names would otherwise overwrite each other's cookies, and a deployment that
     // adds a second IdP later would break the first without touching its configuration.
-    sessionCookieName,
     stateCookieName,
-    sessionCookieTTL: input.sessionCookieTTL ?? 1 * Hour,
     roleClaimType: input.roleClaimType ?? 'roles',
     allowPlainPKCE: input.allowPlainPKCE ?? false,
     clockTolerance: input.clockTolerance ?? 1 * Minute,
@@ -541,23 +514,13 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  sessionCookieName(name: string): this {
-    this.#options.sessionCookieName = name
-    return this
-  }
-
-  sessionCookieTTL(ttl: Duration): this {
-    this.#options.sessionCookieTTL = ttl
-    return this
-  }
-
   stateCookieName(name: string): this {
     this.#options.stateCookieName = name
     return this
   }
 
   /**
-   * Sends the session and state cookies only over HTTPS.
+   * Sends the state cookie only over HTTPS.
    *
    * Defaults to whether `callbackURL` is an `https:` URL, so production is secure by
    * default while local `http://localhost` development still works. Set explicitly to
@@ -708,12 +671,7 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Keeps the provider's tokens on the server-side ticket.
-   *
-   * Requires a `ticketStore`; configuring without one is an error rather than a silent
-   * downgrade. Needed for `signOut()`.
-   */
+  /** Puts the provider's tokens on the signed-in ticket. See the option docs. */
   saveTokens(save = true): this {
     this.#options.saveTokens = save
     return this
@@ -775,15 +733,15 @@ export class OIDCAuthenticationOptionsBuilder {
     return this
   }
 
-  /**
-   * Keeps sessions server-side so they can be revoked before their TTL expires.
-   *
-   * Without one the cookie is the session and signing out only clears the responding
-   * browser's copy. No production store ships — supply one backed by shared infrastructure
-   * such as Redis; `TestOIDCTicketStore` in `@caffeinejs/testing/http` covers tests.
-   */
-  ticketStore(store: RemoteAuthenticationTicketStore): this {
-    this.#options.ticketStore = store
+  /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
+  signInScheme(name: string): this {
+    this.#options.signInScheme = name
+    return this
+  }
+
+  /** Runs last on a successful callback, and may return the ticket to sign in instead. See the option docs. */
+  onTicketReceived(cb: NonNullable<OIDCAuthenticationOptions['onTicketReceived']>): this {
+    this.#options.onTicketReceived = cb
     return this
   }
 

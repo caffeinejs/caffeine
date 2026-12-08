@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { authentication, ErrHTTPNotFound, type IContext, Authentication, Authorization, Router } from '@caffeinejs/http'
+import {
+  authentication,
+  type CookieAuthenticationOptionsBuilder,
+  ErrHTTPNotFound,
+  type IContext,
+  Authentication,
+  Authorization,
+  Router,
+} from '@caffeinejs/http'
 import { isDocumentRequest, sendFile, staticFiles } from '@caffeinejs/static'
 import { buildStatic } from '@caffeinejs/static/build'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -16,6 +24,12 @@ import { startStubProvider, type StubProvider } from './internal/stub_provider.j
 const PORT = 9977
 const ORIGIN = `http://localhost:${PORT}`
 const SESSION_SECRET = 'spa-bff-e2e-session-secret-of-32-bytes!!'
+const SESSION_COOKIE = 'spa_bff_session'
+
+/** The session the strategy signs in to: the Cookie scheme, which is also the default. */
+function cookieScheme(c: CookieAuthenticationOptionsBuilder): void {
+  c.sessionSecret(SESSION_SECRET).cookieName(SESSION_COOKIE).secure(false)
+}
 // The static package's fixture, copied out and built, so its variants and manifest are never written into the tree.
 const dist = await mkdtemp(join(tmpdir(), 'caffeine-spa-bff-'))
 await cp(fileURLToPath(new URL('../../static/_tests/_testdata/spa', import.meta.url)), dist, { recursive: true })
@@ -80,18 +94,22 @@ async function bff(provider: StubProvider, gatedShell: boolean): Promise<Running
       const configured = app
         .install(
           Authentication(auth =>
-            auth.addOAuth2('stub', o =>
-              o
-                .clientID('spa-bff')
-                .clientSecret('spa-bff-secret')
-                .sessionSecret(SESSION_SECRET)
-                .callbackURL(`${ORIGIN}/oauth2/callback`)
-                .authorizationEndpoint(`${provider.origin}/authorize`)
-                .tokenEndpoint(`${provider.origin}/token`)
-                .userInfoEndpoint(`${provider.origin}/userinfo`)
-                .subjectClaim('sub')
-                .defaultRedirectPath('/dashboard'),
-            ),
+            auth
+              .addCookie(cookieScheme)
+              .addOAuth2('stub', o =>
+                o
+                  .clientID('spa-bff')
+                  .clientSecret('spa-bff-secret')
+                  .sessionSecret(SESSION_SECRET)
+                  .callbackURL(`${ORIGIN}/oauth2/callback`)
+                  .authorizationEndpoint(`${provider.origin}/authorize`)
+                  .tokenEndpoint(`${provider.origin}/token`)
+                  .userInfoEndpoint(`${provider.origin}/userinfo`)
+                  .subjectClaim('sub')
+                  .defaultRedirectPath('/dashboard'),
+              )
+              .default('Cookie')
+              .defaultChallenge('stub'),
           ),
         )
         .use(authentication())
@@ -138,7 +156,7 @@ describe('BFF: a browser signs in through the provider and lands on the shell', 
       expect(page.status).toBe(200)
       expect(page.headers['content-type']).toMatch(/^text\/html/)
       expect(page.text()).toContain('<div id="root">')
-      expect(await browser.cookieLike(ORIGIN, 'session')).toBeDefined()
+      expect(await browser.cookieLike(ORIGIN, SESSION_COOKIE)).toBeDefined()
     })
 
     it('authenticates the API through the session', async () => {
@@ -180,7 +198,7 @@ describe('BFF: a browser signs in through the provider and lands on the shell', 
     })
 
     it('sends the browser back through the provider once the session is gone', async () => {
-      const session = await browser.cookieLike(ORIGIN, 'session')
+      const session = await browser.cookieLike(ORIGIN, SESSION_COOKIE)
       await browser.dropCookie(ORIGIN, session!.key)
 
       const asset = await browser.xhr(`${ORIGIN}/assets/app-eZr2sdaR.js`, { headers: SCRIPT })
