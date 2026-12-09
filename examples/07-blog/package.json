@@ -17,7 +17,7 @@
   },
   "devDependencies": {
     "@caffeinejs/cli": "0.0.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "nodemon": "^3.1.14",
     "tsx": "^4.23.15",
     "vitepress": "^1.6.4",
