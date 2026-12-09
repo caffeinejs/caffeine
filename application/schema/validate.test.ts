@@ -281,6 +281,135 @@ describe('compileValidator with TypeBox', () => {
       },
     })
   })
+
+  // TypeBox calls it twice for each property it fills and keeps the second; a default that counts or draws an ID runs
+  // once here.
+  it('calls a function default once for each missing property', () => {
+    let calls = 0
+    const schema = $t.Object({ n: $t.Integer({ default: () => ++calls }) })
+
+    expect(run(schema, {})).toEqual({ value: { n: 1 } })
+    expect(calls).toBe(1)
+  })
+
+  it('drops an undeclared key in a closed object inside an array inside a nullable', () => {
+    const schema = $t.Object({
+      list: $t.Nullable($t.Array($t.Object({ a: $t.String() }, { additionalProperties: false }))),
+    })
+
+    expect(run(schema, { list: [{ a: 'x', more: 1 }] })).toEqual({ value: { list: [{ a: 'x' }] } })
+  })
+
+  it('names the whole path of a pattern key that fails under a closed object', () => {
+    const schema = $t.Object(
+      { list: $t.Array($t.Object({}, { patternProperties: { '^x-': $t.String() } })) },
+      { additionalProperties: false },
+    )
+
+    const [issue] = run(schema, { list: [{ 'x-a': 'ok' }, { 'x-b': { id: 1 } }] }).issues ?? []
+
+    expect(issue?.path).toEqual(['list', '1', 'x-b'])
+    expect((issue as { code?: string } | undefined)?.code).toBe('type')
+  })
+
+  // As Ajv: which branch a union takes decides what it would drop, so nothing is dropped there, and TypeBox refuses
+  // the key the closed branch does not allow.
+  it('drops nothing from an object inside a union, which is then refused', () => {
+    const schema = $t.Union([$t.Object({ a: $t.String() }, { additionalProperties: false }), $t.Integer()])
+
+    const result = run(schema, { a: 'x', more: 1 })
+
+    expect('value' in result).toBe(false)
+    expect((result.issues?.[0] as { code?: string } | undefined)?.code).toBe('anyOf')
+  })
+
+  it('keeps what an open object under a nullable and a tuple hold, while their closed parent drops its own extra key', () => {
+    const schema = $t.Object(
+      { maybe: $t.Nullable($t.Object({ a: $t.String() })), pair: $t.Tuple([$t.String(), $t.Integer()]) },
+      { additionalProperties: false },
+    )
+
+    expect(run(schema, { maybe: { a: 'x', more: 1 }, pair: ['p', '2'], extra: true })).toEqual({
+      value: { maybe: { a: 'x', more: 1 }, pair: ['p', 2] },
+    })
+  })
+
+  // Below an object with patterns, the closed objects it reaches are walked as anywhere else.
+  it('drops undeclared keys in every closed object below an object with patterns', () => {
+    const Closed = $t.Object({ a: $t.String() }, { additionalProperties: false })
+    const schema = $t.Object(
+      {
+        list: $t.Array(Closed),
+        pair: $t.Tuple([Closed, $t.Integer()]),
+        maybe: $t.Nullable(Closed),
+        named: $t.Object({}, { additionalProperties: Closed }),
+      },
+      { patternProperties: { '^x-': $t.String() } },
+    )
+
+    expect(
+      run(schema, {
+        list: [{ a: 'l', more: 1 }],
+        pair: [{ a: 'p', more: 2 }, '3'],
+        maybe: { a: 'm', more: 3 },
+        named: { k: { a: 'n', more: 4 } },
+        'x-a': 's',
+      }),
+    ).toEqual({
+      value: { list: [{ a: 'l' }], pair: [{ a: 'p' }, 3], maybe: { a: 'm' }, named: { k: { a: 'n' } }, 'x-a': 's' },
+    })
+  })
+
+  // An item past a tuple's end has no schema to walk it with: the tuple's check refuses it, and nothing fails before.
+  it('refuses a tuple longer than declared below an object with patterns', () => {
+    const schema = $t.Object(
+      { pair: $t.Tuple([$t.Object({ a: $t.String() }, { additionalProperties: false })]) },
+      { patternProperties: { '^x-': $t.String() } },
+    )
+
+    const result = run(schema, { pair: [{ a: 'p', more: 1 }, 'extra'] })
+
+    expect('value' in result).toBe(false)
+    expect((result.issues?.[0] as { code?: string } | undefined)?.code).toBe('items')
+  })
+
+  it('names the whole path of a pattern key that fails in an array below an object with patterns', () => {
+    const schema = $t.Object(
+      { list: $t.Array($t.Object({}, { patternProperties: { '^x-': $t.String() } })) },
+      { patternProperties: { '^y-': $t.String() } },
+    )
+
+    const [issue] = run(schema, { list: [{ 'x-a': 'ok' }, { 'x-b': { id: 1 } }] }).issues ?? []
+
+    expect(issue?.path).toEqual(['list', '1', 'x-b'])
+  })
+
+  // TypeBox's error list checks a union interpreted, which can find nothing wrong with a value its compiled check
+  // refuses: a number a pattern matches. The value is refused, never handed on, and never a crash.
+  it('refuses with one issue a value its check refuses and its error list does not explain', () => {
+    const result = run($t.Union([$t.String(), $t.RegExp(/^1$/)]), 1)
+
+    expect('value' in result).toBe(false)
+    expect(result.issues).toHaveLength(1)
+    expect((result.issues?.[0] as { code?: string } | undefined)?.code).toBe('type')
+    expect(result.issues?.[0].path).toBe(undefined)
+  })
+
+  it('throws as TypeBox does when it cannot drop an undeclared key', () => {
+    const schema = $t.Object({ a: $t.Optional($t.String()) }, { additionalProperties: false })
+
+    expect(() => run(schema, Object.freeze({ more: 1 }))).toThrow(TypeError)
+  })
+
+  // The first issue only is reported: the first in the value's own order, whatever order the schema declares.
+  it('reports the failing key the value lists first', () => {
+    const Tagged = $t.Object({}, { patternProperties: { '^x-': $t.String() } })
+    const schema = $t.Object({ first: Tagged, second: Tagged })
+
+    const [issue] = run(schema, { second: { 'x-b': { id: 1 } }, first: { 'x-a': { id: 2 } } }).issues ?? []
+
+    expect(issue?.path).toEqual(['second', 'x-b'])
+  })
 })
 
 describe('compileValidator with a Standard Schema', () => {

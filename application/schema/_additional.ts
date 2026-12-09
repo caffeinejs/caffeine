@@ -1,5 +1,7 @@
 import { type TSchema, TypeGuard } from '@sinclair/typebox'
 
+import { newProgram, type Program } from './_codegen.js'
+
 /** A failure of a compiled validator: its path as segments, so a key holding a dot or a slash stays one segment. */
 export interface CompiledIssue {
   readonly message: string
@@ -56,10 +58,108 @@ export interface Additional {
 export function compileAdditional(schema: TSchema, compile: Compile): Additional {
   const rules = new WeakMap<Node, Rules>()
   const opened = prepare(schema as Node, rules, compile)
-  const apply = needsWalk(schema)
-    ? (value: unknown) => visit(schema as Node, value, rules)
-    : (_value: unknown): CompiledIssue | undefined => undefined
+  const apply = needsWalk(schema) ? compileWalk(schema as Node, rules) : noIssue
   return { schema: opened as TSchema, apply }
+}
+
+function noIssue(_value: unknown): CompiledIssue | undefined {
+  return undefined
+}
+
+// `visit` as generated code, branch for branch, but for an object with patterns, which `visit` itself walks. Where
+// `visit` would change nothing, nothing is generated.
+function compileWalk(schema: Node, rules: WeakMap<Node, Rules>): Additional['apply'] {
+  const program = newProgram()
+  const root = walkNode(program, schema, rules)
+  return root === undefined ? noIssue : program.build<Additional['apply']>(root)
+}
+
+function walkNode(program: Program, schema: unknown, rules: WeakMap<Node, Rules>): string | undefined {
+  return isNode(schema) ? program.fn(schema, () => walkBody(program, schema, rules)) : undefined
+}
+
+function walkBody(program: Program, schema: Node, rules: WeakMap<Node, Rules>): string | undefined {
+  const nullable = nullableBranch(schema)
+  if (nullable !== undefined) {
+    const branch = walkNode(program, nullable, rules)
+    return branch === undefined ? undefined : `return ${branch}(v)`
+  }
+
+  if (rules.has(schema)) {
+    return `return ${program.ext((value: unknown) => visit(schema, value, rules))}(v)`
+  }
+
+  const items = walkItems(program, schema.items, rules)
+  const keys = walkKeys(program, schema, rules)
+  if (items === undefined && keys === undefined) {
+    return undefined
+  }
+
+  return [
+    'if (Array.isArray(v)) {',
+    items ?? '',
+    'return undefined',
+    '}',
+    "if (typeof v !== 'object' || v === null) return undefined",
+    keys ?? '',
+    'return undefined',
+  ].join('\n')
+}
+
+// `visitItems`: the one schema `items` gives every item, or a tuple's own.
+function walkItems(program: Program, items: unknown, rules: WeakMap<Node, Rules>): string | undefined {
+  if (!Array.isArray(items)) {
+    const item = walkNode(program, items, rules)
+    return item === undefined
+      ? undefined
+      : `for (let i = 0; i < v.length; i++) {\nconst r = ${item}(v[i])\nif (r !== undefined) return ${program.ext(under)}(String(i), r)\n}`
+  }
+
+  const lines: string[] = []
+  for (const [i, schema] of items.entries()) {
+    const item = walkNode(program, schema, rules)
+    if (item !== undefined) {
+      lines.push(
+        `if (v.length > ${i}) {\nconst r = ${item}(v[${i}])\nif (r !== undefined) return ${program.ext(under)}(${program.key(String(i))}, r)\n}`,
+      )
+    }
+  }
+  return lines.length === 0 ? undefined : lines.join('\n')
+}
+
+// `visitKey` for each key of the value, in its order: a declared key is walked and kept, any other dropped or walked as
+// `additionalProperties` says.
+function walkKeys(program: Program, schema: Node, rules: WeakMap<Node, Rules>): string | undefined {
+  const { properties, additionalProperties } = schema
+  const declared = (isNode(properties) ? Object.getOwnPropertyNames(properties) : []).map(
+    name => [name, walkNode(program, (properties as Node)[name], rules)] as const,
+  )
+
+  let otherwise: string | undefined
+  if (additionalProperties === false) {
+    otherwise = 'delete v[k]'
+  } else {
+    const extra = walkNode(program, additionalProperties, rules)
+    otherwise = extra === undefined ? undefined : `r = ${extra}(v[k])`
+  }
+
+  if (otherwise === undefined && declared.every(([, walk]) => walk === undefined)) {
+    return undefined
+  }
+
+  return [
+    'for (const k of Object.keys(v)) {',
+    'let r',
+    'switch (k) {',
+    ...declared.map(([name, walk]) => {
+      const call = walk === undefined ? '' : ` r = ${walk}(v[k])`
+      return `case ${program.key(name)}:${call}\nbreak`
+    }),
+    `default: ${otherwise ?? ''}`,
+    '}',
+    `if (r !== undefined) return ${program.ext(under)}(k, r)`,
+    '}',
+  ].join('\n')
 }
 
 // Records the rules of every object declaring `patternProperties` that `visit` reaches, and returns a copy of what it
