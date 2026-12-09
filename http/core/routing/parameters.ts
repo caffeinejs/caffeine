@@ -20,7 +20,22 @@ export function compileArgsWith<REQ, RES>(
   const a = params.map(p => buildPicker(p, base))
   const hasAsync = params.some(p => p.async === true)
 
-  return hasAsync ? (req, res) => Promise.all(a.map(p => p(req, res))) : (req, res) => a.map(p => p(req, res))
+  return hasAsync ? (req, res) => Promise.all(collect(a, req, res)) : (req, res) => a.map(p => p(req, res))
+}
+
+// The picks' values in order. A pick that throws ends the list as a rejection: the picks after it never run, and
+// Promise.all still observes the promises the picks before it returned.
+function collect<REQ, RES>(picks: Picker<REQ, RES>[], req: REQ, res: RES): unknown[] {
+  const out: unknown[] = []
+  for (const pick of picks) {
+    try {
+      out.push(pick(req, res))
+    } catch (err) {
+      out.push(Promise.reject(err))
+      break
+    }
+  }
+  return out
 }
 
 export function compileHandlerWith<REQ, RES>(

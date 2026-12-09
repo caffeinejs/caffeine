@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
 import { MultipartBody, type MultipartFile, type MultipartLimits, type MultipartPart } from './body.js'
-import { ErrMultipartLimit, ErrMultipartMalformed, ErrMultipartPartSkipped } from './errors.js'
+import {
+  ErrMultipartBodyBuffered,
+  ErrMultipartLimit,
+  ErrMultipartMalformed,
+  ErrMultipartPartSkipped,
+} from './errors.js'
 import { chunked, encode, field, file, type RawPart } from './multipart.testkit.js'
 
 const BOUNDARY = 'boundary'
@@ -704,5 +709,176 @@ describe('MultipartBody failures', () => {
     const body = new MultipartBody(failing(text(`--${BOUNDARY}\r\n`), tooLarge), BOUNDARY, LIMITS)
 
     expect(await rejection(body.formData())).toBe(tooLarge)
+  })
+})
+
+describe('MultipartBody.stream() and streams()', () => {
+  it('stream() hands the first file with its exact bytes, and leaves the parts after it', async () => {
+    const { body } = bodyOf([field('x', 'y'), file('a', 'a.txt', 'A1', 'text/plain'), field('z', 'w')])
+    const f = (await body.stream()) as MultipartFile
+
+    expect(f.name).toBe('a')
+    expect(f.filename).toBe('a.txt')
+    expect(f.type).toBe('text/plain')
+    expect(await bytesOf(f.stream)).toEqual(text('A1'))
+    expect([...(await body.formData()).entries()]).toEqual([['z', 'w']])
+  })
+
+  it('stream(name) skips the files before the named one', async () => {
+    const { body } = bodyOf([file('a', 'a.txt', 'A'), file('b', 'b.txt', 'B')])
+    const f = (await body.stream('b')) as MultipartFile
+
+    expect(f.name).toBe('b')
+    expect(await bytesOf(f.stream)).toEqual(text('B'))
+  })
+
+  it('stream(name) is undefined when no file of that name came, the body read to its end', async () => {
+    const { body } = bodyOf([file('a', 'a.txt', 'A'), field('b', '1')])
+
+    expect(await body.stream('b')).toBe(undefined)
+    expect([...(await body.formData()).keys()]).toEqual([])
+  })
+
+  it('streams() yields every file in order, the fields dropped', async () => {
+    const { body } = bodyOf([file('a', 'a.txt', 'A'), field('x', 'y'), file('b', 'b.txt', 'B')])
+    const read: unknown[] = []
+    for await (const f of body.streams()) {
+      read.push([f.name, await bytesOf(f.stream)])
+    }
+
+    expect(read).toEqual([
+      ['a', text('A')],
+      ['b', text('B')],
+    ])
+  })
+
+  it('streams() skips a file not read when the next is asked for, and fails its stream if read later', async () => {
+    const files = bodyOf([file('a', 'a.txt', 'aaa'), file('b', 'b.txt', 'bbb')]).body.streams()
+    const first = (await files.next()).value as MultipartFile
+    const second = (await files.next()).value as MultipartFile
+
+    expect(second.name).toBe('b')
+    expect(await bytesOf(second.stream)).toEqual(text('bbb'))
+    const err = await rejection(bytesOf(first.stream))
+    expect(err).toBeInstanceOf(ErrMultipartPartSkipped)
+    expect((err as ErrMultipartPartSkipped).code).toBe('ERR_MULTIPART_PART_SKIPPED')
+  })
+
+  it('stream() hands the file once its first bytes arrive, the rest of it still unread', async () => {
+    const { body, source } = bodyOf([file('f', 'f.bin', new Uint8Array(1 * MiB))], { size: 16 * KiB })
+    const f = (await body.stream()) as MultipartFile
+    expect(source.pulls()).toBe(1)
+
+    const reader = f.stream.getReader()
+    await reader.read()
+    expect(source.pulls()).toBe(1)
+
+    await reader.read()
+    expect(source.pulls()).toBe(2)
+    await reader.cancel()
+  })
+
+  it('streams() reads nothing until iterated, and hands a file once its first bytes arrive', async () => {
+    const { body, source } = bodyOf([file('f', 'f.bin', new Uint8Array(1 * MiB))], { size: 16 * KiB })
+    const files = body.streams()
+    expect(source.pulls()).toBe(0)
+
+    const first = (await files.next()).value as MultipartFile
+    expect(source.pulls()).toBe(1)
+    await first.stream.cancel()
+  })
+
+  it.each<[string, (body: MultipartBody) => Promise<MultipartFile | undefined>]>([
+    ['stream()', body => body.stream()],
+    ['streams()', async body => (await body.streams().next()).value as MultipartFile | undefined],
+  ])('%s hands a file over once its headers arrive, before its bytes', async (_, take) => {
+    const bytes = encode([file('a', 'a.txt', 'A1')], BOUNDARY)
+    const headersEnd = new TextDecoder().decode(bytes).indexOf('\r\n\r\n') + 4
+    const source = latched(bytes.subarray(0, headersEnd))
+    const body = new MultipartBody(source.stream, BOUNDARY, LIMITS)
+
+    const f = (await take(body)) as MultipartFile
+    expect(f.name).toBe('a')
+
+    const read = bytesOf(f.stream)
+    source.release(bytes.subarray(headersEnd))
+    expect(await read).toEqual(text('A1'))
+  })
+
+  it('stream() and streams() refuse a body formData() has read', async () => {
+    const { body } = bodyOf([file('a', 'a.txt', 'A')])
+    await body.formData()
+
+    const err = await rejection(body.stream())
+    expect(err).toBeInstanceOf(ErrMultipartBodyBuffered)
+    expect((err as ErrMultipartBodyBuffered).code).toBe('ERR_MULTIPART_BODY_BUFFERED')
+    expect(() => body.streams()).toThrow(ErrMultipartBodyBuffered)
+  })
+
+  it('stream() and streams() refuse a body formData() is still reading', async () => {
+    const bytes = encode([file('a', 'a.txt', 'A')], BOUNDARY)
+    const source = latched(bytes.subarray(0, 10))
+    const body = new MultipartBody(source.stream, BOUNDARY, LIMITS)
+    const form = body.formData()
+    await source.held
+
+    try {
+      expect(await rejection(body.stream())).toBeInstanceOf(ErrMultipartBodyBuffered)
+      expect(() => body.streams()).toThrow(ErrMultipartBodyBuffered)
+    } finally {
+      source.release(bytes.subarray(10))
+    }
+    expect([...(await form).keys()]).toEqual(['a'])
+  })
+
+  it.each<[string, () => MultipartBody]>([
+    [
+      'a truncated body',
+      () => {
+        const bytes = encode([field('a', '1')], BOUNDARY)
+        const source = chunked(bytes.subarray(0, bytes.byteLength - 10), 1 * MiB)
+        return new MultipartBody(source.stream, BOUNDARY, LIMITS)
+      },
+    ],
+    [
+      'a source another reader holds',
+      () => {
+        const { body, source } = bodyOf([file('a', 'a.txt', 'A')])
+        source.stream.getReader()
+        return body
+      },
+    ],
+  ])('stream() and streams() meet the failure of a formData() that failed: %s', async (_, build) => {
+    const body = build()
+    const err = await rejection(body.formData())
+
+    expect(await rejection(body.stream())).toBe(err)
+    let thrown: unknown
+    try {
+      body.streams()
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).toBe(err)
+  })
+
+  it('streams() refuses the step after formData() is called, before the first file and between two', async () => {
+    {
+      const { body } = bodyOf([file('a', 'a.txt', 'A'), file('b', 'b.txt', 'B')])
+      const files = body.streams()
+      await body.formData()
+
+      expect(await rejection(files.next())).toBeInstanceOf(ErrMultipartBodyBuffered)
+    }
+    {
+      const { body } = bodyOf([file('a', 'a.txt', 'A'), file('b', 'b.txt', 'B')])
+      const files = body.streams()
+      const first = (await files.next()).value as MultipartFile
+      await bytesOf(first.stream)
+      const form = body.formData()
+
+      expect(await rejection(files.next())).toBeInstanceOf(ErrMultipartBodyBuffered)
+      expect([...(await form).keys()]).toEqual(['b'])
+    }
   })
 })

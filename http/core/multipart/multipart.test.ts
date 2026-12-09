@@ -2,14 +2,16 @@ import { gzipSync } from 'node:zlib'
 
 import { newConfiguration } from '@caffeinejs/application'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
+import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
+import { Profile } from '@caffeinejs/di'
 import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { $p, Args, Controller, Post } from '../../index.js'
+import { $p, Args, Controller, Get, Post } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -18,6 +20,7 @@ import type { MultipartPart } from './body.js'
 import { ErrMultipartNotEnabled } from './errors.js'
 import { multipart, multipartBody, type MultipartBuilder, type MultipartConfig } from './multipart.js'
 import { encode, field, file, type RawPart } from './multipart.testkit.js'
+import { $multipart } from './pickers.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
 type AnyRouter = Router<any, any, any, any, any>
@@ -792,5 +795,66 @@ describe('multipart() settings', () => {
     )
     expect(failure).toBeInstanceOf(ErrConfiguration)
     expect((failure as Error).message.split('\n')[0]).toBe(line)
+  })
+})
+
+describe('multipart() and the stream picks', () => {
+  async function boot(profile: string): Promise<unknown> {
+    const app = createWebApplication({ adapter: node(), profiles: [profile] }).use(multipart())
+    apps.push(app)
+    return app.bootstrap().then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+  }
+
+  // A controller of its own profile, so a refused one stays out of every other start-up.
+  async function bootWith(profile: string, picks: ParameterPickOptions<unknown>[]): Promise<unknown> {
+    @Controller(`/${profile}`)
+    @Profile(profile)
+    class Uploads {
+      @Post('/')
+      @Args(picks)
+      post(..._args: unknown[]): string {
+        return 'ok'
+      }
+    }
+    void Uploads
+
+    return boot(profile)
+  }
+
+  it.each<[string, string, () => ParameterPickOptions<unknown>[]]>([
+    ['stream() beside file()', 'mp-stream-file', () => [$multipart.stream('doc'), $multipart.file('other')]],
+    ['two stream() picks', 'mp-stream-two', () => [$multipart.stream('a'), $multipart.stream('b')]],
+    ['streams() beside formData()', 'mp-streams-form', () => [$multipart.streams(), $multipart.formData()]],
+    ['streams() beside files()', 'mp-streams-files', () => [$multipart.streams(), $multipart.files()]],
+  ])('refuses at start-up a handler that takes %s', async (_, profile, picks) => {
+    expect(await bootWith(profile, picks())).toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('starts a handler that takes stream() beside parts() and a query pick', async () => {
+    expect(await bootWith('mp-stream-parts', [$multipart.stream('doc'), $multipart.parts(), $p.query('q')])).toBe(
+      undefined,
+    )
+  })
+
+  it('starts a handler that takes parts() beside streams()', async () => {
+    expect(await bootWith('mp-parts-streams', [$multipart.parts(), $multipart.streams()])).toBe(undefined)
+  })
+
+  it('leaves the picks of a route it does not cover alone', async () => {
+    @Controller('/mp-stream-get')
+    @Profile('mp-stream-get')
+    class Uncovered {
+      @Get('/')
+      @Args([$multipart.stream('doc'), $multipart.file('other')])
+      get(..._args: unknown[]): string {
+        return 'ok'
+      }
+    }
+    void Uncovered
+
+    expect(await boot('mp-stream-get')).toBe(undefined)
   })
 })

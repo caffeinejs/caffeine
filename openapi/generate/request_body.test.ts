@@ -1,6 +1,7 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
 import type { IRoute } from '@caffeinejs/http'
+import { $multipart } from '@caffeinejs/http/multipart'
 import { describe, expect, it } from 'vitest'
 
 import { ComponentRegistry } from './components.js'
@@ -21,6 +22,28 @@ describe('deriveRequestBody', () => {
     const parts: ParameterPickOptions<unknown> = { type: 'multipart:parts' }
 
     expect(deriveRequestBody(route('DELETE', { parameters: [parts] }), new ComponentRegistry(), 'DELETE /')).toEqual({
+      required: true,
+      content: { 'multipart/form-data': { schema: { type: 'object', additionalProperties: true } } },
+    })
+  })
+
+  it('documents the file stream(name) reads as a binary property', () => {
+    const stream = $multipart.stream('doc')
+
+    expect(deriveRequestBody(route('POST', { parameters: [stream] }), new ComponentRegistry(), 'POST /')).toEqual({
+      required: true,
+      content: {
+        'multipart/form-data': {
+          schema: { type: 'object', properties: { doc: { type: 'string', format: 'binary' } } },
+        },
+      },
+    })
+  })
+
+  it('documents an open multipart body for streams()', () => {
+    const streams = $multipart.streams()
+
+    expect(deriveRequestBody(route('POST', { parameters: [streams] }), new ComponentRegistry(), 'POST /')).toEqual({
       required: true,
       content: { 'multipart/form-data': { schema: { type: 'object', additionalProperties: true } } },
     })
