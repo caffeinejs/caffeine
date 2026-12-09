@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, kHTTPContext, type IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
+import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTP, ErrHTTPServiceUnavailable } from '../error/http.js'
@@ -1846,6 +1847,47 @@ describe('HTTPServer', () => {
     expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.any(ErrHTTPServiceUnavailable))
     expect(afterFinish).not.toHaveBeenCalled()
     expect(afterCut).not.toHaveBeenCalled()
+  })
+
+  describe('closing signal', () => {
+    class KitKeeper extends Responder {
+      kit: ResponderKit | undefined
+
+      respond(_ctx: IContext, kit: ResponderKit): ActionResult {
+        this.kit = kit
+        return 'kept'
+      }
+    }
+
+    async function served(): Promise<{ engine: HTTPServer; signal: AbortSignal }> {
+      const keeper = new KitKeeper()
+      const engine = await serveEngine(new Router('/k').get('/').handler(() => keeper))
+      const response = await engine.serve(fetchPlatform, new Request('http://localhost/k'), [], true)
+      expect(await response.text()).toBe('kept')
+      return { engine, signal: keeper.kit!.closing }
+    }
+
+    it('aborts the closing signal when the server is force-closed', async () => {
+      const { engine, signal } = await served()
+      expect(signal.aborted).toBe(false)
+
+      engine.forceClose()
+
+      expect(signal.aborted).toBe(true)
+    })
+
+    it('lets a closing listener call close() again', async () => {
+      const { engine, signal } = await served()
+      let again: Promise<void> | undefined
+      signal.addEventListener('abort', () => {
+        again = engine.close()
+      })
+
+      const closing = engine.close()
+
+      await expect(closing).resolves.toBeUndefined()
+      await expect(again).resolves.toBeUndefined()
+    })
   })
 
   it('keeps registered work pending after the caller aborts its injected response stream', async () => {
