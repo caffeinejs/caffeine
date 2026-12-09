@@ -1,3 +1,4 @@
+import type { ByteSize } from '@caffeinejs/std/bytes'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrInvalidPayloadType, isBytes } from '../server/answer.js'
@@ -21,6 +22,10 @@ export class Frame {
   /** A copy of the event's bytes: each delivery gets its own, so no reader changes what another receives. */
   bytes(): Uint8Array {
     return this.#bytes.slice()
+  }
+
+  get size(): ByteSize {
+    return this.#bytes.byteLength
   }
 }
 
