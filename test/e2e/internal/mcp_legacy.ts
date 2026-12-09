@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-import { type IContext, Router, SSE, SSEChannel, type SSEEvent, type SSEFrame } from '@caffeinejs/http'
+import { type IContext, Router, SSE, type SSEEvent } from '@caffeinejs/http'
 import { Millisecond } from '@caffeinejs/std/duration'
 
 import { startApp } from './app.js'
 import { Gate } from './gate.js'
+import { Hub } from './hub.js'
 import {
   countMessages,
   Counter,
@@ -24,12 +25,12 @@ import {
 interface StreamLog {
   readonly id: string
   readonly messages: unknown[]
-  readonly live: SSEChannel
+  readonly live: Hub
 }
 
 interface Session {
   readonly id: string
-  readonly notifications: SSEChannel
+  readonly notifications: Hub
   standalone: boolean
   seq: number
   readonly streams: Map<string, StreamLog>
@@ -44,9 +45,9 @@ function eventID(log: StreamLog, n: number): string {
   return `${log.id}:${n}`
 }
 
-/** The index a frame of `log` carries after the `:` of its id. */
-function indexOf(frame: SSEFrame): number {
-  const id = frame.id ?? ''
+/** The index an event of `log` carries after the `:` of its id. */
+function indexOf(event: SSEEvent): number {
+  const id = event.id ?? ''
   return Number(id.slice(id.indexOf(':') + 1))
 }
 
@@ -61,7 +62,7 @@ async function* follow(
   signal: AbortSignal,
   mode: FollowMode,
   onCut: () => void = () => undefined,
-): AsyncGenerator<SSEEvent | SSEFrame, void, undefined> {
+): AsyncGenerator<SSEEvent, void, undefined> {
   let last = after
   try {
     yield* replay(
@@ -85,7 +86,7 @@ async function* replay(
   mode: FollowMode,
   sent: () => number,
   mark: (index: number) => void,
-): AsyncGenerator<SSEEvent | SSEFrame, void, undefined> {
+): AsyncGenerator<SSEEvent, void, undefined> {
   const live = log.live.subscribe(signal)
   if (mode !== 'resume') {
     yield { id: eventID(log, 0), data: '' }
@@ -103,11 +104,11 @@ async function* replay(
     }
   }
 
-  for await (const frame of live) {
-    const index = indexOf(frame)
+  for await (const event of live) {
+    const index = indexOf(event)
     if (index > sent()) {
       mark(index)
-      yield frame
+      yield event
       if (mode === 'disconnect') {
         return
       }
@@ -153,7 +154,7 @@ export async function startLegacyMCP(): Promise<MCPFixture> {
 
   // The call runs detached from the response that carries it: it goes on when that response ends.
   const startCount = (session: Session, message: RPCMessage): StreamLog => {
-    const log: StreamLog = { id: `s${session.streams.size + 1}`, messages: [], live: new SSEChannel() }
+    const log: StreamLog = { id: `s${session.streams.size + 1}`, messages: [], live: new Hub() }
     session.streams.set(log.id, log)
     sent = log.messages
     const done = finished.start()
@@ -183,7 +184,7 @@ export async function startLegacyMCP(): Promise<MCPFixture> {
       const id = randomUUID()
       sessions.set(id, {
         id,
-        notifications: new SSEChannel(),
+        notifications: new Hub(),
         standalone: false,
         seq: 0,
         streams: new Map(),

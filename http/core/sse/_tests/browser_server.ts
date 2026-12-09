@@ -7,7 +7,7 @@ import type { IContext } from '../../../context.js'
 import { node } from '../../../platform/node.testkit.js'
 import { cors } from '../../cors/cors.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
-import { lastEventID, SSE, type SSEEvent } from '../sse.js'
+import { SSE, type SSEEvent } from '../sse.js'
 
 // The origins the browser tests reach, injected with `inject('sseOrigins')`: the page's, and the one the event
 // streams come from, which lets the page's origin read them with credentials.
@@ -87,7 +87,7 @@ function until(signal: AbortSignal): Promise<void> {
 function reconnecting(first: readonly SSEEvent[]) {
   return (ctx: IContext) => {
     const opening = connect(ctx) === 1
-    const resumed = lastEventID(ctx)
+    const resumed = ctx.req.header('last-event-id')
     return SSE(async function* (signal) {
       if (opening) {
         yield* first
@@ -119,7 +119,7 @@ const streamRoutes = [
       await until(signal)
     })
   }),
-  new Router('/stream/resume').get('/').handler(reconnecting([RETRY, { id: '☕-1', data: 'first' }])),
+  new Router('/stream/resume').get('/').handler(reconnecting([RETRY, { id: 'r-1', data: 'first' }])),
   new Router('/stream/prime').get('/').handler(reconnecting([RETRY, { id: 'p1', data: '' }])),
   new Router('/stream/idonly').get('/').handler(reconnecting([RETRY, { id: 'p2' }])),
   new Router('/stream/gone').get('/').handler(ctx => {

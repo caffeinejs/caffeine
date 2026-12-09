@@ -1,21 +1,13 @@
 import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
 import { MediaType } from '../../media.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
-import {
-  discardChunk,
-  isChunkSource,
-  isStream,
-  kOnClientLeave,
-  openNested,
-  releaseChunks,
-  type OpenSource,
-} from '../server/answer.js'
+import { ErrInvalidPayloadType, isBytes, kOnClientLeave, releaseChunks } from '../server/answer.js'
 import type { Context } from '../server/context.js'
-import { configurationError } from '../server/error.js'
+import { configurationError, kindOf } from '../server/error.js'
 import { isTimeout, MAX_TIMEOUT } from '../server/settings.js'
-import { encodeEvent, Frame, isPlainObject } from './_encode.js'
 
 /** One server-sent event. A member left out is not written. */
 export interface SSEEvent {
@@ -36,19 +28,6 @@ export interface SSEEvent {
   readonly comment?: string
 }
 
-declare const kSSEFrame: unique symbol
-/** An event an {@link SSEChannel} encoded for its subscribers. Nothing else makes one. */
-export interface SSEFrame {
-  /** The event's id, to tell an event already sent from a new one. */
-  readonly id: string | undefined
-  readonly [kSSEFrame]: never
-}
-
-/** What {@link SSE} reads its events from, one at a time, as the response is written. */
-export type SSESource =
-  | AsyncIterable<SSEEvent | SSEFrame | string>
-  | Generator<SSEEvent | SSEFrame | string, unknown, unknown>
-
 export interface SSEOptions {
   /**
    * How long the stream may stay silent before a comment line is sent, so no proxy cuts it as idle. While the client
@@ -58,112 +37,58 @@ export interface SSEOptions {
   readonly keepAlive?: Duration
 }
 
+/** What {@link SSE} calls for its events, with the stream's signal. */
+type SSESourceOf = (signal: AbortSignal) => AsyncIterable<SSEEvent | string>
+
 const DEFAULT_KEEP_ALIVE: Duration = 15 * Second
 const PREAMBLE = ':\n\n'
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
-// Keeps a byte order mark that starts the id: it is part of what the client sent.
-const DECODER = new TextDecoder('utf-8', { ignoreBOM: true })
 
 /**
- * Sends `events` as server-sent events under `text/event-stream`, one event per chunk the connection can take.
+ * Sends the events `events` yields as server-sent events under `text/event-stream`, one event per chunk the connection
+ * can take.
  *
  * The stream opens when the handler returns, before the first event: a failure that must answer as an HTTP error
  * belongs in the handler before `return SSE(...)`, and a failure in the source cuts the stream. A string is an event's
- * data. A function is called when the first event is read, with a signal that aborts when the stream should end: the
- * client left, the source ended, or the server began closing. Pass it to what the source waits on. While the server
- * closes, what the source still yields is sent, and a source that never ends holds the close until its budget.
+ * data. `events` is called when the first event is read, never when the client left before it, with a signal that
+ * aborts when the stream should end: the client left, the source ended, or the server began closing. Pass it to what
+ * the source waits on. While the server closes, what the source still yields is sent, and a source that never ends
+ * holds the close until its budget.
  *
  * The type stands over the route's, and a `Content-Length` is dropped. `Cache-Control` and `X-Accel-Buffering` are set
  * unless the handler set them.
  *
- * @throws ErrConfiguration for events that are neither a source nor a function, and for options that are not an object
- *   with a `keepAlive` above 0.
+ * @throws ErrConfiguration for a `keepAlive` that is not a duration above 0 and at most 2,147,483,647 milliseconds.
  *
  * @example
  * ```ts
- * const room = new SSEChannel()
- *
  * .get('/events').handler(() =>
  *   SSE(async function* (signal) {
- *     for await (const frame of room.subscribe(signal)) {
- *       yield frame
+ *     for await (const order of orders.watch(signal)) {
+ *       yield { event: 'order', id: order.id, data: order }
  *     }
  *   }),
  * )
  * ```
  */
-export function SSE(events: SSESource | ((signal: AbortSignal) => SSESource), options?: SSEOptions): Responder {
-  if (typeof events !== 'function' && !isSource(events)) {
-    throw notASource()
-  }
-
-  if (options !== undefined) {
-    if (!isPlainObject(options as unknown)) {
-      throw configurationError(
-        'Cannot build SSE(): its options are not an object',
-        'Pass options such as { keepAlive: 15 * Second }',
-      )
-    }
-    if (Reflect.ownKeys(options).some(key => key !== 'keepAlive')) {
-      throw configurationError(
-        'Cannot build SSE(): its options have a member that is not "keepAlive"',
-        'Pass only keepAlive, such as { keepAlive: 15 * Second }',
-      )
-    }
-    if (options.keepAlive !== undefined && !isTimeout(options.keepAlive)) {
-      throw configurationError(
-        `Cannot build SSE(): "keepAlive" must be a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
-        'Give a duration such as 15 * Second',
-      )
-    }
+export function SSE(
+  events: (signal: AbortSignal) => AsyncIterable<SSEEvent | string>,
+  options?: SSEOptions,
+): Responder {
+  // Checked before the default: an explicit `null` is refused, not taken as missing.
+  if (options?.keepAlive !== undefined && !isTimeout(options.keepAlive)) {
+    throw configurationError(
+      `Cannot build SSE(): "keepAlive" must be a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
+      'Give a duration such as 15 * Second',
+    )
   }
 
   return new SSEResult(events, options?.keepAlive ?? DEFAULT_KEEP_ALIVE)
 }
 
-/**
- * The id of the last event the client received, which it sends as `Last-Event-ID` when it reconnects: as the client
- * sent it, decoded as UTF-8, whatever a route's header schema makes of the header. `undefined` when the request carries
- * none.
- *
- * It comes from the client and is untrusted input: validate it before it reaches a query or a log.
- */
-export function lastEventID(ctx: IContext<object, object, object, object, object, unknown>): string | undefined {
-  const value = (ctx as unknown as Context).req.wireHeader('last-event-id')
-  if (value === undefined) {
-    return undefined
-  }
-
-  // A header value is a byte string: each code unit is one byte the client sent.
-  let ascii = true
-  for (let i = 0; i < value.length; i++) {
-    const unit = value.charCodeAt(i)
-    if (unit > 0xff) {
-      // Not a byte string: decoded already.
-      return value
-    }
-    if (unit >= 0x80) {
-      ascii = false
-    }
-  }
-
-  return ascii ? value : DECODER.decode(Uint8Array.from(value, char => char.charCodeAt(0)))
-}
-
-function isSource(value: unknown): value is SSESource {
-  return typeof value === 'object' && value !== null && (isChunkSource(value) || isStream(value))
-}
-
-function notASource(): Error {
-  return configurationError(
-    'Cannot build SSE(): its events are not an async iterable, a generator or a function that returns one',
-    'Pass an async generator function, such as SSE(async function* () { yield { data: 1 } })',
-  )
-}
-
 class SSEResult extends Responder {
   constructor(
-    readonly events: SSESource | ((signal: AbortSignal) => SSESource),
+    readonly events: SSESourceOf,
     readonly keepAlive: Duration,
   ) {
     super()
@@ -183,16 +108,16 @@ class SSEResult extends Responder {
   }
 }
 
-type Settled = { readonly result: IteratorResult<unknown> } | { readonly error: unknown }
+type Settled = { readonly result: IteratorResult<SSEEvent | string> } | { readonly error: unknown }
 
-class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
-  readonly #events: SSESource | ((signal: AbortSignal) => SSESource)
+class SSEBody implements AsyncIterableIterator<string> {
+  readonly #events: SSESourceOf
   readonly #keepAlive: Duration
   readonly #closing: AbortSignal
   readonly #onClientLeave: (listener: () => void) => () => void
   #unwatchClient: (() => void) | undefined
   readonly #stream = new AbortController()
-  #opened: OpenSource | undefined
+  #iterator: AsyncIterator<SSEEvent | string> | undefined
   #reading = false
   #settled: Settled | undefined
   #wake: (() => void) | undefined
@@ -213,7 +138,7 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
   }
 
   constructor(
-    events: SSESource | ((signal: AbortSignal) => SSESource),
+    events: SSESourceOf,
     keepAlive: Duration,
     closing: AbortSignal,
     onClientLeave: (listener: () => void) => () => void,
@@ -228,7 +153,7 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
     return this
   }
 
-  async next(): Promise<IteratorResult<string | Uint8Array>> {
+  async next(): Promise<IteratorResult<string>> {
     if (this.#released) {
       return DONE
     }
@@ -239,21 +164,22 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
       return { done: false, value: PREAMBLE }
     }
 
-    if (this.#opened === undefined) {
+    if (this.#iterator === undefined) {
       this.#start()
       if (this.#left) {
-        // Gone before the source was opened: a function is never called, and what was handed over is let go here, in
-        // the frame of the request this pull serves.
+        // Gone before the source was opened: its function is never called.
         this.#release()
         return DONE
       }
     }
 
     try {
-      // Opened and read before any await, so both run in the request frame this call was made in.
-      this.#opened ??= this.#open()
+      // Opened and read before any await, so both run in the request frame this call was made in. Called unbound: the
+      // function's `this` is never this body.
+      const events = this.#events
+      this.#iterator ??= events(this.#stream.signal)[Symbol.asyncIterator]()
       if (!this.#reading && this.#settled === undefined) {
-        this.#read(this.#opened.iterator)
+        this.#read(this.#iterator)
       }
     } catch (err) {
       this.#release(err)
@@ -290,25 +216,17 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
       return DONE
     }
 
-    const value = settled.result.value
     try {
-      // A frame's bytes are shared by every subscriber: each delivery gets its own copy.
-      const chunk = Frame.is(value) ? value.bytes() : encodeEvent(value)
+      const chunk = encodeEvent(settled.result.value)
       this.#wrote = true
       return { done: false, value: chunk }
     } catch (err) {
       this.#release(err)
-      try {
-        // The refused item may hold a stream of its own.
-        discardChunk(value)
-      } catch {
-        // An item that cannot be read holds nothing to let go of.
-      }
       throw err
     }
   }
 
-  return(reason?: unknown): Promise<IteratorResult<string | Uint8Array>> {
+  return(reason?: unknown): Promise<IteratorResult<string>> {
     this.#release(reason)
     return Promise.resolve(DONE)
   }
@@ -331,32 +249,16 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
     }
   }
 
-  #open(): OpenSource {
-    const events = this.#events
-    const source = typeof events === 'function' ? events(this.#stream.signal) : events
-    const opened = isSource(source) ? openNested(source) : undefined
-    if (opened === undefined) {
-      throw notASource()
-    }
-    return opened
-  }
-
   // One handler per read, however many keep-alive periods pass before it settles.
-  #read(iterator: OpenSource['iterator']): void {
+  #read(iterator: AsyncIterator<SSEEvent | string>): void {
     this.#reading = true
     const settle = (settled: Settled): void => {
       this.#reading = false
       this.#settled = settled
       this.#wake?.()
     }
-    let step: IteratorResult<unknown> | Promise<IteratorResult<unknown>>
-    try {
-      step = iterator.next()
-    } catch (error) {
-      this.#reading = false
-      throw error
-    }
-    Promise.resolve(step).then(
+    // `next()` runs now, in the caller's frame; one that throws at once settles as one that rejects.
+    Promise.try(() => iterator.next()).then(
       result => settle({ result }),
       (error: unknown) => settle({ error }),
     )
@@ -386,20 +288,147 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
     this.#stream.abort(reason)
     this.#wake?.()
 
-    const opened = this.#opened
-    if (opened === undefined) {
-      // Never opened: a source handed over as it is still has a stream or an iterator to close.
-      if (typeof this.#events !== 'function') {
-        discardChunk(this.#events)
-      }
+    const iterator = this.#iterator
+    if (iterator === undefined) {
       return
     }
-    try {
-      opened.close?.(reason)
-    } catch {
-      // The source is dropped; nothing can answer for it.
-    }
     // Not awaited: a source paused at an `await` must not hold the cancel.
-    void releaseChunks(opened.iterator, reason)
+    void releaseChunks(iterator, reason)
   }
+}
+
+const LINE_BREAK = /\r\n|\r|\n/
+
+function refusal(first: string, solution: string): ErrInvalidPayloadType {
+  return new ErrInvalidPayloadType(
+    errMessage(`Cannot send a server-sent event: ${first}`)
+      .solutions(solution)
+      .reference('@caffeinejs/http', ErrInvalidPayloadType)
+      .build(),
+  )
+}
+
+function dataLines(text: string): string {
+  if (!text.includes('\r') && !text.includes('\n')) {
+    return `data: ${text}\n`
+  }
+
+  let lines = ''
+  for (const part of text.split(LINE_BREAK)) {
+    lines += `data: ${part}\n`
+  }
+  return lines
+}
+
+/** Whether `value` is an object literal or an object with no prototype. */
+function isPlainObject(value: unknown): value is Record<PropertyKey, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/** The event-stream text of one event. */
+function encodeEvent(message: unknown): string {
+  if (typeof message === 'string') {
+    return `${dataLines(message)}\n`
+  }
+
+  if (!isPlainObject(message)) {
+    const kind = message === undefined ? 'undefined' : kindOf(message)
+    throw refusal(
+      `it is ${kind}, not text or a plain event object`,
+      'Yield a string, or an event such as { data: value }',
+    )
+  }
+
+  // Its own members only: an inherited one is not part of the event.
+  const field = (key: string): unknown => (Object.hasOwn(message, key) ? message[key] : undefined)
+  const text =
+    commentLines(field('comment')) +
+    eventLine(field('event')) +
+    idLine(field('id')) +
+    retryLine(field('retry')) +
+    dataField(field('data'))
+
+  if (text === '') {
+    throw refusal('it has no member', 'Give the event data, an id, a retry or a comment')
+  }
+
+  return `${text}\n`
+}
+
+function commentLines(comment: unknown): string {
+  if (comment === undefined) {
+    return ''
+  }
+  if (typeof comment !== 'string') {
+    throw refusal('"comment" must be a string', 'Give the comment as text')
+  }
+
+  let lines = ''
+  for (const part of comment.split(LINE_BREAK)) {
+    lines += `: ${part}\n`
+  }
+  return lines
+}
+
+function eventLine(event: unknown): string {
+  if (event === undefined) {
+    return ''
+  }
+  if (typeof event !== 'string' || event.includes('\r') || event.includes('\n')) {
+    throw refusal(
+      '"event" must be a string without a line break',
+      'Give the event a name of one line, such as "message"',
+    )
+  }
+  return `event: ${event}\n`
+}
+
+function idLine(id: unknown): string {
+  if (id === undefined) {
+    return ''
+  }
+  if (typeof id !== 'string' || id.includes('\r') || id.includes('\n') || id.includes('\0')) {
+    throw refusal(
+      '"id" must be a string without a line break or a NUL',
+      'Give the event an id of one line, such as a sequence number as text',
+    )
+  }
+  return `id: ${id}\n`
+}
+
+function retryLine(retry: unknown): string {
+  if (retry === undefined) {
+    return ''
+  }
+  if (typeof retry !== 'number' || !Number.isFinite(retry) || retry < 0 || !Number.isSafeInteger(Math.ceil(retry))) {
+    throw refusal('"retry" must be a duration of 0 or more', 'Give a duration such as 5 * Second')
+  }
+  return `retry: ${Math.ceil(retry)}\n`
+}
+
+function dataField(data: unknown): string {
+  if (data === undefined) {
+    return ''
+  }
+  return typeof data === 'string' ? dataLines(data) : `data: ${jsonOf(data)}\n`
+}
+
+function jsonOf(data: unknown): string {
+  let json: string | undefined
+  if (!isBytes(data)) {
+    try {
+      json = JSON.stringify(data)
+    } catch {
+      // The error is dropped: it may quote a value.
+    }
+  }
+  if (json === undefined) {
+    throw refusal('"data" has no JSON form', 'Give data a string or a value JSON.stringify accepts')
+  }
+  return json
 }

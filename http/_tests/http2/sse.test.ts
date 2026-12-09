@@ -2,15 +2,15 @@ import { constants, type ClientHttp2Session, type IncomingHttpHeaders } from 'no
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { lastEventID, SSE } from '../../core/sse/index.js'
+import { SSE } from '../../core/sse/index.js'
 import { type IContext, Router } from '../../index.js'
 import { closeAll, open } from './client.js'
 import { serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
 
 /**
  * Server-sent events over HTTP/2 (RFC 9113): the stream carries none of the connection-specific fields HTTP/1.1
- * frames a stream with, each event leaves in its own DATA frame as it is produced, and a stream ends cleanly, or is
- * released when the client resets it. Each describe runs over TLS with ALPN (`h2`) and over cleartext with prior
+ * frames a stream with, an event reaches the client before the producer releases the next, and a stream ends cleanly, or
+ * is released when the client resets it. Each describe runs over TLS with ALPN (`h2`) and over cleartext with prior
  * knowledge (`h2c`).
  */
 
@@ -111,6 +111,19 @@ function events(session: ClientHttp2Session, path: string, headers: Record<strin
   }
 }
 
+/** Reads `stream` until it holds as much text as `expected`, and returns what it read. */
+async function readText(stream: Events, expected: string): Promise<string> {
+  let text = ''
+  while (text.length < expected.length) {
+    const chunk = await stream.next()
+    if (chunk === undefined) {
+      break
+    }
+    text += chunk
+  }
+  return text
+}
+
 const never = (signal: AbortSignal): Promise<void> =>
   signal.aborted
     ? Promise.resolve()
@@ -184,11 +197,61 @@ describe.each(TRANSPORTS)('server-sent events over %s', (transport: Transport) =
 
     const stream = events(open(running), '/sse/events')
 
-    expect(await stream.next()).toBe(':\n\n')
-    expect(await stream.next()).toBe('data: one\n\n')
+    expect(await readText(stream, ':\n\ndata: one\n\n')).toBe(':\n\ndata: one\n\n')
     held.open()
-    expect(await stream.next()).toBe('data: two\n\n')
+    expect(await readText(stream, 'data: two\n\n')).toBe('data: two\n\n')
     expect(await stream.next()).toBeUndefined()
+  })
+
+  it('stops reading the source while the client reads nothing, and goes on when it reads again', async () => {
+    const EVENT = 256 * 1024
+    const payload = 'x'.repeat(EVENT)
+    let reads = 0
+    const running = await start(router => {
+      router.get('/events').handler(() =>
+        SSE(async function* () {
+          for (;;) {
+            await new Promise(resolve => setImmediate(resolve))
+            reads++
+            yield payload
+          }
+        }),
+      )
+    })
+
+    const stream = open(running).request({ ':path': '/sse/events' }, { endStream: true })
+    stream.on('error', () => undefined)
+    let received = 0
+    let paused = -1
+    let atTurn = -1
+    const threeRead = Promise.withResolvers<void>()
+    const moreAfterResume = Promise.withResolvers<void>()
+    stream.on('data', (chunk: Buffer) => {
+      received += chunk.length
+      if (paused === -1 && received >= 3 * EVENT) {
+        stream.pause()
+        paused = reads
+        threeRead.resolve()
+      } else if (atTurn !== -1 && reads > atTurn) {
+        moreAfterResume.resolve()
+      }
+    })
+    await threeRead.promise
+
+    for (let turn = 0; turn < 1000; turn++) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    atTurn = reads
+    expect(atTurn).toBeLessThan(paused + 200)
+    // The buffers are full by now: while the client still reads nothing, the source is not read once more.
+    for (let turn = 0; turn < 1000; turn++) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    expect(reads).toBe(atTurn)
+
+    stream.resume()
+    await moreAfterResume.promise
+    expect(reads).toBeGreaterThan(atTurn)
   })
 
   it('serves several streams on one connection, each with its own events', async () => {
@@ -203,18 +266,15 @@ describe.each(TRANSPORTS)('server-sent events over %s', (transport: Transport) =
     })
 
     const session = open(running)
-    const streams = ['a', 'b', 'c'].map(value => events(session, `/sse/n/${value}`))
-    const read: (string | undefined)[][] = []
-    for (const stream of streams) {
-      read.push([await stream.next(), await stream.next()])
+    const values = ['a', 'b', 'c']
+    const streams = values.map(value => events(session, `/sse/n/${value}`))
+    const read: string[] = []
+    for (const [index, stream] of streams.entries()) {
+      read.push(await readText(stream, `:\n\ndata: ${values[index]}\n\n`))
     }
     together.resolve()
 
-    expect(read).toEqual([
-      [':\n\n', 'data: a\n\n'],
-      [':\n\n', 'data: b\n\n'],
-      [':\n\n', 'data: c\n\n'],
-    ])
+    expect(read).toEqual([':\n\ndata: a\n\n', ':\n\ndata: b\n\n', ':\n\ndata: c\n\n'])
     for (const stream of streams) {
       expect(await stream.next()).toBeUndefined()
     }
@@ -235,31 +295,13 @@ describe.each(TRANSPORTS)('server-sent events over %s', (transport: Transport) =
 
     const session = open(running)
     const stream = events(session, '/sse/events')
-    expect(await stream.next()).toBe(':\n\n')
-    expect(await stream.next()).toBe('data: a\n\n')
+    expect(await readText(stream, ':\n\ndata: a\n\n')).toBe(':\n\ndata: a\n\n')
     stream.reset(constants.NGHTTP2_CANCEL)
     await streamAborted.promise
 
     const health = events(session, '/sse/health')
     expect((await health.head)[':status']).toBe(200)
-    expect(await health.next()).toBe('{"ok":true}')
-  })
-
-  it('reads a Last-Event-ID sent as UTF-8 bytes', async () => {
-    const running = await start(router => {
-      router.get('/events').handler((ctx: IContext) =>
-        SSE(async function* () {
-          yield { data: lastEventID(ctx) }
-        }),
-      )
-    })
-
-    const stream = events(open(running), '/sse/events', {
-      'last-event-id': Buffer.from('é☕').toString('latin1'),
-    })
-
-    expect(await stream.next()).toBe(':\n\n')
-    expect(await stream.next()).toBe('data: é☕\n\n')
+    expect(await readText(health, '{"ok":true}')).toBe('{"ok":true}')
   })
 
   it('ends the stream without a reset when the application closes', async () => {
@@ -274,7 +316,7 @@ describe.each(TRANSPORTS)('server-sent events over %s', (transport: Transport) =
     })
 
     const stream = events(open(running), '/sse/events')
-    expect(await stream.next()).toBe(':\n\n')
+    expect(await readText(stream, ':\n\n')).toBe(':\n\n')
     await subscribed.promise
     await running.close()
 

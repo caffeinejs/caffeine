@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { type IContext, Router } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
-import { lastEventID, SSE, type SSEOptions, type SSESource } from './sse.js'
+import { SSE, type SSEOptions } from './sse.js'
 
 // A producer waits on `wait()` before it writes what follows what the client has read, and the client calls `open()`
 // once it has read the chunk before. An `open()` that comes before the producer waits is kept, so neither side depends
@@ -176,6 +176,19 @@ async function drain(body: Body): Promise<string> {
   return text
 }
 
+/** Reads `body` until it holds as much text as `expected`, and returns what it read. */
+async function readText(body: Body, expected: string): Promise<string> {
+  let text = ''
+  while (text.length < expected.length) {
+    const chunk = await body.next()
+    if (chunk === undefined) {
+      break
+    }
+    text += chunk
+  }
+  return text
+}
+
 const never = (signal: AbortSignal): Promise<void> =>
   signal.aborted
     ? Promise.resolve()
@@ -218,14 +231,14 @@ describe('SSE over an HTTP/1.1 socket', () => {
     })
 
     const { res, body } = await send(origin, '/sse/events')
-    const first = await body.next()
+    const first = await readText(body, ':\n\n')
     await reached.promise
 
     expect(res.headers['content-type']).toBe('text/event-stream')
     expect(first).toBe(':\n\n')
 
     held.open()
-    expect(await body.next()).toBe('data: first\n\n')
+    expect(await readText(body, 'data: first\n\n')).toBe('data: first\n\n')
   })
 
   it('pushes each event as it is produced', async () => {
@@ -242,10 +255,9 @@ describe('SSE over an HTTP/1.1 socket', () => {
 
     const { body } = await send(origin, '/sse/events')
 
-    expect(await body.next()).toBe(':\n\n')
-    expect(await body.next()).toBe('data: one\n\n')
+    expect(await readText(body, ':\n\ndata: one\n\n')).toBe(':\n\ndata: one\n\n')
     held.open()
-    expect(await body.next()).toBe('data: two\n\n')
+    expect(await readText(body, 'data: two\n\n')).toBe('data: two\n\n')
     expect(await body.next()).toBeUndefined()
   })
 
@@ -265,8 +277,7 @@ describe('SSE over an HTTP/1.1 socket', () => {
     })
 
     const { req, body } = await send(origin, '/sse/events')
-    expect(await body.next()).toBe(':\n\n')
-    expect(await body.next()).toBe('data: a\n\n')
+    expect(await readText(body, ':\n\ndata: a\n\n')).toBe(':\n\ndata: a\n\n')
     req.destroy()
     await Promise.all([streamAborted.promise, requestAborted.promise])
 
@@ -339,7 +350,7 @@ describe('SSE over an HTTP/1.1 socket', () => {
       })
 
       const { body } = await send(origin, '/sse/events')
-      expect(await body.next()).toBe(':\n\n')
+      expect(await readText(body, ':\n\n')).toBe(':\n\n')
       await subscribed.promise
       const closed = served.close()
       const text = await drain(body)
@@ -363,12 +374,11 @@ describe('SSE over an HTTP/1.1 socket', () => {
     })
 
     const { body } = await send(origin, '/sse/events')
-    expect(await body.next()).toBe(':\n\n')
-    expect(await body.next()).toBe('data: 1\n\n')
+    expect(await readText(body, ':\n\ndata: 1\n\n')).toBe(':\n\ndata: 1\n\n')
     const closed = served.close()
     held.open()
 
-    expect(await body.next()).toBe('data: 2\n\n')
+    expect(await readText(body, 'data: 2\n\n')).toBe('data: 2\n\n')
     expect(await body.next()).toBeUndefined()
     expect(body.outcomes).toEqual(['end'])
     await expect(closed).resolves.toBeUndefined()
@@ -390,7 +400,7 @@ describe('SSE over an HTTP/1.1 socket', () => {
     }, budget)
 
     const { body } = await send(origin, '/sse/events')
-    expect(await body.next()).toBe(':\n\n')
+    expect(await readText(body, ':\n\n')).toBe(':\n\n')
     await reached.promise
 
     // The budget's clock is driven; the close's own `setImmediate` stays real, so each step yields a real tick.
@@ -457,68 +467,10 @@ describe('SSE over an HTTP/1.1 socket', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     const { body } = await send(origin, '/sse/events')
-    expect(await body.next()).toBe(':\n\n')
+    expect(await readText(body, ':\n\n')).toBe(':\n\n')
     await reached.promise
     await vi.advanceTimersByTimeAsync(10_000)
 
-    expect(await body.next()).toBe(':\n\n')
-  })
-
-  it('reads a Last-Event-ID sent as UTF-8 bytes', async () => {
-    const { port } = await serve(router => {
-      router.get('/events').handler((ctx: IContext) =>
-        SSE(async function* (): SSESource {
-          yield { data: lastEventID(ctx) }
-        }),
-      )
-    })
-
-    const socket = connect(port, '127.0.0.1')
-    sockets.push(socket)
-    socket.on('error', () => undefined)
-    const chunks: Buffer[] = []
-    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()))
-    socket.on('data', (chunk: Buffer) => chunks.push(chunk))
-    socket.write(
-      Buffer.concat([
-        Buffer.from('GET /sse/events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nLast-Event-ID: '),
-        Buffer.from('é☕'),
-        Buffer.from('\r\n\r\n'),
-      ]),
-    )
-    await closed
-
-    expect(dechunk(Buffer.concat(chunks))).toBe(':\n\ndata: é☕\n\n')
+    expect(await readText(body, ':\n\n')).toBe(':\n\n')
   })
 })
-
-/** The body of a whole `Transfer-Encoding: chunked` HTTP/1.1 response read off a socket, as UTF-8 text. */
-function dechunk(response: Buffer): string {
-  const head = response.indexOf('\r\n\r\n')
-  if (head === -1) {
-    throw new Error('The response has no end of head')
-  }
-  const parts: Buffer[] = []
-  let at = head + 4
-  for (;;) {
-    const lineEnd = response.indexOf('\r\n', at)
-    if (lineEnd === -1) {
-      throw new Error('A chunk size line has no CRLF')
-    }
-    const sizeText = response.subarray(at, lineEnd).toString('latin1')
-    if (!/^[0-9a-fA-F]+$/.test(sizeText)) {
-      throw new Error(`A chunk size is not a hex integer: ${JSON.stringify(sizeText)}`)
-    }
-    const size = parseInt(sizeText, 16)
-    const dataEnd = lineEnd + 2 + size
-    if (response.subarray(dataEnd, dataEnd + 2).toString('latin1') !== '\r\n') {
-      throw new Error(size === 0 ? 'The chunked body has no final blank line' : 'A chunk does not end in CRLF')
-    }
-    if (size === 0) {
-      break
-    }
-    parts.push(response.subarray(lineEnd + 2, dataEnd))
-    at = dataEnd + 2
-  }
-  return Buffer.concat(parts).toString('utf8')
-}

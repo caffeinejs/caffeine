@@ -29,7 +29,7 @@ import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
-import { createNodePlatform, type NodeResponse } from './platform.js'
+import { createNodePlatform } from './platform.js'
 
 @Controller('/peer')
 class Peer {
@@ -1496,7 +1496,7 @@ describe('the Node platform', () => {
   })
 
   it('stops telling a watcher the client left once its watch is stopped', async () => {
-    const platform = createNodePlatform(newNoopLogger(), 20 * Second)
+    const platform = createNodePlatform(newNoopLogger())
     const reached = Promise.withResolvers<void>()
     const closed = Promise.withResolvers<void>()
     let stopped = 0
@@ -1527,7 +1527,7 @@ describe('the Node platform', () => {
   })
 
   it('refuses a body whose length is not the one the engine declared to readBody', async () => {
-    const platform = createNodePlatform(newNoopLogger(), 20 * Second)
+    const platform = createNodePlatform(newNoopLogger())
     const outcome = Promise.withResolvers<unknown>()
     const server = createServer((_, res) => {
       const x = { res, body: undefined } as Parameters<typeof platform.readBody>[0]
@@ -1554,589 +1554,6 @@ describe('the Node platform', () => {
     } finally {
       server.closeAllConnections()
       await new Promise(resolve => server.close(resolve))
-    }
-  })
-})
-
-describe('a client that stops reading', () => {
-  const CHUNK = 256 * 1024
-  /** One real turn of the event loop: sockets move, the faked clock does not. */
-  const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
-  /** Moves the faked clock by `ms` in steps of at most one second, a real turn after each. */
-  async function advance(ms: number): Promise<void> {
-    for (let left = ms; left > 0; left -= 1 * Second) {
-      await vi.advanceTimersByTimeAsync(Math.min(left, 1 * Second))
-      await tick()
-    }
-  }
-  /** Real turns until `done()`, for at most 10 real seconds; asserts it came. */
-  async function until(done: () => boolean): Promise<void> {
-    const deadline = performance.now() + 10 * Second
-    while (!done() && performance.now() < deadline) {
-      await tick()
-    }
-    expect(done()).toBe(true)
-  }
-  /** Real turns until `count()` has not changed for 200 turns in a row, for at most 10 real seconds. */
-  async function settled(count: () => number): Promise<void> {
-    const deadline = performance.now() + 10 * Second
-    let last = count()
-    let same = 0
-    while (same < 200 && performance.now() < deadline) {
-      await tick()
-      same = count() === last ? same + 1 : 0
-      last = count()
-    }
-    expect(same).toBe(200)
-  }
-  /** A raw client: what it received as text, whether it closed. */
-  async function client(port: number): Promise<{ socket: Socket; text: () => string; closed: () => boolean }> {
-    const socket = await connected(port)
-    let text = ''
-    let closed = false
-    socket.on('error', () => undefined)
-    socket.setEncoding('latin1')
-    socket.on('data', (chunk: string) => (text += chunk))
-    socket.on('close', () => (closed = true))
-    return { socket, text: () => text, closed: () => closed }
-  }
-
-  /** What an endless answer reports: reads of its source, whether it was released, the response it goes out on. */
-  interface Endless {
-    reads: number
-    released: boolean
-    outgoing: NodeResponse | undefined
-  }
-  const endless = (): Endless => ({ reads: 0, released: false, outgoing: undefined })
-
-  async function* chunks(state: Endless): AsyncGenerator<string> {
-    try {
-      for (;;) {
-        await new Promise(resolve => setImmediate(resolve))
-        state.reads++
-        yield 'x'.repeat(CHUNK)
-      }
-    } finally {
-      state.released = true
-    }
-  }
-
-  /** `GET /stall`: an endless generator. */
-  function stallRoute(routes: Router, state: Endless): void {
-    routes.get('/stall').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      state.outgoing = ctx.platform.outgoing
-      return chunks(state)
-    })
-  }
-
-  /** `GET /quiet`: sends `hi`, waits on `gate`, then sends `bye`. */
-  function quietRoute(routes: Router, gate: PromiseWithResolvers<void>): { released: boolean } {
-    const state = { released: false }
-    routes.get('/quiet').handler(() =>
-      (async function* () {
-        try {
-          yield 'hi'
-          await gate.promise
-          yield 'bye'
-        } finally {
-          state.released = true
-        }
-      })(),
-    )
-    return state
-  }
-
-  /** Asks `path` on `c`, pauses `c` at its first data, and waits until the answer is stalled with bytes waiting. */
-  async function stall(c: { socket: Socket }, path: string, state: Endless): Promise<void> {
-    c.socket.once('data', () => c.socket.pause())
-    c.socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`)
-    await until(() => c.socket.isPaused() && state.outgoing !== undefined && state.outgoing.writableLength > 0)
-    await settled(() => state.reads)
-  }
-
-  it('cuts a streamed answer whose client takes none of it for 20 seconds, and releases its source', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    stallRoute(routes, state)
-    const errors: unknown[][] = []
-    const { port } = await serve(routes, { logger: { error: (...args: unknown[]) => void errors.push(args) } })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      await stall(c, '/s/stall', state)
-
-      await advance(20 * Second - 1 * Millisecond)
-      expect(state.released).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => state.released)
-      c.socket.resume()
-      await until(c.closed)
-      expect(errors).toEqual([])
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('never cuts a client that keeps taking a large chunk, which goes out in writes of 64 KiB', async () => {
-    const routes = new Router('/s')
-    const gate = Promise.withResolvers<void>()
-    let released = false
-    let gone = 0
-    let largest = 0
-    routes.get('/large').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      // Counts the writes that have gone: the client's progress, as the server sees it.
-      const res = ctx.platform.outgoing as ServerResponse
-      const write = res.write.bind(res) as (chunk: Uint8Array, done: () => void) => boolean
-      res.write = ((chunk: Uint8Array, done: () => void) => {
-        largest = Math.max(largest, chunk.byteLength)
-        return write(chunk, () => {
-          gone++
-          done()
-        })
-      }) as typeof res.write
-      return (async function* () {
-        try {
-          yield 'x'.repeat(8 * MiB)
-          await gate.promise
-        } finally {
-          released = true
-        }
-      })()
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.once('data', () => c.socket.pause())
-      c.socket.write('GET /s/large HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
-      await until(() => c.socket.isPaused() && gone > 0)
-      await settled(() => gone)
-
-      for (let round = 0; round < 3; round++) {
-        await advance(19 * Second)
-        // Takes only what it takes for one more write to go.
-        const before = gone
-        await until(() => {
-          c.socket.read(16 * KiB)
-          return gone > before
-        })
-      }
-      expect(released).toBe(false)
-      expect(c.closed()).toBe(false)
-      expect(largest).toBe(64 * KiB)
-
-      c.socket.resume()
-      gate.resolve()
-      await until(c.closed)
-      const body = c.text().slice(c.text().indexOf('\r\n\r\n') + 4)
-      expect(body.replace(/[0-9a-f]+\r\n|\r\n/g, '')).toBe('x'.repeat(8 * MiB))
-    } finally {
-      gate.resolve()
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cuts a stalled answer though keep-alives keep coming behind the stalled write', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    let beats = 0
-    routes.get('/beats').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      const res = ctx.platform.outgoing
-      state.outgoing = res
-      return (async function* () {
-        try {
-          // Small chunks until they pile up in the response, then a keep-alive every 5 seconds.
-          while (res.writableLength < 8 * KiB) {
-            await new Promise(resolve => setImmediate(resolve))
-            state.reads++
-            yield 'x'.repeat(KiB)
-          }
-          for (;;) {
-            await new Promise(resolve => setTimeout(resolve, 5 * Second))
-            beats++
-            yield ':\n'
-          }
-        } finally {
-          state.released = true
-        }
-      })()
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.once('data', () => c.socket.pause())
-      c.socket.write('GET /s/beats HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
-      await until(() => c.socket.isPaused() && state.outgoing !== undefined && state.outgoing.writableLength >= 8 * KiB)
-      await settled(() => state.reads)
-      const waiting = state.outgoing!.writableLength
-
-      await advance(20 * Second - 1 * Millisecond)
-      expect(beats).toBe(3)
-      expect(state.outgoing!.writableLength).toBeGreaterThan(waiting)
-      expect(state.released).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => state.released)
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('never leaves more than 64 KiB waiting in the response, however its chunks fall', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    let most = 0
-    routes.get('/uneven').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      const res = ctx.platform.outgoing as ServerResponse
-      state.outgoing = res
-      const write = res.write.bind(res) as (chunk: Uint8Array, done: () => void) => boolean
-      res.write = ((chunk: Uint8Array, done: () => void) => {
-        const result = write(chunk, done)
-        most = Math.max(most, res.writableLength)
-        return result
-      }) as typeof res.write
-      return (async function* () {
-        try {
-          for (let i = 0; ; i++) {
-            await new Promise(resolve => setImmediate(resolve))
-            state.reads++
-            yield 'x'.repeat(i % 2 === 0 ? 63 * KiB : 64 * KiB)
-          }
-        } finally {
-          state.released = true
-        }
-      })()
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      await stall(c, '/s/uneven', state)
-
-      // 64 KiB of payload, and the head and chunk framing that go with it.
-      expect(most).toBeGreaterThan(63 * KiB)
-      expect(most).toBeLessThanOrEqual(64 * KiB + 1 * KiB)
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('times a pipelined answer from the moment it owns the socket', async () => {
-    const routes = new Router('/s')
-    const gate = Promise.withResolvers<void>()
-    quietRoute(routes, gate)
-    const state = endless()
-    stallRoute(routes, state)
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.once('data', () => c.socket.pause())
-      c.socket.write('GET /s/quiet HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /s/stall HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
-      await until(() => state.outgoing !== undefined && state.outgoing.writableLength > 0)
-      await settled(() => state.reads)
-
-      // The answer before it ends 19 seconds in: this one then owns the socket, and its client takes none of it.
-      await advance(19 * Second)
-      gate.resolve()
-      await until(() => (state.outgoing as ServerResponse).socket !== null)
-      await settled(() => state.reads)
-
-      await advance(20 * Second - 1 * Millisecond)
-      expect(state.released).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => state.released)
-    } finally {
-      gate.resolve()
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cuts an answer whose last write, with its trailer, does not go', async () => {
-    const routes = new Router('/s')
-    let ended = false
-    let closed = false
-    routes.get('/trailer').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      const res = ctx.platform.outgoing as ServerResponse
-      // The socket's writes are held from the end on, as a full socket buffer holds them.
-      const held = res.socket as unknown as { _write: () => void; _writev: () => void }
-      const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse
-      res.end = ((...args: unknown[]) => {
-        held._write = () => undefined
-        held._writev = () => undefined
-        ended = true
-        return end(...args)
-      }) as typeof res.end
-      res.on('close', () => (closed = true))
-      ctx.trailer('x-done', () => 'yes')
-      return 'hello'
-    })
-    const { port } = await serve(routes, { settings: { sendTimeout: 4 * Second } })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.write('GET /s/trailer HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
-      await until(() => ended)
-
-      await advance(4 * Second - 1 * Millisecond)
-      expect(closed).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => closed)
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cuts a stalled streamed answer that carries a trailer, and releases its source', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    routes.get('/stall').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      state.outgoing = ctx.platform.outgoing
-      ctx.trailer('x-done', () => 'yes')
-      return chunks(state)
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      await stall(c, '/s/stall', state)
-
-      await advance(20 * Second - 1 * Millisecond)
-      expect(state.released).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => state.released)
-      c.socket.resume()
-      await until(c.closed)
-      expect(c.text()).not.toContain('x-done: yes')
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('never cuts an answer whose source is quiet, nor one waiting on its trailer', async () => {
-    const routes = new Router('/s')
-    const gate = Promise.withResolvers<void>()
-    const quiet = quietRoute(routes, gate)
-    routes.get('/trailer').handler(ctx => {
-      ctx.trailer('x-done', async () => {
-        await gate.promise
-        return 'yes'
-      })
-      return 'hello'
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const q = await client(port)
-    const t = await client(port)
-    try {
-      q.socket.write('GET /s/quiet HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
-      t.socket.write('GET /s/trailer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
-      await until(() => q.text().includes('\r\nhi\r\n') && t.text().includes('\r\nhello\r\n'))
-
-      await advance(60 * Second)
-      expect(quiet.released).toBe(false)
-      expect(q.closed()).toBe(false)
-      expect(t.closed()).toBe(false)
-
-      gate.resolve()
-      await until(() => q.closed() && t.closed())
-      expect(q.text()).toContain('\r\nbye\r\n')
-      expect(q.text().endsWith('0\r\n\r\n')).toBe(true)
-      expect(t.text().endsWith('0\r\nx-done: yes\r\n\r\n')).toBe(true)
-    } finally {
-      gate.resolve()
-      q.socket.destroy()
-      t.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cuts a held Node stream after the sendTimeout it was given, and destroys the stream', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    let destroyed = false
-    routes.get('/held').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      state.outgoing = ctx.platform.outgoing
-      const stream = Readable.from(chunks(state))
-      stream.on('close', () => (destroyed = true))
-      return stream
-    })
-    const { port } = await serve(routes, { settings: { sendTimeout: 4 * Second } })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      await stall(c, '/s/held', state)
-
-      await advance(4 * Second - 1 * Millisecond)
-      expect(destroyed).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => destroyed && state.released)
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('cuts a stalled HTTP/2 stream and leaves the other streams of its session', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    stallRoute(routes, state)
-    const gate = Promise.withResolvers<void>()
-    const quiet = quietRoute(routes, gate)
-    const { origin } = await serve(routes, { settings: { http2: true } })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const session = http2Connect(origin)
-    session.on('error', () => undefined)
-    try {
-      const stalled = session.request({ ':path': '/s/stall' })
-      stalled.on('error', () => undefined)
-      stalled.pause()
-      const other = session.request({ ':path': '/s/quiet' })
-      let text = ''
-      other.setEncoding('utf8')
-      other.on('data', chunk => (text += chunk))
-      await until(() => text === 'hi' && state.outgoing !== undefined && state.outgoing.writableLength > 0)
-      await settled(() => state.reads)
-
-      await advance(20 * Second - 1 * Millisecond)
-      expect(state.released).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => state.released)
-      expect(quiet.released).toBe(false)
-      expect(session.closed).toBe(false)
-      gate.resolve()
-      await until(() => text === 'hibye')
-    } finally {
-      gate.resolve()
-      session.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('lets a close begun during a stall finish once the stalled write is cut, not a sendTimeout after the close', async () => {
-    const routes = new Router('/s')
-    const state = endless()
-    stallRoute(routes, state)
-    const { app, port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      await stall(c, '/s/stall', state)
-      await advance(10 * Second)
-
-      const closing = app.close()
-      let done = false
-      closing.then(
-        () => (done = true),
-        () => (done = true),
-      )
-      await advance(10 * Second - 1 * Millisecond)
-      expect(done).toBe(false)
-      await advance(1 * Millisecond)
-      await until(() => done)
-      await expect(closing).resolves.toBeUndefined()
-      expect(state.released).toBe(true)
-    } finally {
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not count a pipelined answer that waits for the one before it', async () => {
-    const routes = new Router('/s')
-    const gate = Promise.withResolvers<void>()
-    quietRoute(routes, gate)
-    let afterStarted = false
-    let releasedAfter = false
-    routes.get('/after').handler(() => {
-      afterStarted = true
-      return (async function* () {
-        try {
-          for (let i = 0; i < 4; i++) {
-            yield 'y'.repeat(CHUNK)
-          }
-        } finally {
-          releasedAfter = true
-        }
-      })()
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.write(
-        'GET /s/quiet HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /s/after HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
-      )
-      await until(() => afterStarted && c.text().includes('\r\nhi\r\n'))
-      await settled(() => c.text().length)
-
-      await advance(30 * Second)
-      expect(c.closed()).toBe(false)
-      expect(releasedAfter).toBe(false)
-      gate.resolve()
-      await until(c.closed)
-      expect(releasedAfter).toBe(true)
-      expect(c.text().replace(/\r\n[0-9a-f]+\r\n/g, '')).toContain('y'.repeat(4 * CHUNK))
-    } finally {
-      gate.resolve()
-      c.socket.destroy()
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not count a pipelined answer that has written nothing when it gets the socket', async () => {
-    const routes = new Router('/s')
-    const gate = Promise.withResolvers<void>()
-    const quiet = quietRoute(routes, gate)
-    let piping = false
-    const later = new Readable({
-      read: () => {
-        piping = true
-      },
-    })
-    let outgoing: NodeResponse | undefined
-    routes.get('/later').handler(ctx => {
-      assert(ctx.platform.name === 'node')
-      outgoing = ctx.platform.outgoing
-      return later
-    })
-    const { port } = await serve(routes)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const c = await client(port)
-    try {
-      c.socket.write(
-        'GET /s/quiet HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /s/later HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
-      )
-      await until(() => piping && c.text().includes('\r\nhi\r\n'))
-
-      // The answer before it ends: this one owns the socket with nothing written, and its source stays quiet.
-      gate.resolve()
-      await until(() => quiet.released && (outgoing as ServerResponse).socket !== null)
-      await advance(30 * Second)
-      expect(c.closed()).toBe(false)
-
-      later.push('done')
-      later.push(null)
-      await until(c.closed)
-      expect(c.text().endsWith('\r\n4\r\ndone\r\n0\r\n\r\n')).toBe(true)
-    } finally {
-      gate.resolve()
-      c.socket.destroy()
-      vi.useRealTimers()
     }
   })
 })
@@ -2343,57 +1760,6 @@ describe('hooks on Node', () => {
       await ended
     } finally {
       client.destroy()
-    }
-
-    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
-  })
-
-  it('runs onRequestAborted, and not onResponse, when an HTTP/2 answer whose end is written but not sent is cut', async () => {
-    const trace: string[] = []
-    const endWritten = latch()
-    const { app, ended } = ending(trace)
-    const origin = await run(
-      app
-        .server(() => ({ http2: true, sendTimeout: 4 * Second }) as never)
-        .onRequestAborted(() => void trace.push('onRequestAborted'))
-        .mount(
-          new Router('/x').get('/', ctx => {
-            assert(ctx.platform.name === 'node')
-            const res = ctx.platform.outgoing as Http2ServerResponse
-            // The stream's end is held, as a full socket holds it: the body has gone, the end has not.
-            const held = res.stream as unknown as { _final: () => void }
-            const end = res.end.bind(res) as (...args: unknown[]) => Http2ServerResponse
-            res.end = ((...args: unknown[]) => {
-              held._final = () => undefined
-              const result = end(...args)
-              endWritten.release()
-              return result
-            }) as typeof res.end
-            return new ReadableStream<Uint8Array>({
-              start(controller) {
-                controller.enqueue(new Uint8Array(KiB))
-                controller.close()
-              },
-            })
-          }),
-        ),
-    )
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const session = http2Connect(origin)
-    session.on('error', () => undefined)
-    try {
-      const stream = session.request({ ':path': '/x' })
-      stream.on('error', () => undefined)
-      await endWritten.promise
-      for (let i = 0; i < 9; i++) {
-        await vi.advanceTimersByTimeAsync(500 * Millisecond)
-        await new Promise(resolve => setImmediate(resolve))
-      }
-      await ended
-    } finally {
-      session.destroy()
-      vi.useRealTimers()
     }
 
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
@@ -2803,6 +2169,57 @@ describe('hooks on Node', () => {
 
       expect(received.endsWith('0\r\nx-null: true\r\n\r\n')).toBe(true)
       expect(dechunk(received)).toBe('ab')
+    })
+
+    it('cuts a streamed answer with a trailer when its source fails part-way, and logs it', async () => {
+      const error = vi.fn()
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-sent', () => 'yes')
+        let sent = false
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent) {
+              controller.error(new Error('the source failed'))
+              return
+            }
+            sent = true
+            controller.enqueue(new TextEncoder().encode('first'))
+          },
+        })
+      })
+      const { origin } = await serve(routes, { logger: { error } })
+
+      // Cut before or after its head is flushed: either way the client never reads a whole answer.
+      await expect(fetch(`${origin}/t`).then(res => res.text())).rejects.toThrow()
+
+      const sending = error.mock.calls.filter(call => call[1] === 'Cannot send the streamed answer')
+      expect(sending.length).toBe(1)
+    })
+
+    it('cancels the streamed answer with a trailer of a response destroyed before it is sent, and logs nothing', async () => {
+      const error = vi.fn()
+      const cancelled = Promise.withResolvers<void>()
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.trailer('x-sent', () => 'yes')
+        ctx.platform.outgoing.destroy()
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(KiB))
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        })
+      })
+      const { port } = await serve(routes, { logger: { error } })
+
+      await raw(port, get('/t')).catch(() => undefined)
+      await cancelled.promise
+
+      expect(error).toHaveBeenCalledTimes(0)
     })
 
     it("runs a trailer's function in the request's frame of its call, when the answer is sent from outside it", async () => {

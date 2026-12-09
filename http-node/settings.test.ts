@@ -4,7 +4,7 @@ import { Server as NetServer } from 'node:net'
 import { Server as TLSServer } from 'node:tls'
 
 import { ErrConfiguration } from '@caffeinejs/http'
-import { Day, Millisecond, Second } from '@caffeinejs/std/duration'
+import { Second } from '@caffeinejs/std/duration'
 import { testTLS } from '@caffeinejs/testing/tls'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -55,23 +55,8 @@ describe('resolveNodeServerSettings', () => {
 
   it('names the Node application and its sections when refusing an unknown setting', () => {
     expect(() => resolveNodeServerSettings({ port: 3000 })).toThrow(
-      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, listen, http, https, http2, sendTimeout',
+      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, listen, http, https, http2 from ".server(...)"',
     )
-  })
-
-  it('waits 20 seconds on a client that takes none of a streamed answer', () => {
-    expect(resolveNodeServerSettings({}).sendTimeout).toBe(20 * Second)
-  })
-
-  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '20s', 30 * Day])('refuses a sendTimeout of %s', value => {
-    const resolve = () => resolveNodeServerSettings({ sendTimeout: value })
-
-    expect(resolve).toThrow(ErrConfiguration)
-    expect(resolve).toThrow(`Cannot set sendTimeout to "${String(value)}"`)
-  })
-
-  it('takes a sendTimeout of 1 millisecond', () => {
-    expect(resolveNodeServerSettings({ sendTimeout: 1 * Millisecond }).sendTimeout).toBe(1 * Millisecond)
   })
 
   it('builds an HTTP/1.1 server kept alive for 72 seconds', () => {

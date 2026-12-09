@@ -1,5 +1,5 @@
 import { KiB, MiB } from '@caffeinejs/std/bytes'
-import { Day, Second } from '@caffeinejs/std/duration'
+import { Day } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import type { ConstraintStrategy } from '../constraints/constraints.js'
@@ -188,13 +188,6 @@ describe('resolveServerSettings', () => {
     expect(resolve).toThrow('"listen" is not a setting of the fetch application')
     expect(resolve).toThrow('"@caffeinejs/http-node"')
     expect(resolve).toThrow('"@caffeinejs/http-bun"')
-  })
-
-  it('refuses sendTimeout on the fetch application and names the Node adapter', () => {
-    const resolve = () => resolveServerSettings({ sendTimeout: 1 * Second })
-
-    expect(resolve).toThrow('"sendTimeout" is not a setting of the fetch application')
-    expect(resolve).toThrow('to serve on a Node server')
   })
 
   it('refuses http2 with no adapter, pointing at both adapters', () => {

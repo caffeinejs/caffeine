@@ -22,7 +22,7 @@ let sending: readonly unknown[] = []
 const app = createWebApplication().mount(
   new Router('/p').get('/').handler(() => {
     const events = sending
-    return SSE(
+    return SSE(() =>
       (async function* () {
         for (const event of events) {
           yield event as never

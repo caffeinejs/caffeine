@@ -1,12 +1,13 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import { ErrHTTPBadGateway, ErrHTTPBadRequest, lastEventID, Router, SSE, SSEChannel } from '@caffeinejs/http'
+import { ErrHTTPBadGateway, ErrHTTPBadRequest, Router, SSE } from '@caffeinejs/http'
 import { createParser } from 'eventsource-parser'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { startApp } from './internal/app.js'
 import { Gate } from './internal/gate.js'
+import { Hub } from './internal/hub.js'
 import { openEventStream, reconnectingEvents, type EventStream } from './internal/sse_client.js'
 import { startProxy } from './internal/tcp_proxy.js'
 
@@ -145,10 +146,8 @@ class Milestone {
 }
 
 interface Room {
-  readonly channel: SSEChannel
+  readonly channel: Hub
   readonly store: MessageStore
-  /** A member opened with `?slow=1` waits on it before each live frame. */
-  readonly slow: Gate
   /** Resolves when `count` members have subscribed, in all. */
   subscribed(count: number): Promise<void>
   /** Resolves when `count` members have finished replaying history, in all. */
@@ -158,9 +157,8 @@ interface Room {
 }
 
 class RoomState implements Room {
-  readonly channel = new SSEChannel({ maxBuffered: 8 })
+  readonly channel = new Hub()
   readonly store = new MessageStore()
-  readonly slow = new Gate()
   readonly #subscribed = new Milestone()
   readonly #live = new Milestone()
   readonly #emptied: (() => void)[] = []
@@ -201,7 +199,6 @@ class RoomState implements Room {
   }
 
   release(): void {
-    this.slow.close()
     this.store.gate.close()
   }
 }
@@ -300,12 +297,11 @@ async function startChat(): Promise<ChatFixture> {
       }
 
       const target = room(ctx.req.param('room')!)
-      const cursor = Number(lastEventID(ctx) ?? 0)
+      const cursor = Number(ctx.req.header('last-event-id') ?? 0)
       if (!Number.isSafeInteger(cursor) || cursor < 0) {
         throw new ErrHTTPBadRequest()
       }
 
-      const slow = ctx.req.query('slow') === '1'
       return SSE(async function* (signal) {
         // Before the history is read, so nothing published meanwhile is lost.
         const live = target.channel.subscribe(signal)
@@ -318,9 +314,6 @@ async function startChat(): Promise<ChatFixture> {
           }
           target.caughtUp()
           for await (const frame of live) {
-            if (slow) {
-              await target.slow.wait(signal)
-            }
             // The history sent the ones before.
             if (Number(frame.id) > last) {
               yield frame
@@ -386,8 +379,8 @@ describe('chat over server-sent events', () => {
     })
   }
 
-  function member(room: string, options: { slow?: boolean; from?: string } = {}): EventStream {
-    return open(`/rooms/${room}/events${options.slow ? '?slow=1' : ''}`, {
+  function member(room: string, options: { from?: string } = {}): EventStream {
+    return open(`/rooms/${room}/events`, {
       headers: options.from === undefined ? BEARER : { ...BEARER, 'last-event-id': options.from },
     })
   }
@@ -525,29 +518,6 @@ describe('chat over server-sent events', () => {
     await post('protocol-text', 'x\n\nevent: admin\ndata: y')
 
     expect(await stream.nextEvent()).toEqual(message('1', 'x\n\nevent: admin\ndata: y'))
-  })
-
-  it('drops a member whose connection does not drain, and lets it catch up', async () => {
-    const room = fixture.room('slow-member')
-    const slow = member('slow-member', { slow: true })
-    const fast = member('slow-member')
-    await room.live(2)
-
-    // The slow member's generator holds the first, eight wait in its queue, and the tenth drops it.
-    for (let n = 1; n <= 10; n++) {
-      await post('slow-member', `m${n}`)
-      expect(await fast.nextEvent()).toEqual(message(String(n), `m${n}`))
-    }
-    expect(room.channel.subscribers).toBe(1)
-
-    room.slow.close()
-    expect(await slow.nextEvent()).toEqual(message('1', 'm1'))
-    expect(await slow.nextEvent()).toBe(undefined)
-
-    const resumed = member('slow-member', { from: '1' })
-    for (let n = 2; n <= 10; n++) {
-      expect(await resumed.nextEvent()).toEqual(message(String(n), `m${n}`))
-    }
   })
 
   it('reconnects through a dropped connection and misses nothing', async () => {

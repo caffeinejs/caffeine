@@ -1,8 +1,9 @@
-import { type IContext, Router, SSE, SSEChannel } from '@caffeinejs/http'
+import { type IContext, Router, SSE } from '@caffeinejs/http'
 import { Millisecond } from '@caffeinejs/std/duration'
 
 import { startApp } from './app.js'
 import { Gate } from './gate.js'
+import { Hub } from './hub.js'
 import {
   countMessages,
   Counter,
@@ -58,7 +59,7 @@ export async function startModernMCP(): Promise<MCPFixture> {
   const tools = [...INITIAL_TOOLS]
   const gate = new Gate()
   const listening = new Counter()
-  const changes = new SSEChannel()
+  const changes = new Hub()
   const cancelled = Promise.withResolvers<void>()
   const finished = new Finished()
   let sent: unknown[] = []
@@ -172,7 +173,7 @@ export async function startModernMCP(): Promise<MCPFixture> {
     origin: running.origin,
     addTool: name => {
       tools.push(name)
-      changes.publish('tick')
+      changes.publish({ data: 'tick' })
     },
     gate,
     listening: count => listening.reached(count),

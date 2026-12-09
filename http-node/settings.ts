@@ -20,15 +20,12 @@ import {
   configurationError,
   IDLE_TIMEOUT,
   isOptions,
-  isTimeout,
   kindOf,
   type ListeningServerSettings,
-  MAX_TIMEOUT,
   NODE_SECTIONS,
   type ResolvedServerSettings,
   resolveServerSettings,
 } from '@caffeinejs/http/platform'
-import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { NodeHTTPServer } from './connections.js'
 import type { NodeResponse } from './platform.js'
@@ -49,14 +46,6 @@ export interface NodeServerSettings extends ListeningServerSettings {
    * `https`. A session idle for 72 seconds is closed.
    */
   http2?: boolean | HTTP2Section
-  /**
-   * How long a write of a streamed answer may wait on its client. Once a write is the oldest of the answer's writes
-   * still waiting, it has this long to go out; otherwise the answer is cut as if the client had left: its connection,
-   * or its stream alone over HTTP/2, is destroyed and its source released. The answer goes out in writes of at most
-   * 64 KiB, with no more than 64 KiB waiting at once. An answer with nothing to write, its source slow or quiet, is
-   * never cut. Defaults to 20 seconds.
-   */
-  sendTimeout?: Duration
 }
 
 const NODE_APPLICATION: ApplicationKind = {
@@ -65,14 +54,9 @@ const NODE_APPLICATION: ApplicationKind = {
   peerAddress: true,
 }
 
-/** How long a write of a streamed answer may wait on its client, unless `sendTimeout` says otherwise. */
-const DEFAULT_SEND_TIMEOUT: Duration = 20 * Second
-
 export interface ResolvedNodeSettings {
   readonly engine: ResolvedServerSettings
   readonly listen: ListenOptions | undefined
-  /** How long a write of a streamed answer may wait on its client. */
-  readonly sendTimeout: Duration
   /** Creates the server the sections describe, serving each request with `listener`. */
   readonly createServer: (listener: (req: unknown, res: NodeResponse) => void) => NodeHTTPServer
 }
@@ -83,27 +67,12 @@ const OBJECT_SECTIONS = {
   https: ['node:https options', '{ key, cert }'],
 } as const
 
-/**
- * @throws ErrConfiguration for what `resolveServerSettings` refuses, a `sendTimeout` not above 0, and a Node section it
- *   cannot use.
- */
+/** @throws ErrConfiguration for what `resolveServerSettings` refuses, and for a Node section it cannot use. */
 export function resolveNodeServerSettings(settings: object): ResolvedNodeSettings {
   const engine = resolveServerSettings(settings, NODE_APPLICATION)
-  const { listen, http, https, http2, sendTimeout } = settings as Record<string, unknown>
+  const { listen, http, https, http2 } = settings as Record<string, unknown>
 
   assertObjectSections(settings, OBJECT_SECTIONS)
-
-  let timeout = DEFAULT_SEND_TIMEOUT
-  if (sendTimeout !== undefined) {
-    if (!isTimeout(sendTimeout)) {
-      throw configurationError(
-        `Cannot set sendTimeout to "${String(sendTimeout)}": it must be a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
-        'Write a positive duration, such as 20 * Second',
-        'Leave sendTimeout out for the default, 20 * Second',
-      )
-    }
-    timeout = sendTimeout
-  }
 
   if (http2 !== undefined && typeof http2 !== 'boolean' && !isOptions(http2)) {
     throw configurationError(
@@ -136,7 +105,6 @@ export function resolveNodeServerSettings(settings: object): ResolvedNodeSetting
   return {
     engine,
     listen: listen as ListenOptions | undefined,
-    sendTimeout: timeout,
     createServer: listener => {
       // Each factory types its listener on its own classes; `listener` reads only `res` and `res.req`.
       if (h2 !== undefined) {

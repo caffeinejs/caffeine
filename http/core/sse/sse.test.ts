@@ -6,15 +6,13 @@ import { formatDuration, Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { kHTTPContext } from '../../context.js'
 import { compression } from '../compress/compress.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { ErrInvalidPayloadType } from '../server/answer.js'
 import { MAX_TIMEOUT } from '../server/settings.js'
 import { parseStream, readStream, type StreamItem } from './_tests/read.js'
-import { SSEChannel } from './channel.js'
-import { lastEventID, SSE } from './sse.js'
+import { SSE } from './sse.js'
 
 const PREAMBLE = ':\n\n'
 const COMMENT: StreamItem = { kind: 'comment', text: '' }
@@ -99,33 +97,12 @@ const refusals: readonly (readonly [string, unknown])[] = [
   ['a retry of Infinity', { retry: Infinity }],
   ["a retry of '5'", { retry: '5' }],
   ['a non-string comment', { comment: 1 }],
-  ['an unknown member', { id: '1', text: 'x' }],
-  ['a symbol key', { data: 'x', [Symbol.iterator]: () => [][Symbol.iterator]() }],
   ['an empty object', {}],
   ['a bigint as data', { data: 1n }],
   ['a function as data', { data: () => 1 }],
   ['circular data', { data: circular }],
   ['bytes as data', { data: new Uint8Array(1) }],
   ['a SharedArrayBuffer as data', { data: new SharedArrayBuffer(1) }],
-  [
-    'data whose getter throws',
-    {
-      get data(): string {
-        throw new Error('boom')
-      },
-    },
-  ],
-  [
-    'an event whose Proxy throws on its prototype',
-    new Proxy(
-      {},
-      {
-        getPrototypeOf: () => {
-          throw new Error('prototype trap')
-        },
-      },
-    ),
-  ],
   ['a Uint8Array item', new Uint8Array(1)],
   ['a number item', 5],
   ['an undefined item', undefined],
@@ -147,51 +124,39 @@ const gated = latch()
 const releases = {
   signal: latch(),
   finalized: latch(),
-  syncGenerator: latch(),
   iterator: latch(),
-  nodeStream: latch(),
-  webStream: latch(),
-  channel: latch(),
 }
-const channelOpened = latch()
-const framePair = { opened: 0, both: latch() }
-
-const channel = new SSEChannel()
-const frameChannel = new SSEChannel()
-const pairChannel = new SSEChannel()
 
 const routes = new Router('/s')
 
-routes.get('/plain').handler(() => SSE(emit(['a'])))
+routes.get('/plain').handler(() => SSE(() => emit(['a'])))
 routes.get('/cache-set').handler(ctx => {
   ctx.header('cache-control', 'no-cache')
-  return SSE(emit(['a']))
+  return SSE(() => emit(['a']))
 })
 routes.get('/accel-set').handler(ctx => {
   ctx.header('x-accel-buffering', 'yes')
-  return SSE(emit(['a']))
+  return SSE(() => emit(['a']))
 })
 routes.get('/length-set').handler(ctx => {
   ctx.header('content-length', '5')
-  return SSE(emit(['a']))
+  return SSE(() => emit(['a']))
 })
 routes
   .get('/declared-text')
   .produces('text/plain')
-  .handler(() => SSE(emit(['a'])))
+  .handler(() => SSE(() => emit(['a'])))
 routes
   .get('/sse-only')
   .schema({ response: { 200: { content: { 'text/event-stream': { schema: $t.String() } } } } })
   .produces('text/event-stream')
-  .handler(() => SSE(emit(['a'])))
+  .handler(() => SSE(() => emit(['a'])))
 
 routes.get('/gated').handler(() =>
-  SSE(
-    (async function* () {
-      await gated.promise
-      yield 'x'
-    })(),
-  ),
+  SSE(async function* () {
+    await gated.promise
+    yield 'x'
+  }),
 )
 routes.get('/signal').handler(() =>
   SSE(async function* (signal) {
@@ -208,90 +173,28 @@ routes.get('/head-source').handler(() =>
 )
 
 for (const [index, row] of encodings.entries()) {
-  routes.get(`/encode/${index}`).handler(() => SSE(emit(row.events)))
+  routes.get(`/encode/${index}`).handler(() => SSE(() => emit(row.events)))
 }
-routes.get('/utf8').handler(() => SSE(emit(['é☕𝄞'])))
-routes.get('/bom').handler(() => SSE(emit(['﻿x'])))
-routes.get('/sync').handler(() =>
-  SSE(
-    (function* () {
-      yield '1'
-      yield '2'
-    })(),
-  ),
-)
-routes.get('/node-stream').handler(() => SSE(Readable.from(['1', '2'])))
+routes.get('/utf8').handler(() => SSE(() => emit(['é☕𝄞'])))
+routes.get('/bom').handler(() => SSE(() => emit(['﻿x'])))
+routes.get('/node-stream').handler(() => SSE(() => Readable.from(['1', '2'])))
 routes.get('/web-stream').handler(() =>
   SSE(
-    new ReadableStream<string>({
-      start(controller) {
-        controller.enqueue('1')
-        controller.enqueue('2')
-        controller.close()
-      },
-    }),
-  ),
-)
-routes.get('/frame').handler(() =>
-  SSE(signal => {
-    const subscription = frameChannel.subscribe(signal)
-    channelOpened.resolve()
-    return subscription
-  }),
-)
-routes.get('/own-bytes').handler(() =>
-  SSE(signal => {
-    const subscription = pairChannel.subscribe(signal)
-    framePair.opened++
-    if (framePair.opened === 2) {
-      framePair.both.resolve()
-    }
-    return subscription
-  }),
-)
-
-for (const [index, [, bad]] of refusals.entries()) {
-  routes.get(`/refuse/${index}`).handler(() => SSE(emit(['ok', bad])))
-}
-const refusedItems = { webStream: latch(), nodeStream: latch(), response: latch() }
-let refusedGenerator: AsyncGenerator<number> | undefined
-
-routes
-  .get('/refuse-held/web-stream')
-  .handler(() => SSE(emit(['ok', new ReadableStream({ cancel: () => refusedItems.webStream.resolve() })])))
-routes.get('/refuse-held/node-stream').handler(() => {
-  const stream = new Readable({ objectMode: true, read: () => undefined })
-  stream.once('close', () => refusedItems.nodeStream.resolve())
-  return SSE(emit(['ok', stream]))
-})
-routes
-  .get('/refuse-held/response')
-  .handler(() => SSE(emit(['ok', new Response(new ReadableStream({ cancel: () => refusedItems.response.resolve() }))])))
-routes.get('/refuse-held/generator').handler(() => {
-  refusedGenerator = (async function* () {
-    yield 1
-  })()
-  return SSE(emit(['ok', refusedGenerator]))
-})
-// A sync generator hands its value over as it is: an async one would read the Proxy's `then` itself.
-routes.get('/refuse-held/get-trap').handler(() =>
-  SSE(
-    (function* () {
-      yield 'ok'
-      yield new Proxy(
-        { data: 'x' },
-        {
-          get: () => {
-            throw new Error('get trap')
-          },
+    () =>
+      new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue('1')
+          controller.enqueue('2')
+          controller.close()
         },
-      ) as never
-    })(),
+      }),
   ),
 )
-routes.get('/no-source').handler(() => SSE(() => 5 as never))
-routes.get('/forge-data').handler(() => SSE(emit(['x\n\nevent: admin\ndata: y'])))
-routes.get('/forge-comment').handler(() => SSE(emit([{ comment: 'x\rdata: evil', data: 'ok' }])))
+for (const [index, [, bad]] of refusals.entries()) {
+  routes.get(`/refuse/${index}`).handler(() => SSE(() => emit(['ok', bad])))
+}
+routes.get('/forge-data').handler(() => SSE(() => emit(['x\n\nevent: admin\ndata: y'])))
+routes.get('/forge-comment').handler(() => SSE(() => emit([{ comment: 'x\rdata: evil', data: 'ok' }])))
 
 routes.get('/ka/silent').handler(() => SSE(signal => silent(signal), { keepAlive: 10 * Second }))
 routes.get('/ka/default').handler(() => SSE(signal => silent(signal)))
@@ -305,7 +208,7 @@ routes.get('/ka/flowing').handler(() =>
     { keepAlive: 10 * Second },
   ),
 )
-routes.get('/ka/ends').handler(() => SSE(emit(['a']), { keepAlive: 10 * Second }))
+routes.get('/ka/ends').handler(() => SSE(() => emit(['a']), { keepAlive: 10 * Second }))
 routes.get('/ka/leaves').handler(() =>
   SSE(
     signal => {
@@ -333,19 +236,6 @@ routes.get('/release/finally').handler(() =>
     }
   }),
 )
-routes.get('/release/sync').handler(() =>
-  SSE(
-    (function* () {
-      try {
-        for (;;) {
-          yield 'a'
-        }
-      } finally {
-        releases.syncGenerator.resolve()
-      }
-    })(),
-  ),
-)
 routes.get('/release/iterator').handler(() => {
   const source: AsyncIterable<string> = {
     [Symbol.asyncIterator]() {
@@ -359,35 +249,8 @@ routes.get('/release/iterator').handler(() => {
       }
     },
   }
-  return SSE(source)
+  return SSE(() => source)
 })
-routes.get('/release/node-stream').handler(() => {
-  const stream = new Readable({ objectMode: true, read: () => undefined })
-  stream.push('a')
-  stream.on('close', () => releases.nodeStream.resolve())
-  return SSE(stream)
-})
-routes.get('/release/web-stream').handler(() =>
-  SSE(
-    new ReadableStream<string>({
-      start(controller) {
-        controller.enqueue('a')
-      },
-      cancel() {
-        releases.webStream.resolve()
-      },
-    }),
-  ),
-)
-routes.get('/release/channel').handler(() =>
-  SSE(signal => {
-    const subscription = channel.subscribe(signal)
-    signal.addEventListener('abort', () => releases.channel.resolve(), { once: true })
-    channelOpened.resolve()
-    return subscription
-  }),
-)
-
 routes.get('/end/ends').handler(() =>
   SSE(async function* (signal) {
     signals['ends'] = signal
@@ -395,22 +258,27 @@ routes.get('/end/ends').handler(() =>
   }),
 )
 routes.get('/end/fails').handler(() =>
-  SSE(
-    (async function* () {
-      yield 'a'
-      throw new Error('source failed')
-    })(),
-  ),
+  SSE(async function* () {
+    yield 'a'
+    throw new Error('source failed')
+  }),
 )
-// A sync generator throws from `next()` itself, before any promise exists.
-const syncFailure = new Error('sync source failed')
-routes.get('/end/sync-fails').handler(() =>
-  SSE(
-    (function* () {
-      yield 'a'
-      throw syncFailure
-    })(),
-  ),
+const functionFailure = new Error('source function failed')
+routes.get('/end/function-throws').handler(() =>
+  SSE(() => {
+    throw functionFailure
+  }),
+)
+// An iterator whose `next()` throws at once, before any promise exists.
+const nextFailure = new Error('next failed')
+routes.get('/end/next-throws').handler(() =>
+  SSE(() => ({
+    [Symbol.asyncIterator]: () => ({
+      next: (): Promise<IteratorResult<string>> => {
+        throw nextFailure
+      },
+    }),
+  })),
 )
 routes.get('/release/left-before-open').handler(() =>
   SSE(signal => {
@@ -418,13 +286,6 @@ routes.get('/release/left-before-open').handler(() =>
     return emit(['a'])
   }),
 )
-
-routes.get('/last-event-id/absent').handler(ctx => ({ absent: lastEventID(ctx) === undefined }))
-routes.get('/last-event-id').handler(ctx => ({ id: lastEventID(ctx) ?? null }))
-routes
-  .get('/last-event-id-number')
-  .schema({ headers: $t.Object({ 'last-event-id': $t.Number() }) })
-  .handler(ctx => ({ id: lastEventID(ctx) ?? null }))
 
 async function* silent(signal: AbortSignal): AsyncGenerator<never, void> {
   await aborted(signal)
@@ -455,27 +316,6 @@ routes.get('/release/fetch-abort').handler(() =>
   }),
 )
 
-// Sources handed over as they are, waiting for their next event when a fetch request's client aborts.
-const leftSources = { webStream: latch(), nodeStream: latch() }
-routes.get('/release/fetch-abort/web-stream').handler(() =>
-  SSE(
-    new ReadableStream<string>({
-      start(controller) {
-        controller.enqueue('a')
-      },
-      cancel() {
-        leftSources.webStream.resolve()
-      },
-    }),
-  ),
-)
-routes.get('/release/fetch-abort/node-stream').handler(() => {
-  const stream = new Readable({ objectMode: true, read: () => undefined })
-  stream.push('a')
-  stream.once('close', () => leftSources.nodeStream.resolve())
-  return SSE(stream)
-})
-
 const app = createWebApplication().mount(routes)
 
 function compressedRouter(handlerHeader: boolean) {
@@ -483,7 +323,7 @@ function compressedRouter(handlerHeader: boolean) {
     if (handlerHeader) {
       ctx.header('cache-control', 'no-cache')
     }
-    return SSE(emit(['a']))
+    return SSE(() => emit(['a']))
   })
 }
 
@@ -685,41 +525,10 @@ describe('SSE() encoding', () => {
     ])
   })
 
-  it.each(['sync', 'node-stream', 'web-stream'])('sends the events of a %s source', async path => {
+  it.each(['node-stream', 'web-stream'])('sends the events of a %s source', async path => {
     const res = await get(`/${path}`)
 
     expect(await bodyOf(res)).toBe('data: 1\n\ndata: 2\n\n')
-  })
-
-  it('sends a frame a channel encoded', async () => {
-    const stream = await started('/frame')
-
-    const read = stream.next()
-    await channelOpened.promise
-    frameChannel.publish('x')
-
-    expect(await read).toStrictEqual(item('x'))
-    await stream.cancel()
-  })
-
-  it('gives each subscriber its own bytes', async () => {
-    const first = (await get('/own-bytes')).body!.getReader()
-    const second = (await get('/own-bytes')).body!.getReader()
-    await first.read()
-    await second.read()
-
-    const firstEvent = first.read()
-    const secondEvent = second.read()
-    await framePair.both.promise
-    pairChannel.publish('x')
-    const chunk = (await firstEvent).value!
-    const other = (await secondEvent).value!
-    expect(new TextDecoder().decode(chunk)).toBe('data: x\n\n')
-    chunk.fill(0)
-
-    expect(parseStream(new TextDecoder().decode(other))).toStrictEqual([item('x')])
-    await first.cancel()
-    await second.cancel()
   })
 })
 
@@ -737,48 +546,6 @@ describe('SSE() refusals', () => {
       await next.body?.cancel()
     },
   )
-
-  it.each([
-    ['web-stream', refusedItems.webStream],
-    ['node-stream', refusedItems.nodeStream],
-    ['response', refusedItems.response],
-  ] as const)('releases a %s it refuses', async (name, released) => {
-    const stream = await started(`/refuse-held/${name}`)
-
-    expect(await stream.next()).toStrictEqual(item('ok'))
-    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
-
-    await released.promise
-  })
-
-  it('returns an async generator it refuses', async () => {
-    const stream = await started('/refuse-held/generator')
-
-    expect(await stream.next()).toStrictEqual(item('ok'))
-    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
-
-    expect(await refusedGenerator!.next()).toStrictEqual({ done: true, value: undefined })
-  })
-
-  it('refuses an event whose Proxy throws on every read, and keeps serving', async () => {
-    const stream = await started('/refuse-held/get-trap')
-
-    expect(await stream.next()).toStrictEqual(item('ok'))
-    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
-
-    const next = await get('/plain')
-    expect(next.status).toBe(200)
-    await next.body?.cancel()
-  })
-
-  it('cuts the stream after the preamble when a function source returns no source', async () => {
-    const stream = await started('/no-source')
-
-    await expect(stream.next()).rejects.toBeInstanceOf(ErrConfiguration)
-    const next = await get('/plain')
-    expect(next.status).toBe(200)
-    await next.body?.cancel()
-  })
 
   it('does not let data forge an event', async () => {
     const res = await get('/forge-data')
@@ -911,36 +678,16 @@ describe('SSE() options', () => {
     throw new Error('Expected SSE() to refuse')
   }
 
-  it.each([0, -1, NaN, Infinity, MAX_TIMEOUT + 1, '15s'])(
+  it.each([0, -1, NaN, Infinity, MAX_TIMEOUT + 1, '15s', null])(
     'refuses a keepAlive no timer can wait out: %s',
     keepAlive => {
-      const err = refused(() => SSE(emit([]), { keepAlive: keepAlive as never }))
+      const err = refused(() => SSE(() => emit([]), { keepAlive: keepAlive as never }))
 
       expect(err.message.split('\n')[0]).toBe(
         `Cannot build SSE(): "keepAlive" must be a duration above 0 and at most ${formatDuration(MAX_TIMEOUT)}`,
       )
     },
   )
-
-  it('refuses an option it does not know', () => {
-    const err = refused(() => SSE(emit([]), { keepalive: 1 } as never))
-
-    expect(err.message.split('\n')[0]).toBe('Cannot build SSE(): its options have a member that is not "keepAlive"')
-  })
-
-  it.each([null, 5])('refuses options that are not an object: %s', options => {
-    const err = refused(() => SSE(emit([]), options as never))
-
-    expect(err.message.split('\n')[0]).toBe('Cannot build SSE(): its options are not an object')
-  })
-
-  it.each([[[]], ['text'], [null], [{}], [5]])('refuses events that are not a source or a function: %j', events => {
-    const err = refused(() => SSE(events as never))
-
-    expect(err.message.split('\n')[0]).toBe(
-      'Cannot build SSE(): its events are not an async iterable, a generator or a function that returns one',
-    )
-  })
 })
 
 describe('SSE() release', () => {
@@ -962,15 +709,6 @@ describe('SSE() release', () => {
     await releases.finalized.promise
   })
 
-  it('returns a sync generator', async () => {
-    const stream = await started('/release/sync')
-    expect(await stream.next()).toStrictEqual(item('a'))
-
-    await stream.cancel()
-
-    await releases.syncGenerator.promise
-  })
-
   it("calls return() on an iterable's iterator", async () => {
     const stream = await started('/release/iterator')
     expect(await stream.next()).toStrictEqual(item('a'))
@@ -978,39 +716,6 @@ describe('SSE() release', () => {
     await stream.cancel()
 
     await releases.iterator.promise
-  })
-
-  it('destroys a Node stream', async () => {
-    const stream = await started('/release/node-stream')
-    expect(await stream.next()).toStrictEqual(item('a'))
-
-    await stream.cancel()
-
-    await releases.nodeStream.promise
-  })
-
-  it('cancels a web stream', async () => {
-    const stream = await started('/release/web-stream')
-    expect(await stream.next()).toStrictEqual(item('a'))
-
-    await stream.cancel()
-
-    await releases.webStream.promise
-  })
-
-  it('leaves the channel', async () => {
-    const stream = await started('/release/channel')
-    const read = stream.next()
-    await channelOpened.promise
-    channel.publish('a')
-    expect(await read).toStrictEqual(item('a'))
-    expect(channel.subscribers).toBe(1)
-
-    await stream.cancel()
-
-    await releases.channel.promise
-    await new Promise(resolve => setImmediate(resolve))
-    expect(channel.subscribers).toBe(0)
   })
 })
 
@@ -1039,22 +744,6 @@ describe('SSE() and a client that leaves without cancelling the body', () => {
     await expect(stream.next()).rejects.toBe(client.signal.reason)
   })
 
-  it.each([
-    ['web stream', 'web-stream', leftSources.webStream],
-    ['Node stream', 'node-stream', leftSources.nodeStream],
-  ] as const)('releases a %s waiting for its next event when the client aborts', async (_, path, released) => {
-    const client = new AbortController()
-    const stream = readStream(await get(`/release/fetch-abort/${path}`, { signal: client.signal }))
-    expect(await stream.next()).toStrictEqual(COMMENT)
-    expect(await stream.next()).toStrictEqual(item('a'))
-    const pending = stream.next().catch(() => undefined)
-
-    client.abort()
-
-    await released.promise
-    await pending
-  })
-
   describe('on an application of its own', () => {
     let own: WebApplication<any, any, any> | undefined
 
@@ -1068,67 +757,6 @@ describe('SSE() and a client that leaves without cancelling the body', () => {
       await own.bootstrap()
       return own
     }
-
-    // Handed over as they are, with nothing read past the preamble when the client aborts: no pull is pending.
-    it.each([
-      [
-        'web stream',
-        (released: () => void) =>
-          new ReadableStream<string>({
-            start(controller) {
-              controller.enqueue('a')
-            },
-            cancel: released,
-          }),
-      ],
-      [
-        'Node stream',
-        (released: () => void) => {
-          const stream = new Readable({ objectMode: true, read: () => undefined })
-          stream.push('a')
-          stream.once('close', released)
-          return stream
-        },
-      ],
-    ] as const)('releases a %s when the client aborts before reading anything', async (_, source) => {
-      const released = latch()
-      const served = await serveOwn(a => a.mount(new Router('/n').get('/', () => SSE(source(released.resolve)))))
-      const client = new AbortController()
-      const res = await served.fetch(new Request('http://localhost/n', { signal: client.signal }))
-
-      client.abort()
-
-      await released.promise
-      await expect(res.text()).rejects.toBe(client.signal.reason)
-    })
-
-    it("releases a source in its request's frame when the client aborts before reading anything", async () => {
-      const inFrame = Promise.withResolvers<boolean>()
-      const served = await serveOwn(a =>
-        a.mount(
-          new Router('/n').get('/', ctx => {
-            const source: AsyncIterableIterator<string> = {
-              [Symbol.asyncIterator]() {
-                return this
-              },
-              next: () => new Promise<IteratorResult<string>>(() => undefined),
-              return() {
-                inFrame.resolve(served.container.get(kHTTPContext) === (ctx as unknown))
-                return Promise.resolve({ done: true, value: undefined })
-              },
-            }
-            return SSE(source)
-          }),
-        ),
-      )
-      const client = new AbortController()
-      const res = await served.fetch(new Request('http://localhost/n', { signal: client.signal }))
-
-      client.abort()
-
-      expect(await inFrame.promise).toBe(true)
-      await expect(res.text()).rejects.toBe(client.signal.reason)
-    })
 
     // An onSend hook reads the body before the platform is handed it: nothing but the stream itself can end that read.
     it('releases the source an onSend hook is waiting on when the client aborts', async () => {
@@ -1271,17 +899,6 @@ describe('SSE() end and failure', () => {
     expect(signals['ends']?.aborted).toBe(true)
   })
 
-  it('cuts the stream with the failure of a sync generator that throws, and keeps serving', async () => {
-    const stream = await started('/end/sync-fails')
-
-    expect(await stream.next()).toStrictEqual(item('a'))
-    await expect(stream.next()).rejects.toBe(syncFailure)
-
-    const next = await get('/plain')
-    expect(next.status).toBe(200)
-    await next.body?.cancel()
-  })
-
   it('cuts the stream when the source fails, and keeps serving', async () => {
     const stream = await started('/end/fails')
 
@@ -1292,42 +909,17 @@ describe('SSE() end and failure', () => {
     expect(next.status).toBe(200)
     await next.body?.cancel()
   })
-})
 
-describe('lastEventID()', () => {
-  async function idOf(path: string, header?: string): Promise<unknown> {
-    const res = await get(path, header === undefined ? {} : { headers: { 'last-event-id': header } })
-    return ((await res.json()) as { id: unknown }).id
-  }
+  it.each([
+    ['its source function throws', '/end/function-throws', functionFailure],
+    ["its iterator's next() throws at once", '/end/next-throws', nextFailure],
+  ] as const)('cuts the stream after the preamble when %s, and keeps serving', async (_, path, failure) => {
+    const stream = await started(path)
 
-  /** A header value as the wire carries it: one character per byte of the UTF-8 text. */
-  function wire(text: string): string {
-    return Buffer.from(text, 'utf8').toString('latin1')
-  }
+    await expect(stream.next()).rejects.toBe(failure)
 
-  it('is undefined for a request without the header', async () => {
-    const res = await get('/last-event-id/absent')
-
-    expect(await res.json()).toEqual({ absent: true })
-  })
-
-  it('reads an ASCII id as it is', async () => {
-    expect(await idOf('/last-event-id', '42')).toBe('42')
-  })
-
-  it('decodes the id as UTF-8', async () => {
-    expect(await idOf('/last-event-id', wire('é☕'))).toBe('é☕')
-  })
-
-  it('keeps a byte order mark that starts the id', async () => {
-    expect(await idOf('/last-event-id', wire('﻿id'))).toBe('﻿id')
-  })
-
-  it('reads an empty header as an empty id', async () => {
-    expect(await idOf('/last-event-id', '')).toBe('')
-  })
-
-  it("reads the id as sent, whatever the route's header schema makes of it", async () => {
-    expect(await idOf('/last-event-id-number', '007')).toBe('007')
+    const next = await get('/plain')
+    expect(next.status).toBe(200)
+    await next.body?.cancel()
   })
 })

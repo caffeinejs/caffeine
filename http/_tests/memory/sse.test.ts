@@ -1,10 +1,11 @@
+import { EventEmitter, on } from 'node:events'
 import { request, type IncomingMessage } from 'node:http'
 
 import { Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { SSE, SSEChannel } from '../../core/sse/index.js'
+import { SSE, type SSEEvent } from '../../core/sse/index.js'
 import { type IContext, Router } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
 
@@ -38,7 +39,7 @@ interface Round {
   readonly aborted: PromiseWithResolvers<void>
 }
 
-const channel = new SSEChannel()
+const room = new EventEmitter().setMaxListeners(0)
 const rounds = new Map<string, Round>()
 
 const routes = new Router('/memory')
@@ -46,9 +47,17 @@ routes.get('/room').handler((ctx: IContext) => {
   const round = rounds.get(ctx.req.query('n') ?? '')!
   return SSE(async function* (signal) {
     signal.addEventListener('abort', () => round.aborted.resolve(), { once: true })
-    const live = channel.subscribe(signal)
+    const live = on(room, 'event', { signal })
     round.subscribed.resolve()
-    yield* live
+    try {
+      for await (const [event] of live) {
+        yield event as SSEEvent
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        throw err
+      }
+    }
   })
 })
 routes
@@ -125,7 +134,8 @@ async function visit(origin: string, n: number): Promise<void> {
 
   await body.until(':\n\n')
   await round.subscribed.promise
-  expect(channel.publish({ data: n })).toBe(1)
+  expect(room.listenerCount('event')).toBe(1)
+  room.emit('event', { data: n })
   await body.until(`data: ${n}\n\n`)
   req.destroy()
   await round.aborted.promise
@@ -150,7 +160,7 @@ describe('server-sent events and memory', () => {
     await collect()
     const growth = process.memoryUsage().heapUsed - before
 
-    expect(channel.subscribers).toBe(0)
+    expect(room.listenerCount('event')).toBe(0)
     expect(growth).toBeLessThan(16 * MiB)
   })
 

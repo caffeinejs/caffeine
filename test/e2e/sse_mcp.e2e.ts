@@ -17,7 +17,7 @@ import { type EventStream, openEventStream, type StreamItem } from './internal/s
 
 /**
  * MCP over Streamable HTTP on Caffeine routes, revisions 2025-11-25 and 2026-07-28, driven by the official client and
- * by hand. Caffeine ships no MCP code: the fixtures are what an application would write with `SSE()` and `SSEChannel`.
+ * by hand. Caffeine ships no MCP code: the fixtures are what an application would write with `SSE()` and a fan-out over `node:events`.
  * No external system, so this spec never skips.
  */
 
@@ -220,8 +220,8 @@ describe('MCP 2025-11-25 by hand', () => {
     })
   }
 
-  function resume(session: string, lastEventID: string): EventStream {
-    return openEventStream(fixture.url, { headers: headers(session, { 'last-event-id': lastEventID }) })
+  function resume(session: string, lastID: string): EventStream {
+    return openEventStream(fixture.url, { headers: headers(session, { 'last-event-id': lastID }) })
   }
 
   function standalone(session: string): EventStream {

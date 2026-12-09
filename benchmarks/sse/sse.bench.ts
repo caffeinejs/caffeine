@@ -1,4 +1,4 @@
-import { createWebApplication, Router, SSE, SSEChannel, type SSESubscription } from '@caffeinejs/http'
+import { createWebApplication, Router, SSE } from '@caffeinejs/http'
 import { bench, do_not_optimize, group, run, summary } from 'mitata'
 
 // What sending server-sent events costs.
@@ -7,9 +7,6 @@ import { bench, do_not_optimize, group, run, summary } from 'mitata'
 // the baseline the repository has today, an async generator of pre-formatted `data: {"n":…}\n\n` strings under
 // `.produces('text/event-stream')`. Each sample checks the count of bytes it read. `SSE()` also sends a comment line as
 // the stream opens, which the baseline does not.
-//
-// A channel publishes one event to N subscribers, which each read it: the event is encoded once, however many read it.
-// Each sample checks that `publish` reached N and that N frames were read.
 //
 // Programmatic routes only: this package compiles with legacy decorators.
 
@@ -26,13 +23,11 @@ for (let n = 0; n < EVENTS; n++) {
 
 const app = createWebApplication().mount(
   new Router('/stream').get('/sse').handler(() =>
-    SSE(
-      (async function* () {
-        for (let n = 0; n < EVENTS; n++) {
-          yield { data: { n } }
-        }
-      })(),
-    ),
+    SSE(async function* () {
+      for (let n = 0; n < EVENTS; n++) {
+        yield { data: { n } }
+      }
+    }),
   ),
   new Router('/stream')
     .get('/baseline')
@@ -77,46 +72,6 @@ group('10 000 events through one stream', () => {
   })
 })
 
-const row = { id: 42, user: 'ada', text: 'hello world' }
-const rooms: { readonly count: number; readonly channel: SSEChannel; readonly members: SSESubscription[] }[] = []
-const leaving: AbortController[] = []
-
-for (const count of [1, 100, 10_000]) {
-  const channel = new SSEChannel()
-  const members = Array.from({ length: count }, () => {
-    // One signal each: a subscription listens on its own.
-    const leave = new AbortController()
-    leaving.push(leave)
-    return channel.subscribe(leave.signal)
-  })
-  rooms.push({ count, channel, members })
-}
-
-async function publish(room: (typeof rooms)[number]): Promise<number> {
-  const reached = room.channel.publish({ data: row })
-  if (reached !== room.count) {
-    throw new Error(`publish reached ${reached} subscribers, expected ${room.count}`)
-  }
-
-  const frames = await Promise.all(room.members.map(member => member.next()))
-  const read = frames.filter(frame => frame.done !== true).length
-  if (read !== room.count) {
-    throw new Error(`${read} frames were read, expected ${room.count}`)
-  }
-  return read
-}
-
-group('one publish to N subscribers', () => {
-  summary(() => {
-    for (const room of rooms) {
-      bench(`${room.count} subscribers`, async () => do_not_optimize(await publish(room)))
-    }
-  })
-})
-
 await run({ colors: process.stdout.isTTY === true })
 
-for (const leave of leaving) {
-  leave.abort()
-}
 await app.close()

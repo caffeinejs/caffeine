@@ -24,7 +24,7 @@ export default defineConfig({
   test: {
     name: 'http (bun)',
     pool: 'forks',
-    include: ['_tests/http2/*.rfc.test.ts'],
+    include: ['_tests/http2/*.rfc.test.ts', '_tests/http2/sse.test.ts', 'core/sse/sse.socket.test.ts'],
     environment: 'node',
     testTimeout: 30000,
     hookTimeout: 30000,
