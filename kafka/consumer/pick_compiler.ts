@@ -28,6 +28,8 @@ function buildPicker(p: ParameterPickOptions<KafkaMessage>): Extractor {
     case 'kafka:headers':
       return message => message.headers
     case 'kafka:header':
+      return message => message.headers.get(name as string)?.toString('utf8')
+    case 'kafka:header-bytes':
       return message => message.headers.get(name as string)
     case 'kafka:topic':
       return message => message.topic

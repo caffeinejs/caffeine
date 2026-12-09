@@ -11,10 +11,12 @@ export interface KafkaPickers {
   value(): ParameterPickOptions<KafkaMessage>
   /** The message key. */
   key(): ParameterPickOptions<KafkaMessage>
-  /** The whole headers map. */
+  /** The whole header map, values as bytes. */
   headers(): ParameterPickOptions<KafkaMessage>
-  /** A single header value by name. */
+  /** A single header, decoded as UTF-8; `undefined` when absent or null. Use headerBytes() for binary values. */
   header(name: string): ParameterPickOptions<KafkaMessage>
+  /** A single header as the bytes sent; `undefined` when absent or null. */
+  headerBytes(name: string): ParameterPickOptions<KafkaMessage>
   /** The topic the message came from. */
   topic(): ParameterPickOptions<KafkaMessage>
   /** The partition the message came from. */
@@ -53,6 +55,10 @@ function header(name: string): ParameterPickOptions<KafkaMessage> {
   return { name, type: 'kafka:header' }
 }
 
+function headerBytes(name: string): ParameterPickOptions<KafkaMessage> {
+  return { name, type: 'kafka:header-bytes' }
+}
+
 function topic(): ParameterPickOptions<KafkaMessage> {
   return { type: 'kafka:topic' }
 }
@@ -89,6 +95,7 @@ export const $k: KafkaPickers = {
   key,
   headers,
   header,
+  headerBytes,
   topic,
   partition,
   offset,

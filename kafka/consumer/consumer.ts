@@ -2,6 +2,7 @@ import { type Provider, Scopes } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { authenticationFailure } from '../clients.js'
 import {
   type ConsumerClient,
   type ConsumerStream,
@@ -12,6 +13,7 @@ import {
   type KafkaConsumerEventPayload,
   type KafkaDeserializers,
   type KafkaFallbackMode,
+  type KafkaHeaderValue,
   type KafkaMessage,
 } from '../config.js'
 import { getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
@@ -173,6 +175,7 @@ function checkListenerOption(handler: string, option: 'concurrency' | 'maxBuffer
   throw new ErrKafkaInvalidOption(
     option,
     value,
+    'is not a positive integer',
     `Set ${option} on @KafkaListener "${handler}" to a positive integer, such as @KafkaListener({ topic: "orders", ${option}: 4 })`,
   )
 }
@@ -378,7 +381,8 @@ export class KafkaListenerContainer {
       if (!run.abort.signal.aborted) {
         await this.stop().catch(() => undefined)
       }
-      throw error
+      // A refused SASL handshake surfaces as a clear Err class, not the library's connection error.
+      throw authenticationFailure(error, this.#runtime.config)
     }
 
     if (!run.abort.signal.aborted) {
@@ -1094,7 +1098,7 @@ export class KafkaListenerContainer {
     // topic, not the origin), so a record on a non-retry topic dispatches by `message.topic` at attempt 1.
     const retryTopic = group.retryTopics.get(message.topic)
     const sourceTopic = retryTopic !== undefined ? retryTopic.source : message.topic
-    const header = retryTopic !== undefined ? message.headers.get(RetryHeaders.ATTEMPT) : undefined
+    const header = retryTopic !== undefined ? message.headers.get(RetryHeaders.ATTEMPT)?.toString() : undefined
     const attempt = retryTopic !== undefined ? parseAttempt(header) : 1
 
     const routes = group.routes.get(sourceTopic)
@@ -1305,7 +1309,7 @@ export class KafkaListenerContainer {
       sleepUntilReady: async (): Promise<void> => {
         // Only the engine's own retry topics carry a delay it honours: on any other topic the header is a producer's,
         // and honouring it would let that producer stall the consumer.
-        const notBefore = message.headers.get(RetryHeaders.NOT_BEFORE)
+        const notBefore = message.headers.get(RetryHeaders.NOT_BEFORE)?.toString()
         // The retry consumer is the one in its own group, apart from the listener's; a main consumer that also
         // subscribes to a retry topic dispatches such a record at once rather than stall its other topics.
         const onRetryConsumer = w.groupId !== w.group.groupId
@@ -1314,26 +1318,25 @@ export class KafkaListenerContainer {
         }
         await sleep(Number(notBefore) - Date.now(), signal)
       },
-      forward: async (topic: string, extra?: Record<string, string>): Promise<void> => {
+      forward: async (topic: string, extra?: Record<string, KafkaHeaderValue>): Promise<void> => {
         if (!this.#acts(w, s, message)) {
           return
         }
-        const headers: Record<string, string> = {}
-        for (const [headerKey, value] of message.headers) {
-          headers[headerKey] = value
-        }
-        headers[RetryHeaders.ORIGINAL_TOPIC] = sourceTopic
+        const headers = new Map<string, KafkaHeaderValue | undefined>(message.headers)
+        headers.set(RetryHeaders.ORIGINAL_TOPIC, sourceTopic)
         // The first forward records where the record was consumed, over whatever its producer stamped; a forward from a
         // retry topic keeps what the first one recorded.
         const fromSource = message.topic === sourceTopic
         if (
           fromSource ||
-          (headers['x-original-partition'] === undefined && headers['x-original-offset'] === undefined)
+          (headers.get('x-original-partition') === undefined && headers.get('x-original-offset') === undefined)
         ) {
-          headers['x-original-partition'] = String(message.partition)
-          headers['x-original-offset'] = String(message.offset)
+          headers.set('x-original-partition', String(message.partition))
+          headers.set('x-original-offset', String(message.offset))
         }
-        Object.assign(headers, extra)
+        for (const [name, value] of Object.entries(extra ?? {})) {
+          headers.set(name, value)
+        }
         // The bytes the broker sent when the record kept them, else its deserialized key and value.
         const raw = rawOf(message)
         if (raw?.captured) {

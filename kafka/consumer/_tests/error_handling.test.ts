@@ -429,8 +429,8 @@ describe('error pipeline', () => {
     const dlt = await dltReceived.promise
     expect(poisonState.attempts).toBe(2)
     expect(dlt.topic).toBe('ep-poison-ep-group.DLT')
-    expect(dlt.headers.get('x-exception-class')).toBe('ErrTransient')
-    expect(dlt.headers.get('x-original-topic')).toBe('ep-poison')
+    expect(dlt.headers.get('x-exception-class')?.toString()).toBe('ErrTransient')
+    expect(dlt.headers.get('x-original-topic')?.toString()).toBe('ep-poison')
     expect(await observed.promise).toBeInstanceOf(ErrTransient)
 
     await built.close()

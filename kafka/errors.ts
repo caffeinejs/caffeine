@@ -1,12 +1,15 @@
+import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
+
+import type { KafkaProducerAcks } from './config.js'
 
 /** Base error for the Kafka integration. */
 export class ErrKafka extends Error {
   readonly code: string
 
-  constructor(message: string, code: string) {
-    super(message)
+  constructor(message: string, code: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'ErrKafka'
     this.code = code
   }
@@ -87,11 +90,11 @@ export class ErrKafkaGroupConflict extends ErrKafka {
   }
 }
 
-/** Thrown when a numeric option is not a positive integer. The solutions come from the throw site. */
+/** Thrown when a numeric option is out of its range. The rule and the solutions come from the throw site. */
 export class ErrKafkaInvalidOption extends ErrKafka {
-  constructor(option: string, value: number, ...solutions: string[]) {
+  constructor(option: string, value: number, rule: string, ...solutions: string[]) {
     super(
-      errMessage(`Cannot configure Kafka ${option}: ${value} is not a positive integer`)
+      errMessage(`Cannot configure Kafka ${option}: ${value} ${rule}`)
         .solutions(...solutions)
         .reference('@caffeinejs/kafka', ErrKafkaInvalidOption)
         .build(),
@@ -127,31 +130,114 @@ export class ErrKafkaInvalidTopicName extends ErrKafka {
   }
 }
 
-/** Thrown when `drainTimeout` is not a positive duration a timer can wait (at most 2147483647ms). */
-export class ErrKafkaInvalidDrainTimeout extends ErrKafka {
-  constructor(timeout: Duration) {
+/**
+ * Thrown when a duration option is out of its range, or out of order with another timeout. The rule and the solutions
+ * come from the throw site.
+ */
+export class ErrKafkaInvalidDuration extends ErrKafka {
+  constructor(option: string, value: Duration, rule: string, ...solutions: string[]) {
     super(
-      errMessage(`Cannot configure Kafka drainTimeout: ${timeout}ms is not a positive duration of at most 2147483647ms`)
-        .solutions('Set drainTimeout to a positive duration, such as 20 * Second')
-        .reference('@caffeinejs/kafka', ErrKafkaInvalidDrainTimeout)
+      errMessage(`Cannot configure Kafka ${option}: ${value}ms ${rule}`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidDuration)
         .build(),
-      'ERR_KAFKA_INVALID_DRAIN_TIMEOUT',
+      'ERR_KAFKA_INVALID_DURATION',
     )
-    this.name = 'ErrKafkaInvalidDrainTimeout'
+    this.name = 'ErrKafkaInvalidDuration'
   }
 }
 
-/** Thrown when a retry backoff `delay` or `max` is not a duration from 0ms to 2147483647ms. */
-export class ErrKafkaInvalidBackOff extends ErrKafka {
-  constructor(field: 'delay' | 'max', value: Duration) {
+/** Thrown when a size option is out of its range. The rule and the solutions come from the throw site. */
+export class ErrKafkaInvalidSize extends ErrKafka {
+  constructor(option: string, value: ByteSize, rule: string, ...solutions: string[]) {
     super(
-      errMessage(`Cannot configure Kafka backoff ${field}: ${value}ms is not a duration from 0ms to 2147483647ms`)
-        .solutions(`Set the backoff ${field} to a duration such as 500 * Millisecond`)
-        .reference('@caffeinejs/kafka', ErrKafkaInvalidBackOff)
+      errMessage(`Cannot configure Kafka ${option}: ${value} bytes ${rule}`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidSize)
         .build(),
-      'ERR_KAFKA_INVALID_BACK_OFF',
+      'ERR_KAFKA_INVALID_SIZE',
     )
-    this.name = 'ErrKafkaInvalidBackOff'
+    this.name = 'ErrKafkaInvalidSize'
+  }
+}
+
+/**
+ * Thrown when the TLS settings are ambiguous, a file they name cannot be read, or the key cannot be loaded. The
+ * solutions come from the throw site.
+ */
+export class ErrKafkaInvalidTLS extends ErrKafka {
+  constructor(detail: string, options: ErrorOptions | undefined, ...solutions: string[]) {
+    super(
+      errMessage(`Cannot configure Kafka tls: ${detail}`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidTLS)
+        .build(),
+      'ERR_KAFKA_INVALID_TLS',
+      options,
+    )
+    this.name = 'ErrKafkaInvalidTLS'
+  }
+}
+
+/** Thrown at start when the producer is idempotent and `acks` is not `all`, which idempotence requires. */
+export class ErrKafkaIdempotentAcks extends ErrKafka {
+  constructor(acks: KafkaProducerAcks) {
+    super(
+      errMessage(`Cannot configure Kafka producer acks "${acks}": the idempotent producer requires acks "all"`)
+        .solutions(`Set producer idempotent to false to use acks "${acks}"`, 'Or remove acks to keep the default "all"')
+        .reference('@caffeinejs/kafka', ErrKafkaIdempotentAcks)
+        .build(),
+      'ERR_KAFKA_IDEMPOTENT_ACKS',
+    )
+    this.name = 'ErrKafkaIdempotentAcks'
+  }
+}
+
+/**
+ * Thrown at start when the broker refuses the SASL handshake or the credentials. The cause is the library's error. The
+ * message never carries the username or the password.
+ */
+export class ErrKafkaAuthentication extends ErrKafka {
+  constructor(mechanism: string, options: ErrorOptions) {
+    super(
+      errMessage(
+        `Cannot authenticate to Kafka with SASL "${mechanism}": the broker refused the handshake or the credentials`,
+      )
+        .solutions(
+          'Set the username and password the broker holds for this client with k.sasl(...) or "sasl" in the configuration',
+          "Set sasl.mechanism to one the broker's listener enables",
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaAuthentication)
+        .build(),
+      'ERR_KAFKA_AUTHENTICATION',
+      options,
+    )
+    this.name = 'ErrKafkaAuthentication'
+  }
+}
+
+/**
+ * Thrown at start when a retry or dead-letter topic cannot be created, or the partition count of its source topic
+ * cannot be read. A topic that already exists is not an error. The cause is the library's error.
+ */
+export class ErrKafkaTopicProvisioning extends ErrKafka {
+  constructor(operation: 'create' | 'describe', topic: string, reason: string, options: ErrorOptions) {
+    const message =
+      operation === 'create'
+        ? errMessage(`Cannot create Kafka topic "${topic}": ${reason}`).solutions(
+            "Grant the client's principal the Create operation on the topic or the cluster",
+            'Or create the topic yourself and set topicProvisioning({ autoCreate: false })',
+          )
+        : errMessage(`Cannot read the partition count of Kafka topic "${topic}": ${reason}`).solutions(
+            "Grant the client's principal the Describe operation on the topic",
+            'Or set topicProvisioning({ partitions: 3 }) so no partition count is read',
+          )
+    super(
+      message.reference('@caffeinejs/kafka', ErrKafkaTopicProvisioning).build(),
+      'ERR_KAFKA_TOPIC_PROVISIONING',
+      options,
+    )
+    this.name = 'ErrKafkaTopicProvisioning'
   }
 }
 

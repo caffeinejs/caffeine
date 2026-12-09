@@ -3,6 +3,7 @@ import { Profile } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
+import type { KafkaClients } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
@@ -70,6 +71,34 @@ class SharedDeadLetterFirstConsumer {
 @Profile('shared-dlt')
 class SharedDeadLetterSecondConsumer {
   @KafkaListener({ topic: 'shared-dlt-b', groupId: 'sd-2' })
+  onEvent(): void {}
+}
+
+// A dead-letter topic named like the first retry tier, which keeps its own partition count.
+@KafkaHandler()
+@Profile('dlt-is-retry')
+class DeadLetterIsRetryConsumer {
+  @KafkaListener({ topic: 'dltr' })
+  @KafkaRetry(
+    retryTopics(
+      { attempts: 2, backoff: { type: 'fixed', delay: 5 } },
+      { partitions: 4, deadLetterNamer: (source, groupId) => `${source}-${groupId}-retry-0` },
+    ),
+  )
+  onEvent(): void {}
+}
+
+// A strategy written by the application, whose retry topic asks for a partition count no topic can have.
+@KafkaHandler()
+@Profile('custom-partitions')
+class CustomPartitionsConsumer {
+  @KafkaListener({ topic: 'custom' })
+  @KafkaRetry({
+    topics: (source: string, groupId: string) => [{ topic: `${source}-${groupId}-custom`, delay: 0, partitions: 1.5 }],
+    dispatch: async delivery => {
+      await delivery.invoke()
+    },
+  })
   onEvent(): void {}
 }
 
@@ -179,6 +208,140 @@ describe('retry topic provisioning', () => {
     expect(broker.createdTopics).toHaveLength(0)
 
     await built.close()
+  })
+
+  it('fails start-up when creating a retry topic fails, and starts no consumer', async () => {
+    const failure = new Error('cannot create')
+    const broker = new FakeBroker({ adminError: operation => (operation === 'createTopics' ? failure : undefined) })
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+
+    const error = await app.run().catch((reason: unknown) => reason)
+
+    expect(error).toBe(failure)
+    expect(broker.consumes).toEqual([])
+    await app.close()
+  })
+
+  it('reads no partition count when the instance sets partitions', async () => {
+    const broker = new FakeBroker({
+      adminError: operation => (operation === 'partitionCounts' ? new Error('must not be read') : undefined),
+    })
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').topicProvisioning({ partitions: 2 })),
+    )
+
+    await app.run()
+
+    expect(partitionsOf(broker, 'prov-g-retry-0')).toBe(2)
+    await app.close()
+  })
+
+  it('reads the partition count of each inheriting source once', async () => {
+    const asked: string[][] = []
+    const broker = new FakeBroker({
+      adminError: (operation, topics) => {
+        if (operation === 'partitionCounts') {
+          asked.push([...topics].sort())
+        }
+        return undefined
+      },
+    })
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+
+    await app.run()
+
+    // Both handlers keep a dead-letter topic without a count of its own, so both sources are read, once.
+    expect(asked).toEqual([['prov', 'provx']])
+    await app.close()
+  })
+
+  it('falls back to one partition when the admin client cannot read partition counts', async () => {
+    const broker = new FakeBroker({ partitions: { prov: 6 } })
+    const clients = broker.clients()
+    const createAdmin = clients.createAdmin!
+    const withoutCounts: KafkaClients = {
+      ...clients,
+      createAdmin: config => {
+        const { partitionCounts: _counts, ...admin } = createAdmin(config)
+        return admin
+      },
+    }
+    const app = createApplication({}).install(KafkaWithClients(withoutCounts, k => k.brokers('b').groupId('g')))
+
+    await app.run()
+
+    expect(partitionsOf(broker, 'prov-g-retry-0')).toBe(1)
+    await app.close()
+  })
+
+  it("creates a dead-letter topic named like a retry topic once, with the retry topic's partition count", async () => {
+    const broker = new FakeBroker({ partitions: { dltr: 6 } })
+    const app = createApplication({ profiles: ['dlt-is-retry'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+    )
+
+    await app.run()
+
+    expect(broker.createdTopics.filter(spec => spec.topic === 'dltr-g-retry-0')).toEqual([
+      { topic: 'dltr-g-retry-0', partitions: 4, replicas: undefined },
+    ])
+    await app.close()
+  })
+
+  it("refuses a strategy's partition count no topic can have, before any topic is created", async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['custom-partitions'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+    )
+
+    const error = await app.run().catch((reason: unknown) => reason)
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+    expect(broker.createdTopics).toEqual([])
+    await app.close()
+  })
+
+  it('leaves replicas to the broker by default', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+
+    await app.run()
+
+    expect(broker.createdTopics.length).toBeGreaterThan(0)
+    expect(broker.createdTopics.every(spec => spec.replicas === undefined)).toBe(true)
+    await app.close()
+  })
+
+  it('creates topics with the configured replicas', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').topicProvisioning({ replicas: 3 })),
+    )
+
+    await app.run()
+
+    expect(broker.createdTopics.length).toBeGreaterThan(0)
+    expect(broker.createdTopics.every(spec => spec.replicas === 3)).toBe(true)
+    await app.close()
+  })
+
+  it('closes the admin client and keeps the provisioning error when closing fails too', async () => {
+    const failure = new Error('cannot create')
+    let closes = 0
+    const broker = new FakeBroker({
+      adminError: operation => (operation === 'createTopics' ? failure : undefined),
+      adminCloseError: () => {
+        closes++
+        return new Error('cannot close')
+      },
+    })
+    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+
+    const error = await app.run().catch((reason: unknown) => reason)
+
+    expect(error).toBe(failure)
+    expect(closes).toBe(1)
+    await app.close()
   })
 })
 

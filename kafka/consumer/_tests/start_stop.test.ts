@@ -1,5 +1,6 @@
 import { createApplication } from '@caffeinejs/application'
 import { Hour, Minute, Second } from '@caffeinejs/std/duration'
+import { AuthenticationError, NetworkError } from '@platformatic/kafka'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
@@ -7,6 +8,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { ErrKafkaAuthentication } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { retryTopics } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
@@ -140,6 +142,23 @@ describe('start and stop', () => {
 
     expect([...broker.closed].sort()).toEqual(['ss-a', 'ss-b'])
     expect(engineOf(app).status()).toBe('stopped')
+  })
+
+  it('fails start-up with ErrKafkaAuthentication when the broker refuses the credentials', async () => {
+    const refused = new NetworkError('Connection to b:9092 failed.', {
+      cause: new AuthenticationError('SASL authentication failed.'),
+    })
+    const { broker, app } = await boot({ consumeError: () => refused }, k =>
+      k.sasl({ mechanism: 'SCRAM-SHA-256', username: 'u', password: 'start-stop-password' }),
+    )
+
+    const error = await app.run().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
+    expect((error as Error).cause).toBe(refused)
+    expect((error as Error).message).not.toContain('start-stop-password')
+    expect(broker.consumes.length).toBeGreaterThan(0)
   })
 
   it('lets an in-flight handler finish and commits it before closing', async () => {
