@@ -201,6 +201,51 @@ export function limitStream(stream: ReadableStream<Uint8Array> | null, limit: By
   )
 }
 
+/**
+ * `source`, a runtime's own request body, as a route reads it: a reader that cancels it, or a read that fails with a
+ * Caffeine error, as past a limit or on a malformed coding, refuses the body first; a read that fails once the request is answered fails with
+ * {@link ErrRequestBodyDiscarded}, unless it already failed with a Caffeine error, which it keeps.
+ */
+export function refusableBody(
+  source: ReadableStream<Uint8Array>,
+  request: string,
+  answered: () => boolean,
+  refuse: () => void,
+): ReadableStream<Uint8Array> {
+  const reader = source.getReader()
+
+  return new ReadableStream<Uint8Array>(
+    {
+      pull: controller =>
+        reader.read().then(
+          ({ done, value }) => {
+            if (done) {
+              controller.close()
+              reader.releaseLock()
+            } else {
+              controller.enqueue(value)
+            }
+          },
+          (err: unknown) => {
+            // Refused by what reads it, as a limit or a decoder does; a client that left refuses nothing.
+            if (err instanceof ErrCaffeineWebApplication) {
+              refuse()
+            }
+            reader.releaseLock()
+            controller.error(
+              answered() && !(err instanceof ErrCaffeineWebApplication) ? new ErrRequestBodyDiscarded(request) : err,
+            )
+          },
+        ),
+      cancel(reason) {
+        refuse()
+        return reader.cancel(reason).finally(() => reader.releaseLock())
+      },
+    },
+    { highWaterMark: 0 },
+  )
+}
+
 function concat(chunks: readonly Uint8Array[], length: number): Uint8Array {
   if (chunks.length === 1) {
     return chunks[0]

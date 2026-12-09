@@ -64,7 +64,8 @@ const HOP_BY_HOP = new Set([
 ])
 
 // The codings `fetch` decodes, leaving `Content-Encoding` and the encoded `Content-Length` on the body it decoded:
-// `zstd` only where the bundled undici, from 7.11, and zlib both decode it (Node 24, not Node 22).
+// `zstd` only where `fetch` and zlib both decode it: Bun's `fetch` does, the bundled undici from 7.11 (Node 24, not
+// Node 22).
 const DECODED_BY_FETCH = new Set(['gzip', 'x-gzip', 'deflate', 'br', ...(fetchDecodesZstd() ? ['zstd'] : [])])
 
 /** The headers that describe an answer's body, which an answer put in its place must not carry over. */
@@ -179,9 +180,9 @@ function unwrap(target: AnswerTarget, response: Response, keepStatus: boolean): 
 
   const headers = response.headers
   const describesConnection = connectionFields(headers)
-  // A body `fetch` decoded: its coding and its encoded length describe bytes this body no longer holds.
-  const decoded =
-    (response.type === 'basic' || response.type === 'cors') && decodedByFetch(headers.get('content-encoding'))
+  // A body `fetch` decoded: its coding and its encoded length describe bytes this body no longer holds. Only `fetch`
+  // gives a Response a URL: one built by hand has none.
+  const decoded = response.url !== '' && decodedByFetch(headers.get('content-encoding'))
 
   // A plain copy otherwise: `set-cookie` is appended, every other header replaced.
   for (const [name, value] of headers) {
@@ -229,6 +230,10 @@ function decodedByFetch(contentEncoding: string | null): boolean {
 }
 
 function fetchDecodesZstd(): boolean {
+  if (globalThis.process?.versions?.bun !== undefined) {
+    return typeof zlib.createZstdDecompress === 'function'
+  }
+
   const [major = 0, minor = 0] = (globalThis.process?.versions?.undici ?? '').split('.').map(Number)
 
   return typeof zlib.createZstdDecompress === 'function' && (major > 7 || (major === 7 && minor >= 11))

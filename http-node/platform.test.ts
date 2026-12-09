@@ -4641,4 +4641,75 @@ describe('the request body on Node', () => {
       expect.any(String),
     )
   })
+
+  // An HTTP/2 stream names no length: its body is told from none by the HEADERS frame that did not end it.
+  async function http2Status(
+    routes: AnyRouter,
+    path: string,
+    headers: Record<string, string> = {},
+    payload: string | null = 'abcd',
+  ): Promise<{ status: unknown; body: string }> {
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': path, ...headers })
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const chunks: Buffer[] = []
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+      const ended = once(stream, 'end')
+      stream.end(payload ?? undefined)
+      const code = await status
+      await ended
+      return { status: code, body: Buffer.concat(chunks).toString() }
+    } finally {
+      session.close()
+    }
+  }
+
+  it('answers 415 to an HTTP/2 body that declares no length and names no Content-Type', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    expect((await http2Status(routes, '/b')).status).toBe(415)
+  })
+
+  it('hands a buffer route the HTTP/2 body that declares no length', async () => {
+    const routes = new Router('/b')
+      .post('/')
+      .body('buffer')
+      .handler(ctx => Buffer.from(ctx.req.body() as Uint8Array).toString())
+
+    const answer = await http2Status(routes, '/b')
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('abcd')
+  })
+
+  it('reads no body from an HTTP/2 POST that declares Content-Length 0 and ends with an empty DATA frame', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    const answer = await http2Status(routes, '/b', { 'content-length': '0' }, null)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('{"body":null}')
+  })
+
+  it('reads no body from an HTTP/2 POST that declares no length and ends with an empty DATA frame', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    const answer = await http2Status(routes, '/b', {}, null)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('{"body":null}')
+  })
+
+  // The body is read to tell it from none, held to the route's limit: past it, the answer is a 413, not a 415.
+  it("answers 413 to an HTTP/2 body that declares no length, names no Content-Type and outgrows the route's limit", async () => {
+    const routes = new Router('/b')
+      .post('/')
+      .bodyLimit(8 * Byte)
+      .handler(() => 'ok')
+
+    expect((await http2Status(routes, '/b', {}, 'x'.repeat(64))).status).toBe(413)
+  })
 })

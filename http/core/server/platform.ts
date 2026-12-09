@@ -95,7 +95,9 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   holdBodyTo?(native: N, limit: ByteSize): void
   /**
    * Closes the connection once the answer has gone, whatever its status: called when the engine refuses the body as
-   * larger than its limit before reading a byte of it. A platform that keeps no connections leaves it out.
+   * larger than its limit before reading a byte of it, and, on a platform that hands over the runtime's own body, when
+   * the route's read of it is cancelled or refused, as past its limit or on a malformed coding. A platform that keeps no
+   * connections leaves it out.
    */
   refuseBody?(native: N): void
   /**

@@ -9,7 +9,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createWebApplication } from '../application.js'
 import { type ActionResult, Catch, ErrHTTP, type ErrorHandler, Router, version } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
-import { on } from '../platform/runtime.testkit.js'
 import { expectPatternedBody, streamOf } from './bodies.js'
 import { patterned } from './patterned.js'
 
@@ -341,8 +340,7 @@ describe('a Response fetched from upstream and returned is sent as the bytes the
     }
   }
 
-  it.each(['gzip', 'x-gzip', 'deflate', 'br', 'zstd'])(LABELS, { fails: on('bun') }, labelsAsFetchHandsOver)
-  it.each(['x-unknown'])(LABELS, labelsAsFetchHandsOver)
+  it.each(['gzip', 'x-gzip', 'deflate', 'br', 'zstd', 'x-unknown'])(LABELS, labelsAsFetchHandsOver)
 
   it('keeps the length of an upstream body sent with no coding, which fetch hands over as it came', async () => {
     const res = await app.request('/proxy/identity')

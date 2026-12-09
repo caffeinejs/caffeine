@@ -1,6 +1,6 @@
 import { Byte } from '@caffeinejs/std/bytes'
 import sjson from 'secure-json-parse'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
@@ -13,6 +13,7 @@ import {
   parsedMediaType,
   parseBody,
   readLimited,
+  refusableBody,
 } from './body.js'
 
 const encode = (text: string) => new TextEncoder().encode(text)
@@ -298,6 +299,157 @@ describe('limitStream', () => {
 
   it('reads null as empty', async () => {
     expect(await drain(limitStream(null, 10 * Byte))).toEqual(new Uint8Array(0))
+  })
+})
+
+describe('refusableBody', () => {
+  /** A source the test drives: what it was cancelled with, and the controller that feeds or fails it. */
+  function source(): {
+    stream: ReadableStream<Uint8Array>
+    controller: () => ReadableStreamDefaultController<Uint8Array>
+    cancelled: ReturnType<typeof vi.fn>
+  } {
+    let held: ReadableStreamDefaultController<Uint8Array>
+    const cancelled = vi.fn()
+    const stream = new ReadableStream<Uint8Array>({ start: controller => void (held = controller), cancel: cancelled })
+    return { stream, controller: () => held, cancelled }
+  }
+
+  const rejection = (read: Promise<unknown>) =>
+    read.then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+
+  it("calls refuse, then cancels the source with the reader's reason, when its reader cancels", async () => {
+    const src = source()
+    const refuse = vi.fn()
+    const reason = new Error('reader left')
+    let refusedAtCancel: number | undefined
+    src.cancelled.mockImplementation(() => void (refusedAtCancel = refuse.mock.calls.length))
+
+    await refusableBody(src.stream, 'POST /b', () => false, refuse)
+      .getReader()
+      .cancel(reason)
+
+    expect(refuse).toHaveBeenCalledTimes(1)
+    expect(refusedAtCancel).toBe(1)
+    expect(src.cancelled).toHaveBeenCalledTimes(1)
+    expect(src.cancelled.mock.calls[0][0]).toBe(reason)
+  })
+
+  it('calls refuse as soon as its reader cancels', () => {
+    const src = source()
+    const refuse = vi.fn()
+    const stream = refusableBody(src.stream, 'POST /b', () => false, refuse)
+
+    void stream.cancel(new Error('reader left'))
+
+    expect(refuse).toHaveBeenCalledTimes(1)
+  })
+
+  it('calls refuse when a limit under it cuts the body', async () => {
+    const src = source()
+    const refuse = vi.fn()
+    src.controller().enqueue(new Uint8Array(8))
+
+    const failure = await rejection(
+      drain(refusableBody(limitStream(src.stream, 4 * Byte), 'POST /b', () => false, refuse)),
+    )
+
+    expect(failure).toBeInstanceOf(ErrHTTPContentTooLarge)
+    expect(refuse).toHaveBeenCalledTimes(1)
+  })
+
+  it('calls refuse when what it reads refuses the body, as a decoder does with a malformed coding', async () => {
+    const src = source()
+    const refuse = vi.fn()
+    const malformed = new ErrHTTPBadRequest('The request body is not valid gzip')
+    src.controller().error(malformed)
+
+    const failure = await rejection(
+      refusableBody(src.stream, 'POST /b', () => false, refuse)
+        .getReader()
+        .read(),
+    )
+
+    expect(failure).toBe(malformed)
+    expect(refuse).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the body unrefused when the client leaves', async () => {
+    const src = source()
+    const refuse = vi.fn()
+    src.controller().error(new Error('socket closed'))
+
+    await rejection(
+      refusableBody(src.stream, 'POST /b', () => false, refuse)
+        .getReader()
+        .read(),
+    )
+
+    expect(refuse).not.toHaveBeenCalled()
+  })
+
+  it('releases its source once read to the end', async () => {
+    const src = source()
+    src.controller().enqueue(new Uint8Array(3))
+    src.controller().close()
+
+    await drain(refusableBody(src.stream, 'POST /b', () => false, vi.fn()))
+
+    expect(src.stream.locked).toBe(false)
+  })
+
+  it('releases its source once the source fails', async () => {
+    const src = source()
+    src.controller().error(new Error('socket closed'))
+
+    await rejection(drain(refusableBody(src.stream, 'POST /b', () => false, vi.fn())))
+
+    expect(src.stream.locked).toBe(false)
+  })
+
+  it('passes a source failure through before the answer', async () => {
+    const src = source()
+    const failed = new Error('socket closed')
+    src.controller().error(failed)
+
+    expect(
+      await rejection(
+        refusableBody(src.stream, 'POST /b', () => false, vi.fn())
+          .getReader()
+          .read(),
+      ),
+    ).toBe(failed)
+  })
+
+  it('fails with ErrRequestBodyDiscarded once answered', async () => {
+    const src = source()
+    src.controller().error(new Error('socket closed'))
+
+    const failure = await rejection(
+      refusableBody(src.stream, 'POST /b', () => true, vi.fn())
+        .getReader()
+        .read(),
+    )
+
+    expect(failure).toBeInstanceOf(ErrRequestBodyDiscarded)
+    expect((failure as ErrRequestBodyDiscarded).code).toBe('ERR_REQUEST_BODY_DISCARDED')
+  })
+
+  it('keeps a Caffeine error once answered', async () => {
+    const src = source()
+    const tooLarge = new ErrHTTPContentTooLarge()
+    src.controller().error(tooLarge)
+
+    expect(
+      await rejection(
+        refusableBody(src.stream, 'POST /b', () => true, vi.fn())
+          .getReader()
+          .read(),
+      ),
+    ).toBe(tooLarge)
   })
 })
 

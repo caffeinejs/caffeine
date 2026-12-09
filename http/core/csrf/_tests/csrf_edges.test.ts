@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication } from '../../../application.js'
 import { type OriginPredicate, type WebApplication, Router } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
-import { on } from '../../../platform/runtime.testkit.js'
 import { cors } from '../../cors/cors.js'
 import { csrf } from '../csrf.js'
 
@@ -216,24 +215,20 @@ describe('csrf() at the edges', () => {
 
   describe('over HTTP/2', () => {
     // The host is `:authority` and the scheme is the TLS socket's: no Host header and no proxy to read.
-    it(
-      'compares the Origin with :authority, and refuses the same host over plain HTTP',
-      { fails: on('bun') },
-      async () => {
-        const app = (await running(
-          createWebApplication({ adapter: adapter() })
-            .server(() => ({ http2: true, https: { key, cert }, listen: listener }))
-            .use(csrf())
-            .mount(echo()),
-        )) as WebApplication
-        const origin = app.address!.origin
-        const port = app.address!.port
+    it('compares the Origin with :authority, and refuses the same host over plain HTTP', async () => {
+      const app = (await running(
+        createWebApplication({ adapter: adapter() })
+          .server(() => ({ http2: true, https: { key, cert }, listen: listener }))
+          .use(csrf())
+          .mount(echo()),
+      )) as WebApplication
+      const origin = app.address!.origin
+      const port = app.address!.port
 
-        expect(await postHTTP2(origin, { origin })).toBe(200)
-        expect(await postHTTP2(origin, { origin: `http://127.0.0.1:${port}` })).toBe(403)
-        expect(await postHTTP2(origin, { origin: 'https://evil.example' })).toBe(403)
-      },
-    )
+      expect(await postHTTP2(origin, { origin })).toBe(200)
+      expect(await postHTTP2(origin, { origin: `http://127.0.0.1:${port}` })).toBe(403)
+      expect(await postHTTP2(origin, { origin: 'https://evil.example' })).toBe(403)
+    })
   })
 
   describe('behind a proxy', () => {

@@ -114,7 +114,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         : (x.res.req.headers as Record<string, string>),
     request: (x, limit, ctx) => requestOf(x, platform.protocol(x), ctx.signal, limit),
     requestBodyLimited: true,
-    hasBody: x => declaresBody(x.res.req),
+    hasBody: x => x.body !== undefined && x.res.req.headers['content-length'] !== '0',
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,

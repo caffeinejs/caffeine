@@ -18,8 +18,6 @@ export default defineConfig({
     pool: 'forks',
     exclude: [
       ...(base.test?.exclude ?? []),
-      // Its afterAll fails on Bun: close() ends in ErrShutdownTimeout after 28 s, in every run.
-      'core/server/answer.test.ts',
       // Its afterAll fails on Bun in some runs (ErrShutdownTimeout), and 13 of its tests fail in every run.
       '_tests/downloads_large.test.ts',
     ],
