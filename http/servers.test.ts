@@ -1,5 +1,3 @@
-import type { Server as HTTPServer } from 'node:http'
-
 import { kFeatureConfigure, kFeatureName, type Feature } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { Byte } from '@caffeinejs/std/bytes'
@@ -11,7 +9,6 @@ import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
 import { adapter } from './platform/adapter.testkit.js'
-import { on } from './platform/runtime.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from './plugin.js'
 import { ServerDefinition } from './server_definition.js'
 import { ServerSet } from './servers.js'
@@ -108,7 +105,7 @@ describe('ServerSet', () => {
     }
   })
 
-  // close() after a failed bootstrap() tears down what the boot brought up: an engine whose server never got built too.
+  // close() after a failed run() tears down what the boot brought up: an engine whose server never got built too.
   const ON_CLOSE = 'runs the onClose hooks of a server when %s, once close() is called'
 
   async function runsOnClose(_what: string, build: (closed: string[], boom: Error) => WebApplication): Promise<void> {
@@ -117,7 +114,7 @@ describe('ServerSet', () => {
     const app = build(closed, boom)
 
     try {
-      await expect(app.bootstrap()).rejects.toBe(boom)
+      await expect(app.run()).rejects.toBe(boom)
     } finally {
       await app.close()
     }
@@ -127,7 +124,7 @@ describe('ServerSet', () => {
 
   it.each<[string, (closed: string[], boom: Error) => WebApplication]>([
     [
-      'its Node server failed to build',
+      'its server callback failed',
       (closed, boom) =>
         createWebApplication({ adapter: adapter() })
           .onClose(() => void closed.push('closed'))
@@ -135,8 +132,6 @@ describe('ServerSet', () => {
             throw boom
           }),
     ],
-  ])(ON_CLOSE, { fails: on('bun') }, runsOnClose)
-  it.each<[string, (closed: string[], boom: Error) => WebApplication]>([
     [
       'its onReady failed',
       (closed, boom) =>
@@ -310,16 +305,16 @@ describe('context.server', () => {
     ])
   })
 
-  it.runIf(on('node'))('merges an object section over the one before it', async () => {
+  // Every adapter refuses a listen section with a host and no port: replaced rather than merged, run() rejects.
+  it('merges an object section over the one before it', async () => {
     const app = createWebApplication({ adapter: adapter() })
-      .server(() => ({ http: { keepAliveTimeout: 1234 } }))
-      .server(() => ({ http: { headersTimeout: 5678 } }))
+      .server(() => ({ listen: { port: 0 } }))
+      .server(() => ({ listen: { host: '127.0.0.1' } }))
 
     try {
-      await app.bootstrap()
+      await app.run()
 
-      const server = app.instance as HTTPServer
-      expect([server.keepAliveTimeout, server.headersTimeout]).toEqual([1234, 5678])
+      expect(app.address!.host).toBe('127.0.0.1')
     } finally {
       await app.close()
     }
