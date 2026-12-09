@@ -59,6 +59,9 @@ export function containerKey(name: string) {
 /** Internal: the `KafkaTemplate` method that sends a record's key and value as the bytes already in hand. */
 export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
 
+/** Internal: sends a record as given, unwrapped and never reported to `onSendError`. The engine forwards with it. */
+export const kSend = Symbol('@caffeinejs/kafka:send')
+
 /** Internal: the DI key of the lifecycle that starts the engines, one per instance. */
 export function lifecycleKey(name: string) {
   return token<KafkaLifecycle>(Symbol.for(`@caffeinejs/kafka:lifecycle:${name}`))

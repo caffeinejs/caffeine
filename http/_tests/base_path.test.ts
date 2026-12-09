@@ -5,21 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { healthProbes } from '../core/health/index.js'
-import {
-  Controller,
-  ErrConfiguration,
-  Get,
-  type HTTPPlugin,
-  Router,
-  type HTTPSetupContext,
-  type WebApplication,
-} from '../index.js'
+import { Controller, ErrConfiguration, Get, type HTTPPlugin, Router, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
-
-/** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin implements HTTPPlugin {
-  register(): void {}
-}
 
 /**
  * An application served under a base path, the way `UsePathBase` serves one in ASP.NET Core: the server takes the
@@ -57,10 +44,8 @@ function echo(path = '/pets') {
 }
 
 /** A plugin mounting a router of its own, as `@caffeinejs/openapi` does for its own endpoints. */
-class LateRoute implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
-  }
+const lateRoute: HTTPPlugin = ({ server }) => {
+  server.mount(new Router('/late').get('/hello', () => ({ source: 'late' })))
 }
 
 /** The status and body of a request: JSON when the response is, its text otherwise. */
@@ -100,9 +85,8 @@ describe('an application under a base path', () => {
       let seen: string | undefined
 
       app = createWebApplication({ adapter: adapter() })
-        .useFn(context => {
+        .use(context => {
           seen = context.server.basePath
-          return new NoopPlugin()
         })
         .basePath(value)
         .mount(echo()) as WebApplication
@@ -129,9 +113,8 @@ describe('an application under a base path', () => {
       let basePathContext: unknown
 
       app = createWebApplication({ adapter: adapter(), config: conf })
-        .useFn(context => {
+        .use(context => {
           factoryContext = context
-          return new NoopPlugin()
         })
         .basePath(context => {
           basePathContext = context
@@ -166,9 +149,8 @@ describe('an application under a base path', () => {
       let factoryRan = false
 
       const failing = createWebApplication({ adapter: adapter() })
-        .useFn(() => {
+        .use(() => {
           factoryRan = true
-          return new NoopPlugin()
         })
         .basePath(() => {
           throw boom
@@ -182,9 +164,8 @@ describe('an application under a base path', () => {
       const order: string[] = []
 
       app = createWebApplication({ adapter: adapter() })
-        .useFn(() => {
+        .use(() => {
           order.push('factory')
-          return new NoopPlugin()
         })
         .basePath(() => {
           order.push('basePath')
@@ -319,7 +300,7 @@ describe('an application under a base path', () => {
     function everySource(): WebApplication {
       return createWebApplication({ adapter: adapter() })
         .basePath('/api')
-        .useFn(() => new LateRoute())
+        .use(lateRoute)
         .use(healthProbes())
         .mount(new Router('/router').get('/hello', () => ({ source: 'router' }))) as WebApplication
     }
@@ -379,25 +360,6 @@ describe('an application under a base path', () => {
   })
 
   describe('what the application declared stays relative to it', () => {
-    it('runs a middleware registered under a path for that path under the base', async () => {
-      const seen: Array<{ basePath: string; url: string }> = []
-
-      app = createWebApplication({ adapter: adapter() })
-        .basePath('/api')
-        .mount(echo('/admin/x'), echo('/other')) as WebApplication
-      app.use('/admin', (ctx, next) => {
-        seen.push({ basePath: ctx.req.basePath, url: ctx.req.url })
-        next()
-      })
-      await app.bootstrap()
-
-      expect(await get(app, '/api/admin/x')).toMatchObject({ status: 200, body: { url: '/admin/x' } })
-      await get(app, '/api/other')
-
-      // Under `/admin`, it reads the URL the application routes: the base path alone is taken off.
-      expect(seen).toEqual([{ basePath: '/api', url: '/admin/x' }])
-    })
-
     it('still refuses a route that takes a probe path, both being relative to the application', async () => {
       const failing = createWebApplication({ adapter: adapter() })
         .basePath('/api')

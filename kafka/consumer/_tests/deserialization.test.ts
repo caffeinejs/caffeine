@@ -56,6 +56,30 @@ describe('deserialization-error path', () => {
 
     await built.close()
   })
+
+  it('hands the deserialization-error handler header bytes', async () => {
+    const received = deferred<DeserializationErrorRecord>()
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-error'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId('de-group')
+          .onDeserializationError((_error, record) => received.resolve(record)),
+      ),
+    )
+    await app.run()
+
+    try {
+      const bytes = Buffer.from([0xff, 0x00, 0x80])
+      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable', { headers: { h: bytes } })
+
+      const record = await received.promise
+      expect(record.headers?.get('h')).toEqual(bytes)
+    } finally {
+      await app.close()
+    }
+  })
 })
 
 class ErrBoom extends Error {
@@ -322,6 +346,31 @@ describe('forward from a group that keeps no bytes', () => {
       const [forwarded] = await broker.sentTo('cf-out', 1)
       expect(forwarded.key).toBe('k1')
       expect(forwarded.value).toBe('hello')
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('reports a failed forward with the producer error, unwrapped and unreported', async () => {
+    const boom = new Error('down')
+    const broker = new FakeBroker({
+      applyDeserializers: true,
+      sendError: m => (m.topic === 'cf-out' ? boom : undefined),
+    })
+    const seen: unknown[] = []
+    const app = createApplication({ profiles: ['composed-forward'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').onSendError(e => seen.push(e))),
+    )
+    await app.run()
+    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const errored = deferred<unknown>()
+    engine.on('error', payload => errored.resolve(payload.error))
+
+    try {
+      broker.produce({ topic: 'cf-topic', key: 'k1', value: Buffer.from('hello') })
+
+      expect(await errored.promise).toBe(boom)
+      expect(seen).toEqual([])
     } finally {
       await app.close()
     }

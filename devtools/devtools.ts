@@ -18,7 +18,6 @@ import {
   Router,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
-  type HTTPSetupContext,
   type IContext,
   type NodeContextPlatform,
   type RouteAuthzOptions,
@@ -249,12 +248,12 @@ export class DevToolsBuilder<C = unknown> extends FeatureBuilder<C> {
       // A listener has no gate unless one is registered on it, and a route the fallback policy or `authorize(...)`
       // protects with no gate over it is refused at start-up. So the gate goes wherever authentication is installed,
       // and `authorize(...)` without it fails as the gate does, naming the feature.
-      l.useFn(context =>
-        options.authorize !== undefined || context.hasFeature('auth')
-          ? // Named, and without the OIDC routes: they belong to the application's own gate, the first to install.
-            authentication(g => g.name('devtools').oidcRoutes(false))
-          : undefined,
-      )
+      l.use(context => {
+        if (options.authorize !== undefined || context.hasFeature('auth')) {
+          // Named, and without the OIDC routes: they belong to the application's own gate, the first to install.
+          context.server.use(authentication(g => g.name('devtools').oidcRoutes(false)))
+        }
+      })
 
       l.use(devToolsPlugin(options, events))
     })
@@ -306,43 +305,24 @@ export function DevTools<C = unknown>(configure?: FeatureConfigurer<DevToolsBuil
  * @throws ErrDevToolsConfiguration at start-up for a malformed path.
  */
 export function devTools<C = unknown>(configure?: HTTPPluginConfigurer<DevToolsPluginBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new DevToolsPluginBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new DevToolsPluginBuilder()
+    configure?.(builder, context)
 
-      const options = builder[kResolve](undefined)
-      assertNotProduction(options, 'Serve devtools on a server of their own instead: ".install(DevTools())"')
+    const options = builder[kResolve](undefined)
+    assertNotProduction(options, 'Serve devtools on a server of their own instead: ".install(DevTools())"')
 
-      return devToolsPlugin(options).register(context)
-    },
+    return devToolsPlugin<C>(options)(context)
   }
 }
 
 function devToolsPlugin<C>(options: DevToolsOptions, events?: EventsTool): HTTPPlugin<C> {
-  return {
-    register(context) {
-      if (options.allowProduction && isProduction()) {
-        context.logger.warn({ path: options.path }, 'Devtools are running in production')
-      }
+  return context => {
+    if (options.allowProduction && isProduction()) {
+      context.logger.warn({ path: options.path }, 'Devtools are running in production')
+    }
 
-      return new DevToolsPlugin(options, events).register(context)
-    },
-  }
-}
-
-class DevToolsPlugin implements HTTPPlugin {
-  readonly #options: DevToolsOptions
-  readonly #events: EventsTool | undefined
-
-  constructor(options: DevToolsOptions, events: EventsTool | undefined) {
-    this.#options = options
-    this.#events = events
-  }
-
-  register(context: HTTPSetupContext): void {
-    const options = this.#options
-    const router = new Router(options.path).detail('http', { internal: true }).use(new DevToolsGuard())
+    const router = new Router(options.path).detail('http', { internal: true }).use(devToolsGuard)
 
     if (options.authorize !== undefined) {
       router.authorize(options.authorize)
@@ -351,7 +331,7 @@ class DevToolsPlugin implements HTTPPlugin {
     router.mount(
       // Linked where they serve: under the scope's path.
       indexRouter(context.container, `${context.server.prefix}${options.path}`, TOOLS),
-      ...builtInRouters(context.container, context.store as ConfigStore<unknown>, options, this.#events),
+      ...builtInRouters(context.container, context.store as ConfigStore<unknown>, options, events),
     )
 
     context.server.mount(router)
@@ -428,19 +408,15 @@ export type DevToolsRoutes = ReturnType<typeof indexRouter> | ReturnType<typeof 
  * request that changes something, which a cross-site form cannot send without a preflight. Every answer from here on,
  * its own refusals included, is kept out of caches; the authentication gate, which runs first, answers on its own.
  */
-class DevToolsGuard implements HTTPPlugin {
-  register(context: HTTPSetupContext): void {
-    context.server.use((ctx, next) => {
-      ctx.header('cache-control', 'no-store')
-      assertLoopbackHost(ctx)
+const devToolsGuard: HTTPPlugin = ({ server }) => {
+  server.onRequest(ctx => {
+    ctx.header('cache-control', 'no-store')
+    assertLoopbackHost(ctx)
 
-      if (CHANGING.has(ctx.req.method) && !isJSON(ctx.req.header('content-type'))) {
-        throw new ErrHTTPUnsupportedMediaType('Cannot read the request body: it is not "application/json"')
-      }
-
-      return next()
-    })
-  }
+    if (CHANGING.has(ctx.req.method) && !isJSON(ctx.req.header('content-type'))) {
+      throw new ErrHTTPUnsupportedMediaType('Cannot read the request body: it is not "application/json"')
+    }
+  })
 }
 
 const CHANGING = new Set(['POST', 'PUT', 'PATCH'])

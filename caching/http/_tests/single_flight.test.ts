@@ -669,7 +669,7 @@ describe('a handler run its leader does not report back on in time', () => {
       .handler(ctx => (options.handler === undefined ? Promise.resolve({ ok: true }) : options.handler(ctx)))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .useFn(() =>
+      .use(
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -843,7 +843,7 @@ describe('a follower whose request is over', () => {
       .handler(() => (options.handler === undefined ? { ok: true } : options.handler()))
 
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
-      .useFn(() =>
+      .use(
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -931,7 +931,7 @@ describe('a follower whose request is over', () => {
       })
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 1 * Second }))
-      .useFn(() =>
+      .use(
         cachePlugin({
           store,
           etagGenerator: undefined,
@@ -1005,7 +1005,7 @@ describe('a request whose store read outlives it', () => {
       .handler(handler)
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 50 * Millisecond }))
-      .useFn(() =>
+      .use(
         cachePlugin({
           store,
           etagGenerator: undefined,

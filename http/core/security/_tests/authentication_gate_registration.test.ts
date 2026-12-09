@@ -14,7 +14,6 @@ import {
   Router,
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
-import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
 /**
@@ -24,11 +23,6 @@ import { authentication } from '../security.js'
  * Programmatic routers only: a `@Controller` registers into the process-global registry and would leak into
  * every application this file builds after it.
  */
-
-/** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin implements HTTPPlugin {
-  register(): void {}
-}
 
 /** Authenticates any request carrying `header`, and counts what the gate asked of it. */
 class HeaderSchemeHandler extends BaseAuthenticationHandler<object> {
@@ -180,9 +174,8 @@ describe('gate registration', () => {
     let has: boolean | undefined
     const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .useFn(context => {
+      .use(context => {
         has = context.hasFeature('auth')
-        return new NoopPlugin()
       })
       .mount(open)
 

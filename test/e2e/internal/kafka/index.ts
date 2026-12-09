@@ -1,21 +1,42 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { connect } from 'node:net'
+import { connect, createServer, type Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import {
   Admin,
   Consumer,
+  ListOffsetTimestamps,
   type Message,
   MessagesStreamModes,
   parseBroker,
   Producer,
+  type RecordsBatch,
   stringDeserializer,
 } from '@platformatic/kafka'
 import type { TestContext } from 'vitest'
 
 export const KAFKA_BROKER = process.env.KAFKA_BROKER ?? 'localhost:9092'
+
+/** The compose broker's SASL-over-TLS listener (test/services/kafka). */
+export const KAFKA_SECURE_BROKER = 'localhost:9094'
+
+/** The compose broker's mutual-TLS listener (test/services/kafka). */
+export const KAFKA_MTLS_BROKER = 'localhost:9095'
+
+/**
+ * The compose broker's lossy listener, reached through {@link startLossyProxy}: the broker advertises this address
+ * for its `PROXIED` listener, so every connection a client opens goes through the proxy.
+ */
+export const KAFKA_PROXIED_BROKER = 'localhost:9097'
+
+/** Test-only credentials the compose broker holds (test/services/kafka). */
+export const SASL_USERS = {
+  plain: { username: 'caffeineplain', password: 'caffeineplain-test-only' },
+  scram: { username: 'caffeinescram', password: 'caffeinescram-test-only' },
+  restricted: { username: 'caffeinerestricted', password: 'caffeinerestricted-test-only' },
+} as const
 
 /** True when a TCP connection to the broker opens within 2 s. */
 export function reachable(broker: string): Promise<boolean> {
@@ -118,6 +139,63 @@ export async function readRecords(
   return records
 }
 
+/** The end offset of partition 0 of `topic`: how many records it holds, for a topic nothing deletes from. */
+export async function latestOffset(topic: string): Promise<bigint> {
+  const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
+
+  try {
+    const [listed] = await admin.listOffsets({
+      topics: [{ name: topic, partitions: [{ partitionIndex: 0, timestamp: ListOffsetTimestamps.LATEST }] }],
+    })
+    return listed?.partitions[0]?.offset ?? -1n
+  } finally {
+    await admin.close()
+  }
+}
+
+/**
+ * The record batches of partition 0 of `topic` as the broker stores them, with their producer id and attributes (the
+ * codec in the low three bits). Reads the first fetch response only, over the plaintext listener and without joining a
+ * group: the specs' topics stay far below its 1 MiB.
+ */
+export async function recordBatches(topic: string): Promise<RecordsBatch[]> {
+  const consumer = new Consumer({
+    groupId: `caffeine-e2e-batches-${randomUUID()}`,
+    clientId: 'caffeine-e2e-batches',
+    bootstrapBrokers: [KAFKA_BROKER],
+  })
+
+  try {
+    const metadata = await consumer.metadata({ topics: [topic] })
+    const info = metadata.topics.get(topic)
+    const partition = info?.partitions[0]
+    if (info === undefined || partition === undefined) {
+      return []
+    }
+    const response = await consumer.fetch({
+      node: partition.leader,
+      maxWaitTime: 1000,
+      topics: [
+        {
+          topicId: info.id,
+          partitions: [
+            {
+              partition: 0,
+              currentLeaderEpoch: partition.leaderEpoch,
+              fetchOffset: 0n,
+              lastFetchedEpoch: -1,
+              partitionMaxBytes: 1_048_576,
+            },
+          ],
+        },
+      ],
+    })
+    return response.responses[0]?.partitions[0]?.records ?? []
+  } finally {
+    await consumer.close()
+  }
+}
+
 /** The partitions each member of `groupId` owns, by member id. Reads the group without joining it. */
 export async function groupAssignment(groupId: string): Promise<Map<string, number[]>> {
   const admin = new Admin({ clientId: 'caffeine-e2e-group', bootstrapBrokers: [KAFKA_BROKER] })
@@ -149,4 +227,113 @@ export async function upBroker(signal: AbortSignal): Promise<void> {
 export async function restartBroker(signal: AbortSignal): Promise<void> {
   await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'restart', 'kafka'], { signal })
   await upBroker(signal)
+}
+
+// Where the proxy forwards to: the compose broker's `PROXIED` listener, which advertises the proxy's address.
+const PROXIED_UPSTREAM = { host: '127.0.0.1', port: 9096 }
+const PROXY_PORT = 9097
+const PRODUCE_API = 0
+// A request header holds an api key, a version and a correlation id (8 bytes); a response header the correlation id.
+const REQUEST_HEADER = 8
+const RESPONSE_HEADER = 4
+// The specs' records stay far below it: a larger frame is a broken stream, not a record.
+const MAX_FRAME = 16 * 1024 * 1024
+
+/** A proxy that loses the broker's answer to one Produce request. */
+export interface LossyProxy {
+  /** Resolves once the proxy dropped the answer and cut the connection. */
+  readonly dropped: Promise<void>
+  /** How many Produce requests the proxy forwarded to the broker. */
+  produces(): number
+}
+
+// Hands each whole Kafka frame (a 32-bit size, then the payload) to `onFrame`, size included. A size outside
+// `header`..MAX_FRAME calls `onInvalid` and stops reading.
+function onFrames(socket: Socket, header: number, onFrame: (frame: Buffer) => void, onInvalid: () => void): void {
+  let pending = Buffer.alloc(0)
+  socket.on('data', (chunk: Buffer) => {
+    pending = Buffer.concat([pending, chunk])
+    while (pending.length >= 4) {
+      const size = pending.readInt32BE(0)
+      if (size < header || size > MAX_FRAME) {
+        onInvalid()
+        return
+      }
+      if (pending.length < 4 + size) {
+        return
+      }
+      onFrame(pending.subarray(0, 4 + size))
+      pending = pending.subarray(4 + size)
+    }
+  })
+}
+
+/**
+ * Starts a proxy on the address the compose broker advertises for its `PROXIED` listener. It forwards every frame,
+ * except the broker's answer to the first Produce request: there it closes both sockets, after the broker wrote the
+ * records, so the client sees a failed request and retries it. Listens on a fixed port, since that is the address the
+ * broker advertises; closed when the test finishes.
+ */
+export async function startLossyProxy({ onTestFinished }: TestContext): Promise<LossyProxy> {
+  const sockets = new Set<Socket>()
+  const dropped = Promise.withResolvers<void>()
+  let armed = true
+  let produces = 0
+
+  const server = createServer(client => {
+    const broker = connect(PROXIED_UPSTREAM)
+    sockets.add(client)
+    sockets.add(broker)
+    const cut = (): void => {
+      client.destroy()
+      broker.destroy()
+    }
+    for (const socket of [client, broker]) {
+      socket.on('close', cut)
+      socket.on('error', cut)
+    }
+
+    // A request header starts with its api key (16 bits), version (16 bits) and correlation id (32 bits).
+    const requests = new Set<number>()
+    onFrames(
+      client,
+      REQUEST_HEADER,
+      frame => {
+        if (frame.readInt16BE(4) === PRODUCE_API) {
+          requests.add(frame.readInt32BE(8))
+          produces++
+        }
+        broker.write(frame)
+      },
+      cut,
+    )
+    // A response header starts with the correlation id of its request.
+    onFrames(
+      broker,
+      RESPONSE_HEADER,
+      frame => {
+        if (armed && requests.has(frame.readInt32BE(4))) {
+          armed = false
+          cut()
+          dropped.resolve()
+          return
+        }
+        client.write(frame)
+      },
+      cut,
+    )
+  })
+
+  onTestFinished(async () => {
+    for (const socket of sockets) {
+      socket.destroy()
+    }
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(PROXY_PORT, '127.0.0.1', () => resolve())
+  })
+  return { dropped: dropped.promise, produces: () => produces }
 }

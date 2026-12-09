@@ -52,7 +52,7 @@ export class ControllerRouteSource<R = unknown> implements RouteSource<R> {
             binding.scopeID === Scopes.SINGLETON,
             container.wrap(key as InjectionToken<ControllerInstance>),
           ),
-        // A controller's routes live under its prefix plus its path: its relative middleware paths start there.
+        // A controller's routes live under its prefix plus its path.
         scopes: spec.uses?.length ? [{ key, path: (spec.prefix ?? '') + spec.path }] : undefined,
       }
     })

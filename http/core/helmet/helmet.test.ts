@@ -90,18 +90,16 @@ class HeaderScheme extends BaseAuthenticationHandler<object> {
 // A plugin registered after `helmet()` whose hook, added to every route, runs after the handler's, as a response
 // cache's does: it may turn the answer into a 304, or restore headers a stored answer carried.
 function laterHook(onSend: (ctx: IContext) => void): HTTPPlugin {
-  return { register: context => void context.server.onRoute(route => void route.onSend(onSend)) }
+  return context => void context.server.onRoute(route => void route.onSend(onSend))
 }
 
 // A plugin registered before `helmet()` that answers a request no route matched before helmet()'s hooks run.
-const earlyAnswer: HTTPPlugin = {
-  register: context =>
-    void context.server.onRequest(ctx => {
-      if (ctx.route === undefined) {
-        ctx.status(418).body('teapot')
-      }
-    }),
-}
+const earlyAnswer: HTTPPlugin = context =>
+  void context.server.onRequest(ctx => {
+    if (ctx.route === undefined) {
+      ctx.status(418).body('teapot')
+    }
+  })
 
 describe('helmet()', () => {
   describe('by default', () => {

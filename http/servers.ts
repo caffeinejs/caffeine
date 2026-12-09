@@ -134,13 +134,13 @@ export class ServerSet {
     slot.forServer(identity)
     const context: HTTPSetupContext = { ...base, server: slot }
 
-    // Its own `use`, `useFn` and `on…` method entries, in the order they were written. The engine installs the
+    // Its own `use` and `on…` method entries, in the order they were written. The engine installs the
     // framework's head slots ahead of them.
     const where = definition.name === undefined ? "on the application's own server" : `on listener "${definition.name}"`
     const root: HookBatch[] = []
     const scoped = new ScopedPlugins(slot, identity)
     const engine = await strandOnFailure(entry, root, scoped, async () => {
-      const steps = await slot.resolve(definition.uses.seal(), context, where, batch => root.push(batch))
+      await slot.resolve(definition.uses.seal(), context, where, batch => root.push(batch))
 
       // Then the plugins of what it serves, each scoped to its place: the routers mounted on it and those its plugins
       // mounted, parents before children, then its controllers.
@@ -180,7 +180,7 @@ export class ServerSet {
         contextKey: input.contextKey,
         routeGroups: entry.groups,
         context,
-        root: steps,
+        root,
         scoped,
         basePath,
         settings: hosting.settings,

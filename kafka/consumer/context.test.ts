@@ -13,8 +13,8 @@ function fakeMessage(commit: () => void = () => {}): KafkaMessage {
     partition: 2,
     offset: 42n,
     timestamp: 99n,
-    headers: new Map([['h', 'v']]),
-    headerEntries: [['h', 'v']],
+    headers: new Map([['h', Buffer.from('v')]]),
+    headerEntries: [['h', Buffer.from('v')]],
     leaderEpoch: 0,
     metadata: {},
     commit,
@@ -41,7 +41,7 @@ describe('KafkaContext', () => {
     expect(ctx.offset).toBe(42n)
     expect(ctx.key).toBe('k1')
     expect(ctx.value).toEqual({ id: 7 })
-    expect(ctx.headers.get('h')).toBe('v')
+    expect(ctx.headers.get('h')).toEqual(Buffer.from('v'))
     expect(ctx.groupId).toBe('g1')
     expect(ctx.instance).toBe('orders')
     expect(ctx.attempt).toBe(1)

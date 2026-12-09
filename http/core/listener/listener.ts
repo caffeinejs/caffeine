@@ -1,23 +1,13 @@
 import { ErrApplicationStarted, type FeatureConfigureKit } from '@caffeinejs/application'
-import type { InjectionToken } from '@caffeinejs/di'
+import type { NamedToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPSetupContext } from '../../plugin.js'
 import type { ServerConfigurer } from '../../server.js'
 import { ServerDefinition } from '../../server_definition.js'
 import { ErrConfiguration } from '../error/common.js'
-import { HookRegistration } from '../lifecycle/batch.js'
+import { hookPlugin } from '../lifecycle/batch.js'
 import { HookAdder, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
-import {
-  parseUse,
-  type MiddlewareFactory,
-  type MiddlewareOptions,
-  type MiddlewarePath,
-  type MiddlewareResolvable,
-  type MiddlewareTarget,
-  type UsedMiddlewareFn,
-} from '../middleware/middleware.js'
-import { useEntry } from '../middleware/use_list.js'
 import type { AnyRouter } from '../routing/programmatic/programmatic.js'
 import type { ServerSettings } from '../server/settings.js'
 
@@ -27,8 +17,8 @@ import type { ServerSettings } from '../server/settings.js'
  * `app.listener(name, ...)` or `listenersOf(kit).add(name, ...)`.
  *
  * The application builds it the way it builds its own server — the same request context, error handling, cookies
- * and start-up checks — and starts it after its own, closing it after its own. Its plugins and middleware are
- * its own, added here with `use(...)`, `useFn(...)` and the `on…` methods: nothing the application registers on its
+ * and start-up checks — and starts it after its own, closing it after its own. Its plugins are its own, added here
+ * with `use(...)` and the `on…` methods: nothing the application registers on its
  * own server reaches it, an authentication gate included, and neither do the base path and the server callbacks. A
  * router's own plugins and guards, `router.use(...)` or `@Use(...)` and `router.guards(...)` or
  * `@UseGuards(...)`, go wherever the router does.
@@ -80,72 +70,24 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   }
 
   /**
-   * Adds a middleware or a plugin to this server, taking what `app.use(...)` takes, and runs it in the order these
-   * calls are written, middleware and plugins alike, after the framework's head slots (error handling, cookies). A
-   * function is always a middleware; an object, a class or a resolved key with a `register` method has it called at
-   * start-up with the setup context. A path or `{ hook }` applies to a middleware's `handle`: a plugin takes neither,
-   * and an object with both takes them for its `handle` while its `register` covers the whole place. A path is the
-   * server's own: a listener has no base path.
+   * Adds a plugin, or the plugin a container key is bound to, to this server, taking what `app.use(...)` takes, and
+   * runs it in the order these calls are written, after the framework's head slots (error handling, cookies).
    *
    * ```ts
    * .listener('admin', l => l
    *   .use(authentication())
-   *   .use(AuditLog)
-   *   .use('/jobs', kRateLimiter, { hook: 'onBeforeHandler' }))
+   *   .use(kAuditPlugin))
    * ```
    *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
    * @throws ErrPipelineSealed once this server is built.
    */
-  use(target: HTTPPlugin<C>): this
-  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
-    target: UsedMiddlewareFn<V, Conf, R>,
-    options?: MiddlewareOptions,
-  ): this
-  use(target: InjectionToken<HTTPPlugin<C>>): this
-  use(target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
-  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
-    path: MiddlewarePath,
-    target: UsedMiddlewareFn<V, Conf, R>,
-    options?: MiddlewareOptions,
-  ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
-  use(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
-    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#definition.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, false))
-    return this
-  }
-
-  /**
-   * Adds a factory run once at start-up with the setup context, the way `app.useFn(...)` adds one to the application's
-   * own server. A factory that returns nothing installs no middleware.
-   *
-   * ```ts
-   * .listener('admin', l => l.useFn(({ config }) => rateLimit(config.app.adminLimits)))
-   * ```
-   *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
-   * @throws ErrPipelineSealed once this server is built.
-   */
-  useFn(target: HTTPPluginFactory<C>): this
-  useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
-  useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
-  useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
-    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#definition.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
+  use(plugin: HTTPPlugin<C> | NamedToken<HTTPPlugin<C>>): this {
+    this.#definition.uses.add(plugin)
     return this
   }
 
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void {
-    this.#definition.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
+    this.#definition.uses.add(hookPlugin(name, fn as HookFn<HookName>))
   }
 }
 

@@ -2,11 +2,9 @@ import { CaffeineIoC, token } from '@caffeinejs/di'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../application.js'
-import type { IContext } from '../context.js'
-import type { MiddlewareFn, Next } from '../core/middleware/middleware.js'
 import { Router } from '../core/routing/programmatic/programmatic.js'
 import { adapter } from '../platform/adapter.testkit.js'
-import type { HTTPSetupContext } from '../plugin.js'
+import type { HTTPPlugin } from '../plugin.js'
 import { Controller } from './controller.js'
 import { Use } from './use.js'
 import { Get } from './verbs.js'
@@ -18,98 +16,33 @@ import { Get } from './verbs.js'
 
 const trace: string[] = []
 
-const stamp: MiddlewareFn = (ctx, next) => {
-  ctx.header('x-used', '1')
-  next()
+const stamp: HTTPPlugin = ({ server }) => {
+  server.onRequest(ctx => {
+    ctx.header('x-used', '1')
+  })
 }
 
 const mw =
-  (name: string): MiddlewareFn =>
-  (_ctx, next) => {
-    trace.push(name)
-    next()
+  (name: string): HTTPPlugin =>
+  ({ server }) => {
+    server.onRequest(() => {
+      trace.push(name)
+    })
   }
 
-class StampMiddleware {
-  handle(ctx: IContext, next: Next): void {
-    stamp(ctx, next)
-  }
-}
-
-class StampPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.use(stamp)
-  }
-}
-
-const kStamp = token<StampPlugin>('use-test-stamp')
+const kStamp = token<HTTPPlugin>('use-test-stamp')
 
 @Use(stamp)
-@Controller('/fn/used')
-class FnUsed {
+@Controller('/plugin/used')
+class PluginUsed {
   @Get('/')
   get(): string {
     return 'ok'
   }
 }
 
-@Controller('/fn/plain')
-class FnPlain {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Use(new StampMiddleware())
-@Controller('/instance/used')
-class InstanceUsed {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Controller('/instance/plain')
-class InstancePlain {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Use({
-  register({ server }) {
-    server.use(stamp)
-  },
-})
-@Controller('/object/used')
-class ObjectUsed {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Controller('/object/plain')
-class ObjectPlain {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Use(StampPlugin)
-@Controller('/class/used')
-class ClassUsed {
-  @Get('/')
-  get(): string {
-    return 'ok'
-  }
-}
-
-@Controller('/class/plain')
-class ClassPlain {
+@Controller('/plugin/plain')
+class PluginPlain {
   @Get('/')
   get(): string {
     return 'ok'
@@ -133,10 +66,8 @@ class KeyPlain {
   }
 }
 
-@Use({
-  register({ server }) {
-    server.mount(new Router('/m').get('/', () => 'm'))
-  },
+@Use(({ server }) => {
+  server.mount(new Router('/m').get('/', () => 'm'))
 })
 @Controller('/mount/used')
 class MountUsed {
@@ -164,28 +95,13 @@ class OrderUsed {
   }
 }
 
-void [
-  FnUsed,
-  FnPlain,
-  InstanceUsed,
-  InstancePlain,
-  ObjectUsed,
-  ObjectPlain,
-  ClassUsed,
-  ClassPlain,
-  KeyUsed,
-  KeyPlain,
-  MountUsed,
-  MountPlain,
-  OrderUsed,
-]
+void [PluginUsed, PluginPlain, KeyUsed, KeyPlain, MountUsed, MountPlain, OrderUsed]
 
 let app: WebApplication<any, any, any>
 
 beforeAll(async () => {
   const container = new CaffeineIoC()
-  container.bind(StampPlugin, t => t.toClass(StampPlugin))
-  container.bind(kStamp, t => t.toClass(StampPlugin))
+  container.bind(kStamp, t => t.toValue(stamp))
   app = createWebApplication({ adapter: adapter(), container })
   await app.bootstrap()
 })
@@ -204,20 +120,8 @@ describe('@Use', () => {
     return [on.headers.get('x-used'), off.headers.get('x-used')]
   }
 
-  it('runs a (ctx, next) function on its controller only', async () => {
-    expect(await used('fn')).toEqual(['1', null])
-  })
-
-  it('runs a middleware instance on its controller only', async () => {
-    expect(await used('instance')).toEqual(['1', null])
-  })
-
-  it('registers a plugin object on its controller only', async () => {
-    expect(await used('object')).toEqual(['1', null])
-  })
-
-  it('resolves a class on its controller only', async () => {
-    expect(await used('class')).toEqual(['1', null])
+  it('runs a plugin function on its controller only', async () => {
+    expect(await used('plugin')).toEqual(['1', null])
   })
 
   it('resolves a container key on its controller only', async () => {

@@ -39,7 +39,7 @@ export interface IRequest<
   /**
    * The request's path, decoded: without the query, every escape decoded but those of `#`, `$`, `&`, `+`, `,`, `/`,
    * `:`, `;`, `=`, `?`, `@` and `%`, which stay as sent. Like {@link url}, it is without the {@link basePath}. Its
-   * route was matched with it, and every middleware path is compared with it.
+   * route was matched with it.
    */
   get path(): string
 

@@ -13,7 +13,7 @@ import {
   Principal,
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../exempt.js'
@@ -51,13 +51,10 @@ const header = () => Authentication(auth => auth.addStrategy('Header', new Heade
 const byDefault = () => Authorization(authz => authz.requireAuthenticatedByDefault())
 
 /** A route a plugin mounts from its own slot, registered wherever the plugin was written. */
-function pluginRoute(path: string) {
-  return () =>
-    new (class implements HTTPPlugin {
-      register({ server }: HTTPSetupContext): void {
-        server.mount(new Router(path).get('/', ok))
-      }
-    })()
+function pluginRoute(path: string): HTTPPlugin {
+  return ({ server }) => {
+    server.mount(new Router(path).get('/', ok))
+  }
 }
 
 /** What bootstrap rejected with. */
@@ -115,7 +112,7 @@ describe('routes no authentication gate covers', () => {
     const app = createWebApplication({ adapter: adapter() })
       .install(header())
       .install(byDefault())
-      .useFn(pluginRoute('/early-root'))
+      .use(pluginRoute('/early-root'))
       .use(authentication())
 
     try {

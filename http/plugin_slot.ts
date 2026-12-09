@@ -1,4 +1,4 @@
-import { isValidKey, Scopes, type Binding, type ContextKey, type Ctor, type InjectionToken } from '@caffeinejs/di'
+import type { ContextKey, NamedToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from './context.js'
@@ -6,27 +6,21 @@ import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
 import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
-import {
-  isMiddlewareClass,
-  isMiddlewareInstance,
-  isPluginInstance,
-  kMiddlewareHook,
-  parseUse,
-  type Middleware,
-  type MiddlewareFn,
-  type MiddlewareOptions,
-} from './core/middleware/middleware.js'
-import { useEntry, type UseEntry } from './core/middleware/use_list.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
-import { configurationError, kindOf } from './core/server/error.js'
-import type { LevelStep } from './core/server/hooks.js'
+import { configurationError } from './core/server/error.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | 'useFn' | HookName
+type Operation = 'mount' | 'use' | HookName
 
-/** How many `context.server.use(...)` or `context.server.useFn(...)` calls one entry may be nested in. */
+/** How many `context.server.use(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
+
+/**
+ * What `use(...)` takes, as the engine stores it: a plugin, or a container key bound to one. Each `use` takes
+ * `HTTPPlugin<C>` for its own configuration `C`, which one stored type holds only as `any`.
+ */
+export type PluginTarget = HTTPPlugin<any> | NamedToken<HTTPPlugin<any>>
 
 /** The server a slot belongs to, as its owner knows it once the server's settings have resolved. */
 export interface SlotIdentity {
@@ -103,7 +97,7 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     if (this.#identity === undefined) {
       throw new ErrConfiguration(
         errMessage('Cannot read the server of a plugin slot: the slot belongs to no server yet')
-          .solutions('Read it from a plugin\'s "register" or from a "useFn" factory')
+          .solutions('Read it from a plugin')
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )
@@ -124,55 +118,52 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
   }
 
   /**
-   * Resolves a place's entries in the order written with the slot open, each with its own `context.server`, and
-   * returns what the place runs, in that order. `keep` gets each batch in the order the place runs it, the batches of
-   * an entry that fails partway included, so their `onClose` runs in that order.
+   * Runs a place's entries in the order written with the slot open, each with its own `context.server`. `keep` gets
+   * each batch in the order the place runs it, the batches of an entry that fails partway included, so their `onClose`
+   * runs in that order.
    *
-   * @throws ErrConfiguration for an entry that cannot be used, naming `where`.
+   * @throws ErrConfiguration for plugins nested too deep, naming `where`.
    */
   async resolve(
-    entries: readonly UseEntry[],
+    entries: readonly PluginTarget[],
     context: HTTPSetupContext,
     where: string,
     keep: (batch: HookBatch) => void,
-  ): Promise<LevelStep[]> {
-    return this.#during(async () => {
-      const steps: LevelStep[] = []
+  ): Promise<void> {
+    await this.#during(async () => {
       for (const entry of entries) {
-        steps.push(...(await this.#entry(entry, context, where, keep, 0)))
+        await this.#entry(entry, context, where, keep, 0)
       }
-      return steps
     })
   }
 
-  // One entry: its start-up part with its own server, then what that added, then its own middleware part.
+  // One entry: the plugin with its own server, then what it added, in the order it added it.
   async #entry(
-    entry: UseEntry,
+    target: PluginTarget,
     context: HTTPSetupContext,
     where: string,
     keep: (batch: HookBatch) => void,
     depth: number,
-  ): Promise<LevelStep[]> {
+  ): Promise<void> {
     if (depth > MAX_NESTING) {
       throw configurationError(
-        `Cannot use a plugin ${where}: plugins used through "context.server.use(...)" or "context.server.useFn(...)" are nested more than ${MAX_NESTING} deep`,
-        'Remove the "context.server.use(...)" or "context.server.useFn(...)" call through which a plugin uses itself, directly or through another',
-        'Use the plugins one after another from one plugin\'s "register" rather than each from the one before',
+        `Cannot use a plugin ${where}: plugins used through "context.server.use(...)" are nested more than ${MAX_NESTING} deep`,
+        'Remove the "context.server.use(...)" call through which a plugin uses itself, directly or through another',
+        'Use the plugins one after another from one plugin rather than each from the one before',
       )
     }
 
-    // This entry's own server: open while its start-up part runs, refused once it returns, whatever the slot.
+    // This entry's own server: open while the plugin runs, refused once it returns, whatever the slot.
     const server = new EntryServer(this)
     const own: HTTPSetupContext = { ...context, server }
     const run = new EntryRun(own)
     this.#running = run
 
-    const steps: LevelStep[] = []
     let next = 0
     try {
-      let part: Part | undefined
       try {
-        part = await resolveTarget(entry, own, where)
+        const plugin = typeof target === 'function' ? target : context.container.get(target)
+        await plugin(own)
       } finally {
         this.#running = undefined
         server.close()
@@ -182,32 +173,13 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
         const item = run.segments[next]!
         if (item instanceof HookBatch) {
           keep(item)
-          steps.push(item)
         } else {
-          steps.push(...(await this.#entry(item, context, where, keep, depth + 1)))
+          await this.#entry(item, context, where, keep, depth + 1)
         }
       }
-
-      if (part !== undefined) {
-        steps.push({
-          path: entry.path,
-          hook: entry.hook ?? (part.hint === undefined ? undefined : String(part.hint)),
-          handle: part.handle,
-        })
-      } else if (entry.path !== undefined) {
-        throw configurationError(
-          `Cannot apply the path ${JSON.stringify(entry.path)} ${where}: a path applies to a middleware, and what was registered has none of its own`,
-          ...PATH_SOLUTIONS,
-        )
-      } else if (entry.hook !== undefined) {
-        throw configurationError(
-          `Cannot apply the hook point "${entry.hook}" ${where}: a hook point applies to a middleware, and what was registered has none of its own`,
-          'Leave "{ hook }" out: a plugin adds its hooks with the methods named after their points, such as "context.server.onRequest(...)"',
-        )
-      }
     } catch (err) {
-      // What this entry added and never placed: its own batches when its start-up part failed, those after a nested
-      // entry that failed, which kept its own.
+      // What this entry added and never placed: its own batches when the plugin failed, those after a nested entry
+      // that failed, which kept its own.
       for (const item of run.segments.slice(next)) {
         if (item instanceof HookBatch) {
           keep(item)
@@ -215,8 +187,6 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
       }
       throw err
     }
-
-    return steps
   }
 
   mount(...routers: AnyRouter[]): this {
@@ -225,22 +195,13 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
-  use(...args: unknown[]): this {
-    return this.#use('use', args, false)
-  }
-
-  useFn(...args: unknown[]): this {
-    return this.#use('useFn', args, true)
-  }
-
-  #use(operation: Operation, args: unknown[], factory: boolean): this {
-    assertOpen(this.#open, operation)
+  use(plugin: PluginTarget): this {
+    assertOpen(this.#open, 'use')
     if (this.#running === undefined) {
-      throw slotClosed(operation)
+      throw slotClosed('use')
     }
 
-    const parsed = parseUse(args[0], args[1], args[2] as MiddlewareOptions | undefined)
-    this.#running.use(useEntry(parsed.path, parsed.target, parsed.hook, factory))
+    this.#running.use(plugin)
     return this
   }
 
@@ -311,15 +272,9 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
-  use(...args: unknown[]): this {
+  use(plugin: PluginTarget): this {
     assertOpen(this.#open, 'use')
-    this.#slot.use(...args)
-    return this
-  }
-
-  useFn(...args: unknown[]): this {
-    assertOpen(this.#open, 'useFn')
-    this.#slot.useFn(...args)
+    this.#slot.use(plugin)
     return this
   }
 
@@ -331,8 +286,8 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
 
 function slotClosed(operation: Operation): ErrConfiguration {
   const message = errMessage(
-    `Cannot call "server.${operation}" here: a plugin's server operations are open only while it registers`,
-  ).solutions('Call it from a plugin\'s "register" or from a "useFn" factory, on a server, a router or a controller')
+    `Cannot call "server.${operation}" here: a plugin's server operations are open only while it runs`,
+  ).solutions('Call it from a plugin, on a server, a router or a controller')
 
   return new ErrConfiguration(message.reference('@caffeinejs/http', ErrConfiguration).build())
 }
@@ -343,14 +298,9 @@ function assertOpen(open: boolean, operation: Operation): void {
   }
 }
 
-const PATH_SOLUTIONS = [
-  'Use a plugin on a router mounted at that path: "router.use(...)"',
-  'Leave the path and the hook out: a plugin covers the place it is used at',
-]
-
 /** What one running entry has added through `context.server`, in call order. */
 class EntryRun {
-  readonly segments: (HookBatch | UseEntry)[] = []
+  readonly segments: (HookBatch | PluginTarget)[] = []
   readonly #context: HTTPSetupContext
   #batch: HookBatch | undefined
 
@@ -369,141 +319,8 @@ class EntryRun {
   }
 
   /** Records a nested `use` and ends the current batch, so a later hook starts a new one after it. */
-  use(entry: UseEntry): void {
-    this.segments.push(entry)
+  use(target: PluginTarget): void {
+    this.segments.push(target)
     this.#batch = undefined
   }
-}
-
-/** An entry's middleware part: what it runs per request, and the hook point it asks for. */
-type Part = { readonly handle: MiddlewareFn; readonly hint: unknown }
-
-/** Runs the start-up part of one entry and returns its middleware part, or `undefined` when it has none. */
-async function resolveTarget(entry: UseEntry, context: HTTPSetupContext, where: string): Promise<Part | undefined> {
-  const target = entry.target
-
-  if (entry.factory) {
-    const produced: unknown = await (target as (context: HTTPSetupContext) => unknown)(context)
-
-    if (produced === undefined) {
-      return undefined
-    }
-    if (isMiddlewareFunction(produced)) {
-      return { handle: produced, hint: hintOn(target as object) }
-    }
-    if (typeof produced === 'object' && produced !== null) {
-      return runObject(produced, context, hintOn(target as object), 'what the useFn factory returned', where)
-    }
-
-    throw configurationError(
-      `Cannot use what the useFn factory returned ${where}: it returned ${kindOf(produced)}, not a middleware, a plugin or nothing`,
-      'Return a (ctx, next) function, an object with "handle" or "register", or nothing',
-    )
-  }
-
-  if (isMiddlewareFunction(target)) {
-    return { handle: target, hint: hintOn(target) }
-  }
-
-  if (typeof target === 'object' && target !== null) {
-    if (isPluginInstance(target) || isMiddlewareInstance(target)) {
-      return runObject(target, context, hintOn(target.constructor), 'an object', where)
-    }
-    if (!isValidKey(target)) {
-      throw neither('an object', where)
-    }
-  }
-
-  const container = context.container
-  const key = target as InjectionToken<object>
-  const label = typeof key === 'function' ? `class "${key.name}"` : `key "${String(key)}"`
-  // Typed as always found, though it is `undefined` for a key nothing is bound to.
-  const binding = container.getBinding(key) as Binding | undefined
-  // The class the container builds: the bound one, or the key itself when nothing is bound to it.
-  const cls = binding?.type ?? (typeof key === 'function' ? key : undefined)
-  const scope = binding?.scopeID
-
-  const plugin = isPluginClass(cls)
-  if (plugin && scope === Scopes.REQUEST) {
-    throw configurationError(
-      `Cannot run "register" of ${label} ${where}: it is bound per request, and a plugin registers once at start-up`,
-      'Bind it as a singleton or transient to run "register" at start-up',
-      'Keep the request-scoped class a middleware and move its start-up work to a plugin of its own',
-    )
-  }
-
-  // Built at start-up and read by its instance: a plugin class, and a singleton, which is built once whatever its class
-  // or factory, so a `register` written as a field runs. So is a class with no `handle` method on its prototype that is
-  // not bound per request or per use.
-  const fields =
-    typeof cls === 'function' && scope !== Scopes.REQUEST && scope !== Scopes.TRANSIENT && !isMiddlewareClass(cls)
-  const eager = plugin || scope === Scopes.SINGLETON || fields
-  if (!eager && container.hasScopeInGraph(key, Scopes.REQUEST)) {
-    const provider = container.wrap<Middleware>(key as InjectionToken<Middleware>)
-    return {
-      handle: (ctx, next) => provider.get().handle(ctx, next),
-      hint: typeof key === 'function' ? hintOn(key) : undefined,
-    }
-  }
-
-  const instance = container.get<object>(key)
-  return runObject(instance, context, hintOn(instance.constructor), label, where)
-}
-
-/** Runs `register` when the object has one, then returns its `handle` as the middleware part when it has one. */
-async function runObject(
-  object: object,
-  context: HTTPSetupContext,
-  hint: unknown,
-  label: string,
-  where: string,
-): Promise<Part | undefined> {
-  const plugin = isPluginInstance(object)
-
-  if (!plugin && !isMiddlewareInstance(object)) {
-    throw neither(label, where)
-  }
-  if (plugin) {
-    await (object as HTTPPlugin).register(context)
-  }
-  // Read once `register` has run, which may set it, and kept: a later `register` of the same object at another place
-  // sets that place's own.
-  const handle = (object as Partial<Middleware>).handle
-  if (typeof handle === 'function') {
-    return { handle: (ctx, next) => handle.call(object, ctx, next), hint }
-  }
-
-  return undefined
-}
-
-function neither(label: string, where: string): ErrConfiguration {
-  return configurationError(
-    `Cannot use ${label} ${where}: it has neither "handle" nor "register"`,
-    'Give it a "handle(ctx, next)" method to handle requests, or a "register(context)" method to set the server up',
-  )
-}
-
-function hintOn(holder: unknown): unknown {
-  return (holder as { [kMiddlewareHook]?: unknown } | null | undefined)?.[kMiddlewareHook]
-}
-
-/**
- * Whether `ref` is a `(ctx, next)` function rather than a class to resolve: no `handle` or `register` method on its
- * prototype, and not written with `class`, whose instance may carry them as fields.
- */
-function isMiddlewareFunction(ref: unknown): ref is MiddlewareFn {
-  return (
-    typeof ref === 'function' &&
-    !isMiddlewareClass(ref) &&
-    !isPluginClass(ref) &&
-    !/^class\b/.test(Function.prototype.toString.call(ref))
-  )
-}
-
-/** Whether `ref` is a plugin class: its prototype has a `register` method. */
-function isPluginClass(ref: unknown): ref is Ctor<HTTPPlugin> {
-  return (
-    typeof ref === 'function' &&
-    typeof (ref as { prototype?: { register?: unknown } }).prototype?.register === 'function'
-  )
 }

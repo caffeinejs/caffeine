@@ -1,10 +1,10 @@
 import type { Ctor } from '@caffeinejs/di'
 import { type Duration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 
-import type { KafkaMessage } from '../config.js'
+import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
 import { rawOf } from '../consumer/deser.js'
-import { ErrKafkaInvalidBackOff } from '../errors.js'
-import { kSendBytes } from '../symbols.js'
+import { ErrKafkaInvalidDuration } from '../errors.js'
+import { kSend, kSendBytes } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
@@ -20,20 +20,32 @@ export interface RetryPolicy {
 
 const isTimerDuration = (value: Duration): boolean => Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_DELAY
 
+const TIMER_RANGE = 'is not a duration from 0ms to 2147483647ms'
+
 /**
- * Checks the durations of a backoff.
+ * Checks the durations of a backoff. `option` is the path the reader set it under, such as `retry.backoff`.
  *
- * @throws ErrKafkaInvalidBackOff when `delay` or `max` is not a duration from 0ms to 2147483647ms.
+ * @throws ErrKafkaInvalidDuration when `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
-export function assertBackOff(backoff: BackOff | undefined): void {
+export function assertBackOff(backoff: BackOff | undefined, option: string): void {
   if (backoff === undefined) {
     return
   }
   if (!isTimerDuration(backoff.delay)) {
-    throw new ErrKafkaInvalidBackOff('delay', backoff.delay)
+    throw new ErrKafkaInvalidDuration(
+      `${option}.delay`,
+      backoff.delay,
+      TIMER_RANGE,
+      `Set ${option}.delay to a duration such as 500 * Millisecond`,
+    )
   }
   if (backoff.type === 'exponential' && backoff.max !== undefined && !isTimerDuration(backoff.max)) {
-    throw new ErrKafkaInvalidBackOff('max', backoff.max)
+    throw new ErrKafkaInvalidDuration(
+      `${option}.max`,
+      backoff.max,
+      TIMER_RANGE,
+      `Set ${option}.max to a duration such as 500 * Millisecond`,
+    )
   }
 }
 
@@ -127,7 +139,7 @@ export interface DeadLetterOptions {
   /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
-  headers?: (record: KafkaMessage, error: unknown) => Record<string, string>
+  headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
   /**
    * Adds the error's stack trace as the `x-exception-stacktrace` header. Off by default: a stack trace shows the
    * service's file paths and code to anyone who can read the dead-letter topic.
@@ -145,10 +157,10 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     // the source topic, not the last retry tier, and the coordinates are those the first forward stamped.
     const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupId}.DLT`
     const original = (name: string, own: string): string =>
-      (record.topic !== ctx.sourceTopic ? record.headers.get(name) : undefined) ?? own
+      (record.topic !== ctx.sourceTopic ? record.headers.get(name)?.toString() : undefined) ?? own
     const err = error instanceof Error ? error : new Error(String(error))
 
-    const headers: Record<string, string> = {
+    const headers: Record<string, KafkaHeaderValue> = {
       'x-exception-class': err.name,
       'x-exception-message': err.message,
       'x-original-topic': ctx.sourceTopic,
@@ -164,7 +176,7 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     if (raw?.captured) {
       await template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
     } else {
-      await template.sendMessage({ topic, key: record.key, value: record.value, headers })
+      await template[kSend]({ topic, key: record.key, value: record.value, headers })
     }
   }
 }

@@ -5,6 +5,8 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
+  type KafkaConsumerConfig,
+  type KafkaProducerConfig,
   type DeserializationErrorHandler,
   type KafkaAckMode,
   type KafkaClients,
@@ -17,8 +19,9 @@ import {
   resolveConfig,
   type TopicProvisioning,
 } from './config.js'
+import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { ErrKafkaMissingBrokers } from './errors.js'
+import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator } from './health.js'
 import { KafkaLifecycle } from './lifecycle.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
@@ -46,6 +49,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientId?: string
+  #sasl?: KafkaSASLConfig
+  #tls?: boolean | KafkaTLSOptions
+  #producer?: KafkaProducerConfig
+  #consumer?: KafkaConsumerConfig
   #groupId?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
@@ -65,6 +72,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #concurrency?: number
   #maxBuffered?: number
   #onError?: (error: unknown, message: KafkaMessage) => void
+  #onSendError?: (error: ErrKafkaSend) => void
   #health = false
 
   constructor(clients: KafkaClients, name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
@@ -91,6 +99,47 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Client identifier reported to the broker. */
   clientId(clientId: string): this {
     this.#clientId = clientId
+    return this
+  }
+
+  /**
+   * SASL credentials for the producer, every consumer and the admin client. `PLAIN` sends the password as it is:
+   * without {@link tls}, anyone on the network path can read it. Replaces any `sasl` the configuration block sets.
+   */
+  sasl(options: KafkaSASLConfig): this {
+    this.#sasl = options
+    return this
+  }
+
+  /**
+   * TLS for the producer, every consumer and the admin client: `true` with the system's CAs, `false` for none, or the
+   * settings. Takes Node's own TLS options, such as a Buffer `key` or `pfx`, and also `caFile`, `certFile` and
+   * `keyFile`, read once at start-up. `rejectUnauthorized: false` turns certificate checks off, which only code can do:
+   * a configuration block keeps only the PEM fields of `KafkaTLSConfig`. Replaces any `tls` the block sets.
+   *
+   * @example
+   * k.tls({ ca: readFileSync('ca.pem', 'utf8'), certFile: '/etc/kafka/client.pem', keyFile: '/etc/kafka/client.key' })
+   */
+  tls(options: boolean | KafkaTLSOptions): this {
+    this.#tls = options
+    return this
+  }
+
+  /**
+   * Producer settings: `acks`, idempotence, compression, linger and batch size. The producer is idempotent with acks
+   * `all` by default; `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
+   */
+  producer(options: KafkaProducerConfig): this {
+    this.#producer = options
+    return this
+  }
+
+  /**
+   * Consumer settings, for every consumer of this instance: group timeouts and fetch sizes. Replaces any `consumer` the
+   * block sets.
+   */
+  consumer(options: KafkaConsumerConfig): this {
+    this.#consumer = options
     return this
   }
 
@@ -254,6 +303,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
+   * Observes every send of `KafkaTemplate.send`, `sendMessage` and `sendBatch` (and so of `KafkaContext.send`) that
+   * rejects with {@link ErrKafkaSend}, with that error: for logs and metrics. It cannot change the outcome, and it is not
+   * awaited: what it throws, or a promise it returns rejects with, is ignored. Handle a failed send, a fallback
+   * included, where the send is awaited. Retry and dead-letter forwards and `producer()` do not reach it.
+   */
+  onSendError(handler: (error: ErrKafkaSend) => void): this {
+    this.#onSendError = handler
+    return this
+  }
+
+  /**
    * Adds this instance's consumers to the application's readiness check. Off by default.
    *
    * Readiness only, never liveness: restarting the process does not bring a broker back. Each instance decides for
@@ -345,6 +405,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
       {
         brokers,
         clientId: this.#clientId ?? this.#config?.clientId,
+        sasl: this.#sasl ?? this.#config?.sasl,
+        tls: this.#tls ?? tlsFromConfig(this.#config?.tls),
+        producer: this.#producer ?? this.#config?.producer,
+        consumer: this.#consumer ?? this.#config?.consumer,
         groupId: this.#groupId ?? this.#config?.groupId,
         ackMode: this.#ackMode ?? this.#config?.ackMode,
         drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,
@@ -365,6 +429,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         recoverer: this.#recoverer,
         onDeserializationError: this.#onDeserializationError,
         onError: this.#onError,
+        onSendError: this.#onSendError,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )

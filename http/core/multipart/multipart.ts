@@ -114,55 +114,52 @@ export class MultipartBuilder {
  *   `$multipart.stream()` picks.
  */
 export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<MultipartBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new MultipartBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new MultipartBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      const config = builder[kBuild]()
-      const limits = resolveLimits(config, 'build multipart()')
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    const config = builder[kBuild]()
+    const limits = resolveLimits(config, 'build multipart()')
 
-      context.server.onRoute(route => {
-        const where = `serve "${route.methods.join('|')} ${route.url}"`
-        const value = route.options.multipart
-        // Checked wherever it is set, so a bad setting is reported as one on any route.
-        const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
+    context.server.onRoute(route => {
+      const where = `serve "${route.methods.join('|')} ${route.url}"`
+      const value = route.options.multipart
+      // Checked wherever it is set, so a bad setting is reported as one on any route.
+      const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
 
-        const schema = route.route.schema?.body
-        const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
-        const covered =
-          carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
+      const schema = route.route.schema?.body
+      const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
+      const covered = carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
 
-        if (!covered) {
-          // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
-          if (value !== undefined && carriesBody) {
-            throw refusal(
-              where,
-              'multipart() does not cover the route, so its multipart settings never apply',
-              'Remove the multipart setting from the route, or from the router or controller over it',
-              'Drop @Body(...) or .body(...), and declare no body schema or one that holds $t.File() or $t.Files()',
-            )
+      if (!covered) {
+        // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
+        if (value !== undefined && carriesBody) {
+          throw refusal(
+            where,
+            'multipart() does not cover the route, so its multipart settings never apply',
+            'Remove the multipart setting from the route, or from the router or controller over it',
+            'Drop @Body(...) or .body(...), and declare no body schema or one that holds $t.File() or $t.Files()',
+          )
+        }
+        return
+      }
+      checkStreamPicks(route.route.parameters, where)
+
+      // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
+      const hooked = route.options[kMultipart] !== undefined
+      route.options[kMultipart] = own
+      if (!hooked) {
+        // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
+        // a declared length over the limit is refused here.
+        route.onBeforeHandler(ctx => {
+          const req = (ctx as unknown as Context).req
+          if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
+            multipartBody(ctx)
           }
-          return
-        }
-        checkStreamPicks(route.route.parameters, where)
-
-        // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
-        const hooked = route.options[kMultipart] !== undefined
-        route.options[kMultipart] = own
-        if (!hooked) {
-          // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
-          // a declared length over the limit is refused here.
-          route.onBeforeHandler(ctx => {
-            const req = (ctx as unknown as Context).req
-            if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
-              multipartBody(ctx)
-            }
-          })
-        }
-      })
-    },
+        })
+      }
+    })
   }
 }
 

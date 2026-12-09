@@ -1,51 +1,29 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import {
-  Controller,
-  Get,
-  type HTTPPlugin,
-  type HTTPSetupContext,
-  type MiddlewareFn,
-  Prefix,
-  Use,
-  type WebApplication,
-} from '../index.js'
+import { Controller, Get, type HTTPPlugin, Use, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
 /**
- * Scenario: a controller's `@Use(...)` taking an `HTTPPlugin`. Its middleware runs in front of the controller's
- * routes, a path relative to the controller. In a file of its own: every application built here picks up these
+ * Scenario: a controller's `@Use(...)` taking an `HTTPPlugin`. The hooks it adds run in front of the controller's
+ * routes alone. In a file of its own: every application built here picks up these
  * classes.
  */
 
-function stamp(header: string): MiddlewareFn {
-  return (ctx, next) => {
-    ctx.header(header, 'yes')
-    next()
+function marking(header: string, value = 'yes'): HTTPPlugin {
+  return ({ server }) => {
+    server.onRequest(ctx => void ctx.header(header, value))
   }
 }
 
-class Marking implements HTTPPlugin {
-  constructor(
-    private readonly header: string,
-    private readonly value = 'yes',
-  ) {}
-
-  register({ server }: HTTPSetupContext): void {
-    server.onRequest(ctx => void ctx.header(this.header, this.value))
-  }
+const stamping: HTTPPlugin = ({ server }) => {
+  server.onRequest(ctx => {
+    ctx.header('x-all', 'yes')
+  })
 }
 
-class Stamping implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.use(stamp('x-all'))
-    server.use('/sub', stamp('x-sub'))
-  }
-}
-
-@Use(new Marking('x-marking'))
-@Use(new Stamping())
+@Use(marking('x-marking'))
+@Use(stamping)
 @Controller('/ctl')
 class StampedController {
   @Get('/sub')
@@ -59,16 +37,6 @@ class StampedController {
   }
 }
 
-@Use(new Stamping())
-@Prefix('/v1')
-@Controller('/prefixed')
-class PrefixedController {
-  @Get('/sub')
-  sub() {
-    return {}
-  }
-}
-
 @Controller('/plain')
 class PlainController {
   @Get('/')
@@ -77,7 +45,7 @@ class PlainController {
   }
 }
 
-void [StampedController, PrefixedController, PlainController]
+void [StampedController, PlainController]
 
 describe('HTTPPlugin on a controller', () => {
   let app: WebApplication | undefined
@@ -87,27 +55,17 @@ describe('HTTPPlugin on a controller', () => {
     app = undefined
   })
 
-  it("runs its middleware in front of the controller's routes alone, a path relative to the controller", async () => {
+  it("runs its hooks in front of the controller's routes alone", async () => {
     app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const sub = await app.request('/ctl/sub')
     expect(sub.headers.get('x-all')).toBe('yes')
-    expect(sub.headers.get('x-sub')).toBe('yes')
-    // A second plugin on the same controller still installs, ahead of the middleware.
+    // A second plugin on the same controller installs too.
     expect(sub.headers.get('x-marking')).toBe('yes')
 
-    const other = await app.request('/ctl/other')
-    expect(other.headers.get('x-all')).toBe('yes')
-    expect(other.headers.get('x-sub')).toBeNull()
+    expect((await app.request('/ctl/other')).headers.get('x-all')).toBe('yes')
 
     expect((await app.request('/plain')).headers.get('x-all')).toBeNull()
-  })
-
-  it("starts a relative path at the controller's prefix", async () => {
-    app = createWebApplication({ adapter: adapter() })
-    await app.bootstrap()
-
-    expect((await app.request('/v1/prefixed/sub')).headers.get('x-sub')).toBe('yes')
   })
 })

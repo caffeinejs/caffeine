@@ -392,7 +392,7 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
   routes.get('/err-http').handler(() => {
     throw new ErrHTTP(409, 'Conflict', { body: pdf() })
   })
-  routes.get('/gated').handler(() => 'never reached: the middleware answers')
+  routes.get('/gated').handler(() => 'never reached: the hook answers')
   routes.get('/shared').handler(() => shared)
   // Timed, so a request that is never answered fails as a 503 rather than as a hung test.
   routes
@@ -407,8 +407,10 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
 
   const app = createWebApplication({ adapter: adapter() })
     .errorHandling(e => e.globalHandlers(GlobalCatcher))
-    .use('/sites/gated', (ctx: IContext) => {
-      ctx.body(pdf())
+    .onRequest(ctx => {
+      if (ctx.req.path === '/sites/gated') {
+        ctx.body(pdf())
+      }
     })
     .mount(routes, caught)
 
@@ -430,7 +432,7 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
     ['a Responder an asynchronous handler resolves to', '/sites/responder-async'],
     ['a Responder that resolves to the Blob later', '/sites/responder-stored'],
     ['a Responder whose thenable is not a native promise', '/sites/responder-thenable'],
-    ['a middleware that answers before the handler runs', '/sites/gated'],
+    ['a hook that answers before the handler runs', '/sites/gated'],
   ])('sends it from %s', async (_site, path) => {
     await expectPatterned(await app.request(path), { type: PDF })
   })

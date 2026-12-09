@@ -8,7 +8,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
-import { type HTTPPlugin, type HTTPSetupContext, Router } from '../../../index.js'
+import { type HTTPPlugin, Router } from '../../../index.js'
 import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 import { healthProbes } from '../../health/index.js'
 import { accepts } from './accepts.js'
@@ -239,14 +239,13 @@ describe('the lifecycle of a listener', () => {
   // A server that cannot close is reported, and the rest are closed all the same.
   describe('a server that cannot close', () => {
     /** A plugin whose server fails to close with `failure`, once it has stopped listening. */
-    const failingToClose = (failure: Error) => () =>
-      new (class implements HTTPPlugin {
-        register({ server }: HTTPSetupContext): void {
-          server.onClose(() => {
-            throw failure
-          })
-        }
-      })()
+    const failingToClose =
+      (failure: Error): HTTPPlugin =>
+      ({ server }) => {
+        server.onClose(() => {
+          throw failure
+        })
+      }
 
     it('reports a listener that cannot close, the others closed all the same', async () => {
       const failure = new Error('admin cannot close')
@@ -255,7 +254,7 @@ describe('the lifecycle of a listener', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .useFn(failingToClose(failure))
+            .use(failingToClose(failure))
             .mount(jobs()),
         )
         .server(() => ({ listen: listener })) as WebApplication<never, never, unknown, NodeAdapter>
@@ -280,11 +279,11 @@ describe('the lifecycle of a listener', () => {
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
-            .useFn(failingToClose(adminFailure))
+            .use(failingToClose(adminFailure))
             .mount(jobs()),
         )
         .server(() => ({ listen: listener }))
-        .useFn(failingToClose(ownFailure)) as WebApplication<never, never, unknown, NodeAdapter>
+        .use(failingToClose(ownFailure)) as WebApplication<never, never, unknown, NodeAdapter>
 
       await app.run()
 

@@ -14,8 +14,6 @@ import {
   Identity,
   Principal,
   type HTTPPlugin,
-  type HTTPPluginFactory,
-  type HTTPSetupContext,
   Router,
 } from '../../../index.js'
 import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
@@ -54,13 +52,11 @@ class OpsScheme extends BaseAuthenticationHandler<object> {
 }
 
 /** Collects the server each route group is mounted on, as every route registers. */
-class Recording implements HTTPPlugin {
-  constructor(private readonly seen: Array<string | undefined>) {}
-
-  register({ server }: HTTPSetupContext): void {
+function recording(seen: Array<string | undefined>): HTTPPlugin {
+  return ({ server }) => {
     server.onRoute(route => {
       if (route.group.boundTo !== undefined) {
-        this.seen.push(route.group.boundTo)
+        seen.push(route.group.boundTo)
       }
     })
   }
@@ -72,14 +68,14 @@ const operator = { 'x-ops': 'alice:operator' }
  * Two listeners: `admin`, its router authorized behind a gate of its own and with a small body limit, and `metrics`, open and
  * serving the probes. `adminPlugin` is one more plugin on `admin`.
  */
-function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPluginFactory } = {}) {
+function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPlugin } = {}) {
   return createWebApplication({ adapter: adapter() })
     .install(Authentication(a => a.addStrategy('Ops', new OpsScheme()).default('Ops')))
     .listener('admin', l => {
       l.server(() => ({ bodyLimit: 64 * Byte, listen: listener })).use(authentication())
 
       if (adminPlugin !== undefined) {
-        l.useFn(adminPlugin)
+        l.use(adminPlugin)
       }
 
       l.mount(
@@ -172,7 +168,7 @@ describe('several listeners with different settings', () => {
   it('names on every compiled group the server serving it, for whoever reads the route table', async () => {
     const seen: Array<string | undefined> = []
     app = twoServers({
-      adminPlugin: () => new Recording(seen),
+      adminPlugin: recording(seen),
     })
 
     await app.bootstrap()

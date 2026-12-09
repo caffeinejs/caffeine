@@ -1,7 +1,7 @@
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
 import type { IContext } from '../../context.js'
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { BODY_METHODS } from '../server/body.js'
 import { kDecodeBody, type BodyDecoder, type Context } from '../server/context.js'
@@ -71,43 +71,34 @@ export class DecompressionBuilder {
  * `encodings`, or lists no coding.
  */
 export function decompression<C = unknown>(configure?: HTTPPluginConfigurer<DecompressionBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new DecompressionBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new DecompressionBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      return new DecompressionPlugin(builder[kBuild]()).register(context)
-    },
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    return decompressionPlugin(builder[kBuild]())(context)
   }
 }
 
-class DecompressionPlugin implements HTTPPlugin {
-  readonly #codings: readonly ContentCoding[]
-
-  constructor(config: DecompressionConfig) {
-    const where = 'build decompression()'
-    for (const key of Object.keys(config)) {
-      if (key !== 'encodings') {
-        throw refusal(where, `"${key}" is not a decompression setting`, 'Use encodings')
-      }
+function decompressionPlugin(config: DecompressionConfig): HTTPPlugin {
+  const where = 'build decompression()'
+  for (const key of Object.keys(config)) {
+    if (key !== 'encodings') {
+      throw refusal(where, `"${key}" is not a decompression setting`, 'Use encodings')
     }
-
-    const codings = config.encodings === undefined ? CODINGS : codingsOf(config.encodings, 'encodings', where)
-    if (codings.length === 0) {
-      throw refusal(
-        where,
-        '"encodings" lists no coding',
-        "List at least one coding, such as encodings: ['gzip']",
-        'Remove decompression() to decode nothing',
-      )
-    }
-    this.#codings = codings
   }
 
-  register(context: HTTPSetupContext): void {
-    const own = this.#codings
+  const own = config.encodings === undefined ? CODINGS : codingsOf(config.encodings, 'encodings', where)
+  if (own.length === 0) {
+    throw refusal(
+      where,
+      '"encodings" lists no coding',
+      "List at least one coding, such as encodings: ['gzip']",
+      'Remove decompression() to decode nothing',
+    )
+  }
 
+  return context => {
     context.server.onRoute(route => {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 

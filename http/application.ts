@@ -6,26 +6,16 @@ import {
   type FeatureConfigurer,
   type RunInfo,
 } from '@caffeinejs/application'
-import type { ContextKey, InjectionToken } from '@caffeinejs/di'
+import type { ContextKey, NamedToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { CookieBuilder } from './core/cookie/cookie.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { ErrorHandlingBuilder } from './core/error/error.js'
-import { HookRegistration } from './core/lifecycle/batch.js'
+import { hookPlugin } from './core/lifecycle/batch.js'
 import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
-import {
-  parseUse,
-  type MiddlewareFactory,
-  type MiddlewareOptions,
-  type MiddlewarePath,
-  type MiddlewareResolvable,
-  type MiddlewareTarget,
-  type UsedMiddlewareFn,
-} from './core/middleware/middleware.js'
-import { useEntry } from './core/middleware/use_list.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
 import { buildRouting, RouteInventory, type RouteSource } from './core/routing/index.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
@@ -47,7 +37,7 @@ import {
   type AdapterListen,
   type AdapterSettings,
 } from './core/server/hosting.js'
-import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
+import type { HTTPPlugin, HTTPSetupContext } from './plugin.js'
 import type { IServer, ServerAddress, ServerConfigurer, ServerCustomizer } from './server.js'
 import { ServerDefinition, type BasePathConfigurer } from './server_definition.js'
 import { ServerSet } from './servers.js'
@@ -86,8 +76,8 @@ export interface WebApplicationOptions<
  * `Application` handles the container, features, and lifecycle hooks.
  *
  * Configures fluently, and is itself the running instance — there is no separate builder. Features (container
- * binders) are installed with `.install(...)`, in any order; middleware and server plugins are used with `.use(...)`,
- * in the order that matters:
+ * binders) are installed with `.install(...)`, in any order; server plugins are used with `.use(...)`, in the order
+ * that matters:
  *
  * ```ts
  * createWebApplication()
@@ -234,93 +224,31 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.#ownServer().fetch(request, ...runtime)
 
   /**
-   * Adds a middleware or a plugin to the application's own server. Everything `use`, `useFn` and the `on…` methods add
-   * runs in the order these calls are written, middleware and plugins alike, at each hook point, after the framework's
-   * own head slots (error handling, cookies).
+   * Adds a plugin, or the plugin a container key is bound to, to the application's own server. Everything `use` and the
+   * `on…` methods add runs in the order these calls are written, at each hook point, after the framework's own head
+   * slots (error handling, cookies).
    *
-   * A function is always a middleware, `(ctx, next)`: answer the request with `ctx.body()` and do not call `next`. An
-   * object is read by its members: `handle(ctx, next)` makes it a middleware, and an object, a class or a resolved key
-   * with a `register` method has it called at start-up with the setup context, once, as a plugin. A class or a
-   * container key is resolved by the container and read the same way; a key carries no arguments, so a class takes its
-   * settings by injection and a package's plugin takes them at the call, `use(csrf(c => ...))`.
-   *
-   * A path or `{ hook }` applies to a middleware's `handle`: a plugin takes neither, so use it on a router mounted at
-   * that path, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
-   * (`string` or `string[]`) is a literal prefix on whole segments, matched case-sensitively, so `/admin` covers
-   * `/admin` and `/admin/users`, not `/adminx` or `/ADMIN`; a parameter, `*`, a regex, `?` or `#` is refused.
-   * The path only decides whether the middleware runs: it is compared with `ctx.req.path`. `{ hook }` is a request hook
-   * point (`onRequest`, `onBeforeHandler`, `onSend`, `onResponse`, `onError`, `onRequestAborted`, `onRequestEnd`);
-   * `onRequest` by default. A middleware may hint a different hook with {@link kMiddlewareHook}; `{ hook }` on this call
-   * overrides that hint.
+   * A plugin is a function run once at start-up with the setup context. A key is resolved by the container then, and
+   * carries no arguments: a package's plugin takes its settings at the call, `use(csrf(c => ...))`. A key is typed with
+   * the application's configuration, as the plugin it is bound to is.
    *
    * ```ts
-   * app.use(RequestLogger)
-   * app.use('/admin', kRateLimiter, { hook: 'onBeforeHandler' })
+   * const kAuditPlugin = token<HTTPPlugin<AppConfig>>('audit')
+   *
    * app.use(authentication())
+   * app.use(kAuditPlugin)
    * ```
    *
-   * A middleware naming the variables it writes is taken at its word: the routers it ends up in front of are
-   * declared elsewhere, so nothing here checks that they declare the same ones. Nothing is deduplicated: used twice, a
-   * plugin registers twice. A feature is not a plugin: install it with {@link Application.install}.
+   * Nothing is deduplicated: used twice, a plugin runs twice. A feature is not a plugin: install it with
+   * {@link Application.install}.
    *
    * It covers the application's own server alone. A listener has its own: `.listener(name, l => l.use(...))`.
    *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
-  use(target: HTTPPlugin<C>): this
-  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
-    target: UsedMiddlewareFn<V, Conf, R>,
-    options?: MiddlewareOptions,
-  ): this
-  use(target: InjectionToken<HTTPPlugin<C>>): this
-  use(target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
-  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(
-    path: MiddlewarePath,
-    target: UsedMiddlewareFn<V, Conf, R>,
-    options?: MiddlewareOptions,
-  ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable<C>, options?: MiddlewareOptions): this
-  use(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
-    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
+  use(plugin: HTTPPlugin<C> | NamedToken<HTTPPlugin<C>>): this {
     this.assertConfigurable()
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, false))
-    return this
-  }
-
-  /**
-   * Adds a factory run once at start-up with the setup context, the configuration, container and logger, at its
-   * position among the {@link use} calls. It may mount and add with `context.server`, and returns a plugin, a
-   * middleware or nothing; a factory that returns nothing installs no middleware. With a path or `{ hook }` it returns
-   * a middleware.
-   *
-   * This is separate from {@link use} because both a factory and a middleware are functions: a function given to
-   * {@link use} is always a middleware.
-   *
-   * ```ts
-   * app.useFn('/api', ({ config }) => rateLimit(config.limits))
-   * ```
-   *
-   * Like {@link use}, it reaches the application's own server and no listener.
-   *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
-   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
-   */
-  useFn(target: HTTPPluginFactory<C>): this
-  useFn(target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
-  useFn(path: MiddlewarePath, target: MiddlewareFactory<C>, options?: MiddlewareOptions): this
-  useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget<C>,
-    targetOrOptions?: MiddlewareTarget<C> | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
-    this.assertConfigurable()
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#own.uses.add(useEntry(parsed.path, parsed.target, parsed.hook, true))
+    this.#own.uses.add(plugin)
     return this
   }
 
@@ -328,9 +256,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
    * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
    * request hook covers every route the server serves, and a server hook runs at its point, `onRoute` once for each
-   * route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. Unlike
-   * {@link use}'s middleware, a hook has no path and no `next`: it runs at its point, answers with `ctx.body(...)`, and
-   * fails by throwing.
+   * route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
+   * runs at its point, answers with `ctx.body(...)`, and fails by throwing.
    *
    * ```ts
    * // With `started: number` declared on ContextVariableMap.
@@ -538,8 +465,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * path prefix with the request. A listener is served from its root.
    *
    * The server takes the base off a request's path before routing, so everything the application declares stays
-   * written as if it were served from the root: routes from any source, plugin routes such as the health probes,
-   * `app.use(path, …)` paths and fallback-policy exceptions. `ctx.req.path` is that path, `ctx.req.url` that path with
+   * written as if it were served from the root: routes from any source, plugin routes such as the health probes, and
+   * fallback-policy exceptions. `ctx.req.path` is that path, `ctx.req.url` that path with
    * its query, and `ctx.req.basePath` is what was taken off. The redirects this package builds — a sign-in challenge,
    * its return URL, a denied access — add the base back; one a handler builds itself writes
    * `ctx.req.basePath + '/somewhere'`.
@@ -741,7 +668,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
 
   #hook(name: HookName, fn: HookFn<HookName, C>): this {
     this.assertConfigurable()
-    this.#own.uses.add(useEntry(undefined, new HookRegistration(name, fn as HookFn<HookName>), undefined, false))
+    this.#own.uses.add(hookPlugin(name, fn as HookFn<HookName>))
     return this
   }
 }

@@ -116,19 +116,17 @@ void [PickController]
 let bufferedError: Error | undefined
 
 // Reads /pick/buffered's body whole before its handler, as a hook such as idempotency's fingerprint can.
-const bufferFirst: HTTPPlugin = {
-  register(context) {
-    context.server.onRoute(route => {
-      if (route.url === '/pick/buffered') {
-        route.onBeforeHandler(async ctx => {
-          await multipartBody(ctx).formData()
-        })
-        route.onError((_ctx, err) => {
-          bufferedError = err
-        })
-      }
-    })
-  },
+const bufferFirst: HTTPPlugin = context => {
+  context.server.onRoute(route => {
+    if (route.url === '/pick/buffered') {
+      route.onBeforeHandler(async ctx => {
+        await multipartBody(ctx).formData()
+      })
+      route.onError((_ctx, err) => {
+        bufferedError = err
+      })
+    }
+  })
 }
 
 const app = createWebApplication({ adapter: adapter() }).use(multipart()).use(bufferFirst)

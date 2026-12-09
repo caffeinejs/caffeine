@@ -312,11 +312,9 @@ describe('request scope lifetime', () => {
 
       const app = createWebApplication({ adapter: adapter(), container })
         .logger(b => b.use({ ...newNoopLogger(), error }))
-        .use({
-          register({ server, container: kit }) {
-            slot.key = server.contextKey
-            slot.store = kit.get(ContextStorage)
-          },
+        .use(({ server, container: kit }) => {
+          slot.key = server.contextKey
+          slot.store = kit.get(ContextStorage)
         })
         .mount(router)
       await app.bootstrap()

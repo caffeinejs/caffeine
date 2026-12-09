@@ -80,7 +80,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(Authorization(z => z.requireAuthenticatedByDefault()))
       .install(OpenAPI())
 
-      // --- Middleware and plugins, in the order they run.
+      // --- Plugins and hooks, in the order they run.
       //
       // `helmet()` writes the security headers on every answer as it goes out, a 401 included, wherever it is
       // registered. `csrf()` goes ahead of the authentication gate on purpose: what comes after the gate never runs

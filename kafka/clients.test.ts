@@ -1,14 +1,65 @@
-import { Millisecond } from '@caffeinejs/std/duration'
-import { Consumer } from '@platformatic/kafka'
+import { Console } from 'node:console'
+import { generateKeyPairSync } from 'node:crypto'
+import { PassThrough } from 'node:stream'
+import { createSecureContext } from 'node:tls'
+import { inspect } from 'node:util'
+
+import { KiB, MiB } from '@caffeinejs/std/bytes'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+import { testTLS } from '@caffeinejs/testing/tls'
+import {
+  Admin,
+  AuthenticationError,
+  Consumer,
+  MultipleErrors,
+  NetworkError,
+  ProtocolError,
+  UserError,
+} from '@platformatic/kafka'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { defaultDeserializers, defaultKafkaClients, defaultSerializers } from './clients.js'
-import { resolveConfig } from './config.js'
+import {
+  authenticationFailure,
+  connectionOptions,
+  consumerOptions,
+  defaultDeserializers,
+  defaultKafkaClients,
+  defaultSerializers,
+  headerValueDeserializer,
+  headerValueSerializer,
+  producerOptions,
+  sendFailure,
+} from './clients.js'
+import { type KafkaSettings, resolveConfig } from './config.js'
+import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
 
-const config = resolveConfig(
-  { brokers: '127.0.0.1:9092' },
-  { serializers: defaultSerializers, deserializers: defaultDeserializers },
-)
+const PASSWORD = 'clients-test-password'
+const PASSPHRASE = 'clients-test-passphrase'
+
+// An encrypted EC key: a real one, since the TLS key is loaded, not passed on as text.
+const KEY = generateKeyPairSync('ec', {
+  namedCurve: 'prime256v1',
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: PASSPHRASE },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+}).privateKey
+const KEY_BODY = KEY.split('\n')[1]!
+
+// What `console.dir` prints, with Node's defaults: it skips a custom inspection hook.
+function dir(value: unknown): string {
+  const out = new PassThrough()
+  let printed = ''
+  out.on('data', chunk => (printed += String(chunk)))
+  new Console(out).dir(value, { depth: Infinity })
+  return printed
+}
+
+const resolve = (settings: Omit<KafkaSettings, 'brokers'> = {}) =>
+  resolveConfig(
+    { brokers: '127.0.0.1:9092', ...settings },
+    { serializers: defaultSerializers, deserializers: defaultDeserializers },
+  )
+
+const config = resolve()
 
 // The real library consumer, with only its `consume` watched: what matters is the options the adapter hands it.
 const consumeWith = async (autocommit: boolean | number) => {
@@ -37,5 +88,429 @@ describe('defaultKafkaClients consumer', () => {
     const consume = await consumeWith(false)
 
     expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ autocommit: false }))
+  })
+
+  it('consumes with the fixed header codec, whatever the key and value deserializers', async () => {
+    const consume = await consumeWith(false)
+
+    const [options] = consume.mock.calls[0] as [{ deserializers: Record<string, unknown> }]
+    expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
+  })
+})
+
+describe('client options', () => {
+  const secured = resolve({
+    sasl: { mechanism: 'SCRAM-SHA-256', username: 'u', password: PASSWORD },
+    tls: { ca: 'ca-text' },
+    clientId: 'svc',
+  })
+
+  it('shares one connection shape across producer, consumer and admin', () => {
+    const shared = connectionOptions(secured)
+
+    expect(shared).toMatchObject({
+      clientId: 'svc',
+      bootstrapBrokers: ['127.0.0.1:9092'],
+      sasl: { mechanism: 'SCRAM-SHA-256', username: 'u' },
+      tls: { ca: 'ca-text' },
+    })
+    for (const options of [producerOptions(secured), consumerOptions(secured, 'g')]) {
+      expect(options.sasl).toBe(shared.sasl)
+      expect(options.tls).toBe(shared.tls)
+    }
+  })
+
+  it('rounds durations up to whole milliseconds', () => {
+    const tuned = resolve({
+      producer: { linger: 100.5 * Millisecond },
+      consumer: {
+        heartbeatInterval: 100.5 * Millisecond,
+        sessionTimeout: 200.5 * Millisecond,
+        rebalanceTimeout: 300.5 * Millisecond,
+        fetchMaxWait: 400.5 * Millisecond,
+      },
+    })
+
+    expect(producerOptions(tuned).linger).toBe(101)
+    expect(consumerOptions(tuned, 'g')).toMatchObject({
+      heartbeatInterval: 101,
+      sessionTimeout: 201,
+      rebalanceTimeout: 301,
+      maxWaitTime: 401,
+    })
+  })
+
+  it('hands the library durations in milliseconds', () => {
+    expect(consumerOptions(resolve({ consumer: { sessionTimeout: 45 * Second } }), 'g')).toMatchObject({
+      sessionTimeout: 45_000,
+    })
+  })
+
+  it('gives a fetch request the time fetchMaxWait lets the broker hold it, and more', () => {
+    const options = consumerOptions(resolve({ consumer: { fetchMaxWait: 200 * Second } }), 'g')
+
+    expect(options).toMatchObject({ maxWaitTime: 200_000, requestTimeout: 230_000 })
+  })
+
+  it("still gives a group join the library's default rebalance time when only fetchMaxWait is set", () => {
+    const options = consumerOptions(resolve({ consumer: { fetchMaxWait: 5 * Second } }), 'g')
+
+    // The library's default rebalanceTimeout is 102 seconds, and a join may take that long.
+    expect(options).toMatchObject({ maxWaitTime: 5_000, requestTimeout: 132_000 })
+  })
+
+  it('gives a group join the time rebalanceTimeout lets the coordinator hold it, and more', () => {
+    const options = consumerOptions(
+      resolve({ consumer: { rebalanceTimeout: 120 * Second, fetchMaxWait: 5 * Second } }),
+      'g',
+    )
+
+    expect(options).toMatchObject({ rebalanceTimeout: 120_000, requestTimeout: 150_000 })
+  })
+
+  it('times a request out after the rebalance wait alone when fetchMaxWait is unset', () => {
+    const options = consumerOptions(resolve({ consumer: { rebalanceTimeout: 200 * Second } }), 'g')
+
+    expect(options).toMatchObject({ requestTimeout: 230_000 })
+    expect(Object.keys(options)).not.toContain('maxWaitTime')
+  })
+
+  it('leaves the request timeout to the library when neither fetchMaxWait nor rebalanceTimeout is set', () => {
+    expect(Object.keys(consumerOptions(config, 'g'))).not.toContain('requestTimeout')
+  })
+
+  it('still hands the clients every secret: the password through a function, the key in a secure context', () => {
+    const keyed = connectionOptions(
+      resolve({
+        sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD },
+        tls: { key: KEY, passphrase: PASSPHRASE },
+      }),
+    )
+
+    const password = keyed.sasl?.password
+    expect(typeof password).toBe('function')
+    expect((password as () => string)()).toBe(PASSWORD)
+    expect(keyed.tls?.secureContext).toBeDefined()
+  })
+
+  const bundle = testTLS()
+  const tlsInputs = [
+    ['a key and its passphrase', { key: KEY, passphrase: PASSPHRASE }, [PASSPHRASE, KEY_BODY]],
+    [
+      'a secure context given beside the key, its passphrase and a pfx',
+      {
+        secureContext: createSecureContext({ key: KEY, passphrase: PASSPHRASE }),
+        key: KEY,
+        passphrase: PASSPHRASE,
+        pfx: Buffer.from('pfx-marker'),
+      },
+      [PASSPHRASE, KEY_BODY, 'pfx-marker'],
+    ],
+    [
+      'a PEM bundle given as both key and cert',
+      { key: `${bundle.key}\n${bundle.cert}`, cert: `${bundle.key}\n${bundle.cert}` },
+      [bundle.key.split('\n')[1]!],
+    ],
+  ] as const
+
+  it.each(tlsInputs)(
+    'prints no secret from the producer the template exposes, even with console.dir, given %s',
+    async (_name, tls, secrets) => {
+      const keyed = resolve({ sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD }, tls })
+      const producer = defaultKafkaClients.createProducer(keyed)
+      try {
+        for (const printed of [dir(producer), inspect(producer, { depth: Infinity, showHidden: true })]) {
+          expect(printed).not.toContain(PASSWORD)
+          for (const secret of secrets) {
+            expect(printed).not.toContain(secret)
+          }
+        }
+      } finally {
+        await producer.close(true)
+      }
+    },
+  )
+
+  it('passes sizes as bytes', () => {
+    const tuned = resolve({
+      producer: { maxBatchSize: 64 * KiB },
+      consumer: { fetchMinSize: 1 * KiB, fetchMaxSize: 8 * MiB, fetchMaxPartitionSize: 2 * MiB },
+    })
+
+    expect(producerOptions(tuned).batchMaxBytes).toBe(65_536)
+    expect(consumerOptions(tuned, 'g')).toMatchObject({
+      minBytes: 1024,
+      maxBytes: 8_388_608,
+      maxBytesPerPartition: 2_097_152,
+    })
+  })
+
+  it('leaves unset tuning to the library', () => {
+    const producer = producerOptions(config)
+    const consumer = consumerOptions(config, 'g')
+
+    expect(Object.keys(producer)).not.toContain('linger')
+    expect(Object.keys(producer)).not.toContain('batchMaxBytes')
+    for (const key of ['sessionTimeout', 'rebalanceTimeout', 'heartbeatInterval', 'maxWaitTime', 'minBytes']) {
+      expect(Object.keys(consumer)).not.toContain(key)
+    }
+  })
+
+  it('gives the idempotent producer three retries, so a send in an outage rejects', () => {
+    expect(producerOptions(config)).toMatchObject({ idempotent: true, retries: 3, compression: 'none' })
+  })
+
+  it('writes header keys as text and values with the header codec', () => {
+    const { serializers } = producerOptions(config)
+
+    expect(serializers?.headerValue).toBe(headerValueSerializer)
+  })
+})
+
+describe('header codec', () => {
+  it('encodes a string header as UTF-8 and passes a Buffer through', () => {
+    const bytes = Buffer.from([0, 255])
+
+    expect(headerValueSerializer('é')).toEqual(Buffer.from('é', 'utf8'))
+    expect(headerValueSerializer(bytes)).toBe(bytes)
+    expect(headerValueSerializer(undefined)).toBe(undefined)
+  })
+
+  it('copies a consumed header value', () => {
+    const bytes = Buffer.from([1, 2, 3])
+
+    const copy = headerValueDeserializer(bytes)
+    // The fetch buffer the bytes came from is reused: the copy keeps what was read.
+    bytes.fill(0)
+
+    expect(copy).toEqual(Buffer.from([1, 2, 3]))
+    expect(headerValueDeserializer(undefined)).toBe(undefined)
+  })
+})
+
+describe('sendFailure', () => {
+  // The reason a failed send gives in its first line: never the error's own message, which may quote a record.
+  it.each([
+    ['a broker error', new MultipleErrors('produce failed 4 times.', [new ProtocolError(6)]), 'NOT_LEADER_OR_FOLLOWER'],
+    ['an unreachable broker', new NetworkError('Connection to 127.0.0.1:9092 failed.'), 'the broker cannot be reached'],
+    ['any other error', new UserError('cannot write secret-value'), 'the producer rejected the records'],
+  ])('names %s without its message', (_case, error, expected) => {
+    expect(sendFailure(error)).toBe(expected)
+  })
+})
+
+describe('defaultKafkaClients admin', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const withAdmin = async (
+    run: (admin: ReturnType<NonNullable<typeof defaultKafkaClients.createAdmin>>) => unknown,
+  ) => {
+    const admin = defaultKafkaClients.createAdmin!(config)
+    try {
+      return await run(admin)
+    } finally {
+      await admin.close()
+    }
+  }
+
+  it('ignores a topic that already exists', async () => {
+    vi.spyOn(Admin.prototype, 'createTopics').mockRejectedValue(
+      new MultipleErrors('Creating topics failed.', [new ProtocolError(36)]),
+    )
+
+    await withAdmin(admin =>
+      expect(admin.createTopics([{ topic: 't', partitions: 1, replicas: 1 }])).resolves.toBeUndefined(),
+    )
+  })
+
+  it('reports a topic the client may not create', async () => {
+    const failure = new MultipleErrors('Creating topics failed.', [new ProtocolError(29)])
+    vi.spyOn(Admin.prototype, 'createTopics').mockRejectedValue(failure)
+
+    const error = await withAdmin(admin =>
+      admin.createTopics([{ topic: 't', partitions: 1, replicas: 1 }]).catch((reason: unknown) => reason),
+    )
+
+    expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_TOPIC_PROVISIONING', cause: failure })
+    expect((error as Error).cause).toBe(failure)
+  })
+
+  it('rethrows a refused SASL handshake as it came, for start-up to report', async () => {
+    const refused = new NetworkError('Connection to 127.0.0.1:9094 failed.', {
+      cause: new AuthenticationError('SASL authentication failed.'),
+    })
+    vi.spyOn(Admin.prototype, 'createTopics').mockRejectedValue(refused)
+    vi.spyOn(Admin.prototype, 'metadata').mockRejectedValue(refused)
+
+    const created = await withAdmin(admin =>
+      admin.createTopics([{ topic: 't', partitions: 1 }]).catch((reason: unknown) => reason),
+    )
+    const counted = await withAdmin(admin => admin.partitionCounts!(['t']).catch((reason: unknown) => reason))
+
+    expect(created).toBe(refused)
+    expect(counted).toBe(refused)
+  })
+
+  it.each([
+    [
+      'the library message, without its period',
+      new NetworkError('Connection to 127.0.0.1:9092 failed.'),
+      'Connection to 127.0.0.1:9092 failed',
+    ],
+    ['a thrown value that is not an error', 'refused', 'refused'],
+  ])('names %s when no broker error id says what failed', async (_name, failure, reason) => {
+    vi.spyOn(Admin.prototype, 'createTopics').mockRejectedValue(failure)
+
+    const error = await withAdmin(admin =>
+      admin.createTopics([{ topic: 't', partitions: 1 }]).catch((thrown: unknown) => thrown),
+    )
+
+    expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+    // The reason is only observable in the first line.
+    expect((error as Error).message.split('\n')[0]).toBe(`Cannot create Kafka topic "t": ${reason}`)
+  })
+
+  it('leaves out a topic the metadata answer does not list', async () => {
+    vi.spyOn(Admin.prototype, 'metadata').mockResolvedValue({ topics: new Map() } as never)
+
+    const counts = await withAdmin(admin => admin.partitionCounts!(['t']))
+
+    expect(counts).toEqual(new Map())
+  })
+
+  it('leaves the replication factor to the broker when unset', async () => {
+    const create = vi.spyOn(Admin.prototype, 'createTopics').mockResolvedValue([])
+
+    await withAdmin(admin => admin.createTopics([{ topic: 't', partitions: 2 }]))
+
+    expect(create).toHaveBeenCalledExactlyOnceWith({ topics: ['t'], partitions: 2 })
+  })
+
+  it('creates a topic with the configured replication factor', async () => {
+    const create = vi.spyOn(Admin.prototype, 'createTopics').mockResolvedValue([])
+
+    await withAdmin(admin => admin.createTopics([{ topic: 't', partitions: 2, replicas: 3 }]))
+
+    expect(create).toHaveBeenCalledExactlyOnceWith({ topics: ['t'], partitions: 2, replicas: 3 })
+  })
+
+  it('reads the partition count of each topic, skipping unknown ones', async () => {
+    vi.spyOn(Admin.prototype, 'metadata').mockImplementation((async (options: { topics: string[] }) => {
+      if (options.topics[0] === 'missing') {
+        throw new UserError('Unknown topic missing.')
+      }
+      return { topics: new Map([['known', { partitionsCount: 6 }]]) }
+    }) as never)
+
+    const counts = await withAdmin(admin => admin.partitionCounts!(['known', 'missing']))
+
+    expect(counts).toEqual(new Map([['known', 6]]))
+  })
+
+  it.each([
+    ['a user error other than an unknown topic', new UserError('Something else.')],
+    ['a topic whose metadata it may not read', new MultipleErrors('Metadata failed.', [new ProtocolError(29)])],
+  ])('reports %s', async (_name, failure) => {
+    vi.spyOn(Admin.prototype, 'metadata').mockRejectedValue(failure)
+
+    const error = await withAdmin(admin => admin.partitionCounts!(['t']).catch((reason: unknown) => reason))
+
+    expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+    expect((error as Error).cause).toBe(failure)
+  })
+
+  // Let every promise chain that can run, run: the second topic's failure has landed after it.
+  const settle = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
+
+  it('creates every topic and reports the first failure in topic order, not in completion order', async () => {
+    const first = Promise.withResolvers<never>()
+    const create = vi
+      .spyOn(Admin.prototype, 'createTopics')
+      .mockImplementation(((options: { topics: string[] }) =>
+        options.topics[0] === 'first'
+          ? first.promise
+          : Promise.reject(new MultipleErrors('Creating topics failed.', [new ProtocolError(29)]))) as never)
+
+    const error = await withAdmin(async admin => {
+      let settled = false
+      const outcome = admin
+        .createTopics([
+          { topic: 'first', partitions: 1 },
+          { topic: 'second', partitions: 1 },
+        ])
+        .catch((reason: unknown) => reason)
+        .finally(() => (settled = true))
+      await settle()
+      // Both requests are out at once; the second failed first, and nothing is reported while the first is pending.
+      expect(create).toHaveBeenCalledTimes(2)
+      expect(settled).toBe(false)
+      first.reject(new MultipleErrors('Creating topics failed.', [new ProtocolError(31)]))
+      return outcome
+    })
+
+    expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+    // The topic and the reason are only observable in the first line.
+    expect((error as Error).message.split('\n')[0]).toBe(
+      'Cannot create Kafka topic "first": CLUSTER_AUTHORIZATION_FAILED',
+    )
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads every partition count and reports the first failure in topic order, not in completion order', async () => {
+    const first = Promise.withResolvers<never>()
+    const metadata = vi
+      .spyOn(Admin.prototype, 'metadata')
+      .mockImplementation(((options: { topics: string[] }) =>
+        options.topics[0] === 'first'
+          ? first.promise
+          : Promise.reject(new MultipleErrors('Metadata failed.', [new ProtocolError(29)]))) as never)
+
+    const error = await withAdmin(async admin => {
+      let settled = false
+      const outcome = admin.partitionCounts!(['first', 'second'])
+        .catch((reason: unknown) => reason)
+        .finally(() => (settled = true))
+      await settle()
+      expect(metadata).toHaveBeenCalledTimes(2)
+      expect(settled).toBe(false)
+      first.reject(new MultipleErrors('Metadata failed.', [new ProtocolError(31)]))
+      return outcome
+    })
+
+    expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+    expect((error as Error).message.split('\n')[0]).toBe(
+      'Cannot read the partition count of Kafka topic "first": CLUSTER_AUTHORIZATION_FAILED',
+    )
+    expect(metadata).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('authenticationFailure', () => {
+  const sasl = resolve({ sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD } })
+  const refused = new NetworkError('Connection to 127.0.0.1:9094 failed.', {
+    cause: new AuthenticationError('SASL authentication failed.'),
+  })
+
+  it('maps a refused SASL handshake to ErrKafkaAuthentication, naming no credential', () => {
+    const error = authenticationFailure(refused, sasl)
+
+    expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
+    expect((error as Error).cause).toBe(refused)
+    expect((error as Error).message).not.toContain(PASSWORD)
+    expect((error as Error).message).not.toContain('"u"')
+  })
+
+  it('leaves a non-authentication error unchanged', () => {
+    const other = new NetworkError('Connection to 127.0.0.1:9094 failed.')
+
+    expect(authenticationFailure(other, sasl)).toBe(other)
+  })
+
+  it('leaves an error unchanged when the instance uses no SASL', () => {
+    expect(authenticationFailure(refused, config)).toBe(refused)
   })
 })

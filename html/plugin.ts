@@ -17,23 +17,11 @@ import type { HTMLDefaults } from './config.js'
  * ```
  */
 export function html<C = unknown>(options?: (context: HTTPSetupContext<C>) => Partial<HTMLDefaults>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      return new HTMLPlugin(options?.(context) ?? {}).register(context)
-    },
-  }
+  return context => htmlPlugin(options?.(context) ?? {})(context)
 }
 
-class HTMLPlugin implements HTTPPlugin {
-  readonly #settings: Partial<HTMLDefaults>
-
-  constructor(settings: Partial<HTMLDefaults>) {
-    this.#settings = settings
-  }
-
-  register({ server }: HTTPSetupContext): void {
-    const settings = this.#settings
-
+function htmlPlugin(settings: Partial<HTMLDefaults>): HTTPPlugin {
+  return ({ server }) => {
     server.onRoute(route => {
       const declared = route.options.html
       route.options.html = { ...declared, autoDoctype: declared?.autoDoctype ?? settings.autoDoctype ?? true }

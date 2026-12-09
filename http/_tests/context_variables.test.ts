@@ -2,7 +2,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Args, Catch, type IContext, Controller, Get, type MiddlewareFn, Router, $p } from '../index.js'
+import { Args, Catch, type IContext, Controller, Get, type RequestHook, Router, $p } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
 declare module '../context.js' {
@@ -58,25 +58,23 @@ class StateController {
 }
 void [StateController]
 
-/** Writes the tenant off a header, which is the shape a real tenancy middleware has. */
-const tenancy: MiddlewareFn<Vars> = (ctx, next) => {
+/** Writes the tenant off a header, which is the shape a real tenancy hook has. */
+const tenancy: RequestHook<Vars> = ctx => {
   const header = ctx.req.header('x-tenant')
 
   if (header !== undefined) {
     ctx.vars.set('tenant', header)
   }
-
-  return next()
 }
 
 function newApp() {
   const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() })
-  app.use(tenancy, { hook: 'onRequest' })
+  app.onRequest(tenancy as unknown as RequestHook)
   return app
 }
 
 describe('request variables', () => {
-  it('carries a value from a middleware to the handler', async () => {
+  it('carries a value from a hook to the handler', async () => {
     const application = newApp()
     await application.bootstrap()
 
@@ -87,7 +85,7 @@ describe('request variables', () => {
     await application.close()
   })
 
-  it('reads undefined on a request no middleware wrote to', async () => {
+  it('reads undefined on a request no hook wrote to', async () => {
     const application = newApp()
     await application.bootstrap()
 
@@ -153,10 +151,8 @@ describe('request variables', () => {
 
   it('carries a value an extension declared into a router that declared none', async () => {
     const application = newApp()
-      .use({
-        register({ server }) {
-          server.onRequest(ctx => ctx.vars.set('testRequestTag', 'a1'))
-        },
+      .use(({ server }) => {
+        server.onRequest(ctx => ctx.vars.set('testRequestTag', 'a1'))
       })
       .mount(new Router('/tagged').get('/', ctx => ({ tag: ctx.vars.testRequestTag ?? null })))
     await application.bootstrap()

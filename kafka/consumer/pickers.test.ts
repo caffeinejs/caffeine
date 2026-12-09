@@ -9,4 +9,8 @@ describe('kafka pickers', () => {
     expect($k.header('trace')).toEqual({ type: 'kafka:header', name: 'trace' })
     expect($k.message()).toEqual({ type: 'kafka:message' })
   })
+
+  it('describes a header-bytes pick', () => {
+    expect($k.headerBytes('x')).toEqual({ name: 'x', type: 'kafka:header-bytes' })
+  })
 })

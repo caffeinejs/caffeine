@@ -22,39 +22,16 @@ afterEach(async () => {
 })
 
 describe('the fetch application', () => {
-  it.each<[string, (app: FetchApp) => unknown, string]>([
-    [
-      'a factory returning a number',
-      a => a.useFn((() => 42) as never),
-      "Cannot use what the useFn factory returned on the application's own server: it returned a number",
-    ],
-  ])('refuses %s at start-up', async (_what, configure, message) => {
+  it('runs a request hook, from the application and from a plugin', async () => {
     app = createWebApplication()
-    configure(app)
-
-    const booting = app.bootstrap()
-
-    await expect(booting).rejects.toThrow(ErrConfiguration)
-    await expect(booting).rejects.toThrow(message)
-  })
-
-  it('runs a context middleware, from the application and from a plugin', async () => {
-    app = createWebApplication()
-      .use((ctx, next) => {
+      .onRequest(ctx => {
         ctx.header('x-app', '1')
-        next()
       })
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register(context: Parameters<HTTPPlugin['register']>[0]): void {
-              context.server.use((ctx, next) => {
-                ctx.header('x-plugin', '1')
-                next()
-              })
-            }
-          })(),
-      )
+      .use(context => {
+        context.server.onRequest(ctx => {
+          ctx.header('x-plugin', '1')
+        })
+      })
       .mount(new Router('/x').get('/').handler(() => 'x'))
     await app.bootstrap()
 
@@ -66,14 +43,9 @@ describe('the fetch application', () => {
   })
 
   it('accepts an HTTPPlugin that mounts a router', async () => {
-    app = createWebApplication().useFn(
-      () =>
-        new (class implements HTTPPlugin {
-          register(context: Parameters<HTTPPlugin['register']>[0]): void {
-            context.server.mount(new Router('/mounted').get('/').handler(() => 'mounted'))
-          }
-        })(),
-    )
+    app = createWebApplication().use(context => {
+      context.server.mount(new Router('/mounted').get('/').handler(() => 'mounted'))
+    })
     await app.bootstrap()
 
     const res = await app.fetch(new Request('http://localhost/mounted'))
@@ -546,10 +518,8 @@ describe('Fetch host background work', () => {
 
 /** A plugin that hands `slot` the key of the request frame's slot and the storage carrying the frame. */
 function frameSlot(slot: { key: ContextKey<IContext>; store: ContextStorage }): HTTPPlugin {
-  return {
-    register({ server, container }) {
-      slot.key = server.contextKey
-      slot.store = container.get(ContextStorage)
-    },
+  return ({ server, container }) => {
+    slot.key = server.contextKey
+    slot.store = container.get(ContextStorage)
   }
 }

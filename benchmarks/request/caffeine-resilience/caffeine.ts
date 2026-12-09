@@ -106,9 +106,8 @@ const app = createWebApplication({ adapter: node() })
   )
   .install(ResilienceHTTP())
 
-app.use((ctx, next) => {
+app.onRequest(ctx => {
   ctx.header('x-request-id', Math.random().toString(36).slice(2))
-  return next()
 })
 
 await app.run({ port: PORT, host: '0.0.0.0' })

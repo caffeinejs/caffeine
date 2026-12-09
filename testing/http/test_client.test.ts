@@ -156,9 +156,8 @@ describe('testClient()', () => {
       const seen: string[] = []
       await using client = testClient(newPets())
 
-      client.$app.use(async (ctx, next) => {
+      client.$app.onRequest(ctx => {
         seen.push(ctx.req.url)
-        return next()
       })
 
       await client.pets.get()

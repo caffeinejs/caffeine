@@ -14,14 +14,7 @@ import { CaffeineIoC, contextKey, type ContextKey, ContextStorage, type Executio
 import { describe, it, expect, expectTypeOf } from 'vitest'
 
 import { createWebApplication } from './application.js'
-import {
-  ErrConfiguration,
-  type HTTPPlugin,
-  Router,
-  type HTTPPluginConfigurer,
-  type HTTPPluginFactory,
-  type IContext,
-} from './index.js'
+import { type HTTPPlugin, Router, type HTTPPluginConfigurer, type IContext } from './index.js'
 import { adapter } from './platform/adapter.testkit.js'
 
 // A sentinel the feature's configurer binds into the container so a test can prove the feature rode
@@ -93,90 +86,17 @@ describe('WebApplication.install()', () => {
 })
 
 describe('WebApplication.use()', () => {
-  // The compiler already refuses these; the runtime error is for a feature smuggled past it, refused at the call
-  // rather than at start-up.
-  it('refuses a feature, naming it and pointing at .install()', () => {
-    // @ts-expect-error a feature is not a plugin
-    expect(() => createWebApplication({ adapter: adapter() }).use(probe())).toThrow(ErrConfiguration)
-    // @ts-expect-error a feature is not a plugin
-    expect(() => createWebApplication({ adapter: adapter() }).use(probe())).toThrow(
-      'Cannot register feature "probe" with use(...): a feature is not a server plugin',
-    )
-  })
-
-  it('refuses a value that is neither a middleware nor a plugin', async () => {
-    const app = createWebApplication({ adapter: adapter() }).use({ not: 'a-plugin' } as never)
-
-    try {
-      await expect(app.bootstrap()).rejects.toThrow(
-        /^Cannot use an object on the application's own server: it has neither "handle" nor "register"/,
-      )
-    } finally {
-      await app.close()
-    }
-  })
-
-  // Read naively, the feature check would throw a `TypeError` here before the refusal could name the value.
-  it('refuses null and undefined the same way', () => {
-    // @ts-expect-error null is not a middleware or a plugin
-    expect(() => createWebApplication({ adapter: adapter() }).use(null)).toThrow('Cannot register null with use(...)')
-    // @ts-expect-error undefined is not a middleware or a plugin
-    expect(() => createWebApplication({ adapter: adapter() }).use(undefined)).toThrow(
-      'Cannot register undefined with use(...)',
-    )
-  })
-
-  it('accepts an object with register as a plugin', async () => {
-    let registered = 0
-    const app = createWebApplication({ adapter: adapter() }).use({
-      register() {
-        registered++
-      },
-    })
-
-    try {
-      await app.bootstrap()
-      expect(registered).toBe(1)
-    } finally {
-      await app.close()
-    }
-  })
-
-  it('registers the plugin a useFn factory returns', async () => {
-    const trace: string[] = []
-    const app = createWebApplication({ adapter: adapter() })
-      .useFn(() => {
-        trace.push('built')
-        return {
-          register({ server }) {
-            server.onRequest(() => void trace.push('p'))
-          },
-        }
-      })
-      .mount(new Router('/x').get('/', () => 'x'))
-
-    try {
-      await app.bootstrap()
-      await app.request('/x')
-      expect(trace).toEqual(['built', 'p'])
-    } finally {
-      await app.close()
-    }
-  })
-
   it('hands a plugin the slot of the request frame, so code outside a hook finds the request being served', async () => {
     let seen = false
     let storage: ContextStorage | undefined
     const app = createWebApplication({ adapter: adapter() })
-      .use({
-        register({ server, container }) {
-          const key = server.contextKey
-          const store = container.get(ContextStorage)
-          storage = store
-          server.onRequest(ctx => {
-            seen = store.getStore()?.get(key) === ctx
-          })
-        },
+      .use(({ server, container }) => {
+        const key = server.contextKey
+        const store = container.get(ContextStorage)
+        storage = store
+        server.onRequest(ctx => {
+          seen = store.getStore()?.get(key) === ctx
+        })
       })
       .mount(new Router('/x').get('/', () => 'ok'))
 
@@ -364,12 +284,10 @@ describe('WebApplication.use()', () => {
     }
   })
 
-  it("runs a plugin object's register once per place", async () => {
+  it('runs a plugin once per place', async () => {
     let registered = 0
-    const counting: HTTPPlugin = {
-      register() {
-        registered++
-      },
+    const counting: HTTPPlugin = () => {
+      registered++
     }
     const shared = new Router('/r').use(counting).get('/', () => 'r')
     const app = createWebApplication({ adapter: adapter() }).mount(
@@ -389,17 +307,15 @@ describe('WebApplication.use()', () => {
 describe('plugin copies', () => {
   let registered = 0
 
-  class Counted implements HTTPPlugin {
-    register(): void {
-      registered++
-    }
+  const counted: HTTPPlugin = () => {
+    registered++
   }
 
   // Nothing claims to be alone: two routers may each want the same plugin.
   it('allows one plugin on each of two routers', async () => {
     const app = createWebApplication({ adapter: adapter() })
-      .mount(new Router('/a').use(new Counted()).get('/', () => 'a'))
-      .mount(new Router('/b').use(new Counted()).get('/', () => 'b'))
+      .mount(new Router('/a').use(counted).get('/', () => 'a'))
+      .mount(new Router('/b').use(counted).get('/', () => 'b'))
 
     try {
       await app.bootstrap()
@@ -410,9 +326,9 @@ describe('plugin copies', () => {
   })
 
   // Registering a plugin twice is the user's to decide: both register, and nothing reconciles them.
-  it('registers two copies of one plugin in one scope', async () => {
+  it('registers a plugin used twice in one scope once each time', async () => {
     registered = 0
-    const app = createWebApplication({ adapter: adapter() }).use(new Counted()).use(new Counted())
+    const app = createWebApplication({ adapter: adapter() }).use(counted).use(counted)
 
     try {
       await app.bootstrap()
@@ -437,26 +353,21 @@ describe('configure callback typing', () => {
 
   class PluginSideBuilder {}
 
-  class NoopPlugin implements HTTPPlugin {
-    register(): void {}
-  }
-
-  function pluginSide<C = unknown>(configure: HTTPPluginConfigurer<PluginSideBuilder, C>): HTTPPluginFactory<C> {
+  function pluginSide<C = unknown>(configure: HTTPPluginConfigurer<PluginSideBuilder, C>): HTTPPlugin<C> {
     return context => {
       configure(new PluginSideBuilder(), context)
-      return new NoopPlugin()
     }
   }
 
   // Each call shape must reach the application's configuration type rather than fall back to `unknown` — a
-  // feature through its `FeatureConfigureKit` on `.install(...)`, a useFn factory's builder through its
-  // `HTTPSetupContext` on `.useFn(...)`.
+  // feature through its `FeatureConfigureKit` on `.install(...)`, a plugin's builder through its
+  // `HTTPSetupContext` on `.use(...)`.
   it('types the callback against the application configuration, on either registration', () => {
     const conf = newConfiguration(schema).source(new InlineConfigSource({})).build().config
 
     createWebApplication({ adapter: adapter(), config: conf })
       .install(plain((_b, kit) => expectTypeOf(kit.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
-      .useFn(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
+      .use(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
   })
 })
 
@@ -464,11 +375,9 @@ describe('configure callback typing', () => {
 function framed(routes: Router<any, any, any, any, any>) {
   const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
   const app = createWebApplication({ adapter: adapter() })
-    .use({
-      register({ server, container }) {
-        slot.key = server.contextKey
-        slot.store = container.get(ContextStorage)
-      },
+    .use(({ server, container }) => {
+      slot.key = server.contextKey
+      slot.store = container.get(ContextStorage)
     })
     .mount(routes)
   return { app, slot }

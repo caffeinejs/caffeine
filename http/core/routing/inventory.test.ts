@@ -9,7 +9,6 @@ import {
   Authorization,
   BaseAuthenticationHandler,
   csrf,
-  type HTTPPlugin,
   Router,
   RouteInventory,
   type Guard,
@@ -18,7 +17,6 @@ import {
   type WebApplication,
 } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
-import type { HTTPSetupContext } from '../../plugin.js'
 import { accessControlExempt } from '../security/exempt.js'
 
 // Any router and any fetch application, as `mount` takes them: the route types each carries are not under test here.
@@ -49,13 +47,9 @@ describe('RouteInventory', () => {
   })
 
   it('refuses a read while servers are still being built', async () => {
-    class ReadsTooEarly implements HTTPPlugin {
-      register(context: HTTPSetupContext): void {
-        void context.container.get(RouteInventory).servers
-      }
-    }
-
-    app = createWebApplication({ adapter: adapter() }).useFn(() => new ReadsTooEarly()) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).use(context => {
+      void context.container.get(RouteInventory).servers
+    }) as WebApplication
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_APPLICATION_NOT_READY' })
   })
@@ -225,14 +219,10 @@ describe('route inventory across listeners', () => {
   })
 
   it('lists the routes a plugin mounted on a listener under that listener', async () => {
-    class Metrics implements HTTPPlugin {
-      register(context: HTTPSetupContext): void {
-        context.server.mount(new Router('/metrics').get('/', () => 'up'))
-      }
-    }
-
     app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
-      l.useFn(() => new Metrics()),
+      l.use(context => {
+        context.server.mount(new Router('/metrics').get('/', () => 'up'))
+      }),
     ) as WebApplication
 
     await app.bootstrap()
