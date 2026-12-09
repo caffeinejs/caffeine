@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { KafkaMessage } from '../config.js'
 import { ErrKafkaInvalidDuration } from '../errors.js'
 import type { BackOff } from './error_handling.js'
-import { blockingRetry, type RetryDelivery, retryTopics } from './retry.js'
+import { blockingRetry, kRetrying, type RetryDelivery, retryTopics } from './retry.js'
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -93,6 +93,29 @@ class FakeDelivery implements RetryDelivery {
   commitAdvance(): Promise<void> {
     this.commits.push('advance')
     return Promise.resolve()
+  }
+}
+
+// A FakeDelivery that records what a strategy reports through the container's retry hook. With `nack`, every invoke
+// nacks the record instead of failing.
+class ReportingDelivery extends FakeDelivery {
+  readonly retrying: unknown[] = []
+  readonly #nack: boolean
+
+  constructor(script: Script, nack = false) {
+    super(script)
+    this.#nack = nack
+  }
+
+  override async invoke(): Promise<void> {
+    await super.invoke()
+    if (this.#nack) {
+      this.nacked = true
+    }
+  }
+
+  [kRetrying](error: unknown): void {
+    this.retrying.push(error)
   }
 }
 
@@ -238,6 +261,33 @@ describe('retryTopics', () => {
 
     expect(delivery.forwards).toHaveLength(0)
     expect(delivery.recovered).toHaveLength(1)
+    expect(delivery.commits).toEqual(['advance'])
+  })
+
+  it('reports a failure it forwards to a retry topic', async () => {
+    const boom = new ErrBoom('boom')
+    const delivery = new ReportingDelivery({
+      behavior: () => {
+        throw boom
+      },
+    })
+
+    await retryTopics({ attempts: 2 }).dispatch(delivery)
+
+    expect(delivery.retrying).toHaveLength(1)
+    expect(delivery.retrying[0]).toBe(boom)
+    expect(delivery.forwards.map(forward => forward.topic)).toEqual(['orders-g-retry-0'])
+  })
+
+  it('forwards a nacked record to a retry topic without reporting a failure', async () => {
+    const delivery = new ReportingDelivery({ behavior: () => undefined }, true)
+
+    await retryTopics({ attempts: 2 }).dispatch(delivery)
+
+    expect(delivery.retrying).toEqual([])
+    expect(delivery.forwards.map(forward => [forward.topic, forward.headers?.['x-retry-attempt']])).toEqual([
+      ['orders-g-retry-0', '2'],
+    ])
     expect(delivery.commits).toEqual(['advance'])
   })
 

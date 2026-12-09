@@ -25,6 +25,7 @@ import {
   ErrKafkaInvalidSize,
   type ErrKafkaSend,
 } from './errors.js'
+import { type KafkaErrorDetail, type KafkaFailure, resolveErrorDetail } from './observability/observability.js'
 import {
   assertBackOff,
   type DeadLetterOptions,
@@ -215,6 +216,10 @@ export interface KafkaConfig {
    * Every listener of a group must resolve to the same value.
    */
   maxBuffered?: number
+  /** What a failure's error keeps in this instance's log lines, as {@link KafkaErrorDetail} says. Default `message`. */
+  errorDetail?: KafkaErrorDetail
+  /** How often each main consumer reports its lag. Unset: not monitored. Each run asks the broker for the topics' end offsets. */
+  lagInterval?: Duration
 }
 
 /** Normalized configuration the runtime works with — brokers as an array, defaults filled in. */
@@ -251,7 +256,11 @@ export interface ResolvedKafkaConfig {
   maxRecoveryFailures?: number
   concurrency: number
   maxBuffered: number
-  onError?: (error: unknown, message: KafkaMessage) => void
+  errorDetail: KafkaErrorDetail
+  /** How long a consumer may stay disconnected from a broker before the instance reports `disconnected`. */
+  disconnectGrace: Duration
+  lagInterval?: Duration
+  onFailure?: (failure: KafkaFailure) => void
   onSendError?: (error: ErrKafkaSend) => void
 }
 
@@ -268,8 +277,9 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & { tls?: bo
       | 'classifier'
       | 'recoverer'
       | 'onDeserializationError'
-      | 'onError'
+      | 'onFailure'
       | 'onSendError'
+      | 'disconnectGrace'
     >
   >
 
@@ -295,8 +305,13 @@ export interface ConsumerClient {
     fallbackMode: KafkaFallbackMode
   }): Promise<ConsumerStream>
   close(force?: boolean): Promise<void>
-  /** Subscribes to a normalized lifecycle event. Optional — fakes may omit it. */
-  on?(event: KafkaConsumerEvent, listener: (payload: KafkaConsumerEventPayload) => void): void
+  /**
+   * Subscribes to a normalized lifecycle event, or to `heartbeat`, a heartbeat the group accepted. Optional — fakes may
+   * omit it.
+   */
+  on?(event: KafkaConsumerEvent | 'heartbeat', listener: (payload: KafkaConsumerEventPayload) => void): void
+  /** Reports the lag of the given topics every `interval`, as `lag` events, until the consumer closes. Optional — fakes may omit it. */
+  startLagMonitoring?(topics: string[], interval: Duration): void
 }
 
 /** Normalized consumer lifecycle events surfaced by {@link KafkaListenerContainer}. */
@@ -520,6 +535,9 @@ export function resolveConfig(
 ): ResolvedKafkaConfig {
   const brokers = typeof config.brokers === 'string' ? [config.brokers] : [...config.brokers]
 
+  const disconnectGrace = config.disconnectGrace ?? 10 * Second
+  checkDuration('disconnectGrace', disconnectGrace, 0, 'Set disconnectGrace to a duration such as 10 * Second')
+
   const drainTimeout = config.drainTimeout ?? 20 * Second
   checkDuration(
     'drainTimeout',
@@ -549,6 +567,13 @@ export function resolveConfig(
       'Set concurrency to a positive integer, such as k.concurrency(4)',
     )
   }
+
+  checkDuration(
+    'lagInterval',
+    config.lagInterval,
+    'positive',
+    'Set lagInterval to a positive duration, such as 30 * Second',
+  )
 
   const maxBuffered = config.maxBuffered ?? MAX_BUFFERED
   if (!isPositiveInteger(maxBuffered)) {
@@ -589,7 +614,10 @@ export function resolveConfig(
     maxRecoveryFailures,
     concurrency,
     maxBuffered,
-    onError: config.onError,
+    errorDetail: resolveErrorDetail(config.errorDetail),
+    disconnectGrace,
+    lagInterval: config.lagInterval,
+    onFailure: config.onFailure,
     onSendError: config.onSendError,
   }
 }

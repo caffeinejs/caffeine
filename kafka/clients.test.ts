@@ -90,6 +90,31 @@ describe('defaultKafkaClients consumer', () => {
     expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ autocommit: false }))
   })
 
+  it('starts the library lag monitoring on the topics, with a whole-millisecond interval rounded up', () => {
+    const start = vi.spyOn(Consumer.prototype, 'startLagMonitoring').mockReturnValue(undefined)
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+
+    client.startLagMonitoring?.(['t'], 100.5 * Millisecond)
+
+    expect(start).toHaveBeenCalledExactlyOnceWith({ topics: ['t'] }, 101)
+    return client.close(true)
+  })
+
+  it('maps heartbeat to the library heartbeat end, with the group id and the payload as detail', () => {
+    const on = vi.spyOn(Consumer.prototype, 'on')
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+    const seen: unknown[] = []
+
+    client.on?.('heartbeat', payload => seen.push(payload))
+
+    const registered = on.mock.calls.filter(([event]) => event === 'consumer:heartbeat:end')
+    expect(registered).toHaveLength(1)
+    const detail = { groupId: 'clients-test', memberId: 'm1', generationId: 2 }
+    ;(registered[0]![1] as (payload: unknown) => void)(detail)
+    expect(seen).toStrictEqual([{ groupId: 'clients-test', detail }])
+    return client.close(true)
+  })
+
   it('consumes with the fixed header codec, whatever the key and value deserializers', async () => {
     const consume = await consumeWith(false)
 

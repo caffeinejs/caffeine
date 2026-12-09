@@ -1,3 +1,4 @@
+import type { Logger } from '@caffeinejs/application/logger'
 import type { Container } from '@caffeinejs/di'
 
 import type { KafkaClients, ResolvedKafkaConfig } from './config.js'
@@ -13,4 +14,6 @@ export interface KafkaRuntime {
   container: Container
   config: ResolvedKafkaConfig
   clients: KafkaClients
+  /** The instance's logger: the application logger's child named for the instance, or the one `k.logger()` gave. */
+  log: Logger
 }

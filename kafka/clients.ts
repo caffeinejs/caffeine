@@ -1,3 +1,4 @@
+import type { Duration } from '@caffeinejs/std/duration'
 import {
   Admin,
   type BaseOptions,
@@ -54,7 +55,8 @@ export function headerValueDeserializer(data?: Buffer): Buffer | undefined {
 }
 
 // Normalized lifecycle event → the platformatic event name it maps to.
-const EVENT_MAP: Record<KafkaConsumerEvent, string> = {
+const EVENT_MAP: Record<KafkaConsumerEvent | 'heartbeat', string> = {
+  heartbeat: 'consumer:heartbeat:end',
   join: 'consumer:group:join',
   leave: 'consumer:group:leave',
   rebalance: 'consumer:group:rebalance',
@@ -201,8 +203,11 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent, listener): void {
+      on(event: KafkaConsumerEvent | 'heartbeat', listener): void {
         ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupId, detail: payload }))
+      },
+      startLagMonitoring(topics: string[], interval: Duration): void {
+        consumer.startLagMonitoring({ topics }, Math.ceil(interval))
       },
     }
   },

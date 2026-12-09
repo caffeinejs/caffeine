@@ -30,7 +30,19 @@ describe('KafkaHealthIndicator', () => {
   })
 
   it('reports down before the consumers have started', () => {
-    expect(indicator('default', 'idle').check().status).toBe('down')
+    expect(indicator('default', 'idle').check()).toEqual({
+      status: 'down',
+      detail: 'default is idle',
+      data: { status: 'idle' },
+    })
+  })
+
+  it('reports down while a consumer stays disconnected from its broker past the grace', () => {
+    expect(indicator('default', 'disconnected').check()).toEqual({
+      status: 'down',
+      detail: 'default is disconnected',
+      data: { status: 'disconnected' },
+    })
   })
 
   it('answers to the name it was given', () => {

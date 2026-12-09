@@ -10,6 +10,8 @@ import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import { ErrKafkaAuthentication } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
+import { RecordingLogger } from '../../log.testkit.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
@@ -110,11 +112,21 @@ function flush(): Promise<void> {
 
 let app: ReturnType<typeof createApplication> | undefined
 
-async function boot(options: FakeBrokerOptions = {}, configure: (k: KafkaBuilder) => KafkaBuilder = k => k) {
+async function boot(
+  options: FakeBrokerOptions = {},
+  configure: (k: KafkaBuilder) => KafkaBuilder = k => k,
+  logger?: RecordingLogger,
+) {
   const broker = new FakeBroker(options)
-  app = createApplication({}).install(KafkaWithClients(broker.clients(), k => configure(k.brokers('b'))))
+  app = createApplication({ logger }).install(KafkaWithClients(broker.clients(), k => configure(k.brokers('b'))))
   return { broker, app }
 }
+
+// The instance's records that report a stop: the only ones with a `drained` field.
+const stopRecords = (log: RecordingLogger) =>
+  log.records
+    .filter(record => record.bindings.name === 'kafka' && 'drained' in record.fields)
+    .map(record => [record.level, record.fields])
 
 // Every commit the broker saw for `topic`, on time or after its stream closed, as offsets.
 function committedOffsets(broker: FakeBroker, topic: string): bigint[] {
@@ -168,7 +180,8 @@ describe('start and stop', () => {
     ssAck = false
     const held = deferred<void>()
     ssHeld = held.promise
-    const { broker, app } = await boot()
+    const log = new RecordingLogger()
+    const { broker, app } = await boot({}, k => k, log)
     await app.run()
     const engine = engineOf(app)
 
@@ -190,6 +203,7 @@ describe('start and stop', () => {
     expect(broker.closed).toContain('ss-a')
     // Stopping dispatches nothing more: r2 stays uncommitted for the next consumer of the group.
     expect(ssHandled).toEqual(['r1'])
+    expect(stopRecords(log)).toStrictEqual([['info', { drained: true }]])
   })
 
   it('closes without committing or recovering a handler that outlives drainTimeout', async () => {
@@ -200,7 +214,8 @@ describe('start and stop', () => {
     ssAck = false
     const held = deferred<void>()
     ssHeld = held.promise
-    const { broker, app } = await boot({}, k => k.drainTimeout(1 * Second).deadLetter())
+    const log = new RecordingLogger()
+    const { broker, app } = await boot({}, k => k.drainTimeout(1 * Second).deadLetter(), log)
     await app.run()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const engine = engineOf(app)
@@ -219,6 +234,7 @@ describe('start and stop', () => {
 
     expect(committedOffsets(broker, 'ss-a')).toEqual([])
     expect(broker.closed).toContain('ss-a')
+    expect(stopRecords(log)).toStrictEqual([['warn', { drained: false, drainTimeoutMs: 1000, inFlight: 1 }]])
 
     // The handler outlives the drain and then fails: the container neither commits nor dead-letters it.
     held.resolve()
@@ -229,11 +245,46 @@ describe('start and stop', () => {
     expect(broker.sent.filter(m => m.topic === 'ss-a-ss-a.DLT')).toEqual([])
   })
 
+  it('counts the records of the consumers that opened when a start that failed part-way outlives drainTimeout', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssFinished = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const opening = deferred<void>()
+    const boom = new ErrBoom('cannot open ss-b')
+    const log = new RecordingLogger()
+    const { broker, app } = await boot(
+      {
+        consumeGate: groupId => (groupId === 'ss-b' ? opening.promise : undefined),
+        consumeError: groupId => (groupId === 'ss-b' ? boom : undefined),
+      },
+      k => k.drainTimeout(1 * Second),
+      log,
+    )
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    const running = app.run().catch((reason: unknown) => reason)
+    await ssStarted.promise
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    opening.resolve()
+    await flush()
+    await vi.advanceTimersByTimeAsync(1 * Second)
+
+    expect(await running).toBe(boom)
+    expect(stopRecords(log)).toStrictEqual([['warn', { drained: false, drainTimeoutMs: 1000, inFlight: 1 }]])
+
+    held.resolve()
+    await ssFinished.promise
+  })
+
   it('ends a blocking-retry backoff when the container stops instead of retrying after it', async () => {
     ssbAttempts = 0
     ssbFailed = deferred()
-    const errors: unknown[] = []
-    const { broker, app } = await boot({}, k => k.onError(error => errors.push(error)))
+    const failures: KafkaFailure[] = []
+    const { broker, app } = await boot({}, k => k.onFailure(failure => failures.push(failure)))
     await app.run()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
@@ -248,7 +299,9 @@ describe('start and stop', () => {
 
     expect(ssbAttempts).toBe(1)
     expect(committedOffsets(broker, 'ss-b')).toEqual([])
-    expect(errors).toEqual([])
+    // Reported before the backoff it waited in; nothing after the stop.
+    expect(failures.map(failure => [failure.stage, failure.attempt, failure.capped])).toEqual([['retry', 1, false]])
+    expect(failures[0]!.error).toBeInstanceOf(ErrBoom)
   })
 
   it('ends a retry-topic delay when the container stops instead of handling the record after it', async () => {

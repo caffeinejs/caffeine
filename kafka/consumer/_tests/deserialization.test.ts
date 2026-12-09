@@ -8,14 +8,19 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../feature.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
+class ErrDecode extends Error {
+  override name = 'ErrDecode'
+}
+
 // A value deserializer that always throws.
 function throwingDeserializer(): never {
-  throw new Error('cannot decode')
+  throw new ErrDecode('cannot decode')
 }
 
 let delivered: KafkaMessage | undefined
@@ -50,7 +55,7 @@ describe('deserialization-error path', () => {
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
 
     const { error, record } = await received.promise
-    expect((error as Error).message).toBe('cannot decode')
+    expect(error).toBeInstanceOf(ErrDecode)
     expect(record.topic).toBe('de-topic')
     expect(delivered).toBeUndefined() // listener never ran
 
@@ -153,14 +158,14 @@ describe('deserialization failure without onDeserializationError', () => {
     running = undefined
   })
 
-  it('commits the record once onError observed the failure, without running the listener', async () => {
+  it('commits the record once onFailure observed the failure, without running the listener', async () => {
     rejectedDelivered = 0
-    const observed: { error: unknown; message: KafkaMessage }[] = []
+    const observed: KafkaFailure[] = []
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-rejects'] }).install(
       KafkaWithClients(broker.clients(), k =>
-        k.brokers('b').onError((error, message) => {
-          observed.push({ error, message })
+        k.brokers('b').onFailure(failure => {
+          observed.push(failure)
         }),
       ),
     )
@@ -171,20 +176,31 @@ describe('deserialization failure without onDeserializationError', () => {
     await broker.committedOn('dr-topic', 1)
 
     expect(observed).toHaveLength(1)
-    expect((observed[0].error as Error).message).toBe('cannot decode')
-    expect(observed[0].message.topic).toBe('dr-topic')
+    expect(observed[0]!.error).toBeInstanceOf(ErrDecode)
+    expect(observed[0]!.record.topic).toBe('dr-topic')
+    expect({ ...observed[0]!, error: undefined }).toStrictEqual({
+      instance: 'default',
+      groupId: 'dr-group',
+      topic: 'dr-topic',
+      partition: 0,
+      offset: 0n,
+      stage: 'deserialization',
+      attempt: 0,
+      error: undefined,
+      capped: false,
+    })
     expect(broker.committed.filter(m => m.topic === 'dr-topic')).toHaveLength(1)
     expect(rejectedDelivered).toBe(0)
   })
 
-  it('commits the record even when onError throws', async () => {
+  it('commits the record even when onFailure throws', async () => {
     rejectedDelivered = 0
     const errors: unknown[] = []
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-rejects'] }).install(
       KafkaWithClients(broker.clients(), k =>
-        k.brokers('b').onError(() => {
-          throw new ErrBoom('onError failed')
+        k.brokers('b').onFailure(() => {
+          throw new ErrBoom('onFailure failed')
         }),
       ),
     )
