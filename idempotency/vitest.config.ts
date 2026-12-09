@@ -17,7 +17,9 @@ export default defineConfig({
   oxc: false,
   test: {
     name: 'idempotency',
-    pool: 'threads',
+    // A process of its own: Node 24's V8 can abort a process whose worker threads stop while PGlite's WebAssembly is
+    // freed beside them (nodejs/node#66366).
+    pool: 'forks',
     include: ['**/*.test.ts'],
     environment: 'node',
     passWithNoTests: true,

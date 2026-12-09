@@ -1,6 +1,6 @@
 import { Second } from '@caffeinejs/std/duration'
 import { PGlite } from '@electric-sql/pglite'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { idempotencyStoreContract, type IdempotencyStoreHarness } from '../../testing/testing.js'
 import { PostgresIdempotencyStore, type PostgresClient } from './postgres.js'
@@ -12,21 +12,6 @@ async function database(): Promise<PGlite> {
   }
 
   return db
-}
-
-async function harness(): Promise<IdempotencyStoreHarness> {
-  const db = await database()
-  return {
-    store: new PostgresIdempotencyStore(db),
-    async elapse(d) {
-      await db.query(
-        "UPDATE idempotency_records SET expires_at = expires_at - $1::double precision * interval '1 millisecond'",
-        [d],
-      )
-    },
-    transaction: fn => db.transaction(fn),
-    close: () => db.close(),
-  }
 }
 
 async function codeOf(fn: () => unknown): Promise<string | undefined> {
@@ -70,6 +55,38 @@ const none = { rows: [] }
 const taken = { rows: [{ key: claim.key }] }
 
 describe('PostgresIdempotencyStore', { timeout: 60_000 }, () => {
+  // One instance for every case that takes a harness: starting PGlite costs seconds. Each harness gets a table of
+  // its own and drops it on close, so cases still share nothing.
+  let shared: PGlite
+  let tables = 0
+  beforeAll(async () => {
+    shared = new PGlite()
+  })
+  afterAll(async () => {
+    await shared.close()
+  })
+
+  async function harness(): Promise<IdempotencyStoreHarness> {
+    const table = `idem_${++tables}`
+    for (const statement of PostgresIdempotencyStore.schema(table)) {
+      await shared.query(statement)
+    }
+
+    return {
+      store: new PostgresIdempotencyStore(shared, { table }),
+      async elapse(d) {
+        await shared.query(
+          `UPDATE ${table} SET expires_at = expires_at - $1::double precision * interval '1 millisecond'`,
+          [d],
+        )
+      },
+      transaction: fn => shared.transaction(fn),
+      close: async () => {
+        await shared.query(`DROP TABLE ${table}`)
+      },
+    }
+  }
+
   describe('store contract', () => {
     for (const c of idempotencyStoreContract(harness)) {
       it(c.name, () => c.run())
