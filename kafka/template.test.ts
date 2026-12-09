@@ -4,6 +4,7 @@ import { noopSerializer } from '@platformatic/kafka'
 import { describe, it, expect } from 'vitest'
 
 import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import { resolveConnection } from './connection.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSendBytes } from './symbols.js'
 import { KafkaTemplate } from './template.js'
@@ -12,10 +13,13 @@ interface Sent {
   messages: unknown[]
   /** The 0-based creation order of the producer that sent them. */
   producer: number
+  /** The `acks` the send was made with. */
+  acks: number | undefined
 }
 
 interface FakeRuntimeOptions {
   serializers?: KafkaSerializers
+  producer?: ResolvedKafkaConfig['producer']
   /** The 0-based creation order of the producers whose `close()` rejects with `Error('close <order>')`. */
   rejectClose?: number[]
 }
@@ -37,7 +41,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
       configs.push(producerConfig)
       const producer: ProducerClient = {
         send(sendOptions) {
-          sent.push({ messages: sendOptions.messages, producer: order })
+          sent.push({ messages: sendOptions.messages, producer: order, acks: sendOptions.acks })
           return Promise.resolve()
         },
         close() {
@@ -55,6 +59,9 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
   const config: ResolvedKafkaConfig = {
     brokers: ['localhost:9092'],
     clientId: 'test',
+    connection: resolveConnection({}),
+    producer: options.producer ?? { acks: -1, idempotent: true, compression: 'none' },
+    consumer: {},
     ackMode: 'auto',
     fallbackMode: 'earliest',
     drainTimeout: 20 * Second,
@@ -62,7 +69,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     maxBuffered: 1024,
     serializers: options.serializers ?? {},
     deserializers: {},
-    topicProvisioning: { autoCreate: true, partitions: 1, replicas: 1 },
+    topicProvisioning: { autoCreate: true, partitions: 1 },
   }
 
   return {
@@ -132,15 +139,44 @@ describe('KafkaTemplate', () => {
     expect(closed()).toBe(1)
   })
 
-  describe('[kSendBytes]', () => {
-    const headerSerializers = { headerKey: () => undefined, headerValue: () => undefined } as KafkaSerializers
+  it('sends with acks all on every path', async () => {
+    const { runtime, sent } = fakeRuntime()
+    const template = new KafkaTemplate(runtime)
 
-    it('sends bytes through one producer with pass-through key and value serializers and the instance header serializers', async () => {
-      const serializers: KafkaSerializers = {
-        key: () => undefined,
-        value: () => undefined,
-        ...headerSerializers,
-      }
+    await template.send('t', 1)
+    await template.sendMessage({ topic: 't', value: 1 })
+    await template.sendBatch([{ topic: 't', value: 1 }])
+    await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+    expect(sent.map(entry => entry.acks)).toEqual([-1, -1, -1, -1])
+  })
+
+  it('sends with the configured acks on every path', async () => {
+    const { runtime, sent } = fakeRuntime({ producer: { acks: 1, idempotent: false, compression: 'none' } })
+    const template = new KafkaTemplate(runtime)
+
+    await template.send('t', 1)
+    await template.sendMessage({ topic: 't', value: 1 })
+    await template.sendBatch([{ topic: 't', value: 1 }])
+    await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+    expect(sent.map(entry => entry.acks)).toEqual([1, 1, 1, 1])
+  })
+
+  it('sends a Buffer header unchanged', async () => {
+    const { runtime, sent } = fakeRuntime()
+    const template = new KafkaTemplate(runtime)
+    const bytes = Buffer.from([0, 255])
+
+    await template.send('t', 1, { headers: { bin: bytes } })
+
+    const [message] = sent[0].messages as Array<{ headers: Record<string, unknown> }>
+    expect(message.headers.bin).toBe(bytes)
+  })
+
+  describe('[kSendBytes]', () => {
+    it('sends bytes through one producer with pass-through key and value serializers', async () => {
+      const serializers: KafkaSerializers = { key: () => undefined, value: () => undefined }
       const { runtime, sent, configs } = fakeRuntime({ serializers })
       const template = new KafkaTemplate(runtime)
       const key = Buffer.from('k')
@@ -152,11 +188,10 @@ describe('KafkaTemplate', () => {
       expect(configs).toHaveLength(1)
       expect(configs[0].serializers.key).toBe(noopSerializer)
       expect(configs[0].serializers.value).toBe(noopSerializer)
-      expect(configs[0].serializers.headerKey).toBe(serializers.headerKey)
-      expect(configs[0].serializers.headerValue).toBe(serializers.headerValue)
+      expect(Object.keys(configs[0].serializers).sort()).toEqual(['key', 'value'])
       expect(sent).toEqual([
-        { producer: 0, messages: [{ topic: 'dlt', key, value, headers: { h: '1' } }] },
-        { producer: 0, messages: [{ topic: 'dlt', key: null, value: null, headers: {} }] },
+        { producer: 0, acks: -1, messages: [{ topic: 'dlt', key, value, headers: { h: '1' } }] },
+        { producer: 0, acks: -1, messages: [{ topic: 'dlt', key: null, value: null, headers: {} }] },
       ])
     })
 

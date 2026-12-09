@@ -101,19 +101,7 @@ export function wrapDeserializers(
     }
   }
 
-  const wrapped: KafkaDeserializers = { ...deserializers, key: wrappedKey as never, value: wrappedValue as never }
-  // Header deserializers take `(data, input)`: they see the source topic too, so a retry's headers read as the first's.
-  if (sources !== undefined && sources.size > 0) {
-    for (const field of ['headerKey', 'headerValue'] as const) {
-      const inner = deserializers[field] as RawDeserializer | undefined
-      if (inner !== undefined) {
-        const header: RawDeserializer = (data, input) =>
-          asSource((bytes, message) => inner(bytes, message), data, input, input)
-        wrapped[field] = header as never
-      }
-    }
-  }
-  return wrapped
+  return { ...deserializers, key: wrappedKey as never, value: wrappedValue as never }
 }
 
 /** Returns what the wrapped deserializers kept of this record, or `undefined` for a record they did not see. */

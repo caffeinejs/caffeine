@@ -47,9 +47,13 @@ export interface FakeBrokerOptions {
    * count of sends to `message.topic`, rejected ones included.
    */
   sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  /** Fails the admin client's `createTopics` or `partitionCounts` with the error it returns for the topics asked. */
+  adminError?: (operation: 'createTopics' | 'partitionCounts', topics: string[]) => Error | undefined
+  /** Fails the admin client's `close()` with the error it returns. */
+  adminCloseError?: () => Error | undefined
 }
 
-// A key or value as bytes: a Buffer stays, a string becomes its UTF-8 bytes.
+// A key, value or header value as bytes: a Buffer stays, a string becomes its UTF-8 bytes.
 function toBytes(data: unknown): Buffer | undefined {
   return typeof data === 'string' ? Buffer.from(data) : (data as Buffer | undefined)
 }
@@ -106,14 +110,15 @@ class FakeStream implements ConsumerStream {
       return
     }
 
-    const headers = new Map<string, string>()
+    // As consumed: every header value is bytes, and a null one stays `undefined`.
+    const headers = new Map<string, Buffer | undefined>()
     if (out.headers instanceof Map) {
       for (const [k, v] of out.headers) {
-        headers.set(k, String(v))
+        headers.set(k, toBytes(v))
       }
     } else if (out.headers !== undefined) {
       for (const [k, v] of Object.entries(out.headers)) {
-        headers.set(k, String(v))
+        headers.set(k, toBytes(v))
       }
     }
     const partition = out.partition ?? 0
@@ -232,6 +237,8 @@ export class FakeBroker {
   readonly committed: KafkaMessage[] = []
   readonly lateCommits: KafkaMessage[] = []
   readonly sent: KafkaOutboundMessage[] = []
+  /** The `acks` of each send, in order. */
+  readonly sendAcks: Array<number | undefined> = []
   readonly createdTopics: TopicSpec[] = []
   readonly consumes: ConsumeCall[] = []
   readonly closed: string[] = []
@@ -248,6 +255,8 @@ export class FakeBroker {
   readonly #liveConsumers = new Set<LiveConsumer>()
   readonly #applyDeserializers: boolean
   readonly #partitions: Record<string, number>
+  readonly #adminError: FakeBrokerOptions['adminError']
+  readonly #adminCloseError: FakeBrokerOptions['adminCloseError']
   readonly #consumeError?: (groupId: string, attempt: number) => Error | undefined
   readonly #holdCommits: boolean
   readonly #commitError?: (message: KafkaMessage) => Error | undefined
@@ -267,6 +276,8 @@ export class FakeBroker {
     this.#closeGate = options.closeGate
     this.#consumeGate = options.consumeGate
     this.#sendError = options.sendError
+    this.#adminError = options.adminError
+    this.#adminCloseError = options.adminCloseError
   }
 
   /** Fires a normalized lifecycle event to every live consumer's listeners (drives lifecycle/status tests). */
@@ -375,7 +386,7 @@ export class FakeBroker {
       createProducer: () => {
         this.openProducers++
         return {
-          send: (options: { messages: KafkaOutboundMessage[] }) => {
+          send: (options: { messages: KafkaOutboundMessage[]; acks?: number }) => {
             const failure = options.messages
               .map(message => {
                 const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
@@ -386,6 +397,7 @@ export class FakeBroker {
             if (failure !== undefined) {
               return Promise.reject(failure)
             }
+            this.sendAcks.push(options.acks)
             for (const message of options.messages) {
               this.sent.push(message)
               this.produce(message)
@@ -446,10 +458,21 @@ export class FakeBroker {
       },
       createAdmin: (): AdminClient => ({
         createTopics: (topics: TopicSpec[]) => {
+          const failure = this.#adminError?.(
+            'createTopics',
+            topics.map(spec => spec.topic),
+          )
+          if (failure !== undefined) {
+            return Promise.reject(failure)
+          }
           this.createdTopics.push(...topics)
           return Promise.resolve()
         },
         partitionCounts: (topics: string[]) => {
+          const failure = this.#adminError?.('partitionCounts', topics)
+          if (failure !== undefined) {
+            return Promise.reject(failure)
+          }
           const counts = new Map<string, number>()
           for (const topic of topics) {
             if (this.#partitions[topic] !== undefined) {
@@ -458,7 +481,10 @@ export class FakeBroker {
           }
           return Promise.resolve(counts)
         },
-        close: () => Promise.resolve(),
+        close: () => {
+          const failure = this.#adminCloseError?.()
+          return failure === undefined ? Promise.resolve() : Promise.reject(failure)
+        },
       }),
     }
   }

@@ -1,4 +1,4 @@
-import type { TopicSpec } from '../config.js'
+import { checkPartitions, type TopicSpec } from '../config.js'
 import type { RetryTopic } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
 
@@ -15,7 +15,10 @@ export interface DeclaredTopics {
  * turned off or the client factory has no admin client.
  *
  * A topic's partition count comes from the strategy, then the instance's `topicProvisioning.partitions`, then the
- * source topic's partition count, then `1`.
+ * source topic's partition count, then `1`. Only the sources a topic inherits from are read. A failure rejects, with
+ * the admin client closed.
+ *
+ * @throws ErrKafkaInvalidOption when a strategy's retry topic asks for a partition count no topic can have.
  */
 export async function provisionTopics(runtime: KafkaRuntime, groups: Iterable<DeclaredTopics>): Promise<void> {
   const provisioning = runtime.config.topicProvisioning
@@ -23,38 +26,64 @@ export async function provisionTopics(runtime: KafkaRuntime, groups: Iterable<De
     return
   }
 
-  // Each topic to create with its source (for inheritance) and any strategy-explicit partition override.
-  const wanted = new Map<string, { source: string; explicit?: number }>()
-  const sources = new Set<string>()
-  for (const group of groups) {
-    for (const { spec, source } of group.retryTopics.values()) {
-      wanted.set(spec.topic, { source, explicit: spec.partitions })
-      sources.add(source)
-    }
-    for (const [dltTopic, source] of group.deadLetterTopics) {
-      if (!wanted.has(dltTopic)) {
-        wanted.set(dltTopic, { source })
-        sources.add(source)
-      }
-    }
-  }
-
+  const wanted = wantedTopics(groups)
   if (wanted.size === 0) {
     return
   }
+  const inherit = inheritingSources(wanted, provisioning.partitions)
   const admin = runtime.clients.createAdmin?.(runtime.config)
   if (admin === undefined) {
     return
   }
   try {
-    const counts = (await admin.partitionCounts?.([...sources])) ?? new Map<string, number>()
+    const counts =
+      inherit.size === 0 ? new Map<string, number>() : ((await admin.partitionCounts?.([...inherit])) ?? new Map())
     const specs: TopicSpec[] = [...wanted].map(([topic, { source, explicit }]) => ({
       topic,
       partitions: explicit ?? provisioning.partitions ?? counts.get(source) ?? 1,
       replicas: provisioning.replicas,
     }))
     await admin.createTopics(specs)
-  } finally {
-    await admin.close()
+  } catch (error) {
+    // The provisioning failure is the one to report, not a failure to close after it.
+    await admin.close().catch(() => undefined)
+    throw error
   }
+  await admin.close()
+}
+
+// Each topic to create with its source (for inheritance) and any strategy-explicit partition override.
+function wantedTopics(groups: Iterable<DeclaredTopics>): Map<string, { source: string; explicit?: number }> {
+  const wanted = new Map<string, { source: string; explicit?: number }>()
+  for (const group of groups) {
+    for (const { spec, source } of group.retryTopics.values()) {
+      // A strategy the application wrote may ask for any count: the wire carries a 32-bit integer.
+      checkPartitions(
+        `partitions of retry topic "${spec.topic}"`,
+        spec.partitions,
+        'Return a partition count from 1 to 2147483647 from the retry strategy topics()',
+      )
+      wanted.set(spec.topic, { source, explicit: spec.partitions })
+    }
+    for (const [dltTopic, source] of group.deadLetterTopics) {
+      if (!wanted.has(dltTopic)) {
+        wanted.set(dltTopic, { source })
+      }
+    }
+  }
+  return wanted
+}
+
+// The sources whose partition count a topic inherits: none when the strategy or the instance sets the count.
+function inheritingSources(
+  wanted: Map<string, { source: string; explicit?: number }>,
+  partitions: number | undefined,
+): Set<string> {
+  const inherit = new Set<string>()
+  for (const { source, explicit } of wanted.values()) {
+    if (explicit === undefined && partitions === undefined) {
+      inherit.add(source)
+    }
+  }
+  return inherit
 }

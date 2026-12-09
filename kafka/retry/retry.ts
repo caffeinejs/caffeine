@@ -1,6 +1,6 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { KafkaMessage } from '../config.js'
+import { checkPartitions, type KafkaHeaderValue, type KafkaMessage } from '../config.js'
 import { ErrKafkaNackExhausted } from '../errors.js'
 import { RetryHeaders } from '../symbols.js'
 import { assertBackOff, delayFor, type RetryPolicy, sleep } from './error_handling.js'
@@ -53,7 +53,7 @@ export interface RetryDelivery {
   /** Blocks until the record's `x-retry-not-before` time (no-op when absent or already past). */
   sleepUntilReady(): Promise<void>
   /** Publishes this record to `topic` (a retry or dead-letter topic), stamping the journey headers. */
-  forward(topic: string, headers?: Record<string, string>): Promise<void>
+  forward(topic: string, headers?: Record<string, KafkaHeaderValue>): Promise<void>
   /**
    * Terminal path: fires the `onError` observation hook and the resolved recoverer. Does not commit.
    *
@@ -103,10 +103,10 @@ export interface RetryTopicOptions {
  * current partition (other partitions of the same consumer keep flowing). On exhaustion — or a non-retryable
  * error — it recovers (dead-letter/custom). This is v3's behaviour and the default when `.retry(policy)` is set.
  *
- * @throws ErrKafkaInvalidBackOff when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
+ * @throws ErrKafkaInvalidDuration when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
 export function blockingRetry(policy: RetryPolicy): RetryStrategy {
-  assertBackOff(policy.backoff)
+  assertBackOff(policy.backoff, 'backoff')
   const attempts = Math.max(1, policy.attempts)
 
   const strategy: RetryStrategy & { [kBlocking]: true } = {
@@ -152,10 +152,16 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
  * tier — and the source offset advances immediately, so live traffic never blocks. Exhausting the last tier (or
  * a non-retryable error) dead-letters the record.
  *
- * @throws ErrKafkaInvalidBackOff when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
+ * @throws ErrKafkaInvalidDuration when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
+ * @throws ErrKafkaInvalidOption when `partitions` is not an integer from 1 to 2147483647.
  */
 export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}): RetryStrategy {
-  assertBackOff(policy.backoff)
+  assertBackOff(policy.backoff, 'backoff')
+  checkPartitions(
+    'retryTopics partitions',
+    options.partitions,
+    'Set the retryTopics partitions to an integer such as 3',
+  )
   const attempts = Math.max(1, policy.attempts)
   const namer = options.topicNamer ?? ((source, level, groupId) => `${source}-${groupId}-retry-${level}`)
   const dltNamer = options.deadLetterNamer ?? ((source, groupId) => `${source}-${groupId}.DLT`)

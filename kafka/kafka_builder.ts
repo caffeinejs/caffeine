@@ -5,6 +5,8 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
+  type KafkaConsumerConfig,
+  type KafkaProducerConfig,
   type DeserializationErrorHandler,
   type KafkaAckMode,
   type KafkaClients,
@@ -17,6 +19,7 @@ import {
   resolveConfig,
   type TopicProvisioning,
 } from './config.js'
+import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator } from './health.js'
@@ -46,6 +49,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientId?: string
+  #sasl?: KafkaSASLConfig
+  #tls?: boolean | KafkaTLSOptions
+  #producer?: KafkaProducerConfig
+  #consumer?: KafkaConsumerConfig
   #groupId?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
@@ -91,6 +98,47 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Client identifier reported to the broker. */
   clientId(clientId: string): this {
     this.#clientId = clientId
+    return this
+  }
+
+  /**
+   * SASL credentials for the producer, every consumer and the admin client. `PLAIN` sends the password as it is:
+   * without {@link tls}, anyone on the network path can read it. Replaces any `sasl` the configuration block sets.
+   */
+  sasl(options: KafkaSASLConfig): this {
+    this.#sasl = options
+    return this
+  }
+
+  /**
+   * TLS for the producer, every consumer and the admin client: `true` with the system's CAs, `false` for none, or the
+   * settings. Takes Node's own TLS options, such as a Buffer `key` or `pfx`, and also `caFile`, `certFile` and
+   * `keyFile`, read once at start-up. `rejectUnauthorized: false` turns certificate checks off, which only code can do:
+   * a configuration block keeps only the PEM fields of `KafkaTLSConfig`. Replaces any `tls` the block sets.
+   *
+   * @example
+   * k.tls({ ca: readFileSync('ca.pem', 'utf8'), certFile: '/etc/kafka/client.pem', keyFile: '/etc/kafka/client.key' })
+   */
+  tls(options: boolean | KafkaTLSOptions): this {
+    this.#tls = options
+    return this
+  }
+
+  /**
+   * Producer settings: `acks`, idempotence, compression, linger and batch size. The producer is idempotent with acks
+   * `all` by default; `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
+   */
+  producer(options: KafkaProducerConfig): this {
+    this.#producer = options
+    return this
+  }
+
+  /**
+   * Consumer settings, for every consumer of this instance: group timeouts and fetch sizes. Replaces any `consumer` the
+   * block sets.
+   */
+  consumer(options: KafkaConsumerConfig): this {
+    this.#consumer = options
     return this
   }
 
@@ -345,6 +393,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
       {
         brokers,
         clientId: this.#clientId ?? this.#config?.clientId,
+        sasl: this.#sasl ?? this.#config?.sasl,
+        tls: this.#tls ?? tlsFromConfig(this.#config?.tls),
+        producer: this.#producer ?? this.#config?.producer,
+        consumer: this.#consumer ?? this.#config?.consumer,
         groupId: this.#groupId ?? this.#config?.groupId,
         ackMode: this.#ackMode ?? this.#config?.ackMode,
         drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,

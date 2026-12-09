@@ -16,8 +16,8 @@ function message(): KafkaMessage {
     partition: 3,
     offset: 42n,
     timestamp: 99n,
-    headers: new Map([['trace', 'abc']]),
-    headerEntries: [['trace', 'abc']],
+    headers: new Map([['trace', Buffer.from('abc')]]),
+    headerEntries: [['trace', Buffer.from('abc')]],
     leaderEpoch: 0,
     metadata: {},
     commit: () => {},
@@ -62,6 +62,35 @@ describe('compileArgs', () => {
     expect(args[6]).toBe(99n)
     expect(args[7]).toBeInstanceOf(Map)
     expect(args[8]).toBe(msg)
+  })
+
+  it('decodes a header as UTF-8', async () => {
+    const msg = message()
+    msg.headers.set('name', Buffer.from('é'))
+
+    expect(await compileArgs([$k.header('name')])(msg, ctx)).toEqual(['é'])
+  })
+
+  it("returns a header's bytes as sent", async () => {
+    const msg = message()
+    const bytes = Buffer.from([0xff, 0x00, 0x80])
+    msg.headers.set('bin', bytes)
+
+    const [got] = await compileArgs([$k.headerBytes('bin')])(msg, ctx)
+
+    expect(got).toBe(bytes)
+  })
+
+  it('returns undefined for an absent or null header', async () => {
+    const msg = message()
+    msg.headers.set('nul', undefined)
+
+    expect(
+      await compileArgs([$k.header('absent'), $k.header('nul'), $k.headerBytes('absent'), $k.headerBytes('nul')])(
+        msg,
+        ctx,
+      ),
+    ).toEqual([undefined, undefined, undefined, undefined])
   })
 
   it('supports a custom pick function', async () => {

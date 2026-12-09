@@ -1,17 +1,43 @@
 # Single-node Kafka (KRaft, no ZooKeeper) for the e2e suite. Started by `make kafka-up` and `make test-e2e`;
 # a spec skips when it is not reachable, unless CAFFEINE_E2E_STRICT=1, which fails it instead.
+# Besides plaintext on 9092, it serves SASL over TLS on 9094 and mutual TLS on 9095, with test-only credentials and
+# the public test identity @caffeinejs/testing ships (start.sh), and plaintext on 9096 advertised as 9097, where an e2e
+# spec runs a proxy that loses a response on purpose.
 services:
   kafka:
     image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
+    command: ['/bin/bash', '/opt/caffeine/start.sh']
     ports:
       - '127.0.0.1:9092:9092'
+      - '127.0.0.1:9094:9094'
+      - '127.0.0.1:9095:9095'
+      - '127.0.0.1:9096:9096'
+    volumes:
+      - ./start.sh:/opt/caffeine/start.sh:ro
+      # The public test identity @caffeinejs/testing ships; never a deployed credential.
+      - ../../../testing/tls/_testdata/localhost.json:/opt/caffeine/localhost.json:ro
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      # SECURE and MTLS keep `SSL://` and `SASL_` out of the advertised listeners, which the image's configure script
+      # would otherwise police with its own keystore variables.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,SECURE://:9094,MTLS://:9095,PROXIED://:9096
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,SECURE://localhost:9094,MTLS://localhost:9095,PROXIED://localhost:9097
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SECURE:SASL_SSL,MTLS:SSL,PROXIED:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:ANONYMOUS;User:caffeineplain;User:caffeinescram;User:localhost
+      KAFKA_SSL_PRINCIPAL_MAPPING_RULES: RULE:^CN=([^,]+)$$/$$1/,DEFAULT
+      KAFKA_SSL_KEYSTORE_TYPE: PEM
+      KAFKA_SSL_KEYSTORE_LOCATION: /tmp/caffeine-tls/keystore.pem
+      KAFKA_SSL_TRUSTSTORE_TYPE: PEM
+      KAFKA_SSL_TRUSTSTORE_LOCATION: /tmp/caffeine-tls/truststore.pem
+      KAFKA_LISTENER_NAME_MTLS_SSL_CLIENT_AUTH: required
+      KAFKA_LISTENER_NAME_SECURE_SASL_ENABLED_MECHANISMS: PLAIN,SCRAM-SHA-256,SCRAM-SHA-512
+      KAFKA_LISTENER_NAME_SECURE_PLAIN_SASL_JAAS_CONFIG: org.apache.kafka.common.security.plain.PlainLoginModule required user_caffeineplain="caffeineplain-test-only" user_caffeinerestricted="caffeinerestricted-test-only";
+      KAFKA_LISTENER_NAME_SECURE_SCRAM___SHA___256_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
+      KAFKA_LISTENER_NAME_SECURE_SCRAM___SHA___512_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -19,7 +45,11 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
     healthcheck:
-      test: ['CMD-SHELL', '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 || exit 1']
+      test:
+        [
+          'CMD-SHELL',
+          'test -f /tmp/caffeine-secure-ready && /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null || exit 1',
+        ]
       interval: 5s
       timeout: 10s
-      retries: 12
+      retries: 24

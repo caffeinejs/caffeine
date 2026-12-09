@@ -148,24 +148,4 @@ describe('wrapDeserializers', () => {
     // The record keeps the topic it was read from.
     expect(retried.topic).toBe('orders-g-retry-0')
   })
-
-  it('hands the header deserializers of a retry topic the topic the record came from', () => {
-    const topics: string[] = []
-    const headerKey = (data?: Buffer | null, input?: unknown): unknown => {
-      topics.push((input as { topic: string }).topic)
-      return data?.toString()
-    }
-    const wrapped = wrapDeserializers(
-      { headerKey: headerKey as never, headerValue: headerKey as never },
-      false,
-      new Map([['orders-g-retry-0', 'orders']]),
-    )
-    const retried = { topic: 'orders-g-retry-0' }
-
-    ;(wrapped.headerKey as Deserialize)(Buffer.from('k'), retried)
-    ;(wrapped.headerValue as Deserialize)(Buffer.from('v'), retried)
-
-    expect(topics).toEqual(['orders', 'orders'])
-    expect(retried.topic).toBe('orders-g-retry-0')
-  })
 })

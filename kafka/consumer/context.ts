@@ -91,7 +91,7 @@ export class KafkaContext<Value = unknown> {
     return this.#message.value
   }
 
-  get headers(): Map<string, string> {
+  get headers(): Map<string, Buffer | undefined> {
     return this.#message.headers
   }
 

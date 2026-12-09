@@ -1,6 +1,6 @@
 import { noopSerializer } from '@platformatic/kafka'
 
-import type { KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
+import type { KafkaHeaderValue, KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSendBytes } from './symbols.js'
 
@@ -9,7 +9,7 @@ export interface SendOptions {
   /** Message key (used for partitioning). */
   key?: string
   /** Message headers. */
-  headers?: Record<string, string>
+  headers?: Record<string, KafkaHeaderValue>
   /** Explicit partition; omit to let the broker/partitioner decide. */
   partition?: number
 }
@@ -27,7 +27,10 @@ export class KafkaTemplate {
     this.#runtime = runtime
   }
 
-  /** The lazily-created underlying producer. Exposed for advanced use (transactions, batching, ...). */
+  /**
+   * The lazily-created underlying producer. Exposed for advanced use (transactions, batching, ...). A `send()` made
+   * directly on it without `acks` gets the library's default: `-1` when the producer is idempotent, else `1`.
+   */
   producer(): ProducerClient {
     this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config)
     return this.#producer
@@ -37,12 +40,13 @@ export class KafkaTemplate {
   async send<Value = unknown>(topic: string, value: Value, options: SendOptions = {}): Promise<void> {
     await this.producer().send({
       messages: [{ topic, value, key: options.key, headers: options.headers, partition: options.partition }],
+      acks: this.#runtime.config.producer.acks,
     })
   }
 
   /** Sends a fully-formed message. */
   async sendMessage<Value = unknown>(message: KafkaOutboundMessage<Value>): Promise<void> {
-    await this.producer().send({ messages: [message] })
+    await this.producer().send({ messages: [message], acks: this.#runtime.config.producer.acks })
   }
 
   /** Sends a batch of messages in a single request. */
@@ -50,7 +54,7 @@ export class KafkaTemplate {
     if (messages.length === 0) {
       return
     }
-    await this.producer().send({ messages })
+    await this.producer().send({ messages, acks: this.#runtime.config.producer.acks })
   }
 
   // Sends a key and value that are already bytes, through a producer that passes them on as they are. Internal: the
@@ -59,14 +63,17 @@ export class KafkaTemplate {
     topic: string
     key?: Buffer | null
     value?: Buffer | null
-    headers: Record<string, string>
+    headers: Map<string, KafkaHeaderValue | undefined> | Record<string, KafkaHeaderValue>
   }): Promise<void> {
     const config = this.#runtime.config
     this.#bytesProducer ??= this.#runtime.clients.createProducer({
       ...config,
       serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
     })
-    await this.#bytesProducer.send({ messages: [message as unknown as KafkaOutboundMessage] })
+    await this.#bytesProducer.send({
+      messages: [message as unknown as KafkaOutboundMessage],
+      acks: config.producer.acks,
+    })
   }
 
   /** Closes the underlying producers that were created. */

@@ -56,6 +56,30 @@ describe('deserialization-error path', () => {
 
     await built.close()
   })
+
+  it('hands the deserialization-error handler header bytes', async () => {
+    const received = deferred<DeserializationErrorRecord>()
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-error'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId('de-group')
+          .onDeserializationError((_error, record) => received.resolve(record)),
+      ),
+    )
+    await app.run()
+
+    try {
+      const bytes = Buffer.from([0xff, 0x00, 0x80])
+      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable', { headers: { h: bytes } })
+
+      const record = await received.promise
+      expect(record.headers?.get('h')).toEqual(bytes)
+    } finally {
+      await app.close()
+    }
+  })
 })
 
 class ErrBoom extends Error {

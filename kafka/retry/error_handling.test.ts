@@ -174,12 +174,12 @@ describe('deadLetterRecoverer', () => {
     expect(message.topic).toBe('orders-g.DLT')
     expect(message.key).toBe('k1')
     expect(message.value).toEqual({ id: 1 })
-    expect(message.headers['x-exception-class']).toBe('ErrBad')
-    expect(message.headers['x-exception-message']).toBe('boom')
-    expect(message.headers['x-original-topic']).toBe('orders')
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
-    expect(message.headers['x-attempts']).toBe('3')
+    expect(message.headers['x-exception-class']?.toString()).toBe('ErrBad')
+    expect(message.headers['x-exception-message']?.toString()).toBe('boom')
+    expect(message.headers['x-original-topic']?.toString()).toBe('orders')
+    expect(message.headers['x-original-partition']?.toString()).toBe('3')
+    expect(message.headers['x-original-offset']?.toString()).toBe('7')
+    expect(message.headers['x-attempts']?.toString()).toBe('3')
     // A stack trace names the service's files and code: it is left out unless asked for.
     expect(message.headers['x-exception-stacktrace']).toBeUndefined()
   })
@@ -205,8 +205,8 @@ describe('deadLetterRecoverer', () => {
       partition: 1,
       offset: 2n,
       headers: new Map([
-        ['x-original-partition', '3'],
-        ['x-original-offset', '7'],
+        ['x-original-partition', Buffer.from('3')],
+        ['x-original-offset', Buffer.from('7')],
       ]),
     }
 
@@ -214,8 +214,8 @@ describe('deadLetterRecoverer', () => {
 
     const message = sendMessage.mock.calls[0][0]
     expect(message.topic).toBe('orders-g.DLT')
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
+    expect(message.headers['x-original-partition']?.toString()).toBe('3')
+    expect(message.headers['x-original-offset']?.toString()).toBe('7')
   })
 
   it('stamps the record own coordinates on the source topic even when it carries original ones', async () => {
@@ -225,16 +225,16 @@ describe('deadLetterRecoverer', () => {
     const record: KafkaMessage = {
       ...fakeMessage(),
       headers: new Map([
-        ['x-original-partition', '9'],
-        ['x-original-offset', '99'],
+        ['x-original-partition', Buffer.from('9')],
+        ['x-original-offset', Buffer.from('99')],
       ]),
     }
 
     await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
 
     const message = sendMessage.mock.calls[0][0]
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
+    expect(message.headers['x-original-partition']?.toString()).toBe('3')
+    expect(message.headers['x-original-offset']?.toString()).toBe('7')
   })
 
   it('sends the raw key and value bytes of a record that carries them', async () => {
@@ -255,6 +255,22 @@ describe('deadLetterRecoverer', () => {
     expect(message.value).toEqual(Buffer.from([0xff, 0x00]))
     expect(message.headers['x-exception-class']).toBe('ErrBad')
     expect(message.headers['x-original-offset']).toBe('7')
+  })
+
+  it('passes a Buffer from DeadLetterOptions.headers unchanged, with and without captured bytes', async () => {
+    const bin = Buffer.from([0xff, 0x00, 0x80])
+    const sendMessage = vi.fn().mockResolvedValue(undefined)
+    const sendBytes = vi.fn().mockResolvedValue(undefined)
+    const template = { sendMessage, [kSendBytes]: sendBytes } as unknown as KafkaTemplate
+    const recover = deadLetterRecoverer(template, { headers: () => ({ bin }) })
+    const context = { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' }
+    const raw: RawRecord = { captured: true, key: Buffer.from('k1'), value: Buffer.from('v') }
+
+    await recover(fakeMessage(), new ErrBad('boom'), context)
+    await recover({ ...fakeMessage(), metadata: { [kRaw]: raw } }, new ErrBad('boom'), context)
+
+    expect(sendMessage.mock.calls[0][0].headers.bin).toBe(bin)
+    expect(sendBytes.mock.calls[0][0].headers.bin).toBe(bin)
   })
 
   it('sends a captured null value as null', async () => {

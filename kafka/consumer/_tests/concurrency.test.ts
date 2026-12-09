@@ -238,7 +238,7 @@ class Script {
       this.saved.set(value, ctx)
       return
     }
-    if (ctx.message.headers.get('x-ack') === 'self') {
+    if (ctx.message.headers.get('x-ack')?.toString() === 'self') {
       await ctx.ack()
     }
   }
