@@ -13,7 +13,6 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
 import { $p, Args, Controller, Get, Post } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
-import { on } from '../../platform/runtime.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -98,10 +97,10 @@ function streamed(bytes: Uint8Array): RequestInit {
 const formRoute = (path = '/form') =>
   new Router(path).post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
 
-const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'text/plain')]
+const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'application/octet-stream')]
 const FORM_READ = [
   ['title', 'Hello'],
-  ['doc', { filename: 'a.txt', type: 'text/plain', size: 9, text: 'file text' }],
+  ['doc', { filename: 'a.txt', type: 'application/octet-stream', size: 9, text: 'file text' }],
 ]
 
 /** A body of `length` bytes: one file, padded to that length. */
@@ -179,7 +178,7 @@ describe('multipart()', () => {
     expect(await res.text()).toBe('GET')
   })
 
-  it('reads the fields and a file of a programmatic route', { fails: on('bun') }, async () => {
+  it('reads the fields and a file of a programmatic route', async () => {
     const app = await served(undefined, formRoute())
     const res = await app.request('/form', upload(FORM))
 
@@ -187,7 +186,7 @@ describe('multipart()', () => {
     expect(await res.json()).toEqual(FORM_READ)
   })
 
-  it('reads the fields and a file of a decorated route handed the context', { fails: on('bun') }, async () => {
+  it('reads the fields and a file of a decorated route handed the context', async () => {
     const app = await served(undefined)
     const res = await app.request('/decorated', upload(FORM))
 
@@ -208,7 +207,7 @@ describe('multipart()', () => {
     expect(await res.json()).toEqual({ same: true, body: true })
   })
 
-  it('covers the routes of its scope only', { fails: on('bun') }, async () => {
+  it('covers the routes of its scope only', async () => {
     const inside = new Router('/inside').use(multipart())
     inside.post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
     const app = await serve(createWebApplication({ adapter: adapter() }).mount(inside, formRoute('/outside')))
@@ -314,48 +313,40 @@ describe('multipart()', () => {
     expect((await app.request('/typed', json({}))).status).toBe(422)
   })
 
-  it(
-    'serves a route whose body schema holds $t.File(), its other slots still validated',
-    { fails: on('bun') },
-    async () => {
-      const app = await served(
-        undefined,
-        new Router('/files')
-          .post('/:id')
-          .schema({ params: $t.Object({ id: $t.Integer() }), body: $t.Object({ doc: $t.File() }) })
-          .handler(async ctx => summary(await multipartBody(ctx).formData())),
-      )
+  it('serves a route whose body schema holds $t.File(), its other slots still validated', async () => {
+    const app = await served(
+      undefined,
+      new Router('/files')
+        .post('/:id')
+        .schema({ params: $t.Object({ id: $t.Integer() }), body: $t.Object({ doc: $t.File() }) })
+        .handler(async ctx => summary(await multipartBody(ctx).formData())),
+    )
 
-      const res = await app.request('/files/1', upload(FORM))
-      expect(res.status).toBe(200)
-      expect(await res.json()).toEqual(FORM_READ)
-      expect((await app.request('/files/abc', upload(FORM))).status).toBe(400)
-    },
-  )
+    const res = await app.request('/files/1', upload(FORM))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(FORM_READ)
+    expect((await app.request('/files/abc', upload(FORM))).status).toBe(400)
+  })
 
   // The engine reads the body by the client's own Content-Type, before validation runs.
-  it(
-    'reads the upload when a headers schema rewrites content-type to its media type',
-    { fails: on('bun') },
-    async () => {
-      const app = await served(
-        undefined,
-        new Router('/typed')
-          .post('/')
-          .schema({
-            headers: z.object({ 'content-type': z.string().transform(value => value.split(';')[0]!.trim()) }),
-          })
-          .handler(async ctx => ({
-            type: ctx.req.header('content-type'),
-            form: await summary(await multipartBody(ctx).formData()),
-          })),
-      )
-      const res = await app.request('/typed', upload(FORM))
+  it('reads the upload when a headers schema rewrites content-type to its media type', async () => {
+    const app = await served(
+      undefined,
+      new Router('/typed')
+        .post('/')
+        .schema({
+          headers: z.object({ 'content-type': z.string().transform(value => value.split(';')[0]!.trim()) }),
+        })
+        .handler(async ctx => ({
+          type: ctx.req.header('content-type'),
+          form: await summary(await multipartBody(ctx).formData()),
+        })),
+    )
+    const res = await app.request('/typed', upload(FORM))
 
-      expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ type: 'multipart/form-data', form: FORM_READ })
-    },
-  )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ type: 'multipart/form-data', form: FORM_READ })
+  })
 
   // Built once per request: an onRequest hook that read it hands the same body on to the handler.
   it('keeps the body an onRequest hook built for the handler', async () => {
@@ -538,7 +529,7 @@ describe('multipart() and bodyLimit', () => {
     expect(((await over.json()) as { code: string }).code).toBe('ERR_HTTP_CONTENT_TOO_LARGE')
   })
 
-  it('holds the decoded bytes of a gzip body to the limit', { fails: on('bun') }, async () => {
+  it('holds the decoded bytes of a gzip body to the limit', async () => {
     const app = await serve(
       createWebApplication({ adapter: adapter() })
         .use(decompression())
@@ -558,7 +549,7 @@ describe('multipart() and bodyLimit', () => {
   })
 
   // The body is built after every onRequest hook, so the decoder decompression() sets is in place whatever the order.
-  it('decodes a gzip upload when decompression() is registered after multipart()', { fails: on('bun') }, async () => {
+  it('decodes a gzip upload when decompression() is registered after multipart()', async () => {
     const app = await serve(
       createWebApplication({ adapter: adapter() })
         .use(multipart())

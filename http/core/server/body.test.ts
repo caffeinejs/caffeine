@@ -252,6 +252,67 @@ describe('readLimited', () => {
     expect(cancelled).toBe(true)
   })
 
+  // A branch of a tee settles its cancel only once the other branch is cancelled too.
+  it('rejects with 413 past the limit without waiting for the source to settle its cancel', async () => {
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encode('abcdef'))
+      },
+      cancel: () => new Promise<void>(() => undefined),
+    })
+
+    await expect(readLimited(source, 5 * Byte)).rejects.toBeInstanceOf(ErrHTTPContentTooLarge)
+  })
+
+  // The client left while its body was still coming: the read lets the body go rather than wait on it.
+  it('rejects with 400, and cancels and lets go of the source with the reason, once the signal aborts', async () => {
+    let reason: unknown
+    let pulled!: () => void
+    const reading = new Promise<void>(resolve => (pulled = resolve))
+    const source = new ReadableStream<Uint8Array>(
+      {
+        pull: () => pulled(),
+        cancel: cause => {
+          reason = cause
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const client = new AbortController()
+    const gone = new Error('client left')
+
+    const read = readLimited(source, 5 * Byte, client.signal)
+    await reading
+    client.abort(gone)
+
+    await expect(read).rejects.toMatchObject({ statusCode: 400 })
+    expect(reason).toBe(gone)
+    expect(source.locked).toBe(false)
+  })
+
+  // The client left before the engine asked for its body: nothing of it is read.
+  it('rejects with 400, reading nothing, and lets go of the source when the signal has already aborted', async () => {
+    let reason: unknown
+    let pulled = false
+    const source = new ReadableStream<Uint8Array>(
+      {
+        pull: () => {
+          pulled = true
+        },
+        cancel: cause => {
+          reason = cause
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const gone = new Error('client left')
+
+    await expect(readLimited(source, 5 * Byte, AbortSignal.abort(gone))).rejects.toMatchObject({ statusCode: 400 })
+    expect(pulled).toBe(false)
+    expect(reason).toBe(gone)
+    expect(source.locked).toBe(false)
+  })
+
   it('reads null as empty', async () => {
     expect(await readLimited(null, 5 * Byte)).toEqual(new Uint8Array(0))
   })

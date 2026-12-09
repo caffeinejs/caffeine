@@ -310,7 +310,7 @@ describe('MultipartBody.formData()', () => {
     ['one chunk', undefined],
     ['7-byte chunks', 7],
     ['1-byte chunks', 1],
-  ])('holds a file with its exact bytes, with the body in %s', { fails: on('bun') }, async (_, size) => {
+  ])('holds a file with its exact bytes, with the body in %s', async (_, size) => {
     const bytes = new Uint8Array(2 * KiB).map((_byte, i) => (i % 5 === 0 ? 0x0d : i % 5 === 1 ? 0x0a : i % 251))
     const { body } = bodyOf([field('a', '1'), file('f', 'f.bin', bytes, 'application/x-bin'), field('b', '2')], {
       size,
@@ -323,7 +323,10 @@ describe('MultipartBody.formData()', () => {
     expect(new Uint8Array(await doc.arrayBuffer())).toEqual(bytes)
     expect([...form.keys()]).toEqual(['a', 'f', 'b'])
     expect(form.get('b')).toBe('2')
-    expect(await body.file('f')).toBe(doc)
+    // The same entry, compared by what it holds: Bun's `FormData.get()` hands out a new `File` on every call.
+    const picked = await body.file('f')
+    expect(picked?.name).toBe('f.bin')
+    expect(new Uint8Array(await picked!.arrayBuffer())).toEqual(bytes)
   })
 
   it('reads an empty form', async () => {
@@ -476,6 +479,8 @@ describe('MultipartBody charsets', () => {
     expect(form.get('b')).toBe('\uFEFFx')
   })
 
+  // Held on Bun: its `Request.formData()` strips a leading BOM from a field value, where the Fetch multipart parser
+  // decodes UTF-8 without BOM handling and keeps U+FEFF.
   it(
     "reads the same fields as the runtime's own Request.formData() on the same bytes",
     { fails: on('bun') },

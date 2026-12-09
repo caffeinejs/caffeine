@@ -13,7 +13,8 @@ export interface IRequest<
 > {
   /**
    * The request as a web `Request`. Its body is held to the route's limit, as the route's own read is, except the
-   * runtime's own `Request` handed to `fetch`, which only the runtime's limit holds.
+   * runtime's own `Request` handed to `fetch`, which only the runtime's limit holds, and the one `app.request()` was
+   * handed, which nothing holds.
    *
    * A body the route has read whole, parsed or as `'buffer'`, is not read from `raw` again: read it with
    * `ctx.req.body()`. For a request a socket brought to `node()`, the first read of `raw`'s body then rejects with

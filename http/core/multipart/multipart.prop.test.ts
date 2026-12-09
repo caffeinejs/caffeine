@@ -3,7 +3,6 @@ import { afterAll, beforeAll, describe, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { adapter } from '../../platform/adapter.testkit.js'
-import { on } from '../../platform/runtime.testkit.js'
 import { fileName } from '../attachment/file_name.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { multipart, multipartBody } from './multipart.js'
@@ -58,7 +57,7 @@ const entry = fc.oneof(
     kind: fc.constant('file' as const),
     name,
     filename: name.filter(filename => fileName(filename) === filename),
-    type: fc.constantFrom('text/plain', 'image/png', 'application/octet-stream'),
+    type: fc.constantFrom('text/csv', 'image/png', 'application/octet-stream'),
     bytes: fc.uint8Array({ maxLength: 2048 }),
   }),
 )
@@ -84,8 +83,7 @@ function send(path: string, list: readonly Entry[]): Promise<Response> {
 }
 
 describe('multipart() (property)', () => {
-  // `it.prop` takes no `fails` option: the property fails on Bun, so it does not run there until it passes.
-  describe.skipIf(on('bun'))('over FormData', () => {
+  describe('over FormData', () => {
     it.prop([form], { numRuns: 50 })(
       "reads back in order every entry of any FormData the runtime's encoder wrote",
       async list => {

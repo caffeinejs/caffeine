@@ -65,8 +65,7 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /**
    * `ctx.req.raw`, built once per request. Where the platform builds it, its body is held to `limit`, reading it
    * fails once {@link readBody} has read the body, and its signal follows `ctx.signal`, read only then; the fetch
-   * platform hands over the runtime's own, which only the runtime holds, and `request()` the request it built, whose
-   * body it holds to `limit` itself.
+   * platform hands over the runtime's own, and `request()` the one its caller built, which only their runtime holds.
    */
   request(native: N, limit: ByteSize, ctx: { readonly signal: AbortSignal }): Request
   /**
@@ -111,8 +110,9 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /**
    * Sends the answer; a list-valued header goes out as one field line per value. Calls `hooks.sent` once it is over,
    * and, for a stream, registers with `hooks.cancelWith` how to cut it: a reader of its body then fails with the reason.
+   * A `Blob` is the one a handler returned, which no `onSend` hook read.
    */
-  respond(native: N, head: ResponseHead, payload: SendPayload, hooks: SendHooks): R
+  respond(native: N, head: ResponseHead, payload: SendPayload | Blob, hooks: SendHooks): R
   /**
    * Sends an answer whose body is the Node stream a handler returned, piped as it is, as {@link respond} sends a web
    * stream. Absent on a platform that cannot: the engine then hands `respond` the stream as web bytes.

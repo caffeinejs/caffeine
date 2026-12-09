@@ -126,8 +126,10 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     watch: (x, onLeave) => watchClient(x.res, onLeave),
     remoteAddress: x => socketField(x.res, 'remoteAddress'),
     context: x => ({ name: 'node', incoming: x.res.req, outgoing: x.res }),
-    respond: (x, head, payload, hooks) => {
+    respond: (x, head, answer, hooks) => {
       const res = x.res
+      // Node sends a `Blob` as the stream of its bytes, under the length the engine wrote.
+      const payload = answer instanceof Blob ? answer.stream() : answer
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = clientGone(res)
       keepWhileRead(x)

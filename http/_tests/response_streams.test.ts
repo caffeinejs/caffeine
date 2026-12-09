@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Router } from '../index.js'
@@ -180,6 +180,13 @@ describe('over a socket, a returned stream', () => {
     })
   })
   routes.get('/whole').handler(() => streamOf(BYTES))
+  // The Node stream the last `/node` request was answered with, its `pipe` watched.
+  let piped: ReturnType<typeof vi.spyOn> | undefined
+  routes.get('/node').handler(() => {
+    const stream = Readable.from([Buffer.from(BYTES.subarray(0, 500)), Buffer.from(BYTES.subarray(500))])
+    piped = vi.spyOn(stream, 'pipe')
+    return stream
+  })
   routes.get('/broken').handler(() => {
     let sent = false
 
@@ -228,6 +235,15 @@ describe('over a socket, a returned stream', () => {
     expect(firstMismatch(body, 0)).toBe(-1)
   })
 
+  // Node pipes a Node stream nothing has read straight to the socket: the stream the handler returned is the one piped,
+  // with no web stream between them.
+  it.runIf(on('node'))('pipes the Node stream the handler returned to the socket as it is', async () => {
+    const res = await fetch(`${app.address!.origin}/live/node`)
+
+    await expectPatternedBody(res, 0, BYTES.length)
+    expect(piped).toHaveBeenCalledOnce()
+  })
+
   it('is sent chunked under application/octet-stream, since its length is not known', async () => {
     const res = await fetch(`${app.address!.origin}/live/whole`)
 
@@ -237,7 +253,9 @@ describe('over a socket, a returned stream', () => {
     await expectPatternedBody(res, 0, BYTES.length)
   })
 
-  // On Bun it times out in some runs and passes in others: skipped there until that is understood.
+  // Skipped on Bun: `Bun.serve` neither ends nor closes a response whose body stream fails, so the client waits until
+  // it gives up. No spec requires the close, but the connection is left half-dead. It times out in some runs and
+  // passes in others, so it cannot be held with `fails`.
   it.skipIf(on('bun'))(
     'fails the download when its source fails mid-way, rather than ending it as if it were complete',
     async () => {

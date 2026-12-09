@@ -564,17 +564,18 @@ describe('brewer sending a body', () => {
       }
     })
 
-    // A file that cannot be opened fails the call: it must not go out as an empty upload under its name.
-    it('should reject with what the function throws as its cause, in process', async () => {
+    // A file that cannot be opened must not go out as an empty upload under its name: in process the failure reaches
+    // the route's read, which answers 400, where `fetch` rejects the call over a socket.
+    it('should answer 400 when the function throws, in process', async () => {
       const client = brewer(app)
 
-      await expect(
-        client.echo.raw.post({
-          body: () => {
-            throw new Error('the file is gone')
-          },
-        }),
-      ).rejects.toMatchObject({ name: 'TypeError', cause: { message: 'the file is gone' } })
+      const res = await client.echo.raw.post({
+        body: () => {
+          throw new Error('the file is gone')
+        },
+      })
+
+      expect(res.status).toBe(400)
     })
 
     it('should reject with what the function throws as its cause, over a socket', async () => {

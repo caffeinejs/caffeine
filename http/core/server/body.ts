@@ -142,8 +142,16 @@ export function declaredOver(contentLength: string | undefined, limit: ByteSize)
   return contentLength !== undefined && Number(contentLength) > limit
 }
 
-/** Reads `stream` whole, at most `limit` bytes: past them, it cancels the stream and rejects with a 413. */
-export function readLimited(stream: ReadableStream<Uint8Array> | null, limit: ByteSize): Promise<Uint8Array> {
+/**
+ * Reads `stream` whole, at most `limit` bytes: past them, it cancels the stream and rejects with a 413. Once `signal`
+ * aborts, it cancels the stream with its reason, releases it and rejects with a 400, as for a body cut short. Neither
+ * waits for the stream to settle its cancel.
+ */
+export function readLimited(
+  stream: ReadableStream<Uint8Array> | null,
+  limit: ByteSize,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   if (stream === null) {
     return Promise.resolve(EMPTY)
   }
@@ -151,18 +159,32 @@ export function readLimited(stream: ReadableStream<Uint8Array> | null, limit: By
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
   let received = 0
+  let left = false
+  const cutShort = (): ErrHTTPBadRequest => new ErrHTTPBadRequest('The request body was cut short')
+  const leave = (): void => {
+    left = true
+    reader.cancel(signal?.reason).catch(() => undefined)
+  }
+  if (signal?.aborted === true) {
+    leave()
+  } else {
+    signal?.addEventListener('abort', leave, { once: true })
+  }
 
   const step = ({ done, value }: ReadResult): Uint8Array | Promise<Uint8Array> => {
+    // A cancel ends a pending read as if the body had ended: the client left before it did.
+    if (left) {
+      throw cutShort()
+    }
+
     if (done) {
       return concat(chunks, received)
     }
 
     received += value.byteLength
     if (received > limit) {
-      return reader.cancel().then(
-        () => Promise.reject(contentTooLarge(limit)),
-        () => Promise.reject(contentTooLarge(limit)),
-      )
+      reader.cancel().catch(() => undefined)
+      throw contentTooLarge(limit)
     }
 
     chunks.push(value)
@@ -171,13 +193,17 @@ export function readLimited(stream: ReadableStream<Uint8Array> | null, limit: By
   // A stream that fails part-way is a client that left: its request, not the server, is at fault. An answer the
   // stream already carries, such as a limit's 413, stands.
   const read = (): Promise<Uint8Array> =>
-    reader
-      .read()
-      .then(step, (err: unknown) =>
-        Promise.reject(err instanceof ErrHTTP ? err : new ErrHTTPBadRequest('The request body was cut short')),
-      )
+    reader.read().then(step, (err: unknown) => {
+      throw err instanceof ErrHTTP ? err : cutShort()
+    })
 
-  return read()
+  return read().finally(() => {
+    signal?.removeEventListener('abort', leave)
+    // The client's body is let go whole: cancelled, and no longer held by this read.
+    if (left) {
+      reader.releaseLock()
+    }
+  })
 }
 
 /** `stream`, failing with a 413 once more than `limit` bytes have passed. `null` is an empty stream. */

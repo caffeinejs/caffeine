@@ -110,7 +110,9 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
           }
           throw err
         }),
-      refuseBody: request => void refused.add(request),
+      refuseBody: request => {
+        refused.add(request)
+      },
       // The peer is the socket's, never a header's: what `trustProxy` by address decides on.
       remoteAddress: request => this.#server?.requestIP(request)?.address,
       // The idle cut comes back as the answer is handed over: Bun drops a request's own timeout once it completes.

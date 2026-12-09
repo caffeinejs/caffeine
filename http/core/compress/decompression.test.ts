@@ -153,6 +153,8 @@ describe('decompression() decoding request bodies', () => {
     expect(stream.status).toBe(400)
   }
 
+  // Held on Bun: its `node:zlib` zstd decoder accepts a cut frame and returns what it has, where RFC 8878 §3.1.1
+  // makes it invalid.
   it.each(['zstd'] as const)(CUT_SHORT, { fails: on('bun') }, answersCutShort)
   it.each(['br', 'gzip', 'deflate'] as const)(CUT_SHORT, answersCutShort)
 
@@ -178,6 +180,8 @@ describe('decompression() decoding request bodies', () => {
   })
 
   // A frame whose header the body ends inside is content cut short, though the frames before it are whole.
+  // Held on Bun: its `node:zlib` zstd decoder accepts a cut frame and returns what it has, where RFC 8878 §3.1.1
+  // makes it invalid.
   it(
     'answers zstd content that ends inside a second frame header with a 400, buffered and streamed',
     { fails: on('bun') },
@@ -201,6 +205,8 @@ describe('decompression() decoding request bodies', () => {
   )
 
   // Past 16 KiB the body is decoded on the threadpool, by another call than the one in place.
+  // Held on Bun: its `node:zlib` zstd decoder accepts a cut frame and returns what it has, where RFC 8878 §3.1.1
+  // makes it invalid.
   it(
     'answers zstd content decoded off the calling thread that ends inside a second frame header with a 400, buffered and streamed',
     { fails: on('bun') },
@@ -263,6 +269,7 @@ describe('decompression() decoding request bodies', () => {
   // gunzip ends its output at a zero byte after a member, while the request body may still be coming: the rest of the
   // body is read before the decoded one ends, so what comes after the padding is checked and a failure reaches the
   // reader.
+  const gone = new Error('gone')
   it.each([
     [
       'other bytes',
@@ -280,11 +287,7 @@ describe('decompression() decoding request bodies', () => {
       },
       'ended',
     ],
-    [
-      'a failure of the body',
-      (c: Upstream) => c.error(new Error('gone')),
-      'Cannot send the request body: its stream failed',
-    ],
+    ['a failure of the body', (c: Upstream) => c.error(gone), gone],
   ] as const)('reads a streamed gzip body past its padding to the end: %s', async (_, then, outcome) => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
@@ -308,7 +311,7 @@ describe('decompression() decoding request bodies', () => {
         const first = await reader.read()
         const rest = reader.read().then(
           next => (next.done ? 'ended' : 'more'),
-          (err: unknown) => (err instanceof ErrHTTP ? err.statusCode : (err as Error).message),
+          (err: unknown) => (err instanceof ErrHTTP ? err.statusCode : err),
         )
         // One turn of the event loop: an end already decided is settled by then.
         const early = await Promise.race([
@@ -324,7 +327,7 @@ describe('decompression() decoding request bodies', () => {
     let saw!: (result: unknown) => void
     const seen = new Promise<unknown>(resolve => (saw = resolve))
 
-    // What the route reads is under test: a body that fails rejects the call itself, as `request()` documents.
+    // What the route reads is under test, not what the call settles with.
     await app
       .request('/stream', {
         method: 'POST',
@@ -334,7 +337,10 @@ describe('decompression() decoding request bodies', () => {
       } as RequestInit)
       .catch(() => undefined)
 
-    expect(await seen).toEqual({ content: '{"a":1}', early: false, rest: outcome })
+    const result = (await seen) as { content: string; early: boolean; rest: unknown }
+    expect(result).toMatchObject({ content: '{"a":1}', early: false })
+    // The failure itself reaches the reader, not one standing in for it.
+    expect(result.rest).toBe(outcome)
   })
 
   it('stops reading a streamed body once it is known not to be its coding', async () => {
@@ -488,7 +494,7 @@ describe('decompression() decoding request bodies', () => {
     const seen = new Promise<unknown>(resolve => (saw = resolve))
     const coded = gzipSync(PETS_JSON)
 
-    // What the route reads is under test: a body that fails rejects the call itself, as `request()` documents.
+    // What the route reads is under test, not what the call settles with.
     await (
       await serve(streamed)
     )

@@ -1,6 +1,6 @@
 import { Blob as NodeBlob } from 'node:buffer'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { byteRanges, multipartByteRanges } from './range.js'
 
@@ -82,15 +82,58 @@ describe('multipartByteRanges lays several ranges out as one multipart/byterange
   ] as const
 
   it('writes each part with its delimiter, type, range and bytes, then the close delimiter, from a Blob', async () => {
-    const body = multipartByteRanges(new NodeBlob(['0123456789']), ranges, 'text/plain', 'b0')
+    const { body, length } = multipartByteRanges(new NodeBlob(['0123456789']), ranges, 'text/plain', 'b0')
 
-    expect(await body.text()).toBe(expected)
+    expect(await new Response(body).text()).toBe(expected)
+    expect(length).toBe(Buffer.byteLength(expected))
   })
 
   it('writes the same layout from bytes', async () => {
-    const body = multipartByteRanges(new TextEncoder().encode('0123456789'), ranges, 'text/plain', 'b0')
+    const { body, length } = multipartByteRanges(new TextEncoder().encode('0123456789'), ranges, 'text/plain', 'b0')
 
-    expect(await body.text()).toBe(expected)
+    expect(await new Response(body).text()).toBe(expected)
+    expect(length).toBe(Buffer.byteLength(expected))
+  })
+
+  it('cancels the slice it is reading, with the reason, once the body is cancelled', async () => {
+    let reason: unknown
+    const slice = new NodeBlob(['01'])
+    // A slice whose stream stays open after its first chunk, as a large file's does.
+    slice.stream = () =>
+      new ReadableStream<Uint8Array>({
+        start: controller => controller.enqueue(new TextEncoder().encode('01')),
+        cancel: cause => {
+          reason = cause
+        },
+      }) as ReturnType<NodeBlob['stream']>
+    const source = new NodeBlob(['0123456789'])
+    vi.spyOn(source, 'slice').mockReturnValue(slice)
+    const reader = multipartByteRanges(source, ranges, 'text/plain', 'b0').body.getReader()
+    const gone = new Error('client left')
+
+    await reader.read()
+    await reader.read()
+    await reader.cancel(gone)
+
+    expect(reason).toBe(gone)
+  })
+
+  // A reader handed a chunk reaches its whole buffer: a view would expose, and let it change, the bytes around a range.
+  it.each([
+    ['bytes', (text: string) => new TextEncoder().encode(text)],
+    ['a Buffer', (text: string) => Buffer.from(text)],
+  ])('hands out each range of %s as a copy holding that range alone', async (_, bytesOf) => {
+    const source = bytesOf('secret|0123456789|secret')
+    const { body } = multipartByteRanges(source.subarray(7, 17), ranges, 'text/plain', 'b0')
+    const chunks: Uint8Array[] = []
+
+    for await (const chunk of body) {
+      chunks.push(chunk)
+    }
+    source.fill(0)
+
+    expect(chunks.every(chunk => chunk.byteOffset === 0 && chunk.buffer.byteLength === chunk.byteLength)).toBe(true)
+    expect(new TextDecoder().decode(Buffer.concat(chunks))).toBe(expected)
   })
 
   // Node's Blob.slice takes 32-bit offsets and aborts the whole process on a larger one, where an error could be
@@ -100,8 +143,8 @@ describe('multipartByteRanges lays several ranges out as one multipart/byterange
     const large = new NodeBlob(Array.from({ length: 4097 }, () => mib))
     const last = 2 ** 32 - 2
 
-    const body = multipartByteRanges(large, [[last, last]], 'application/octet-stream', 'b0')
-    expect(await body.text()).toContain(`Content-Range: bytes ${last}-${last}/${large.size}`)
+    const { body } = multipartByteRanges(large, [[last, last]], 'application/octet-stream', 'b0')
+    expect(await new Response(body).text()).toContain(`Content-Range: bytes ${last}-${last}/${large.size}`)
     expect(() =>
       multipartByteRanges(
         large,

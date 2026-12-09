@@ -243,9 +243,13 @@ function partial(
   // A fresh boundary per answer, drawn at random, is one no body can be made to hold.
   const type = partType(ctx, sized)
   const boundary = crypto.randomUUID().replaceAll('-', '')
-  ctx.status(206).header('content-type', `multipart/byteranges; boundary=${boundary}`)
+  const { body: parts, length } = multipartByteRanges(sized, ranges, type, boundary)
+  ctx
+    .status(206)
+    .header('content-type', `multipart/byteranges; boundary=${boundary}`)
+    .header('content-length', String(length))
 
-  return multipartByteRanges(sized, ranges, type, boundary)
+  return parts
 }
 
 /**

@@ -16,11 +16,7 @@ export default defineConfig({
     ...base.test,
     name: 'http (bun)',
     pool: 'forks',
-    exclude: [
-      ...(base.test?.exclude ?? []),
-      // Its afterAll fails on Bun in some runs (ErrShutdownTimeout), and 13 of its tests fail in every run.
-      '_tests/downloads_large.test.ts',
-    ],
+    exclude: base.test?.exclude ?? [],
     coverage: {
       provider: 'v8',
       // The adapter under test, @caffeinejs/http-bun, sits outside this project's root.

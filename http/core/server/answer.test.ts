@@ -2062,6 +2062,27 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await cancelled.promise
   })
 
+  // A stream from a userland stream library pipes as Node's do, but is no `Readable` of this Node: a platform that pipes
+  // no Node stream, as this one, reads it through its async iterator, its text chunks encoded as UTF-8.
+  it('sends the chunks of a Node-style stream that is not a Readable of this Node, read through its iterator', async () => {
+    const router = new Router('/s')
+    router.get('/userland').handler(() => ({
+      pipe: () => {
+        throw new Error('read through its iterator, never piped')
+      },
+      async *[Symbol.asyncIterator]() {
+        yield 'a'
+        yield new TextEncoder().encode('é')
+      },
+    }))
+    const { request } = await serve(router)
+
+    const res = await request('/s/userland')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('aé')
+  })
+
   it('sends the bytes of an ArrayBuffer from another realm', async () => {
     const router = new Router('/s')
     router.get('/foreign-buffer').handler(async function* () {

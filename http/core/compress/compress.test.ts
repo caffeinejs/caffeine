@@ -122,6 +122,19 @@ describe('compression() deciding what is worth compressing', () => {
     expect(await decoded(res)).toBe('a'.repeat(1024))
   })
 
+  // A Blob goes to the runtime as it is unless a hook reads it: the coder reads its bytes, and the Blob's own length,
+  // which no longer describes what goes out, is dropped.
+  it('compresses a Blob answer from its bytes, without the length of the Blob', async () => {
+    const text = 'a'.repeat(4096)
+    const blob = new Router('/blob').get('/').handler(() => new Blob([text], { type: 'text/plain' }))
+
+    const res = await (await serve(undefined, blob)).request('/blob', { headers: { 'accept-encoding': 'gzip' } })
+
+    expect(res.headers.get('content-encoding')).toBe('gzip')
+    expect(res.headers.get('content-length')).toBe(null)
+    expect(await decoded(res)).toBe(text)
+  })
+
   // The largest count of bytes configuration reads, `$t.Bytes()` as `parseBytes`: one past it is refused.
   it('takes the largest safe count of bytes as the threshold, and refuses one past it', async () => {
     const res = await (

@@ -189,6 +189,24 @@ describe('fetchPlatform', () => {
     expect(trace).toEqual(['onResponse', 'onRequestEnd'])
   })
 
+  // A Blob goes to the runtime whole, as a string does: the answer is over once handed over, read or not.
+  it('runs onResponse for a Blob answer once it is handed over, before its body is read', async () => {
+    const trace: string[] = []
+    const ended = Promise.withResolvers<void>()
+    app = createWebApplication()
+      .onResponse(() => void trace.push('onResponse'))
+      .onRequestEnd(() => ended.resolve())
+      .mount(new Router('/b').get('/').handler(() => new Blob(['ab'])))
+    await app.bootstrap()
+
+    const res = await app.fetch(new Request('http://x/b'))
+    await ended.promise
+
+    expect(trace).toEqual(['onResponse'])
+    expect(res.headers.get('content-length')).toBe('2')
+    expect(await res.text()).toBe('ab')
+  })
+
   it('runs onRequestAborted for a cancelled body', async () => {
     const trace: string[] = []
     const { served, ended } = await ending(trace, twoChunks)
