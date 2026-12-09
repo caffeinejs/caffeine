@@ -17,7 +17,7 @@ import {
   Use,
   type Guard,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * Scenario: a controller's plugins — mounting routers, which nest under the controller as a router nested in a router
@@ -117,7 +117,7 @@ void [MountingController, GuardedController, CORSController, HookedController, P
 
 describe('HTTPPlugin on a controller, mounting', () => {
   it("serves what a controller's plugin mounts under the controller's path", async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()
@@ -131,7 +131,7 @@ describe('HTTPPlugin on a controller, mounting', () => {
 
   // What it mounts starts from the controller's declarations, its guards included, as a nested router's would.
   it("keeps the controller's guards in front of what its plugin mounts", async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()
@@ -144,7 +144,7 @@ describe('HTTPPlugin on a controller, mounting', () => {
 
   // CORS registers its preflight route in the controller's scope, as on a router.
   it("answers a preflight to a controller's routes from a policy on the controller", async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()
@@ -162,7 +162,7 @@ describe('HTTPPlugin on a controller, mounting', () => {
   // A trailing slash on a controller's prefix is not a segment: its scope starts where its routes do.
   it('scopes a controller at its prefix and path when the prefix ends in a slash', async () => {
     prefixes.length = 0
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()
@@ -177,7 +177,7 @@ describe('HTTPPlugin on a controller, mounting', () => {
   // A configurer runs once per place: what a controller's plugin mounts reuses the controller's own options.
   it("runs a controller's configurer once when its plugin mounts a router under it", async () => {
     configured = 0
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()
@@ -191,7 +191,7 @@ describe('HTTPPlugin on a controller, mounting', () => {
 
   // A controller's hook method covers every route under it, the routers its plugins mount included.
   it("runs the controller's hook methods in front of what its plugin mounts", async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     try {
       await app.bootstrap()

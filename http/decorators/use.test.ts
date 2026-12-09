@@ -5,7 +5,7 @@ import { createWebApplication, type WebApplication } from '../application.js'
 import type { IContext } from '../context.js'
 import type { MiddlewareFn, Next } from '../core/middleware/middleware.js'
 import { Router } from '../core/routing/programmatic/programmatic.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import type { HTTPSetupContext } from '../plugin.js'
 import { Controller } from './controller.js'
 import { Use } from './use.js'
@@ -186,7 +186,7 @@ beforeAll(async () => {
   const container = new CaffeineIoC()
   container.bind(StampPlugin, t => t.toClass(StampPlugin))
   container.bind(kStamp, t => t.toClass(StampPlugin))
-  app = createWebApplication({ adapter: node(), container })
+  app = createWebApplication({ adapter: adapter(), container })
   await app.bootstrap()
 })
 

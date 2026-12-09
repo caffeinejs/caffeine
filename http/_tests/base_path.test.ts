@@ -14,7 +14,7 @@ import {
   type HTTPSetupContext,
   type WebApplication,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /** A plugin that does nothing, where a factory must return one. */
 class NoopPlugin implements HTTPPlugin {
@@ -85,7 +85,7 @@ describe('an application under a base path', () => {
 
   describe('configuration', () => {
     it('drops trailing slashes and exposes the base to plugins', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api/').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api/').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/api/pets')).toMatchObject({ status: 200, body: { url: '/pets', basePath: '/api' } })
@@ -99,7 +99,7 @@ describe('an application under a base path', () => {
     ])('reads %s as no base path at all', async (_label, value) => {
       let seen: string | undefined
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .useFn(context => {
           seen = context.server.basePath
           return new NoopPlugin()
@@ -113,7 +113,7 @@ describe('an application under a base path', () => {
     })
 
     it('resolves an async callback the same as a string', async () => {
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .basePath(async () => '/api')
         .mount(echo()) as WebApplication
       await app.bootstrap()
@@ -128,7 +128,7 @@ describe('an application under a base path', () => {
       let factoryContext: unknown
       let basePathContext: unknown
 
-      app = createWebApplication({ adapter: node(), config: conf })
+      app = createWebApplication({ adapter: adapter(), config: conf })
         .useFn(context => {
           factoryContext = context
           return new NoopPlugin()
@@ -154,7 +154,7 @@ describe('an application under a base path', () => {
       ['//evil.example', 'starts with "//"'],
     ])('fails start-up on %s, given directly or by a callback', async (value, reason) => {
       for (const basePath of [value, () => value]) {
-        const ready = createWebApplication({ adapter: node() }).basePath(basePath).bootstrap()
+        const ready = createWebApplication({ adapter: adapter() }).basePath(basePath).bootstrap()
 
         await expect(ready).rejects.toThrow(ErrConfiguration)
         await expect(ready).rejects.toThrow(reason)
@@ -165,7 +165,7 @@ describe('an application under a base path', () => {
       const boom = new Error('no base path today')
       let factoryRan = false
 
-      const failing = createWebApplication({ adapter: node() })
+      const failing = createWebApplication({ adapter: adapter() })
         .useFn(() => {
           factoryRan = true
           return new NoopPlugin()
@@ -181,7 +181,7 @@ describe('an application under a base path', () => {
     it('is resolved after the server settings and before the plugins register', async () => {
       const order: string[] = []
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .useFn(() => {
           order.push('factory')
           return new NoopPlugin()
@@ -200,7 +200,7 @@ describe('an application under a base path', () => {
     })
 
     it('takes the last call', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/a').basePath('/b').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/a').basePath('/b').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/b/pets')).toMatchObject({ status: 200, body: { basePath: '/b' } })
@@ -208,7 +208,7 @@ describe('an application under a base path', () => {
     })
 
     it('refuses a change once the application is ready', async () => {
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
       await app.bootstrap()
 
       expect(() => app!.basePath('/api')).toThrow(ErrApplicationStarted)
@@ -217,7 +217,7 @@ describe('an application under a base path', () => {
 
   describe('matching a request', () => {
     it('routes a request with or without the base, telling the handler which it was', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/api/pets')).toMatchObject({ status: 200, body: { url: '/pets', basePath: '/api' } })
@@ -229,35 +229,35 @@ describe('an application under a base path', () => {
       ['/api/', '/', null],
       ['/api?x=1', '/?x=1', '1'],
     ])('takes %s to the root route, as %s', async (url, appURL, x) => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo('/')) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo('/')) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, url)).toMatchObject({ status: 200, body: { url: appURL, basePath: '/api', x } })
     })
 
     it('takes the base off only on a segment boundary', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect((await get(app, '/apix/pets')).status).toBe(404)
     })
 
     it('leaves a route that merely starts like the base to answer as declared', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo('/apix/pets')) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo('/apix/pets')) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/apix/pets')).toMatchObject({ status: 200, body: { url: '/apix/pets', basePath: '' } })
     })
 
     it('compares the base case-sensitively, as the router compares paths', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect((await get(app, '/API/pets')).status).toBe(404)
     })
 
     it('takes the base off once, so a route declared under the same segment is reached below it', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo('/api/pets')) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo('/api/pets')) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/api/api/pets')).toMatchObject({
@@ -268,14 +268,14 @@ describe('an application under a base path', () => {
     })
 
     it('answers HEAD for a GET route under the base', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect((await app.request('/api/pets', { method: 'HEAD' })).status).toBe(200)
     })
 
     it('keeps the query, and the full URL as the request arrived', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect(await get(app, '/api/pets?x=1')).toMatchObject({
@@ -285,16 +285,16 @@ describe('an application under a base path', () => {
     })
 
     it('ignores a trailing slash in the path left once the base is off', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
 
       expect((await get(app, '/api/pets/')).status).toBe(200)
     })
 
     it('answers a miss under the base exactly as it answers one without a base path', async () => {
-      app = createWebApplication({ adapter: node() }).basePath('/api').mount(echo()) as WebApplication
+      app = createWebApplication({ adapter: adapter() }).basePath('/api').mount(echo()) as WebApplication
       await app.bootstrap()
-      const plain = createWebApplication({ adapter: node() }).mount(echo()) as WebApplication
+      const plain = createWebApplication({ adapter: adapter() }).mount(echo()) as WebApplication
       await plain.bootstrap()
 
       try {
@@ -317,7 +317,7 @@ describe('an application under a base path', () => {
     ] as const
 
     function everySource(): WebApplication {
-      return createWebApplication({ adapter: node() })
+      return createWebApplication({ adapter: adapter() })
         .basePath('/api')
         .useFn(() => new LateRoute())
         .use(healthProbes())
@@ -337,7 +337,7 @@ describe('an application under a base path', () => {
 
   describe('redirects the application writes', () => {
     function redirecting(): WebApplication {
-      return createWebApplication({ adapter: node() })
+      return createWebApplication({ adapter: adapter() })
         .basePath('/api')
         .mount(
           new Router()
@@ -382,7 +382,7 @@ describe('an application under a base path', () => {
     it('runs a middleware registered under a path for that path under the base', async () => {
       const seen: Array<{ basePath: string; url: string }> = []
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .basePath('/api')
         .mount(echo('/admin/x'), echo('/other')) as WebApplication
       app.use('/admin', (ctx, next) => {
@@ -399,7 +399,7 @@ describe('an application under a base path', () => {
     })
 
     it('still refuses a route that takes a probe path, both being relative to the application', async () => {
-      const failing = createWebApplication({ adapter: node() })
+      const failing = createWebApplication({ adapter: adapter() })
         .basePath('/api')
         .use(healthProbes())
         .mount(echo('/livez'))

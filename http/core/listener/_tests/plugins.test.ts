@@ -9,7 +9,7 @@ import {
   type WebApplication,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * A listener's own plugins and middleware: registered on its builder, `l.use(...)` and `l.useFn(...)`, they run on
@@ -69,7 +69,7 @@ describe("a listener's own plugins and middleware", () => {
   }
 
   it("installs its own plugins in the order they were written, and none of the application's", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -93,7 +93,7 @@ describe("a listener's own plugins and middleware", () => {
   })
 
   it("runs its own middleware on its own requests, by path, and the application's on the application's", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -125,7 +125,9 @@ describe("a listener's own plugins and middleware", () => {
   })
 
   it('refuses a feature handed to its use(...), as the application refuses one', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin', l => l.use(Health() as never)) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
+      l.use(Health() as never),
+    ) as WebApplication
 
     await expect(app.bootstrap()).rejects.toThrow(
       /^Cannot register feature "health" with use\(\.\.\.\): a feature is not a server plugin/,
@@ -134,7 +136,7 @@ describe("a listener's own plugins and middleware", () => {
 
   it("runs a listener's middleware, plugins and hooks in the order written", async () => {
     const trace: string[] = []
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l
         .server(() => ({ listen: listener }))
         .use((_ctx, next) => {

@@ -11,7 +11,7 @@ import {
   Router,
   type Guard,
 } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrHealthConfiguration } from './errors.js'
 import { healthProbes } from './plugin.js'
 
@@ -221,7 +221,7 @@ describe('healthProbes', () => {
   describe('on Node', () => {
     it("leaves the application's global guards off the probes", async () => {
       const app = track(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .install(Guards(g => g.global(DenyAll)))
           .use(healthProbes(h => h.enabled(true))),
       )
@@ -234,7 +234,7 @@ describe('healthProbes', () => {
     it('runs the root hooks for a probe', async () => {
       let count = 0
       const app = track(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .onRequest(() => {
             count++
           })

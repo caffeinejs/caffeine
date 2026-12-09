@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
 import { type HTTPPlugin, type HTTPSetupContext, Router } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
+import { on } from '../../../platform/runtime.testkit.js'
 import { healthProbes } from '../../health/index.js'
 
 /**
@@ -36,9 +37,9 @@ describe('the lifecycle of a listener', () => {
     app = undefined
   })
 
-  it("listens after the application's own server, and closes after it", async () => {
+  it("listens after the application's own server, and closes after it", { fails: on('bun') }, async () => {
     const events: string[] = []
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -59,14 +60,14 @@ describe('the lifecycle of a listener', () => {
     expect(events).toEqual(['main listening', 'admin listening', 'main closed', 'admin closed'])
   })
 
-  it('drains background work on its owning listener before each close hook', async () => {
+  it('drains background work on its owning listener before each close hook', { fails: on('bun') }, async () => {
     const mainWork = Promise.withResolvers<void>()
     const adminWork = Promise.withResolvers<void>()
     const mainStopped = Promise.withResolvers<void>()
     const adminStopped = Promise.withResolvers<void>()
     const events: string[] = []
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -118,33 +119,37 @@ describe('the lifecycle of a listener', () => {
     app = undefined
   })
 
-  it("keeps a listener answering while the application's own server drains, its readiness turning 503", async () => {
-    app = createWebApplication({ adapter: node() })
-      .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
-      .shutdown(s => s.drainDelay(300)) as WebApplication<never, never, unknown, NodeAdapter>
+  it(
+    "keeps a listener answering while the application's own server drains, its readiness turning 503",
+    { fails: on('bun') },
+    async () => {
+      app = createWebApplication({ adapter: adapter() })
+        .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
+        .shutdown(s => s.drainDelay(300)) as WebApplication<never, never, unknown, NodeAdapter>
 
-    await app.run()
-    const admin = app.listeners.get('admin')!
-    const origin = admin.address!.origin
+      await app.run()
+      const admin = app.listeners.get('admin')!
+      const origin = admin.address!.origin
 
-    expect((await fetch(`${origin}/readyz`)).status).toBe(200)
+      expect((await fetch(`${origin}/readyz`)).status).toBe(200)
 
-    // Only the drain timer is faked, so the delay cannot end before the checks below have run. The fetch above
-    // built undici's clock on real timers.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const closing = app.close()
+      // Only the drain timer is faked, so the delay cannot end before the checks below have run. The fetch above
+      // built undici's clock on real timers.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const closing = app.close()
 
-    // No await in between: the flip has to be visible on the very next poll, over the listener's own port.
-    expect((await fetch(`${origin}/readyz`)).status).toBe(503)
-    expect((await fetch(`${origin}/livez`)).status).toBe(200)
-    expect(admin.instance.listening).toBe(true)
+      // No await in between: the flip has to be visible on the very next poll, over the listener's own port.
+      expect((await fetch(`${origin}/readyz`)).status).toBe(503)
+      expect((await fetch(`${origin}/livez`)).status).toBe(200)
+      expect(admin.instance.listening).toBe(true)
 
-    await vi.advanceTimersByTimeAsync(300)
-    vi.useRealTimers()
-    await closing
-    expect(admin.instance.listening).toBe(false)
-    app = undefined
-  })
+      await vi.advanceTimersByTimeAsync(300)
+      vi.useRealTimers()
+      await closing
+      expect(admin.instance.listening).toBe(false)
+      app = undefined
+    },
+  )
 
   // A server's teardown hears every server's HTTP/1 responses finish, and acts on its own alone: an HTTP/2 server has
   // no `closeIdleConnections()` to call for a listener's.
@@ -154,7 +159,7 @@ describe('the lifecycle of a listener', () => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.server(() => ({ listen: listener })).mount(jobs()))
       .server(() => ({ http2: true, listen: listener }))
       .shutdown(s => s.drainDelay(0).shutdownTimeout(5 * Second))
@@ -189,13 +194,13 @@ describe('the lifecycle of a listener', () => {
     app = undefined
   })
 
-  it('cuts an overrunning request on a listener once the shutdown budget runs out', async () => {
+  it('cuts an overrunning request on a listener once the shutdown budget runs out', { fails: on('bun') }, async () => {
     let started!: () => void
     const inFlight = new Promise<void>(resolve => (started = resolve))
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -236,10 +241,10 @@ describe('the lifecycle of a listener', () => {
         }
       })()
 
-    it('reports a listener that cannot close, the others closed all the same', async () => {
+    it('reports a listener that cannot close, the others closed all the same', { fails: on('bun') }, async () => {
       const failure = new Error('admin cannot close')
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
@@ -264,7 +269,7 @@ describe('the lifecycle of a listener', () => {
       const ownFailure = new Error('own cannot close')
       const adminFailure = new Error('admin cannot close')
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
@@ -289,7 +294,7 @@ describe('the lifecycle of a listener', () => {
   })
 
   it('has no listeners to reach before bootstrap, and none when none was installed', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
 
     expect(() => app!.listeners).toThrow(ErrApplicationNotReady)
 
@@ -306,7 +311,7 @@ describe('the lifecycle of a listener', () => {
       })
     })
 
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l.server(() => ({ listen: listener })).mount(jobs()),
     ) as WebApplication<never, never, unknown, NodeAdapter>
 
@@ -318,7 +323,7 @@ describe('the lifecycle of a listener', () => {
   })
 
   it('answers an injected request on a listener, with nothing listening', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l.server(() => ({ listen: listener })).mount(jobs()),
     ) as WebApplication<never, never, unknown, NodeAdapter>
 

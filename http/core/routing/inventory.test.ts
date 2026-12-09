@@ -17,7 +17,7 @@ import {
   type ServerRoutes,
   type WebApplication,
 } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { accessControlExempt } from '../security/exempt.js'
 
@@ -55,13 +55,13 @@ describe('RouteInventory', () => {
       }
     }
 
-    app = createWebApplication({ adapter: node() }).useFn(() => new ReadsTooEarly()) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).useFn(() => new ReadsTooEarly()) as WebApplication
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_APPLICATION_NOT_READY' })
   })
 
   it('answers once the application has bootstrapped', async () => {
-    app = createWebApplication({ adapter: node() }) as WebApplication
+    app = createWebApplication({ adapter: adapter() }) as WebApplication
 
     await app.bootstrap()
 
@@ -212,7 +212,7 @@ describe('route inventory across listeners', () => {
   }
 
   it("lists the application's own server first, then each listener with the routes mounted on it alone", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.mount(new Router('/jobs').get('/', () => 'jobs')))
       .mount(new Router('/api').get('/', () => 'api')) as WebApplication
 
@@ -231,7 +231,7 @@ describe('route inventory across listeners', () => {
       }
     }
 
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l.useFn(() => new Metrics()),
     ) as WebApplication
 

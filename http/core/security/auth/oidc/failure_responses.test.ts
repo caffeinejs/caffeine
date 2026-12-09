@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../../../application.js'
 import { type IContext, Authentication, Router } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
 import { ErrOAuthCallback } from '../internal/remote/errors.js'
@@ -73,7 +73,7 @@ class SlowSend implements HTTPPlugin {
 }
 
 function application(onFail?: (ctx: IContext, error: Error) => void, logged: LogEntry[] = []) {
-  return createWebApplication({ adapter: node() })
+  return createWebApplication({ adapter: adapter() })
     .logger(b => b.use(recordTo(logged)))
     .install(
       Authentication(auth =>
@@ -154,7 +154,7 @@ describe('a sign-in that cannot go ahead', () => {
   // The log has it, as information: a request somebody got wrong is not a fault for an operator to be paged about.
   it('keeps the detail of a 4xx from the client as well, and logs it as information, not as an error', async () => {
     const logged: LogEntry[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       // At `info`, since that is the level the record is expected at.
       .logger(b => b.use(recordTo(logged, 'info')))
       .mount(
@@ -180,7 +180,7 @@ describe('a sign-in that cannot go ahead', () => {
   })
 
   it('still describes an ordinary error the ordinary way', async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/broken').get('/', () => {
         throw Object.assign(new Error('teapot'), { statusCode: 418 })
       }),

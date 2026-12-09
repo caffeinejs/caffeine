@@ -22,7 +22,7 @@ import {
   type HTTPPluginFactory,
   type IContext,
 } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 // A sentinel the feature's configurer binds into the container so a test can prove the feature rode
 // the same `bootstrap()` path as the built-in auth/authz services.
@@ -52,7 +52,7 @@ function probe<C = unknown>(configure?: FeatureConfigurer<ProbeBuilder<C>, C>): 
 describe('WebApplication.install()', () => {
   it('installs the feature and rides the bootstrap path into the container', async () => {
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container }).install(probe(t => t.capture('localhost:9092')))
+    const app = createWebApplication({ adapter: adapter(), container }).install(probe(t => t.capture('localhost:9092')))
 
     await app.bootstrap()
 
@@ -60,7 +60,7 @@ describe('WebApplication.install()', () => {
   })
 
   it('does not add methods to the builder', () => {
-    const app = createWebApplication({ adapter: node() }).install(probe())
+    const app = createWebApplication({ adapter: adapter() }).install(probe())
     // @ts-expect-error features no longer contribute methods
     const missing: unknown = app.probe
     expect(missing).toBeUndefined()
@@ -71,7 +71,7 @@ describe('WebApplication.install()', () => {
     const schema = $t.Object({ nothing: $t.String({ default: '' }) })
     const conf = newConfiguration(schema).source(new EnvConfigSource()).build().config
 
-    const app = createWebApplication({ adapter: node(), container, config: conf }).install(
+    const app = createWebApplication({ adapter: adapter(), container, config: conf }).install(
       probe(t => t.capture('after-config:9092')),
     )
 
@@ -84,7 +84,7 @@ describe('WebApplication.install()', () => {
     const schema = $t.Object({ app: $t.Object({ server: $t.Object({ host: $t.String(), port: $t.Number() }) }) })
     const conf = newConfiguration(schema).source(new EnvConfigSource()).build().config
 
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(probe())
       .server(({ config }) => ({ listen: config.app.server }))
 
@@ -97,15 +97,15 @@ describe('WebApplication.use()', () => {
   // rather than at start-up.
   it('refuses a feature, naming it and pointing at .install()', () => {
     // @ts-expect-error a feature is not a plugin
-    expect(() => createWebApplication({ adapter: node() }).use(probe())).toThrow(ErrConfiguration)
+    expect(() => createWebApplication({ adapter: adapter() }).use(probe())).toThrow(ErrConfiguration)
     // @ts-expect-error a feature is not a plugin
-    expect(() => createWebApplication({ adapter: node() }).use(probe())).toThrow(
+    expect(() => createWebApplication({ adapter: adapter() }).use(probe())).toThrow(
       'Cannot register feature "probe" with use(...): a feature is not a server plugin',
     )
   })
 
   it('refuses a value that is neither a middleware nor a plugin', async () => {
-    const app = createWebApplication({ adapter: node() }).use({ not: 'a-plugin' } as never)
+    const app = createWebApplication({ adapter: adapter() }).use({ not: 'a-plugin' } as never)
 
     try {
       await expect(app.bootstrap()).rejects.toThrow(
@@ -119,16 +119,16 @@ describe('WebApplication.use()', () => {
   // Read naively, the feature check would throw a `TypeError` here before the refusal could name the value.
   it('refuses null and undefined the same way', () => {
     // @ts-expect-error null is not a middleware or a plugin
-    expect(() => createWebApplication({ adapter: node() }).use(null)).toThrow('Cannot register null with use(...)')
+    expect(() => createWebApplication({ adapter: adapter() }).use(null)).toThrow('Cannot register null with use(...)')
     // @ts-expect-error undefined is not a middleware or a plugin
-    expect(() => createWebApplication({ adapter: node() }).use(undefined)).toThrow(
+    expect(() => createWebApplication({ adapter: adapter() }).use(undefined)).toThrow(
       'Cannot register undefined with use(...)',
     )
   })
 
   it('accepts an object with register as a plugin', async () => {
     let registered = 0
-    const app = createWebApplication({ adapter: node() }).use({
+    const app = createWebApplication({ adapter: adapter() }).use({
       register() {
         registered++
       },
@@ -144,7 +144,7 @@ describe('WebApplication.use()', () => {
 
   it('registers the plugin a useFn factory returns', async () => {
     const trace: string[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .useFn(() => {
         trace.push('built')
         return {
@@ -167,7 +167,7 @@ describe('WebApplication.use()', () => {
   it('hands a plugin the slot of the request frame, so code outside a hook finds the request being served', async () => {
     let seen = false
     let storage: ContextStorage | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use({
         register({ server, container }) {
           const key = server.contextKey
@@ -372,7 +372,7 @@ describe('WebApplication.use()', () => {
       },
     }
     const shared = new Router('/r').use(counting).get('/', () => 'r')
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/a').mount(shared),
       new Router('/b').mount(shared),
     )
@@ -397,7 +397,7 @@ describe('plugin copies', () => {
 
   // Nothing claims to be alone: two routers may each want the same plugin.
   it('allows one plugin on each of two routers', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .mount(new Router('/a').use(new Counted()).get('/', () => 'a'))
       .mount(new Router('/b').use(new Counted()).get('/', () => 'b'))
 
@@ -412,7 +412,7 @@ describe('plugin copies', () => {
   // Registering a plugin twice is the user's to decide: both register, and nothing reconciles them.
   it('registers two copies of one plugin in one scope', async () => {
     registered = 0
-    const app = createWebApplication({ adapter: node() }).use(new Counted()).use(new Counted())
+    const app = createWebApplication({ adapter: adapter() }).use(new Counted()).use(new Counted())
 
     try {
       await app.bootstrap()
@@ -454,7 +454,7 @@ describe('configure callback typing', () => {
   it('types the callback against the application configuration, on either registration', () => {
     const conf = newConfiguration(schema).source(new InlineConfigSource({})).build().config
 
-    createWebApplication({ adapter: node(), config: conf })
+    createWebApplication({ adapter: adapter(), config: conf })
       .install(plain((_b, kit) => expectTypeOf(kit.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
       .useFn(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
   })
@@ -463,7 +463,7 @@ describe('configure callback typing', () => {
 /** An application serving `routes`, whose plugin hands out the slot of the request frame and the storage carrying it. */
 function framed(routes: Router<any, any, any, any, any>) {
   const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .use({
       register({ server, container }) {
         slot.key = server.contextKey

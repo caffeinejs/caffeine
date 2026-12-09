@@ -13,7 +13,7 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { kHTTPContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Responder } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
@@ -855,7 +855,7 @@ describe('a Node stream answer an onSend hook is handed', () => {
     })
     .handler(() => Readable.from(['a', 'b', 'c']))
 
-  const served = createWebApplication({ adapter: node() })
+  const served = createWebApplication({ adapter: adapter() })
     .logger(b => b.use(newNoopLogger()))
     .mount(streams)
 
@@ -2318,7 +2318,7 @@ describe('an iterable answer over a socket', () => {
   })
 
   async function listen(router: AnyRouter): Promise<string> {
-    const application = createWebApplication({ adapter: node() })
+    const application = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(newNoopLogger()))
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
       .mount(router)

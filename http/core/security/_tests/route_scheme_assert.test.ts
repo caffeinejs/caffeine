@@ -9,7 +9,7 @@ import {
   Controller,
   Get,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * The whole-table scheme check: a route naming a scheme the feature never registered is a start-up failure,
@@ -41,7 +41,7 @@ void [GhostSchemeController]
 
 describe('route scheme resolution', () => {
   it('refuses a route naming an unregistered scheme even with no gate registered', async () => {
-    const app = createWebApplication({ adapter: node() }).install(
+    const app = createWebApplication({ adapter: adapter() }).install(
       Authentication(auth => auth.addStrategy('Real', new AlwaysAnonymous()).default('Real')),
     )
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, ErrHTTPNotFound, Get, type ActionResult } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 @Controller('/pets')
 class PetsController {
@@ -20,7 +20,7 @@ void [PetsController]
 
 describe('unmatched routes', () => {
   it('renders the same problem as a 404 a handler threw', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const thrown = (await (await app.request('/pets/42')).json()) as Record<string, unknown>

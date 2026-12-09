@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
 import { type OriginPredicate, type WebApplication, Router } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
+import { on } from '../../../platform/runtime.testkit.js'
 import { cors } from '../../cors/cors.js'
 import { csrf } from '../csrf.js'
 
@@ -104,7 +105,7 @@ describe('csrf() at the edges', () => {
     // either: the check reads it as it is, and refuses it.
     it('refuses a Sec-Fetch-Site or an Origin sent twice', async () => {
       const app = (await running(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ listen: listener }))
           .use(csrf())
           .mount(echo()),
@@ -129,7 +130,7 @@ describe('csrf() at the edges', () => {
     it('refuses Sec-Fetch-Site from another site when the Origin is missing, and asks no check', async () => {
       const asked: string[] = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.allowSecFetchSite((_ctx, site) => asked.push(site) > 0)))
           .mount(echo()),
       )
@@ -141,7 +142,7 @@ describe('csrf() at the edges', () => {
 
     // `none` is a navigation the user started: the browser's word decides, whatever the Origin says.
     it('lets Sec-Fetch-Site: none through, whatever the Origin says', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', { 'sec-fetch-site': 'none', origin: 'https://evil.example' })).status).toBe(200)
     })
@@ -151,7 +152,7 @@ describe('csrf() at the edges', () => {
     // `QUERY` is safe, like `GET`, even with a body: a cross-site one is a read.
     it('never refuses a QUERY', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() }).use(csrf()).mount(new Router('/search').query('/', ok)),
+        createWebApplication({ adapter: adapter() }).use(csrf()).mount(new Router('/search').query('/', ok)),
       )
       const res = await app.request('/search', {
         method: 'QUERY',
@@ -168,7 +169,7 @@ describe('csrf() at the edges', () => {
     it('protects every spelling of a route the router accepts, and exempts no other route', async () => {
       const ran: string[] = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/webhooks')))
           .mount(
             new Router('/echo').post('/', () => (ran.push('echo'), ok())),
@@ -185,7 +186,7 @@ describe('csrf() at the edges', () => {
 
     it('reads an exclusion written with a trailing slash as the same prefix', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/webhooks/')))
           .mount(new Router('/webhooks').post('/', ok).post('/:id', ok), new Router('/webhooksx').post('/', ok)),
       )
@@ -202,7 +203,7 @@ describe('csrf() at the edges', () => {
       const seen: string[] = []
       const record: OriginPredicate = (_ctx, { hostname }) => seen.push(hostname) < 0
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustedOrigins('https://bücher.example').trustOrigin(record)))
           .mount(echo()),
       )
@@ -215,20 +216,24 @@ describe('csrf() at the edges', () => {
 
   describe('over HTTP/2', () => {
     // The host is `:authority` and the scheme is the TLS socket's: no Host header and no proxy to read.
-    it('compares the Origin with :authority, and refuses the same host over plain HTTP', async () => {
-      const app = (await running(
-        createWebApplication({ adapter: node() })
-          .server(() => ({ http2: true, https: { key, cert }, listen: listener }))
-          .use(csrf())
-          .mount(echo()),
-      )) as WebApplication
-      const origin = app.address!.origin
-      const port = app.address!.port
+    it(
+      'compares the Origin with :authority, and refuses the same host over plain HTTP',
+      { fails: on('bun') },
+      async () => {
+        const app = (await running(
+          createWebApplication({ adapter: adapter() })
+            .server(() => ({ http2: true, https: { key, cert }, listen: listener }))
+            .use(csrf())
+            .mount(echo()),
+        )) as WebApplication
+        const origin = app.address!.origin
+        const port = app.address!.port
 
-      expect(await postHTTP2(origin, { origin })).toBe(200)
-      expect(await postHTTP2(origin, { origin: `http://127.0.0.1:${port}` })).toBe(403)
-      expect(await postHTTP2(origin, { origin: 'https://evil.example' })).toBe(403)
-    })
+        expect(await postHTTP2(origin, { origin })).toBe(200)
+        expect(await postHTTP2(origin, { origin: `http://127.0.0.1:${port}` })).toBe(403)
+        expect(await postHTTP2(origin, { origin: 'https://evil.example' })).toBe(403)
+      },
+    )
   })
 
   describe('behind a proxy', () => {
@@ -241,7 +246,7 @@ describe('csrf() at the edges', () => {
 
     it('follows the forwarding headers of a proxy trusted by address', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: '127.0.0.1' }))
           .use(csrf())
           .mount(echo()),
@@ -254,7 +259,7 @@ describe('csrf() at the edges', () => {
     // A proxy appends what it saw: a client's own entry ahead of it does not count, and `Forwarded` is not read.
     it('reads the last X-Forwarded-Proto entry, and never Forwarded', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: true }))
           .use(csrf())
           .mount(echo()),
@@ -277,14 +282,14 @@ describe('csrf() at the edges', () => {
     // Behind a proxy that ended TLS and is not trusted, the server sees `http` while the page was `https`. Only this
     // same host's HTTPS side can send that Origin, so the host decides, as Go and NestJS have it.
     it('lets an https Origin naming this host through on a request seen as http, with no Fetch Metadata', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', { origin: 'https://localhost' })).status).toBe(200)
     })
 
     // What a browser sends when an https page posts a form to an http URL, under its default referrer policy.
     it('refuses Origin: null, what a browser sends for a form posted from https to http', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', { origin: 'null', 'sec-fetch-mode': 'navigate' })).status).toBe(403)
     })
@@ -302,8 +307,8 @@ describe('csrf() at the edges', () => {
     ])('carries the CORS headers on a refusal, with %s', async (_order, corsFirst) => {
       const app = await ready(
         corsFirst
-          ? createWebApplication({ adapter: node() }).use(policy).use(csrf()).mount(echo())
-          : createWebApplication({ adapter: node() }).use(csrf()).use(policy).mount(echo()),
+          ? createWebApplication({ adapter: adapter() }).use(policy).use(csrf()).mount(echo())
+          : createWebApplication({ adapter: adapter() }).use(csrf()).use(policy).mount(echo()),
       )
       const refused = await post(app, '/echo', fromFront)
 
@@ -312,7 +317,7 @@ describe('csrf() at the edges', () => {
     })
 
     it('never refuses a preflight', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(policy).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(policy).use(csrf()).mount(echo()))
       const res = await app.request('/echo', {
         method: 'OPTIONS',
         headers: { ...fromFront, 'access-control-request-method': 'POST' },
@@ -332,7 +337,7 @@ describe('csrf() at the edges', () => {
         .config({ csrf: { exempt: true } })
         .handler(ok)
 
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(admin))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(admin))
 
       expect((await post(app, '/admin/hooks', CROSS_SITE)).status).toBe(403)
       expect((await post(app, '/admin/marked', CROSS_SITE)).status).toBe(200)
@@ -340,7 +345,7 @@ describe('csrf() at the edges', () => {
 
     it("leaves the application server's paths to its own plugin, whatever a listener excludes", async () => {
       const app = (await running(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .listener('admin', l =>
             l
               .server(() => ({ listen: listener }))

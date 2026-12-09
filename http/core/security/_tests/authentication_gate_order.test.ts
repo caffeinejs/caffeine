@@ -10,7 +10,7 @@ import {
   Get,
   type IContext,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPPluginFactory, type HTTPSetupContext } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
@@ -62,7 +62,7 @@ class GuardedController {
 void [GuardedController]
 
 function guardedApp(ran: string[]) {
-  return createWebApplication({ adapter: node() })
+  return createWebApplication({ adapter: adapter() })
     .install(Authentication(auth => auth.addStrategy('Never', new NeverAuthenticates()).default('Never')))
     .useFn(stamping('before', ran))
     .use(authentication())

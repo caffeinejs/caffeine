@@ -19,7 +19,7 @@ import {
   $p,
   Authentication,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * Per-route authentication scheme selection.
@@ -59,7 +59,7 @@ class DefaultSchemeHandler extends BaseAuthenticationHandler<object> {
 }
 
 function buildApp(): WebApplication {
-  const builder = createWebApplication({ adapter: node() })
+  const builder = createWebApplication({ adapter: adapter() })
 
   builder
     .install(

@@ -11,7 +11,7 @@ import {
   Use,
   type WebApplication,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * Scenario: a controller's `@Use(...)` taking an `HTTPPlugin`. Its middleware runs in front of the controller's
@@ -88,7 +88,7 @@ describe('HTTPPlugin on a controller', () => {
   })
 
   it("runs its middleware in front of the controller's routes alone, a path relative to the controller", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const sub = await app.request('/ctl/sub')
@@ -105,7 +105,7 @@ describe('HTTPPlugin on a controller', () => {
   })
 
   it("starts a relative path at the controller's prefix", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     expect((await app.request('/v1/prefixed/sub')).headers.get('x-sub')).toBe('yes')

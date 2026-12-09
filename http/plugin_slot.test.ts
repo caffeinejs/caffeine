@@ -9,7 +9,7 @@ import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { MiddlewareFn } from './core/middleware/middleware.js'
 import { useEntry } from './core/middleware/use_list.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 import type { HTTPPlugin, HTTPPluginFactory, HTTPSetupContext } from './plugin.js'
 import { PluginSlot } from './plugin_slot.js'
 
@@ -251,7 +251,7 @@ describe('what use() resolves at start-up', () => {
   function newApp(configure: (container: CaffeineIoC) => void = () => {}): WebApplication<any, any, any> {
     const container = new CaffeineIoC()
     configure(container)
-    const created = createWebApplication({ adapter: node(), container }).mount(
+    const created = createWebApplication({ adapter: adapter(), container }).mount(
       new Router('/x').get('/', () => 'x'),
       new Router('/a').get('/', () => 'a'),
       new Router('/b').get('/', () => 'b'),
@@ -673,7 +673,7 @@ describe('what use() resolves at start-up', () => {
         }
       },
     }
-    const a = createWebApplication({ adapter: node() }).mount(
+    const a = createWebApplication({ adapter: adapter() }).mount(
       new Router('/one').use(plugin).get('/', () => 'one'),
       new Router('/two').use(plugin).get('/', () => 'two'),
     )

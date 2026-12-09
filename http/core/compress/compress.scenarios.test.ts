@@ -5,7 +5,7 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Attachment } from '../attachment/attachment.js'
 import { ErrHTTPNotFound } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -14,7 +14,7 @@ import { decodeAs, send, type WireReply } from './compress.testkit.js'
 import { isCompressible } from './negotiate.js'
 
 /**
- * `compression()` in the situations an application meets it, over a socket under `node()`: an API, downloads that
+ * `compression()` in the situations an application meets it, over a socket under `adapter()`: an API, downloads that
  * resume, revalidation, feeds, and many requests at once.
  */
 
@@ -37,7 +37,7 @@ function decoded(reply: WireReply): Buffer {
   return decodeAs(reply.headers['content-encoding'], reply.body)
 }
 
-const app = () => createWebApplication({ adapter: node() })
+const app = () => createWebApplication({ adapter: adapter() })
 
 describe('a JSON API under compression()', () => {
   const PETS = Array.from({ length: 200 }, (_, id) => ({ id, name: `pet ${id}`, tags: ['dog', 'friendly'] }))

@@ -19,7 +19,7 @@ import {
   Schema,
   Authentication,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * The authentication gate — authentication and the authorization that is folded into it.
@@ -77,7 +77,7 @@ function newApp() {
   const first = new HeaderSchemeHandler('First', 'x-first')
   const second = new HeaderSchemeHandler('Second', 'x-second')
 
-  const builder = createWebApplication({ adapter: node() })
+  const builder = createWebApplication({ adapter: adapter() })
   builder
     .install(
       Authentication(auth =>

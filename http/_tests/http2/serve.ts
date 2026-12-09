@@ -1,12 +1,13 @@
-// The suite's servers, on the adapter `platform/node.testkit.ts` hands back: `node()` under the Node project and `bun()`
-// under the Bun one, whose `ADAPTER` names it. The protocol settings follow each adapter's own keys.
+// The suite's servers, on the adapter `platform/adapter.testkit.ts` hands back. The protocol settings follow each
+// adapter's own keys.
 import { readFileSync } from 'node:fs'
 import type { SecureClientSessionOptions } from 'node:http2'
 
 import { Second } from '@caffeinejs/std/duration'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { ADAPTER, node, type NodeAdapter } from '../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
+import { on } from '../../platform/runtime.testkit.js'
 
 type Settings = NonNullable<NodeAdapter['__types']>['settings']
 
@@ -27,17 +28,17 @@ export interface Served {
   close(): Promise<void>
 }
 
-/** Starts `configure(app)` on `node()` over HTTP/2: TLS when `h2`, prior-knowledge cleartext when `h2c`. */
+/** Starts `configure(app)` on `adapter()` over HTTP/2: TLS when `h2`, prior-knowledge cleartext when `h2c`. */
 export async function serveHTTP2(
   transport: Transport,
   configure: (app: WebApplication<any, any, any, any>) => unknown,
   options?: { allowHTTP1?: boolean },
 ): Promise<Served> {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .server(
       () =>
         ({
-          ...(ADAPTER === 'bun'
+          ...(on('bun')
             ? { http2: true, http1: options?.allowHTTP1 === true }
             : { http2: options?.allowHTTP1 === true ? { allowHTTP1: true } : true }),
           https: transport === 'h2' ? { key: KEY, cert: CERT } : undefined,
@@ -60,7 +61,7 @@ export async function serveHTTP2(
 export async function serveHTTP1(
   configure: (app: WebApplication<any, any, any, any>) => unknown,
 ): Promise<Pick<Served, 'origin' | 'close'>> {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
     .shutdown(s => s.shutdownTimeout(1 * Second))
   configure(app)

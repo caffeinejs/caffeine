@@ -15,7 +15,7 @@ import {
   CookieAuthenticationOptionsBuilder,
   ErrAuthenticationCookies,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
@@ -87,7 +87,7 @@ describe('the authentication gate and routes a plugin mounted', () => {
 
   it('leaves them open when the application set no fallback policy', async () => {
     const app = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .install(Authentication(auth => auth.addStrategy('Header', new HeaderScheme())))
         .use(authentication())
         .useFn(() => new PlainRoutes()),
@@ -99,7 +99,7 @@ describe('the authentication gate and routes a plugin mounted', () => {
   describe('under a fallback policy', () => {
     function build() {
       return ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .install(Authentication(auth => auth.addStrategy('Header', new HeaderScheme())))
           .use(authentication())
           .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
@@ -146,7 +146,7 @@ describe('the authentication gate and routes a plugin mounted', () => {
   // orchestrator see a 500 and restart a process that was in fact alive.
   it('keeps a failing authentication scheme away from the health probes', async () => {
     const app = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .install(Authentication(auth => auth.addStrategy('Broken', new BrokenScheme())))
         .use(authentication())
         .use(healthProbes())
@@ -178,7 +178,7 @@ describe('the challenge of a route that names several schemes', () => {
 
   function build(schemes: string[]) {
     return ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .install(
           Authentication(auth =>
             auth
@@ -248,7 +248,7 @@ describe('an application whose scheme reads cookies', () => {
   // Cookies are parsed when first read, so whatever slot the gate lands in finds them. Ordering this by hand used to
   // be the application's job, and getting it wrong was a TypeError on every request.
   it('starts with nothing registered by the application', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
       .use(authentication())
 
@@ -257,7 +257,7 @@ describe('an application whose scheme reads cookies', () => {
   })
 
   it('parses the cookies of a request reaching a route registered before authentication', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .useFn(
         () =>
           new (class implements HTTPPlugin {
@@ -279,7 +279,7 @@ describe('an application whose scheme reads cookies', () => {
 
   // Every request carrying the session cookie would fail to read it, so the server does not start.
   it('refuses to start a cookie scheme on a server whose cookies are off', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
       .use(authentication())
@@ -296,7 +296,7 @@ describe('an application whose scheme reads cookies', () => {
       'session',
       new CookieAuthenticationOptionsBuilder().sessionSecret(secret).build(),
     )
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addStrategy('session', handler)))
       .use(authentication())
@@ -306,7 +306,7 @@ describe('an application whose scheme reads cookies', () => {
   })
 
   it('asks nothing of an application whose schemes read no cookie', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .cookie(k => k.enabled(false))
       .install(Authentication(auth => auth.addBasic(b => b.validate(() => null))))
       .use(authentication())

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import type { MiddlewareFn } from '../../middleware/middleware.js'
 import { Router } from './programmatic.js'
 
@@ -131,7 +131,7 @@ describe('Router on… methods', () => {
         // Never ends: the caller cancels it.
         return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
       })
-    app = createWebApplication({ adapter: node() }).mount(router) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).mount(router) as WebApplication
     await app.bootstrap()
 
     expect((await app.request('/fail')).status).toBe(500)

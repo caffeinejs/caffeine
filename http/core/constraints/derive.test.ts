@@ -2,7 +2,7 @@ import { Injectable } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
@@ -303,7 +303,7 @@ describe('route constraints on the engine', () => {
   })
 
   it("reads a strategy's header from a Node request", async () => {
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .server(() => ({ constraints: [strategy('flavor', 'x-flavor')] }))
       .mount(dish())
     app = built

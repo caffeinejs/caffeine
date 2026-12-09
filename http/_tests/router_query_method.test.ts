@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 // QUERY is in the default matcher's method set, so a route declaring it needs nothing opted into.
 describe('Router.query()', () => {
@@ -13,7 +13,7 @@ describe('Router.query()', () => {
       term: ctx.req.body().term,
     }))
 
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() }).mount(routes)
     await app.bootstrap()
 
     const res = await app.request('/query-test', {

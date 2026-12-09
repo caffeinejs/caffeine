@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Args, Catch, type IContext, Controller, Get, type MiddlewareFn, Router, $p } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 declare module '../context.js' {
   interface ContextVariableMap {
@@ -70,7 +70,7 @@ const tenancy: MiddlewareFn<Vars> = (ctx, next) => {
 }
 
 function newApp() {
-  const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() })
+  const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() })
   app.use(tenancy, { hook: 'onRequest' })
   return app
 }

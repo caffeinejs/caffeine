@@ -10,7 +10,7 @@ import { OnRequest, OnSend } from '../../decorators/hooks.js'
 import { Prefix } from '../../decorators/prefix.js'
 import { Use } from '../../decorators/use.js'
 import { Get } from '../../decorators/verbs.js'
-import { node, type NodeAdapter } from '../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
 import { type HTTPPlugin } from '../../plugin.js'
 import { Keys } from '../../symbols.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -29,7 +29,7 @@ afterEach(async () => {
 function application(controller: Ctor): App {
   const container = new CaffeineIoC({ decorators: false })
   container.bind(controller, t => t.toSelf().labels(Keys.CONTROLLER))
-  app = createWebApplication({ adapter: node(), container })
+  app = createWebApplication({ adapter: adapter(), container })
   return app
 }
 

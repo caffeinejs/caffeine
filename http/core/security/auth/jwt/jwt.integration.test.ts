@@ -15,7 +15,7 @@ import {
   $p,
   Authentication,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 const TEST_SECRET = 'test-secret-key-must-be-at-least-32-chars!!'
 const secretBytes = new TextEncoder().encode(TEST_SECRET)
@@ -56,7 +56,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTValidController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -83,7 +83,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTNoHeaderController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -108,7 +108,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTBadTokenController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -134,7 +134,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTExpiredController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -161,7 +161,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTWrongIssController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>
@@ -195,7 +195,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTWrongAudController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>
@@ -230,7 +230,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTSubClaimController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -259,7 +259,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTRoleController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -286,7 +286,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTArrayRolesController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -315,7 +315,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTOnValidatedController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>
@@ -357,7 +357,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTOnFailController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>
@@ -397,7 +397,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTRole403Controller]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -431,7 +431,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTStatusGuardController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),
@@ -462,7 +462,7 @@ describe('JWTBearerHandler', () => {
     }
     void [JWTAllowAnonController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth => auth.addJWTBearer(b => b.secret(TEST_SECRET).allowAnyIssuer().allowAnyAudience())),

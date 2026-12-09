@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, Post, Status } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 describe('Status', () => {
   it('returns the custom status code set by @Status', async () => {
@@ -17,7 +17,7 @@ describe('Status', () => {
 
     void [StatusController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/status/created', { method: 'POST' })
@@ -36,7 +36,7 @@ describe('Status', () => {
 
     void [StatusDefaultController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/status-default/ok')
@@ -54,7 +54,7 @@ describe('Status', () => {
 
     void [StatusEmptyController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/status-empty/ok')

@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { type ActionResult, Catch, ErrHTTP, type ErrorHandler, Router, version } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
+import { on } from '../platform/runtime.testkit.js'
 import { expectPatternedBody, streamOf } from './bodies.js'
 import { patterned } from './patterned.js'
 
@@ -101,7 +102,7 @@ describe('a Response a handler returns is sent as its status, its headers and it
       }
     })
 
-  const app = createWebApplication({ adapter: node() }).mount(routes)
+  const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -236,7 +237,7 @@ describe("a Response's headers join the ones the server adds, rather than replac
   const versioned = new Router('/versioned').config(version('1.0.0'))
   versioned.get('/').handler(() => new Response('v1', { headers: { vary: 'Accept-Language' } }))
 
-  const app = createWebApplication({ adapter: node() }).mount(versioned)
+  const app = createWebApplication({ adapter: adapter() }).mount(versioned)
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -293,11 +294,11 @@ describe('a Response fetched from upstream and returned is sent as the bytes the
       () => new Response(gzipSync(PLAIN), { headers: { 'content-encoding': 'gzip', 'content-type': 'text/csv' } }),
     )
 
-  const app = createWebApplication({ adapter: node() }).mount(proxy)
+  const app = createWebApplication({ adapter: adapter() }).mount(proxy)
 
   const key = readFileSync(new URL('./_testdata/tls/localhost.key', import.meta.url))
   const cert = readFileSync(new URL('./_testdata/tls/localhost.crt', import.meta.url))
-  const secure = createWebApplication({ adapter: node() })
+  const secure = createWebApplication({ adapter: adapter() })
     .server(() => ({ http2: true, https: { key, cert }, listen: { host: '127.0.0.1', port: 0 } }))
     .mount(new Router('/h2').get('/gzip').handler(() => fetch(`${upstreamOrigin}/gzip`)))
 
@@ -321,25 +322,27 @@ describe('a Response fetched from upstream and returned is sent as the bytes the
     return Buffer.from(await direct.arrayBuffer()).equals(PLAIN)
   }
 
-  it.each(['gzip', 'x-gzip', 'deflate', 'br', 'zstd', 'x-unknown'])(
-    'labels a %s upstream body as fetch hands it over: decoded and unlabelled, or as sent and labelled',
-    async coding => {
-      const res = await app.request(`/proxy/${coding}`)
-      const body = Buffer.from(await res.arrayBuffer())
+  const LABELS = 'labels a %s upstream body as fetch hands it over: decoded and unlabelled, or as sent and labelled'
 
-      expect(res.status).toBe(200)
-      expect(res.headers.get('content-type')).toBe('text/csv')
-      if (await fetchDecodes(coding)) {
-        expect(body.equals(PLAIN)).toBe(true)
-        expect(res.headers.get('content-encoding')).toBeNull()
-        expect([null, String(PLAIN.length)]).toContain(res.headers.get('content-length'))
-      } else {
-        expect(body.equals(encoders[coding](PLAIN))).toBe(true)
-        expect(res.headers.get('content-encoding')).toBe(coding)
-        expect(res.headers.get('content-length')).toBe(String(body.length))
-      }
-    },
-  )
+  async function labelsAsFetchHandsOver(coding: string): Promise<void> {
+    const res = await app.request(`/proxy/${coding}`)
+    const body = Buffer.from(await res.arrayBuffer())
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('text/csv')
+    if (await fetchDecodes(coding)) {
+      expect(body.equals(PLAIN)).toBe(true)
+      expect(res.headers.get('content-encoding')).toBeNull()
+      expect([null, String(PLAIN.length)]).toContain(res.headers.get('content-length'))
+    } else {
+      expect(body.equals(encoders[coding](PLAIN))).toBe(true)
+      expect(res.headers.get('content-encoding')).toBe(coding)
+      expect(res.headers.get('content-length')).toBe(String(body.length))
+    }
+  }
+
+  it.each(['gzip', 'x-gzip', 'deflate', 'br', 'zstd'])(LABELS, { fails: on('bun') }, labelsAsFetchHandsOver)
+  it.each(['x-unknown'])(LABELS, labelsAsFetchHandsOver)
 
   it('keeps the length of an upstream body sent with no coding, which fetch hands over as it came', async () => {
     const res = await app.request('/proxy/identity')

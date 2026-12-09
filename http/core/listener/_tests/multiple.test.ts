@@ -18,7 +18,8 @@ import {
   type HTTPSetupContext,
   Router,
 } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
+import { on } from '../../../platform/runtime.testkit.js'
 import { healthProbes } from '../../health/index.js'
 import { authentication } from '../../security/security.js'
 
@@ -72,7 +73,7 @@ const operator = { 'x-ops': 'alice:operator' }
  * serving the probes. `adminPlugin` is one more plugin on `admin`.
  */
 function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPluginFactory } = {}) {
-  return createWebApplication({ adapter: node() })
+  return createWebApplication({ adapter: adapter() })
     .install(Authentication(a => a.addStrategy('Ops', new OpsScheme()).default('Ops')))
     .listener('admin', l => {
       l.server(() => ({ bodyLimit: 64 * Byte, listen: listener })).use(authentication())
@@ -185,7 +186,7 @@ describe('several listeners with different settings', () => {
     expect([...new Set(seen)]).toEqual(['admin'])
   })
 
-  it('stops every server on close', async () => {
+  it('stops every server on close', { fails: on('bun') }, async () => {
     app = twoServers()
     await app.run()
     const servers = [app.instance, ...[...app.listeners.values()].map(server => server.instance)]
@@ -196,30 +197,34 @@ describe('several listeners with different settings', () => {
     app = undefined
   })
 
-  it('rejects run() when a listener cannot bind, and leaves nothing listening once closed', async () => {
-    const taken: Server = await new Promise(resolve => {
-      const server = createServer()
-      server.listen(0, '127.0.0.1', () => resolve(server))
-    })
+  it(
+    'rejects run() when a listener cannot bind, and leaves nothing listening once closed',
+    { fails: on('bun') },
+    async () => {
+      const taken: Server = await new Promise(resolve => {
+        const server = createServer()
+        server.listen(0, '127.0.0.1', () => resolve(server))
+      })
 
-    try {
-      const { port } = taken.address() as { port: number }
-      app = twoServers({ metricsPort: port })
+      try {
+        const { port } = taken.address() as { port: number }
+        app = twoServers({ metricsPort: port })
 
-      await expect(app.run()).rejects.toMatchObject({ code: 'EADDRINUSE' })
-      const servers = [app.instance, ...[...app.listeners.values()].map(server => server.instance)]
+        await expect(app.run()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+        const servers = [app.instance, ...[...app.listeners.values()].map(server => server.instance)]
 
-      await app.close()
+        await app.close()
 
-      expect(servers.map(instance => instance.listening)).toEqual([false, false, false])
-      app = undefined
-    } finally {
-      await new Promise(resolve => taken.close(resolve))
-    }
-  })
+        expect(servers.map(instance => instance.listening)).toEqual([false, false, false])
+        app = undefined
+      } finally {
+        await new Promise(resolve => taken.close(resolve))
+      }
+    },
+  )
 
   it('refuses two listeners of one name', () => {
-    const twice = () => createWebApplication({ adapter: node() }).listener('admin').listener('admin')
+    const twice = () => createWebApplication({ adapter: adapter() }).listener('admin').listener('admin')
 
     expect(twice).toThrow(expect.objectContaining({ name: 'ErrConfiguration', code: 'ERR_CONFIGURATION' }))
     expect(twice).toThrow(/^Cannot add listener "admin": a listener named "admin" is already added/)

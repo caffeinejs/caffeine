@@ -24,7 +24,7 @@ import {
   type HTTPPlugin,
   type RequestHookName,
 } from '../../index.js'
-import { node as nodeAdapter } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { parseUse } from './middleware.js'
 
 @Controller('/mw')
@@ -66,7 +66,7 @@ class Counter implements Middleware {
 function newApp(configure: (container: CaffeineIoC) => void = () => {}) {
   const container = new CaffeineIoC()
   configure(container)
-  return createWebApplication({ adapter: nodeAdapter(), container })
+  return createWebApplication({ adapter: adapter(), container })
 }
 
 describe('middleware pipeline', () => {
@@ -109,7 +109,7 @@ describe('middleware pipeline', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ middleware: { tag: 'from-config' } }))
       .build().config
-    const app = createWebApplication({ adapter: nodeAdapter(), container: new CaffeineIoC(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf })
     const seen: string[] = []
 
     app.useFn(({ config }) => ({

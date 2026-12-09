@@ -14,7 +14,7 @@ import {
   $p,
   Authentication,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 function basicHeader(user: string, pass: string): string {
   return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`
@@ -33,7 +33,7 @@ describe('BasicAuthenticationHandler (application)', () => {
     }
     void [BasicOkController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>
@@ -66,7 +66,7 @@ describe('BasicAuthenticationHandler (application)', () => {
     }
     void [BasicChallengeController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addBasic(b => b.realm('My App').validate(() => null))))
       .use(authentication())
@@ -89,7 +89,7 @@ describe('BasicAuthenticationHandler (application)', () => {
     }
     void [BasicBadController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder.install(Authentication(auth => auth.addBasic(b => b.validate(() => null)))).use(authentication())
     const app = builder
     await app.bootstrap()

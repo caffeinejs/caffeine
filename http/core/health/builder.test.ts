@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { Health, type WebApplication } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrHealthConfiguration } from './errors.js'
 
 describe('Health() budgets', () => {
@@ -17,7 +17,7 @@ describe('Health() budgets', () => {
   })
 
   it('refuses an indicator timeout longer than a timer can wait', async () => {
-    const booting = createWebApplication({ adapter: node() })
+    const booting = createWebApplication({ adapter: adapter() })
       .install(Health(h => h.indicatorTimeout(MAX_TIMER_DELAY + 1)))
       .bootstrap()
 
@@ -26,13 +26,13 @@ describe('Health() budgets', () => {
   })
 
   it('accepts an indicator timeout of exactly the longest a timer can wait', async () => {
-    app = createWebApplication({ adapter: node() }).install(Health(h => h.indicatorTimeout(MAX_TIMER_DELAY)))
+    app = createWebApplication({ adapter: adapter() }).install(Health(h => h.indicatorTimeout(MAX_TIMER_DELAY)))
 
     await expect(app.bootstrap()).resolves.toBeUndefined()
   })
 
   it('refuses a probe deadline longer than a timer can wait', async () => {
-    const booting = createWebApplication({ adapter: node() })
+    const booting = createWebApplication({ adapter: adapter() })
       .install(Health(h => h.probeDeadline(MAX_TIMER_DELAY + 1)))
       .bootstrap()
 
@@ -41,7 +41,7 @@ describe('Health() budgets', () => {
   })
 
   it('accepts a probe deadline of exactly the longest a timer can wait', async () => {
-    app = createWebApplication({ adapter: node() }).install(Health(h => h.probeDeadline(MAX_TIMER_DELAY)))
+    app = createWebApplication({ adapter: adapter() }).install(Health(h => h.probeDeadline(MAX_TIMER_DELAY)))
 
     await expect(app.bootstrap()).resolves.toBeUndefined()
   })

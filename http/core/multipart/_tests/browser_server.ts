@@ -7,7 +7,7 @@ import { Second } from '@caffeinejs/std/duration'
 import type { TestProject } from 'vitest/node'
 
 import { createWebApplication } from '../../../application.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { cors } from '../../cors/cors.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import type { MultipartPart } from '../body.js'
@@ -88,7 +88,7 @@ const routes = [
 ]
 
 function build(extra: { http2?: true; https?: { key: Buffer; cert: Buffer } }) {
-  return createWebApplication({ adapter: node() })
+  return createWebApplication({ adapter: adapter() })
     .logger(b => b.use(newNoopLogger()))
     .use(cors(c => c.origins('*')))
     .use(multipart(m => m.maxFileSize(4 * MiB)))

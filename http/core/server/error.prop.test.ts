@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { ProblemSchema, type Problem, type ProblemIssue, type WebApplication, Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
  * The validation problem a client gets, over violations, keys and counts no one wrote down, checked against what was
@@ -57,7 +57,7 @@ describe('entries name what was sent (property)', () => {
   let app: App
 
   beforeAll(async () => {
-    app = createWebApplication({ adapter: node() }).mount(
+    app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/fields').post('/', { body: Fields }, () => ({ ok: true })),
     )
     await app.bootstrap()
@@ -84,7 +84,7 @@ describe('no rejected value comes back (property)', () => {
   let app: App
 
   beforeAll(async () => {
-    app = createWebApplication({ adapter: node() }).mount(
+    app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/marked').post(
         '/',
         {
@@ -126,7 +126,7 @@ describe('status and location follow the slot (property)', () => {
   let app: App
 
   beforeAll(async () => {
-    app = createWebApplication({ adapter: node() }).mount(
+    app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/slot')
         .post('/body', { body: $t.Object({}, { additionalProperties: $t.Integer() }) }, () => ({
           ok: true,
@@ -184,7 +184,7 @@ describe('every problem is well formed (property)', () => {
   let app: App
 
   beforeAll(async () => {
-    app = createWebApplication({ adapter: node() }).mount(
+    app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/any')
         .post('/', { body: $t.Object({}, { additionalProperties: $t.Integer() }) }, () => ({
           ok: true,

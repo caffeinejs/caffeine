@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 
 import { type WebApplication, createWebApplication } from './application.js'
 import { type ActionResult, Controller, Get, type HTTPPlugin, Router, Use } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 /**
  * Start-up runs each listener's callback first, since it describes a server, then each server's plugins: its own, its
@@ -41,7 +41,7 @@ afterEach(async () => {
 })
 
 it("runs a listener's callback before any plugin, then a server's routers' plugins before its controllers'", async () => {
-  app = createWebApplication({ adapter: node() })
+  app = createWebApplication({ adapter: adapter() })
     .listener('admin', () => void order.push('listener callback'))
     .mount(new Router('/api').use(recording('router plugin')).get('/', () => 'api')) as WebApplication
 
