@@ -1,8 +1,10 @@
 import { noopSerializer } from '@platformatic/kafka'
 
+import { sendFailure } from './clients.js'
 import type { KafkaHeaderValue, KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
+import { ErrKafkaSend } from './errors.js'
 import type { KafkaRuntime } from './runtime.js'
-import { kSendBytes } from './symbols.js'
+import { kSend, kSendBytes } from './symbols.js'
 
 /** Options accepted by {@link KafkaTemplate.send}. */
 export interface SendOptions {
@@ -30,31 +32,71 @@ export class KafkaTemplate {
   /**
    * The lazily-created underlying producer. Exposed for advanced use (transactions, batching, ...). A `send()` made
    * directly on it without `acks` gets the library's default: `-1` when the producer is idempotent, else `1`.
+   * Its sends are neither wrapped in {@link ErrKafkaSend} nor reported to `onSendError`.
    */
   producer(): ProducerClient {
     this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config)
     return this.#producer
   }
 
-  /** Sends a single value to a topic. */
+  /**
+   * Sends a single value to a topic.
+   *
+   * @throws ErrKafkaSend when the send fails, with the record built from the arguments.
+   */
   async send<Value = unknown>(topic: string, value: Value, options: SendOptions = {}): Promise<void> {
-    await this.producer().send({
-      messages: [{ topic, value, key: options.key, headers: options.headers, partition: options.partition }],
-      acks: this.#runtime.config.producer.acks,
-    })
+    await this.#send([{ topic, value, key: options.key, headers: options.headers, partition: options.partition }])
   }
 
-  /** Sends a fully-formed message. */
+  /**
+   * Sends a fully-formed message.
+   *
+   * @throws ErrKafkaSend when the send fails, with the message given.
+   */
   async sendMessage<Value = unknown>(message: KafkaOutboundMessage<Value>): Promise<void> {
-    await this.producer().send({ messages: [message], acks: this.#runtime.config.producer.acks })
+    await this.#send([message])
   }
 
-  /** Sends a batch of messages in a single request. */
+  /**
+   * Sends a batch of messages in one call; the producer sends each partition leader's records in its own request.
+   *
+   * @throws ErrKafkaSend when the send fails, with every message given, in order: some may have been written.
+   */
   async sendBatch(messages: KafkaOutboundMessage[]): Promise<void> {
     if (messages.length === 0) {
       return
     }
-    await this.producer().send({ messages, acks: this.#runtime.config.producer.acks })
+    await this.#send([...messages])
+  }
+
+  // Sends a record as given, unwrapped and unreported. Internal: the engine forwards a retry or dead letter this way
+  // when it has no bytes to forward, and reports a failure itself.
+  async [kSend](message: KafkaOutboundMessage): Promise<void> {
+    await this.producer().send({ messages: [message], acks: this.#runtime.config.producer.acks })
+  }
+
+  async #send(records: KafkaOutboundMessage[]): Promise<void> {
+    try {
+      await this.producer().send({ messages: records, acks: this.#runtime.config.producer.acks })
+    } catch (error) {
+      const failure = new ErrKafkaSend(records, sendFailure(error), { cause: error })
+      this.#report(failure)
+      throw failure
+    }
+  }
+
+  // The hook only observes: neither its throw nor its rejection reaches the caller or the process.
+  #report(failure: ErrKafkaSend): void {
+    const { onSendError } = this.#runtime.config
+    if (onSendError === undefined) {
+      return
+    }
+    try {
+      const result: unknown = onSendError(failure)
+      Promise.resolve(result).catch(() => undefined)
+    } catch {
+      // Ignored: see above.
+    }
   }
 
   // Sends a key and value that are already bytes, through a producer that passes them on as they are. Internal: the

@@ -12,6 +12,7 @@ import {
   ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
+  ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   ErrKafkaUnknownInstance,
 } from './errors.js'
@@ -82,6 +83,7 @@ describe('errors of the connection and producer options', () => {
       'ERR_KAFKA_TOPIC_PROVISIONING',
       () => new ErrKafkaTopicProvisioning('create', 't', 'TOPIC_AUTHORIZATION_FAILED', { cause }),
     ],
+    ['ErrKafkaSend', 'ERR_KAFKA_SEND', () => new ErrKafkaSend([{ topic: 't', value: 1 }], 'boom', { cause })],
   ])('names %s and codes it %s', (name, code, create) => {
     const err = create()
 
@@ -94,7 +96,36 @@ describe('errors of the connection and producer options', () => {
     ['ErrKafkaAuthentication', () => new ErrKafkaAuthentication('SCRAM-SHA-256', { cause })],
     ['ErrKafkaTopicProvisioning', () => new ErrKafkaTopicProvisioning('describe', 't', 'NETWORK', { cause })],
     ['ErrKafkaInvalidTLS', () => new ErrKafkaInvalidTLS('cannot read caFile "/x"', { cause })],
+    ['ErrKafkaSend', () => new ErrKafkaSend([{ topic: 't', value: 1 }], 'boom', { cause })],
   ])('keeps the library error as the cause of %s', (_name, create) => {
     expect(create().cause).toBe(cause)
+  })
+
+  // A topic can come from outside the application: a line break in it must not forge a second line in a log.
+  it.each([
+    ['LF', '\n', '"a\\nforged"'],
+    ['CR', '\r', '"a\\rforged"'],
+    ['NEL', '\u0085', '"a\\u0085forged"'],
+    ['LS', '\u2028', '"a\\u2028forged"'],
+    ['PS', '\u2029', '"a\\u2029forged"'],
+  ])('ErrKafkaSend escapes a %s line break in a topic name', (_name, lineBreak, escaped) => {
+    const err = new ErrKafkaSend([{ topic: `a${lineBreak}forged`, value: 1 }], 'down', { cause })
+
+    expect(err.message).not.toContain(`a${lineBreak}forged`)
+    expect(err.message).toContain(escaped)
+  })
+
+  it('ErrKafkaSend keeps its records, out of its message and its serialized properties', () => {
+    const records = [
+      { topic: 'a', value: 'secret-value', headers: { h: 'secret-header' } },
+      { topic: 'b', value: 2 },
+    ]
+    const err = new ErrKafkaSend(records, 'down', { cause })
+
+    expect(err.records).toBe(records)
+    expect(Object.keys(err)).not.toContain('records')
+    expect(JSON.stringify(Object.fromEntries(Object.entries(err)))).not.toContain('secret-value')
+    expect(err.message).not.toContain('secret-value')
+    expect(err.message).not.toContain('secret-header')
   })
 })

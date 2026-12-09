@@ -47,6 +47,8 @@ export interface FakeBrokerOptions {
    * count of sends to `message.topic`, rejected ones included.
    */
   sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  /** When set, every producer `send` waits for it, after it has the messages, before it rejects or records them. */
+  sendGate?: Promise<void>
   /** Fails the admin client's `createTopics` or `partitionCounts` with the error it returns for the topics asked. */
   adminError?: (operation: 'createTopics' | 'partitionCounts', topics: string[]) => Error | undefined
   /** Fails the admin client's `close()` with the error it returns. */
@@ -263,6 +265,7 @@ export class FakeBroker {
   readonly #closeGate?: Promise<void>
   readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
   readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  readonly #sendGate?: Promise<void>
   readonly #sendsTo = new Map<string, number>()
   #heldCommits: Array<() => void> = []
   #waits: Array<() => boolean> = []
@@ -276,6 +279,7 @@ export class FakeBroker {
     this.#closeGate = options.closeGate
     this.#consumeGate = options.consumeGate
     this.#sendError = options.sendError
+    this.#sendGate = options.sendGate
     this.#adminError = options.adminError
     this.#adminCloseError = options.adminCloseError
   }
@@ -381,28 +385,37 @@ export class FakeBroker {
     this.#newestOpenStream(groupId).end()
   }
 
+  // A producer's send: rejects with the first error `sendError` gives for its messages, else records and delivers them.
+  #send(messages: KafkaOutboundMessage[], acks: number | undefined): Promise<void> {
+    const failure = messages
+      .map(message => {
+        const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
+        this.#sendsTo.set(message.topic, attempt)
+        return this.#sendError?.(message, attempt)
+      })
+      .find(error => error !== undefined)
+    if (failure !== undefined) {
+      return Promise.reject(failure)
+    }
+    this.sendAcks.push(acks)
+    for (const message of messages) {
+      this.sent.push(message)
+      this.produce(message)
+    }
+    return Promise.resolve()
+  }
+
   clients(): KafkaClients {
     return {
       createProducer: () => {
         this.openProducers++
         return {
           send: (options: { messages: KafkaOutboundMessage[]; acks?: number }) => {
-            const failure = options.messages
-              .map(message => {
-                const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
-                this.#sendsTo.set(message.topic, attempt)
-                return this.#sendError?.(message, attempt)
-              })
-              .find(error => error !== undefined)
-            if (failure !== undefined) {
-              return Promise.reject(failure)
+            if (this.#sendGate !== undefined) {
+              const messages = [...options.messages]
+              return this.#sendGate.then(() => this.#send(messages, options.acks))
             }
-            this.sendAcks.push(options.acks)
-            for (const message of options.messages) {
-              this.sent.push(message)
-              this.produce(message)
-            }
-            return Promise.resolve()
+            return this.#send(options.messages, options.acks)
           },
           close: () => {
             this.openProducers--

@@ -37,7 +37,7 @@ import {
 } from '../retry/error_handling.js'
 import { blockingRetry, kBlocking, type RetryDelivery, type RetryStrategy } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
-import { DEFAULT_INSTANCE, Keys, kSendBytes, RetryHeaders } from '../symbols.js'
+import { DEFAULT_INSTANCE, Keys, kSend, kSendBytes, RetryHeaders } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 import { KafkaContext, kSignals } from './context.js'
 import { type DeserError, extractDeserError, rawOf, wrapDeserializers } from './deser.js'
@@ -1342,7 +1342,7 @@ export class KafkaListenerContainer {
         if (raw?.captured) {
           await this.#template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
         } else {
-          await this.#template.sendMessage({ topic, key: message.key, value: message.value, headers })
+          await this.#template[kSend]({ topic, key: message.key, value: message.value, headers })
         }
       },
       recover: async (error: unknown): Promise<void> => {

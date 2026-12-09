@@ -350,4 +350,29 @@ describe('forward from a group that keeps no bytes', () => {
       await app.close()
     }
   })
+
+  it('reports a failed forward with the producer error, unwrapped and unreported', async () => {
+    const boom = new Error('down')
+    const broker = new FakeBroker({
+      applyDeserializers: true,
+      sendError: m => (m.topic === 'cf-out' ? boom : undefined),
+    })
+    const seen: unknown[] = []
+    const app = createApplication({ profiles: ['composed-forward'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').onSendError(e => seen.push(e))),
+    )
+    await app.run()
+    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const errored = deferred<unknown>()
+    engine.on('error', payload => errored.resolve(payload.error))
+
+    try {
+      broker.produce({ topic: 'cf-topic', key: 'k1', value: Buffer.from('hello') })
+
+      expect(await errored.promise).toBe(boom)
+      expect(seen).toEqual([])
+    } finally {
+      await app.close()
+    }
+  })
 })

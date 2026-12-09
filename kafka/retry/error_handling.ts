@@ -4,7 +4,7 @@ import { type Duration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
 import { rawOf } from '../consumer/deser.js'
 import { ErrKafkaInvalidDuration } from '../errors.js'
-import { kSendBytes } from '../symbols.js'
+import { kSend, kSendBytes } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
@@ -176,7 +176,7 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     if (raw?.captured) {
       await template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
     } else {
-      await template.sendMessage({ topic, key: record.key, value: record.value, headers })
+      await template[kSend]({ topic, key: record.key, value: record.value, headers })
     }
   }
 }

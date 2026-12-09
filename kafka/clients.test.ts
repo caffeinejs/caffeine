@@ -28,6 +28,7 @@ import {
   headerValueDeserializer,
   headerValueSerializer,
   producerOptions,
+  sendFailure,
 } from './clients.js'
 import { type KafkaSettings, resolveConfig } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
@@ -284,6 +285,17 @@ describe('header codec', () => {
 
     expect(copy).toEqual(Buffer.from([1, 2, 3]))
     expect(headerValueDeserializer(undefined)).toBe(undefined)
+  })
+})
+
+describe('sendFailure', () => {
+  // The reason a failed send gives in its first line: never the error's own message, which may quote a record.
+  it.each([
+    ['a broker error', new MultipleErrors('produce failed 4 times.', [new ProtocolError(6)]), 'NOT_LEADER_OR_FOLLOWER'],
+    ['an unreachable broker', new NetworkError('Connection to 127.0.0.1:9092 failed.'), 'the broker cannot be reached'],
+    ['any other error', new UserError('cannot write secret-value'), 'the producer rejected the records'],
+  ])('names %s without its message', (_case, error, expected) => {
+    expect(sendFailure(error)).toBe(expected)
   })
 })
 
