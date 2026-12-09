@@ -39,10 +39,8 @@ class FakeSessionStore implements CookieSessionStore {
 
   async removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
     for (const [key, stored] of this.sessions) {
-      if (
-        stored.subject === subject &&
-        (issuingScheme === undefined || stored.session.issuingScheme === issuingScheme)
-      ) {
+      const known = issuingScheme === undefined ? stored.subject : (stored.session.loginSubject ?? stored.subject)
+      if (known === subject && (issuingScheme === undefined || stored.session.issuingScheme === issuingScheme)) {
         this.sessions.delete(key)
       }
     }

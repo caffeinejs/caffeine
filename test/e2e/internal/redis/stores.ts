@@ -53,17 +53,15 @@ export class RedisCookieSessionStore implements CookieSessionStore {
 
   async store(key: string, session: StoredCookieSession, ttl: Duration): Promise<void> {
     const id = digest(key)
-    const index = this.#subject(session.subject)
+    const indexes = [this.#subject(session.subject), this.#loginOf(session)]
     const ttlSeconds = Math.ceil(ttl / Second)
 
-    await this.#redis
-      .multi()
-      .set(this.#session(id), JSON.stringify(session), { EX: ttlSeconds })
-      .sAdd(index, id)
-      // The index outlives its longest session and no longer; a stale member is harmless, since its session is gone.
-      .expire(index, ttlSeconds, 'GT')
-      .expire(index, ttlSeconds, 'NX')
-      .exec()
+    const multi = this.#redis.multi().set(this.#session(id), JSON.stringify(session), { EX: ttlSeconds })
+    for (const index of indexes) {
+      // Each index outlives its longest session and no longer; a stale member is harmless, since its session is gone.
+      multi.sAdd(index, id).expire(index, ttlSeconds, 'GT').expire(index, ttlSeconds, 'NX')
+    }
+    await multi.exec()
   }
 
   async retrieve(key: string): Promise<StoredCookieSession | undefined> {
@@ -76,20 +74,22 @@ export class RedisCookieSessionStore implements CookieSessionStore {
   }
 
   async removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
-    const index = this.#subject(subject)
+    // By `sub`, or, with a scheme, by the subject that scheme knows the user by: two providers may each have a user
+    // with this subject, and a provider's user may be linked to an application user with another id.
+    const index = issuingScheme === undefined ? this.#subject(subject) : this.#login(issuingScheme, subject)
     const ids = await this.#redis.sMembers(index)
 
-    if (issuingScheme === undefined) {
-      await this.#redis.del([index, ...ids.map(id => this.#session(id))])
-      return
-    }
-
-    // Two providers may each have a user with this subject: only the sessions `issuingScheme` signed in go.
     for (const id of ids) {
       const value = await this.#redis.get(this.#session(id))
-      if (value !== null && (JSON.parse(value) as StoredCookieSession).session.issuingScheme === issuingScheme) {
-        await this.#redis.multi().del(this.#session(id)).sRem(index, id).exec()
+      const multi = this.#redis.multi().del(this.#session(id)).sRem(index, id)
+      if (value !== null) {
+        const stored = JSON.parse(value) as StoredCookieSession
+        const other = issuingScheme === undefined ? this.#loginOf(stored) : this.#subject(stored.subject)
+        multi.sRem(other, id)
       }
+      // Members only, never the whole index: a session stored since `sMembers` keeps its place, and Redis drops an
+      // empty set by itself.
+      await multi.exec()
     }
   }
 
@@ -99,6 +99,14 @@ export class RedisCookieSessionStore implements CookieSessionStore {
 
   #subject(subject: string): string {
     return `${this.#prefix}:subject:${subject}`
+  }
+
+  #login(scheme: string, subject: string): string {
+    return `${this.#prefix}:login:${encodeURIComponent(scheme)}:${encodeURIComponent(subject)}`
+  }
+
+  #loginOf(stored: StoredCookieSession): string {
+    return this.#login(stored.session.issuingScheme, stored.session.loginSubject ?? stored.subject)
   }
 }
 
@@ -189,6 +197,8 @@ class RedisSeriesTokens implements Pick<
         tokenHash: record.tokenHash,
         expiresAt: String(record.expiresAt),
         createdAt: String(record.createdAt),
+        // A field Redis cannot hold empty: written only when the series has a stamp.
+        ...(record.securityStamp === undefined ? {} : { securityStamp: record.securityStamp }),
       })
       .expireAt(key, record.expiresAt)
       .sAdd(this.#subject(record.subject), record.series)
@@ -209,6 +219,7 @@ class RedisSeriesTokens implements Pick<
       createdAt: Number(stored.createdAt),
       previousTokenHash: stored.previousTokenHash,
       rotatedAt: stored.rotatedAt === undefined ? undefined : Number(stored.rotatedAt),
+      securityStamp: stored.securityStamp,
     }
   }
 

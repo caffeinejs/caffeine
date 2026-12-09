@@ -126,8 +126,9 @@ export interface CookieAuthenticationOptions {
   /** Cookie `Priority`. */
   priority?: CookiePriority
   /**
-   * The role claim type of a principal this scheme builds itself, on a remember-me restore. Default `'roles'`. A
-   * persisted principal keeps the role claim type of its own identity.
+   * The role claim type of the identity a session restores for a principal persisted with none. Default `'roles'`. A
+   * persisted principal keeps the role claim type of its own identity, and a remember-me restore reads the user's
+   * roles with `credentials.roleClaimType`, as every sign-in of the application's own users does.
    */
   roleClaimType?: string
   /**

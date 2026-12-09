@@ -216,6 +216,18 @@ describe('JWTAuthenticationHandler', () => {
       expect(err).toBeInstanceOf(Error)
     })
 
+    // The stamp proves a principal came from the user's record. A token, whoever signed it, cannot claim that: a
+    // claim of that name is a claim like any other.
+    it('takes no security stamp from the token', async () => {
+      const token = await sign({ sub: 'u1', securityStamp: 'stamp-1', security_stamp: 'stamp-1' })
+      const { ctx } = makeCtx(`Bearer ${token}`)
+
+      const result = await makeHandler().authenticate(ctx)
+
+      expect(result.succeeded).toBe(true)
+      expect(result.ticket!.principal.identities.map(i => i.securityStamp)).toEqual([undefined])
+    })
+
     it('uses custom claimMapper instead of default payload mapping', async () => {
       const claimMapper = vi.fn().mockReturnValue([])
       const handler = new JWTAuthenticationHandler('Bearer', { secret: SECRET, claimMapper })

@@ -24,6 +24,7 @@ export const OAuthSchemeConfigSchema = $t.Object({
   roleClaimType: $t.Optional($t.String()),
   signInScheme: $t.Optional($t.String()),
   saveTokens: $t.Optional($t.Boolean()),
+  localUsers: $t.Optional($t.Boolean()),
   httpTimeout: $t.Optional($t.Duration()),
   showPii: $t.Optional($t.Boolean()),
   challengeMode: $t.Optional(challengeMode()),

@@ -8,6 +8,10 @@ import type { SeriesTokenRecord } from '../internal/series_token.js'
  * Reloads the principal for a refreshing subject. Kept pluggable and IdP-agnostic: a BFF fronting an
  * upstream OAuth provider performs the upstream refresh here and returns fresh claims. Return null to
  * reject the refresh (unknown/disabled user) — the series is then revoked.
+ *
+ * A token issued for a principal built from a user record refreshes only to a principal built from that user's
+ * current record (`buildCredentialPrincipal`); one issued for any other principal only to a principal without a
+ * stamp.
  */
 export type RefreshPrincipalResolver = (
   subject: string,

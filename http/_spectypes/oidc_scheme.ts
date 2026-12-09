@@ -36,6 +36,7 @@ export const OIDCSchemeConfigSchema = $t.Object({
   loginPath: $t.Optional($t.String()),
   getClaimsFromUserInfoEndpoint: $t.Optional($t.Boolean()),
   saveTokens: $t.Optional($t.Boolean()),
+  localUsers: $t.Optional($t.Boolean()),
   postLogoutRedirectUri: $t.Optional($t.String()),
   endSessionEndpoint: $t.Optional($t.String()),
   prompt: $t.Optional($t.UnionEnum(['none', 'login', 'consent', 'select_account'])),

@@ -63,10 +63,9 @@ export class TestCookieSessionStore implements CookieSessionStore {
 
   removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
     for (const [key, stored] of this.#sessions) {
-      if (
-        stored.session.subject === subject &&
-        (issuingScheme === undefined || stored.session.session.issuingScheme === issuingScheme)
-      ) {
+      const { subject: sub, session } = stored.session
+      const known = issuingScheme === undefined ? sub : (session.loginSubject ?? sub)
+      if (known === subject && (issuingScheme === undefined || session.issuingScheme === issuingScheme)) {
         this.#sessions.delete(key)
       }
     }

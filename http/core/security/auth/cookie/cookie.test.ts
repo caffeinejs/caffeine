@@ -5,7 +5,7 @@ import type { IContext } from '../../../../context.js'
 import { Claim, Identity, Principal } from '../../index.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { nowSeconds } from '../internal/series_token.js'
-import { AuthenticationTicket } from '../ticket.js'
+import { type AuthenticationProperties, AuthenticationTicket } from '../ticket.js'
 import { openSession, sealSession } from './_session_cookie.js'
 import { CookieAuthenticationHandler } from './cookie.js'
 import { CookieAuthenticationOptionsBuilder } from './cookie_options.js'
@@ -60,10 +60,16 @@ function principal(): Principal {
   )
 }
 
-async function sealedFor(rememberMe: boolean): Promise<{ value: string; opts: Record<string, unknown> }> {
+async function sealedFor(
+  rememberMe: boolean,
+  properties: AuthenticationProperties = {},
+): Promise<{ value: string; opts: Record<string, unknown> }> {
   const handler = makeHandler()
   const { ctx, setCookie } = makeCtx()
-  await handler.persist(ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: rememberMe }))
+  await handler.persist(
+    ctx,
+    new AuthenticationTicket(principal(), 'Cookie', { ...properties, isPersistent: rememberMe }),
+  )
   const [, value, opts] = setCookie.mock.calls[0] as [string, string, Record<string, unknown>]
   return { value, opts }
 }
@@ -774,6 +780,18 @@ describe('CookieAuthenticationHandler', () => {
       expect(opts.maxAge).toBeUndefined()
       expect((await openSession(resealed, NEWER, 'Cookie')).exp).toBe((await openSession(value, SECRET, 'Cookie')).exp)
       await expect(openSession(resealed, SECRET, 'Cookie')).rejects.toThrow()
+    })
+
+    it('keeps the subject the issuing scheme knows the user by when it seals the session again', async () => {
+      const { value } = await sealedFor(false, { issuingScheme: 'Google', loginSubject: 'g-1' })
+      const { ctx, setCookie } = makeCtx(value)
+
+      const result = await rotated().authenticate(ctx)
+
+      expect(result.ticket!.properties?.loginSubject).toBe('g-1')
+      const resealed = setCookie.mock.calls[0]![1] as string
+      const opened = await openSession<{ loginSubject?: string }>(resealed, NEWER, 'Cookie')
+      expect(opened.claims.loginSubject).toBe('g-1')
     })
 
     // Ten minutes on, `Date.now` still reads the second before the one `new Date()` reads: what was sealed is copied,

@@ -9,6 +9,8 @@ import type { IContext } from '../../../../../context.js'
 import type { CookiePriority, CookieSerializeOptions } from '../../../../cookie/options.js'
 import type { CookieSecret } from '../../../../cookie/signer.js'
 import { type Claim, Identity, Principal } from '../../../identity.js'
+import { buildCredentialPrincipal } from '../../credentials/credentials.js'
+import type { CredentialUser, UserProvider } from '../../credentials/user_provider.js'
 import { ErrAuthConfiguration, ErrAuthSessionStoreUnavailable } from '../../errors.js'
 import { type AuthenticationHandler, BaseAuthenticationHandler, isSignInHandler } from '../../handler.js'
 import type { AuthenticationService } from '../../service.js'
@@ -98,12 +100,20 @@ export interface RemoteAuthenticationOptions {
    */
   saveTokens: boolean
   /**
+   * Signs in the application's user linked to the provider's user, found with
+   * `UserProvider.findByLogin(<strategy name>, <provider subject>)`, instead of the provider's user. A provider user
+   * with no linked user signs in as the provider's user.
+   */
+  localUsers: boolean
+  /**
    * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
    * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
    * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
    *
-   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me is remembered by its `sub`, which the
-   * application's `UserProvider` looks up later: return a principal whose `sub` is the application's own user id.
+   * With `localUsers` on, `user` is the application user linked to the provider's user, and `ticket` signs that user
+   * in; `null` when none is linked, and `ticket` then signs the provider's user in. `undefined` with `localUsers` off.
+   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me must hold a principal built with
+   * `buildCredentialPrincipal(...)` from the user's current record; any other is refused and the callback fails.
    *
    * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
    * callback whose client left before its ticket is signed in signs nobody in.
@@ -112,6 +122,7 @@ export interface RemoteAuthenticationOptions {
     ctx: IContext,
     ticket: AuthenticationTicket,
     tokens: RemoteAuthenticationTokens,
+    user: CredentialUser | null | undefined,
   ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
   /**
    * Called when a callback fails, with the diagnostic error.
@@ -143,6 +154,8 @@ export abstract class RemoteAuthenticationHandler<
   readonly #loginPath: string
   #signIn: { service: AuthenticationService; scheme: string; target: Provider<AuthenticationHandler> } | undefined
   #signInChecked = false
+  #users: Provider<UserProvider> | undefined
+  #localRoleClaimType = 'roles'
 
   constructor(name: string, options: O) {
     super(options)
@@ -232,6 +245,15 @@ export abstract class RemoteAuthenticationHandler<
   setSignIn(service: AuthenticationService, scheme: string, target: Provider<AuthenticationHandler>): void {
     this.#signIn = { service, scheme, target }
     this.#signInChecked = false
+  }
+
+  /**
+   * Injected at configure time when `localUsers` is on, so the container-bound provider resolves lazily.
+   * `roleClaimType` is the one password sign-in gives the same users.
+   */
+  setUserProvider(users: Provider<UserProvider>, roleClaimType = 'roles'): void {
+    this.#users = users
+    this.#localRoleClaimType = roleClaimType
   }
 
   /**
@@ -667,17 +689,20 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Signs the provider's identity in to the sign-in scheme, or the ticket `onTicketReceived` returns instead. Either
-   * way the session records this strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
+   * Signs the provider's identity in to the sign-in scheme, the linked application user with `localUsers`, or the
+   * ticket `onTicketReceived` returns instead. Either way the session records this strategy as its issuing scheme and
+   * the provider's subject as its login subject, and carries the tokens only with `saveTokens`.
    */
   async #signInTicket(ctx: IContext, identity: RemoteAuthenticationIdentity): Promise<void> {
     const { service, scheme } = this.signIn()
-    const ticket = new AuthenticationTicket(
-      new Principal(true, new Identity(this.name, true, identity.claims, this.options.roleClaimType)),
-      this.name,
-    )
+    const user = this.options.localUsers ? await this.#linkedUser(identity.subject) : undefined
+    // A linked user signs in as the application's own, with nothing the provider said about them.
+    const principal = user
+      ? buildCredentialPrincipal(user, { scheme: this.name, roleClaimType: this.#localRoleClaimType })
+      : new Principal(true, new Identity(this.name, true, identity.claims, this.options.roleClaimType))
+    const ticket = new AuthenticationTicket(principal, this.name)
 
-    const returned = await this.options.onTicketReceived?.(ctx, ticket, identity.tokens)
+    const returned = await this.options.onTicketReceived?.(ctx, ticket, identity.tokens, user)
     const chosen: unknown = returned === undefined ? ticket : returned
     if (!(chosen instanceof AuthenticationTicket)) {
       throw this.callbackFailure('onTicketReceived returned something other than an AuthenticationTicket')
@@ -692,10 +717,31 @@ export abstract class RemoteAuthenticationHandler<
       new AuthenticationTicket(chosen.principal, chosen.scheme, {
         ...chosen.properties,
         issuingScheme: this.name,
+        loginSubject: identity.subject,
         tokens: this.options.saveTokens ? identity.tokens : undefined,
       }),
     )
     noStore(ctx)
+  }
+
+  /**
+   * The application user linked to the provider's user, or `null` when none is.
+   *
+   * @throws ErrAuthConfiguration when `localUsers` is on but no `UserProvider` was given to the strategy.
+   */
+  async #linkedUser(subject: string): Promise<CredentialUser | null> {
+    if (this.#users === undefined) {
+      throw new ErrAuthConfiguration(
+        errMessage(
+          `Cannot sign in through OAuth strategy "${this.name}": "localUsers" is on but no UserProvider was given to it`,
+        )
+          .solutions('Register the strategy through Authentication(...), which gives it the bound UserProvider')
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
+    }
+
+    return this.#users.get().findByLogin(this.name, subject)
   }
 
   // Every attribute is the strategy's own, one it leaves unset written as `undefined`: that clears whatever the

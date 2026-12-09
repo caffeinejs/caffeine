@@ -83,6 +83,14 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
       )
     }
 
+    // The subject is the key a user is recognized by. A structured value, or a number JSON could not keep exact,
+    // would write two provider accounts down as one.
+    if (typeof subject !== 'string' && !Number.isSafeInteger(subject)) {
+      throw this.callbackFailure(
+        `user info field "${this.options.subjectClaim}" is neither a string nor a whole number it can be told apart by`,
+      )
+    }
+
     return { claims: this.#mapClaims(userInfo), subject: String(subject), tokens }
   }
 

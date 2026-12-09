@@ -4,7 +4,8 @@ import { describe, it, expect, vi } from 'vitest'
 import type { IContext } from '../../../../context.js'
 import { Claim, Identity, Principal } from '../../index.js'
 import type { CredentialUser } from '../credentials/index.js'
-import { UserProvider } from '../credentials/index.js'
+import { buildCredentialPrincipal, UserProvider } from '../credentials/index.js'
+import { ErrAuthConfiguration } from '../errors.js'
 import { parseToken, type SeriesTokenRecord, type SeriesTokenRotation } from '../internal/series_token.js'
 import { AuthenticationTicket } from '../ticket.js'
 import { CookieAuthenticationHandler, REMEMBERED_CLAIM } from './cookie.js'
@@ -45,11 +46,19 @@ class FakeStore extends RememberMeTokenStore {
   })
 }
 
+const U1: CredentialUser = {
+  id: 'u1',
+  passwordHash: 'x',
+  securityStamp: 'stamp-1',
+  claims: [new Claim('roles', 'admin', '')],
+}
+
 class FakeUserProvider extends UserProvider {
+  /** The record `findById` answers with. A test replaces it to change the user. */
+  user: CredentialUser = U1
+
   findByIdentifier = vi.fn()
-  override findById = vi.fn((id: string): CredentialUser | null =>
-    id === 'u1' ? { id: 'u1', passwordHash: 'x', claims: [new Claim('roles', 'admin', '')] } : null,
-  )
+  override findById = vi.fn((id: string): CredentialUser | null => (id === this.user.id ? this.user : null))
 }
 
 function makeCtx(initial: Record<string, string> = {}, basePath = '') {
@@ -84,7 +93,7 @@ function makeHandler(configure: (options: CookieAuthenticationOptionsBuilder) =>
 }
 
 function principal(): Principal {
-  return new Principal(true, new Identity('Cookie', true, [new Claim('sub', 'u1', '')]))
+  return buildCredentialPrincipal(U1, { scheme: 'Cookie' })
 }
 
 const REMEMBER = 'caf.remember'
@@ -201,6 +210,210 @@ describe('CookieAuthenticationHandler — durable remember-me', () => {
     const next = await handler.authenticate(makeCtx({ [SESSION]: restored.jar[SESSION] }).ctx)
     expect(next.ticket!.properties?.issuingScheme).toBe('Cookie')
     expect(next.ticket!.properties?.tokens).toBeUndefined()
+  })
+
+  // A provider's subject is no user id of the application. Remembered by it, the browser would come back as whichever
+  // local user happens to share it, with that user's roles.
+  it('refuses to remember an unstamped provider principal whose sub matches a local user', async () => {
+    const { handler, store } = makeHandler()
+    const { ctx, setCookie } = makeCtx()
+    const provider = new Principal(true, new Identity('Google', true, [new Claim('sub', 'u1', '')]))
+
+    const error = await handler
+      .persist(ctx, new AuthenticationTicket(provider, 'Google', { isPersistent: true, issuingScheme: 'Google' }))
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+
+    expect(error).toBeInstanceOf(ErrAuthConfiguration)
+    expect((error as ErrAuthConfiguration).code).toBe('ERR_AUTH_CONFIGURATION')
+    expect(store.create).not.toHaveBeenCalled()
+    expect(setCookie).not.toHaveBeenCalled()
+  })
+
+  describe('proves the user it remembers by the security stamp', () => {
+    async function refusal(principal: Principal, configure?: (h: ReturnType<typeof makeHandler>) => void) {
+      const made = makeHandler()
+      configure?.(made)
+      const { ctx, setCookie } = makeCtx()
+      const error = await made.handler
+        .persist(ctx, new AuthenticationTicket(principal, 'Cookie', { isPersistent: true }))
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+      return { error, store: made.store, setCookie }
+    }
+
+    function expectRefused({ error, store, setCookie }: Awaited<ReturnType<typeof refusal>>): void {
+      expect(error).toBeInstanceOf(ErrAuthConfiguration)
+      expect((error as ErrAuthConfiguration).code).toBe('ERR_AUTH_CONFIGURATION')
+      expect(store.create).not.toHaveBeenCalled()
+      expect(setCookie).not.toHaveBeenCalled()
+    }
+
+    it('refuses a principal built under a stamp the user no longer has', async () => {
+      expectRefused(await refusal(buildCredentialPrincipal({ ...U1, securityStamp: 'stamp-0' }, { scheme: 'Cookie' })))
+    })
+
+    it('refuses a principal whose sub names no user', async () => {
+      expectRefused(await refusal(buildCredentialPrincipal({ ...U1, id: 'nobody' }, { scheme: 'Cookie' })))
+    })
+
+    it('refuses a principal with no sub', async () => {
+      expectRefused(await refusal(new Principal(true, new Identity('Cookie', true, []))))
+    })
+
+    // A record written before stamps existed proves nothing, even for the principal with its own sub.
+    it('refuses when the user record carries no stamp', async () => {
+      const unstamped = new Principal(true, new Identity('Cookie', true, [new Claim('sub', 'u1', '')]))
+
+      expectRefused(
+        await refusal(unstamped, ({ userProvider }) => {
+          userProvider.user = { id: 'u1', passwordHash: 'x' } as CredentialUser
+        }),
+      )
+    })
+
+    it('records the stamp the series was issued under', async () => {
+      const { handler, store } = makeHandler()
+
+      await handler.persist(makeCtx().ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+
+      expect(store.create).toHaveBeenCalledOnce()
+      expect(store.create.mock.calls[0][0].securityStamp).toBe('stamp-1')
+    })
+
+    // The provider may hand back the very object it keeps: what is recorded is the stamp that was checked, not one
+    // the record took on while the sign-in was still being written.
+    it('records the stamp it checked, even when the user record changes while signing in', async () => {
+      const { handler, store, userProvider } = makeHandler()
+      userProvider.user = { ...U1 }
+      const earlier = makeCtx()
+      await handler.persist(earlier.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      store.create.mockClear()
+      store.remove.mockImplementationOnce((series: string) => {
+        userProvider.user.securityStamp = 'stamp-2'
+        store.map.delete(series)
+      })
+
+      const signIn = makeCtx({ [REMEMBER]: earlier.jar[REMEMBER]! })
+      await handler.persist(signIn.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+
+      expect(store.create.mock.calls[0][0].securityStamp).toBe('stamp-1')
+      const restored = await handler.authenticate(makeCtx({ [REMEMBER]: signIn.jar[REMEMBER]! }).ctx)
+      expect(restored.succeeded).toBe(false)
+    })
+
+    // A session read back from its cookie is still the user's record: asked to be remembered when signed in again, it is.
+    it('remembers a session signed in again from its own cookie', async () => {
+      const { handler, store } = makeHandler()
+      const first = makeCtx()
+      await handler.persist(first.ctx, new AuthenticationTicket(principal(), 'Cookie'))
+      const { ticket } = await handler.authenticate(makeCtx({ [SESSION]: first.jar[SESSION]! }).ctx)
+
+      await handler.persist(
+        makeCtx().ctx,
+        new AuthenticationTicket(ticket!.principal, 'Cookie', { ...ticket!.properties, isPersistent: true }),
+      )
+
+      expect(store.create.mock.calls[0]![0].securityStamp).toBe('stamp-1')
+    })
+
+    // The application's own users read their roles one way, whichever way they signed in: a restored user has the
+    // roles their sign-in gave them.
+    it("restores the user's roles with the role claim type every local sign-in uses", async () => {
+      const store = new FakeStore()
+      const userProvider = new FakeUserProvider()
+      userProvider.user = { ...U1, claims: [new Claim('perms', 'admin', '')] }
+      const handler = new CookieAuthenticationHandler(
+        'Cookie',
+        new CookieAuthenticationOptionsBuilder().sessionSecret(SECRET).rememberMe().build(),
+      )
+      handler.setRememberDeps({ get: () => store }, { get: () => userProvider }, 'perms')
+      const signIn = makeCtx()
+      await handler.persist(
+        signIn.ctx,
+        new AuthenticationTicket(
+          buildCredentialPrincipal(userProvider.user, { scheme: 'Cookie', roleClaimType: 'perms' }),
+          'Cookie',
+          {
+            isPersistent: true,
+          },
+        ),
+      )
+
+      const result = await handler.authenticate(makeCtx({ [REMEMBER]: signIn.jar[REMEMBER]! }).ctx)
+
+      expect(result.ticket!.principal.isInRole('admin')).toBe(true)
+    })
+
+    // A new password, a disabled account: whatever replaced the stamp also ends every browser that remembers the user.
+    it('revokes the series once the user stamp has changed', async () => {
+      const onFail = vi.fn()
+      const { handler, store, userProvider } = makeHandler(o => o.onFail(onFail))
+      const signIn = makeCtx()
+      await handler.persist(signIn.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      const series = parseToken(signIn.jar[REMEMBER]!)!.series
+      userProvider.user = { ...U1, securityStamp: 'stamp-2' }
+
+      const { ctx, jar } = makeCtx({ [REMEMBER]: signIn.jar[REMEMBER]! })
+      const result = await handler.authenticate(ctx)
+
+      expect(result.succeeded).toBe(false)
+      expect(store.map.has(series)).toBe(false)
+      expect(jar[REMEMBER]).toBeUndefined()
+      expect(onFail).toHaveBeenCalledOnce()
+      // The reason is only in the message: the one way to tell a revoked series from one whose store lost its stamp.
+      expect((onFail.mock.calls[0][1] as Error).message).toContain('revoked')
+    })
+
+    // A store that does not keep the stamp makes every remembered sign-in fail, under a reason that says so.
+    it('refuses a series recorded without a stamp', async () => {
+      const onFail = vi.fn()
+      const { handler, store } = makeHandler(o => o.onFail(onFail))
+      const signIn = makeCtx()
+      await handler.persist(signIn.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      const series = parseToken(signIn.jar[REMEMBER]!)!.series
+      delete store.map.get(series)!.securityStamp
+
+      const { ctx, jar } = makeCtx({ [REMEMBER]: signIn.jar[REMEMBER]! })
+      const result = await handler.authenticate(ctx)
+
+      expect(result.succeeded).toBe(false)
+      expect(store.map.has(series)).toBe(false)
+      expect(jar[REMEMBER]).toBeUndefined()
+      expect(onFail).toHaveBeenCalledOnce()
+      expect((onFail.mock.calls[0][1] as Error).message).toContain('unstamped')
+    })
+
+    // The series alone says it proves nothing: refused as such before any user is looked up, so neither a user that
+    // is gone nor a user provider that fails can hide the reason or keep the series alive. An empty stamp is none.
+    it.each([
+      ['without a stamp', undefined],
+      ['with an empty stamp', ''],
+    ])('refuses a series recorded %s before looking the user up', async (_name, stamp) => {
+      const onFail = vi.fn()
+      const { handler, store, userProvider } = makeHandler(o => o.onFail(onFail))
+      const signIn = makeCtx()
+      await handler.persist(signIn.ctx, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      const series = parseToken(signIn.jar[REMEMBER]!)!.series
+      store.map.get(series)!.securityStamp = stamp
+      userProvider.findById.mockClear()
+      userProvider.findById.mockImplementation(() => {
+        throw new Error('user store is down')
+      })
+
+      const { ctx, jar } = makeCtx({ [REMEMBER]: signIn.jar[REMEMBER]! })
+      const result = await handler.authenticate(ctx)
+
+      expect(result.succeeded).toBe(false)
+      expect(userProvider.findById).not.toHaveBeenCalled()
+      expect(store.map.has(series)).toBe(false)
+      expect(jar[REMEMBER]).toBeUndefined()
+      expect((onFail.mock.calls[0][1] as Error).message).toContain('unstamped')
+    })
   })
 
   it('detects token theft: known series with a wrong token removes the series and fails', async () => {

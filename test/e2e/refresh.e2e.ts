@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { CaffeineIoC } from '@caffeinejs/di'
 import {
   authentication,
+  buildCredentialPrincipal,
   Claim,
   type CredentialUser,
   CredentialsService,
-  Identity,
   PasswordHasher,
   Principal,
   RefreshTokenService,
@@ -49,9 +49,7 @@ class Users extends UserProvider {
 function principalOf(subject: string): Principal | null {
   const user = users.get(subject)
 
-  return user === undefined
-    ? null
-    : new Principal(true, new Identity('Refresh', true, [new Claim('sub', user.id, ''), ...(user.claims ?? [])]))
+  return user === undefined ? null : buildCredentialPrincipal(user, { scheme: 'Refresh' })
 }
 
 function routes() {
@@ -107,6 +105,7 @@ describe.skipIf(!up)('refresh tokens held in Redis', () => {
   beforeAll(async () => {
     users.set('alice', {
       id: 'alice',
+      securityStamp: randomUUID(),
       passwordHash: await hasher.hash('wonderland'),
       claims: [new Claim('roles', 'admin', '')],
     })
@@ -214,12 +213,24 @@ describe.skipIf(!up)('refresh tokens held in Redis', () => {
   })
 
   it('stops renewing for a user the application no longer knows', async () => {
-    users.set('carol', { id: 'carol', passwordHash: await hasher.hash('looking-glass') })
+    users.set('carol', { id: 'carol', securityStamp: randomUUID(), passwordHash: await hasher.hash('looking-glass') })
     const pair = await signIn('carol', 'looking-glass')
 
     users.delete('carol')
 
     expect((await refresh(pair.refreshToken)).status).toBe(401)
+  })
+
+  // A new password, a disabled account: whatever replaced the user's stamp ends the refresh tokens issued before it.
+  it('stops renewing once the user stamp has changed', async () => {
+    users.set('dave', { id: 'dave', securityStamp: randomUUID(), passwordHash: await hasher.hash('stamp-change') })
+    const first = await signIn('dave', 'stamp-change')
+    const renewed = await refresh(first.refreshToken)
+    expect(renewed.status).toBe(200)
+
+    users.set('dave', { ...users.get('dave')!, securityStamp: randomUUID() })
+
+    expect((await refresh(renewed.json<Pair>().refreshToken)).status).toBe(401)
   })
 
   it('never stores the refresh token itself', async () => {

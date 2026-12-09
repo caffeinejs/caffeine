@@ -1,4 +1,7 @@
+import { errMessage } from '@caffeinejs/std/err'
+
 import { Claim, Identity, Principal } from '../../identity.js'
+import { ErrAuthConfiguration } from '../errors.js'
 import type { PasswordHasher } from './password_hasher.js'
 import type { CredentialUser, UserProvider } from './user_provider.js'
 
@@ -10,13 +13,30 @@ export interface CredentialsServiceOptions {
 }
 
 /**
- * Builds the authenticated {@link Principal} for a looked-up user: a `sub` claim from the id plus any
- * extra claims the provider supplied. Shared by {@link CredentialsService.attempt} and the cookie
- * remember-me refresh, so both produce identically-shaped principals.
+ * Builds the authenticated {@link Principal} for a looked-up user: a `sub` claim from the id and any extra claims the
+ * provider supplied, on an identity that carries the user's `securityStamp` apart from its claims. Shared by {@link CredentialsService.attempt}, the
+ * cookie remember-me refresh and an OAuth strategy's linked sign-in, so all produce identically-shaped principals.
+ *
+ * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
  */
 export function buildCredentialPrincipal(user: CredentialUser, options: CredentialsServiceOptions = {}): Principal {
+  if (typeof user.securityStamp !== 'string' || user.securityStamp.length === 0) {
+    throw new ErrAuthConfiguration(
+      errMessage(`Cannot build a principal for user "${user.id}": its "securityStamp" is missing or empty`)
+        .solutions('Store a random "securityStamp" with every user and return it from the UserProvider')
+        .reference('@caffeinejs/http', ErrAuthConfiguration)
+        .build(),
+    )
+  }
+
   const claims = [new Claim('sub', user.id, ''), ...(user.claims ?? [])]
-  const identity = new Identity(options.scheme ?? 'Credentials', true, claims, options.roleClaimType ?? 'roles')
+  const identity = new Identity(
+    options.scheme ?? 'Credentials',
+    true,
+    claims,
+    options.roleClaimType ?? 'roles',
+    user.securityStamp,
+  )
   return new Principal(true, identity)
 }
 
@@ -49,9 +69,11 @@ export class CredentialsService {
   }
 
   /**
-   * Verify credentials. Returns the authenticated {@link Principal}, or `null` when the user is unknown
-   * or the password does not match. An unknown user still runs a decoy verification so the response
-   * time does not reveal whether the identifier exists.
+   * Verify credentials. Returns the authenticated {@link Principal}, or `null` when the user is unknown, has no
+   * password, or the password does not match. An unknown user, or one without a password, still runs a decoy
+   * verification so the response time does not reveal whether the identifier exists.
+   *
+   * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
    */
   async attempt(identifier: string, password: string): Promise<Principal | null> {
     return (await this.attemptWithRehash(identifier, password))?.principal ?? null
@@ -71,6 +93,8 @@ export class CredentialsService {
    *   await users.updatePasswordHash(result.userID, await hasher.hash(password))
    * }
    * ```
+   *
+   * @throws ErrAuthConfiguration when the user has no `securityStamp`, or an empty one.
    */
   async attemptWithRehash(
     identifier: string,
@@ -78,7 +102,7 @@ export class CredentialsService {
   ): Promise<{ principal: Principal; userID: string; needsRehash: boolean } | null> {
     const user = await this.#provider.findByIdentifier(identifier)
 
-    if (!user) {
+    if (!user || user.passwordHash === undefined) {
       this.#decoy ??= await this.#hasher.hash(DECOY_PASSWORD)
       await this.#hasher.verify(password, this.#decoy)
       return null

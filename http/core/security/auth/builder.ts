@@ -523,6 +523,15 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
   }
 
+  /**
+   * The claim type the application's own users' roles are read with, whichever way they sign in: password, a linked
+   * provider login, or a remember-me restore. `credentials.roleClaimType` from configuration or `addCredentials(...)`,
+   * even when no password sign-in is registered.
+   */
+  #localRoleClaimType(): string {
+    return this.#credentials?.roleClaimType ?? this.#config?.credentials?.roleClaimType ?? 'roles'
+  }
+
   #doConfigure(kit: FeatureConfigureKit<C>): void {
     this.#buildSchemes()
     this.#assertCookieIsolation()
@@ -614,7 +623,14 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
         keyOrHandler.setRememberDeps(
           wrapLazily<RememberMeTokenStore>(kit.container, RememberMeTokenStore),
           wrapLazily<UserProvider>(kit.container, UserProvider),
+          this.#localRoleClaimType(),
         )
+      }
+
+      // A strategy that signs in the application's own users looks them up through the bound user provider, and reads
+      // their roles the way password sign-in does.
+      if (keyOrHandler instanceof RemoteAuthenticationHandler && keyOrHandler.options.localUsers) {
+        keyOrHandler.setUserProvider(wrapLazily<UserProvider>(kit.container, UserProvider), this.#localRoleClaimType())
       }
     }
 

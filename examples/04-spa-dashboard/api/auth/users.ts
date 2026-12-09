@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { Injectable } from '@caffeinejs/di'
 import { Claim, PasswordHasher, UserProvider, type CredentialUser } from '@caffeinejs/http'
 
@@ -49,6 +51,7 @@ export class Users extends UserProvider {
         ACCOUNTS.map(async account => {
           const user: CredentialUser = {
             id: account.id,
+            securityStamp: randomUUID(),
             passwordHash: await this.#hasher.hash(account.password),
             claims: [
               new Claim('name', account.name, ''),

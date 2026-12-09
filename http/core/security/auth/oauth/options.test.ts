@@ -107,5 +107,12 @@ describe('OAuth2AuthenticationOptionsBuilder.build(SCHEME)', () => {
       expect(opts.saveTokens).toBe(true)
       expect(opts.signInScheme).toBe('Cookie')
     })
+
+    // Signing in the application's own user needs a user provider that can find them: never on by default.
+    it("signs in the provider's user unless localUsers is turned on", () => {
+      expect(minimal().build(SCHEME).localUsers).toBe(false)
+      expect(minimal().localUsers().build(SCHEME).localUsers).toBe(true)
+      expect(minimal().localUsers(false).build(SCHEME).localUsers).toBe(false)
+    })
   })
 })

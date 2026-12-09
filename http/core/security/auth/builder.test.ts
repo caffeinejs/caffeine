@@ -4,17 +4,23 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
 import type { IContext } from '../../../context.js'
+import { AuthenticationService, Router } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
+import { Claim } from '../identity.js'
 import { authentication } from '../security.js'
 import { Authentication } from './auth.js'
 import { AuthenticationBuilder } from './builder.js'
+import { RememberMeTokenStore } from './cookie/remember_me_token_store.js'
+import { buildCredentialPrincipal } from './credentials/credentials.js'
+import { type CredentialUser, UserProvider } from './credentials/user_provider.js'
 import type { AuthSchemeDescriptor } from './descriptor.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from './errors.js'
 import { BaseAuthenticationHandler, type AuthenticationHandler, type SignInAuthenticationHandler } from './handler.js'
 import { kAuthSchemeDescriptors } from './keys.js'
 import type { OAuth2AuthenticationOptionsBuilder } from './oauth/options.js'
 import { AuthenticationSchemeProvider } from './scheme_provider.js'
-import { AuthenticateResult, type AuthenticationTicket } from './ticket.js'
+import { MemoryRememberMeTokenStore } from './sign_in.testkit.js'
+import { AuthenticateResult, AuthenticationTicket } from './ticket.js'
 
 // Long enough for HS256: a JWT scheme refuses a secret shorter than the hash it feeds.
 const SECRET = 'builder-test-secret-of-at-least-32-bytes'
@@ -282,6 +288,172 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
     expect(own.persisted[0].principal.findFirst('sub')?.value).toBe('u1')
 
     await app.close()
+  })
+
+  describe('a strategy with localUsers', () => {
+    const linked: CredentialUser = { id: 'app-7', securityStamp: 'stamp-7', claims: [new Claim('perms', 'admin', '')] }
+
+    class Users extends UserProvider {
+      findByIdentifier = () => null
+      override findById = (id: string) => (id === 'app-7' ? linked : null)
+      override findByLogin = (scheme: string, subject: string) =>
+        scheme === 'Google' && subject === 'u1' ? linked : null
+    }
+
+    function stubProvider(): void {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(url === `${PROVIDER}/token` ? { access_token: 'at' } : { id: 'u1' }),
+        })),
+      )
+    }
+
+    async function callback(app: ReturnType<typeof createWebApplication>): Promise<Response> {
+      const started = await app.request('/auth/callback/login', { redirect: 'manual' })
+      const state = new URL(started.headers.get('location')!).searchParams.get('state')!
+      const cookie = started.headers
+        .getSetCookie()
+        .map(line => line.split(';')[0])
+        .join('; ')
+      return app.request(`/auth/callback?code=c&state=${state}`, { headers: { cookie }, redirect: 'manual' })
+    }
+
+    // The builder hands the strategy the bound user provider, and the role claim type password sign-in gives the
+    // same users: the linked user's roles read the same however they signed in.
+    it('signs in the linked application user, roles read as password sign-in reads them', async () => {
+      stubProvider()
+      const container = new CaffeineIoC()
+      container.bind(UserProvider, t => t.toValue(new Users()))
+      const own = new OwnSignIn()
+      const app = createWebApplication({ adapter: node(), container })
+        .install(
+          Authentication(a =>
+            a
+              .addStrategy('Own', own)
+              .addCredentials({ roleClaimType: 'perms' })
+              .addOAuth2('Google', o => oauth(o).roleClaimType('groups').localUsers())
+              .default('Own'),
+          ),
+        )
+        .use(authentication())
+      await app.bootstrap()
+
+      const back = await callback(app)
+
+      expect(back.status).toBe(302)
+      expect(own.persisted).toHaveLength(1)
+      expect(own.persisted[0].principal.findFirst('sub')?.value).toBe('app-7')
+      expect(own.persisted[0].principal.isInRole('admin')).toBe(true)
+      expect(own.persisted[0].properties?.loginSubject).toBe('u1')
+
+      await app.close()
+    })
+
+    // An application that signs users in only through a provider sets their role claim type all the same.
+    it("reads linked users' roles with credentials.roleClaimType from configuration, without addCredentials", async () => {
+      stubProvider()
+      const container = new CaffeineIoC()
+      container.bind(UserProvider, t => t.toValue(new Users()))
+      const own = new OwnSignIn()
+      const app = createWebApplication({ adapter: node(), container })
+        .install(
+          Authentication(a =>
+            a
+              .config({ credentials: { roleClaimType: 'perms' } })
+              .addStrategy('Own', own)
+              .addOAuth2('Google', o => oauth(o).localUsers())
+              .default('Own'),
+          ),
+        )
+        .use(authentication())
+      await app.bootstrap()
+
+      await callback(app)
+
+      expect(own.persisted[0].principal.isInRole('admin')).toBe(true)
+
+      await app.close()
+    })
+
+    // A user the browser remembers comes back with the roles their sign-in gave them: the builder hands the cookie
+    // scheme the same role claim type it gives every sign-in of the application's own users.
+    it("restores a remembered user's roles with credentials.roleClaimType", async () => {
+      const container = new CaffeineIoC()
+      container.bind(UserProvider, t => t.toValue(new Users()))
+      container.bind(RememberMeTokenStore, t => t.toValue(new MemoryRememberMeTokenStore()))
+      const app = createWebApplication({ adapter: node(), container })
+        .install(
+          Authentication(a =>
+            a
+              .config({ credentials: { roleClaimType: 'perms' } })
+              .addCookie(c => c.sessionSecret(SECRET).secure(false).rememberMe()),
+          ),
+        )
+        .use(authentication())
+        .mount(
+          new Router('/session')
+            .authorize({ allowAnonymous: true })
+            .inject({ auth: AuthenticationService })
+            .post('/', async (ctx, { auth }) => {
+              const principal = buildCredentialPrincipal(linked, { scheme: 'Cookie', roleClaimType: 'perms' })
+              await auth.persist(ctx, 'Cookie', new AuthenticationTicket(principal, 'Cookie', { isPersistent: true }))
+              return { ok: true }
+            }),
+        )
+        .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true })))
+      await app.bootstrap()
+
+      const signedIn = await app.request('/session', { method: 'POST' })
+      const remember = signedIn.headers
+        .getSetCookie()
+        .find(line => line.startsWith('caf.remember='))!
+        .split(';')[0]!
+
+      const restored = await app.request('/admin', { headers: { cookie: remember } })
+
+      expect(restored.status).toBe(200)
+
+      await app.close()
+    })
+
+    // Bound lazily by the application, the user provider is looked up only when a sign-in needs it.
+    it('looks the user provider up only when a sign-in needs it', async () => {
+      stubProvider()
+      const container = new CaffeineIoC()
+      let resolved = 0
+      container.bind(UserProvider, t =>
+        t
+          .toFunction(() => {
+            resolved++
+            return new Users()
+          })
+          .lazy(),
+      )
+      const own = new OwnSignIn()
+      const app = createWebApplication({ adapter: node(), container })
+        .install(
+          Authentication(a =>
+            a
+              .addStrategy('Own', own)
+              .addOAuth2('Google', o => oauth(o).localUsers())
+              .default('Own'),
+          ),
+        )
+        .use(authentication())
+      await app.bootstrap()
+
+      expect(resolved).toBe(0)
+
+      await callback(app)
+
+      expect(resolved).toBe(1)
+      expect(own.persisted[0].principal.findFirst('sub')?.value).toBe('app-7')
+
+      await app.close()
+    })
   })
 
   // A scheme registered by container key cannot be looked at while features configure, so its contract is checked

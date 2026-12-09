@@ -7,7 +7,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from '../../../../context.js'
 import type { CookieSerializeOptions } from '../../../cookie/options.js'
 import { Claim, Identity, Principal } from '../../identity.js'
-import { buildCredentialPrincipal, type UserProvider } from '../credentials/index.js'
+import { buildCredentialPrincipal, hasCurrentStamp, type UserProvider } from '../credentials/index.js'
 import { ErrAuthConfiguration, ErrAuthSessionStoreUnavailable } from '../errors.js'
 import { BaseAuthenticationHandler, type SignInAuthenticationHandler } from '../handler.js'
 import { noStore } from '../internal/no_store.js'
@@ -98,6 +98,7 @@ export class CookieAuthenticationHandler
 
   #rememberStore: Provider<RememberMeTokenStore> | undefined
   #userProvider: Provider<UserProvider> | undefined
+  #localRoleClaimType = 'roles'
 
   constructor(name: string, options: CookieAuthenticationOptions) {
     super(options)
@@ -107,11 +108,17 @@ export class CookieAuthenticationHandler
 
   /**
    * Injected at configure time (Forward/opaque-style) when durable remember-me is enabled, so the
-   * container-bound store and user provider resolve lazily.
+   * container-bound store and user provider resolve lazily. `roleClaimType` is the one every sign-in of the
+   * application's own users reads roles with, so a restored user has the roles they signed in with.
    */
-  setRememberDeps(store: Provider<RememberMeTokenStore>, userProvider: Provider<UserProvider>): void {
+  setRememberDeps(
+    store: Provider<RememberMeTokenStore>,
+    userProvider: Provider<UserProvider>,
+    roleClaimType = 'roles',
+  ): void {
     this.#rememberStore = store
     this.#userProvider = userProvider
+    this.#localRoleClaimType = roleClaimType
   }
 
   #durable(): boolean {
@@ -139,6 +146,7 @@ export class CookieAuthenticationHandler
           return AuthenticateResult.success(
             new AuthenticationTicket(principal, this.#name, {
               issuingScheme: opened.session.issuingScheme,
+              loginSubject: opened.session.loginSubject,
               tokens: opened.tokens,
             }),
           )
@@ -200,10 +208,13 @@ export class CookieAuthenticationHandler
    * remember-me credential.
    *
    * The session records the scheme that signed the user in — `properties.issuingScheme`, or else the ticket's
-   * `scheme` — and keeps it when an authenticated ticket is persisted again.
+   * `scheme` — and the subject that scheme knows the user by, `properties.loginSubject`, and keeps both when an
+   * authenticated ticket is persisted again.
    *
    * @throws ErrAuthConfiguration when the ticket carries provider tokens and the scheme has no session store: they
    * are never written into the cookie.
+   * @throws ErrAuthConfiguration with durable remember-me and `isPersistent`, when the principal was not built from the
+   * current record of the user its `sub` names.
    */
   override async persist(ctx: IContext, ticket: AuthenticationTicket): Promise<void> {
     const tokens = ticket.properties?.tokens
@@ -222,20 +233,32 @@ export class CookieAuthenticationHandler
     }
 
     const issuingScheme = ticket.properties?.issuingScheme ?? ticket.scheme
+    const loginSubject = ticket.properties?.loginSubject
     // `isPersistent` is the only name for this flag: keeping a `rememberMe` alias that the type
     // rejects but the runtime honours would mean the compiler and the behaviour disagree.
     const rememberMe = ticket.properties?.isPersistent === true
 
     if (this.#durable()) {
+      // Proven before anything is written, so a refused sign-in leaves no session, no series and no cookie behind.
+      const remembered = rememberMe ? await this.#rememberedUser(ticket.principal) : undefined
+
       // Session cookie is always short (dies with the browser); the remember cookie is the persistence.
-      await this.#writeSessionCookie(ctx, ticket.principal, this.options.maxAge!, false, issuingScheme, tokens)
+      await this.#writeSessionCookie(
+        ctx,
+        ticket.principal,
+        this.options.maxAge!,
+        false,
+        issuingScheme,
+        tokens,
+        loginSubject,
+      )
 
       // Whoever the browser remembered is replaced by this sign-in, once it stands: left in place, their credential
       // would sign them back in when this session ends. The cookie goes even when the request did not carry it, as a
       // callback from another site does not: a new credential, when asked for, takes its place.
       await this.#retireRemember(ctx)
-      if (rememberMe) {
-        await this.#issueRemember(ctx, ticket.principal)
+      if (remembered) {
+        await this.#issueRemember(ctx, remembered)
       } else {
         this.#clearRememberCookie(ctx)
       }
@@ -244,7 +267,7 @@ export class CookieAuthenticationHandler
 
     // Stateless mode: rememberMe extends the session cookie itself into a persistent one.
     const ttl = rememberMe ? this.options.rememberMeMaxAge! : this.options.maxAge!
-    await this.#writeSessionCookie(ctx, ticket.principal, ttl, rememberMe, issuingScheme, tokens)
+    await this.#writeSessionCookie(ctx, ticket.principal, ttl, rememberMe, issuingScheme, tokens, loginSubject)
   }
 
   /**
@@ -436,6 +459,7 @@ export class CookieAuthenticationHandler
           i.authenticated,
           i.claims.map(c => new Claim(c.type, c.value, c.issuer)),
           i.roleClaimType,
+          i.securityStamp,
         ),
     )
     return { principal: new Principal(session.authenticated, identities), session }
@@ -452,12 +476,14 @@ export class CookieAuthenticationHandler
     persistent: boolean,
     issuingScheme: string,
     tokens?: RemoteAuthenticationTokens,
+    loginSubject?: string,
   ): Promise<void> {
     const identities = principal.identities.map(i => ({
       authenticationType: i.authenticationType,
       authenticated: i.authenticated,
       roleClaimType: i.roleClaimType,
       claims: i.claims.map(c => ({ type: c.type, value: c.value, issuer: c.issuer })),
+      ...(i.securityStamp === undefined ? {} : { securityStamp: i.securityStamp }),
     }))
     const session: CookieSession = {
       authenticated: principal.authenticated,
@@ -475,6 +501,7 @@ export class CookieAuthenticationHandler
             ],
       persistent,
       issuingScheme,
+      ...(loginSubject === undefined ? {} : { loginSubject }),
     }
 
     // The token's `exp` and the cookie's `Max-Age` count whole seconds.
@@ -552,10 +579,21 @@ export class CookieAuthenticationHandler
     }
 
     // The session's own fields only: what was opened also carries the token's claims, such as its expiry.
-    const { authenticated, identities, persistent, issuingScheme } = session
+    const { authenticated, identities, persistent, issuingScheme, loginSubject } = session
     const sealed =
       key === undefined
-        ? await sealSession({ authenticated, identities, persistent, issuingScheme }, this.#secrets, this.#name, exp)
+        ? await sealSession(
+            {
+              authenticated,
+              identities,
+              persistent,
+              issuingScheme,
+              ...(loginSubject === undefined ? {} : { loginSubject }),
+            },
+            this.#secrets,
+            this.#name,
+            exp,
+          )
         : await sealSessionRef(key, this.#secrets, this.#name, exp)
     this.#setSessionCookie(ctx, sealed, session.persistent, left)
   }
@@ -599,16 +637,46 @@ export class CookieAuthenticationHandler
 
   // --- durable remember-me --------------------------------------------------
 
-  async #issueRemember(ctx: IContext, principal: Principal): Promise<void> {
+  /**
+   * The user a persistent sign-in remembers: the one `findById` returns for its `sub`, provided the principal was
+   * built from that user's current record. Answers with the values it checked, not the provider's record, which may
+   * change while the sign-in is still being written.
+   */
+  async #rememberedUser(principal: Principal): Promise<{ subject: string; securityStamp: string }> {
     // Coercing a missing `sub` to '' would mint a record no `findById` could ever resolve, and whose
     // `removeBySubject('')` would either revoke nothing or revoke every other subjectless record.
     const sub = principal.findFirst('sub')?.value
     if (typeof sub !== 'string' || sub.length === 0) {
-      throw new Error('Cannot issue a remember-me credential: principal has no "sub" claim')
+      throw new ErrAuthConfiguration(
+        errMessage(`Cannot remember a sign-in in cookie scheme "${this.#name}": the principal has no "sub" claim`)
+          .solutions('Keep a "sub" claim in the principal you persist')
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
     }
 
-    const { record, token } = newSeriesToken(sub, this.#rememberPolicy())
-    await this.#rememberStore!.get().create(record)
+    const user = await this.#userProvider!.get().findById(sub)
+    if (!user || !hasCurrentStamp(principal, user)) {
+      throw new ErrAuthConfiguration(
+        errMessage(
+          `Cannot remember a sign-in in cookie scheme "${this.#name}": the principal was not built from the current record of the user its "sub" names`,
+        )
+          .solutions(
+            'Build the principal with "buildCredentialPrincipal(...)" from the user "UserProvider.findById(...)" returns',
+            'Or turn "localUsers" on for the OAuth strategy that signs the user in',
+            'Or sign the ticket in without "isPersistent"',
+          )
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
+    }
+
+    return { subject: user.id, securityStamp: user.securityStamp }
+  }
+
+  async #issueRemember(ctx: IContext, remembered: { subject: string; securityStamp: string }): Promise<void> {
+    const { record, token } = newSeriesToken(remembered.subject, this.#rememberPolicy())
+    await this.#rememberStore!.get().create({ ...record, securityStamp: remembered.securityStamp })
     this.#setRememberCookie(ctx, token)
   }
 
@@ -634,15 +702,29 @@ export class CookieAuthenticationHandler
       return this.#rememberRefused(ctx, reading.reason)
     }
 
+    // A series read back without a stamp proves nothing whoever its user is, and says so apart, since that is a store
+    // not keeping the field: refused before any user is looked up.
+    const stamp = reading.record.securityStamp
+    if (typeof stamp !== 'string' || stamp.length === 0) {
+      await store.remove(reading.record.series)
+      return this.#rememberRefused(ctx, 'unstamped')
+    }
+
     const user = await this.#userProvider!.get().findById(reading.record.subject)
     if (!user) {
       await store.remove(reading.record.series)
       return this.#rememberRefused(ctx, 'unknown')
     }
 
+    // The series lives only as long as the stamp it was issued under: a new password or a disabled account ends it.
+    if (stamp !== user.securityStamp) {
+      await store.remove(reading.record.series)
+      return this.#rememberRefused(ctx, 'revoked')
+    }
+
     const [identity] = buildCredentialPrincipal(user, {
       scheme: this.#name,
-      roleClaimType: this.options.roleClaimType,
+      roleClaimType: this.#localRoleClaimType,
     }).identities
     const remembered = new Principal(true, identity.withClaims(new Claim(REMEMBERED_CLAIM, true, '')))
 

@@ -2,6 +2,8 @@ import { Day, Minute, Hour, Millisecond, Second } from '@caffeinejs/std/duration
 import { describe, it, expect, vi } from 'vitest'
 
 import { Claim, Identity, Principal } from '../../index.js'
+import { buildCredentialPrincipal } from '../credentials/credentials.js'
+import type { CredentialUser } from '../credentials/user_provider.js'
 import { parseToken, type SeriesTokenRecord, type SeriesTokenRotation } from '../internal/series_token.js'
 import { JWTService } from '../jwt/jwt_service.js'
 import { ErrRefreshTokenRejected, RefreshTokenService } from './refresh.js'
@@ -9,6 +11,7 @@ import type { RefreshPrincipalResolver } from './refresh_options.js'
 import { RefreshTokenStore } from './refresh_token_store.js'
 
 const jwt = new JWTService({ secret: 'a-very-long-test-secret-key-32-bytes!', issuer: 'test' })
+const USER: CredentialUser = { id: 'u1', securityStamp: 'stamp-1', claims: [new Claim('roles', 'admin', '')] }
 
 class FakeStore extends RefreshTokenStore {
   readonly map = new Map<string, SeriesTokenRecord>()
@@ -119,6 +122,97 @@ describe('RefreshTokenService', () => {
     const { service } = make()
     await expect(service.refresh('ghost:token')).rejects.toBeInstanceOf(ErrRefreshTokenRejected)
     await expect(service.refresh('not-a-token')).rejects.toBeInstanceOf(ErrRefreshTokenRejected)
+  })
+
+  // A series issued for a provider's or a guest's principal names no user of the application. Refreshed into one, it
+  // would hand out tokens for whichever local user happens to share that subject.
+  it('refuses a refresh that would resolve an unstamped series to a stamped local user', async () => {
+    const provider = new Principal(true, new Identity('Google', true, [new Claim('sub', 'u1', '')]))
+    const local = new Principal(true, new Identity('Credentials', true, [new Claim('sub', 'u1', '')], 'roles', 's'))
+    const { store, service } = make(vi.fn<RefreshPrincipalResolver>(async () => local))
+    const first = await service.issue(provider)
+    const series = parseToken(first.refreshToken)!.series
+
+    await expect(service.refresh(first.refreshToken)).rejects.toBeInstanceOf(ErrRefreshTokenRejected)
+    expect(store.map.has(series)).toBe(false)
+  })
+
+  describe("bound to the user's security stamp", () => {
+    async function refreshed(resolved: Principal) {
+      const { store, service } = make(vi.fn<RefreshPrincipalResolver>(async () => resolved))
+      const first = await service.issue(buildCredentialPrincipal(USER))
+      const series = parseToken(first.refreshToken)!.series
+      const outcome = await service.refresh(first.refreshToken).then(
+        pair => ({ pair, error: undefined }),
+        (error: unknown) => ({ pair: undefined, error }),
+      )
+      return { store, series, ...outcome }
+    }
+
+    it("refreshes to the user's current record, and records the stamp the token was issued under", async () => {
+      const { store, series, pair, error } = await refreshed(buildCredentialPrincipal(USER))
+
+      expect(error).toBeUndefined()
+      expect(pair).toBeDefined()
+      expect(store.map.get(series)?.securityStamp).toBe('stamp-1')
+    })
+
+    // A new password, a disabled account: whatever replaced the stamp ends the tokens issued before it.
+    it('refuses once the user stamp has changed', async () => {
+      const { store, series, error } = await refreshed(buildCredentialPrincipal({ ...USER, securityStamp: 'stamp-2' }))
+
+      expect(error).toBeInstanceOf(ErrRefreshTokenRejected)
+      expect(store.map.has(series)).toBe(false)
+    })
+
+    it('refuses a resolver that returns a principal without the stamp', async () => {
+      const { store, series, error } = await refreshed(principal())
+
+      expect(error).toBeInstanceOf(ErrRefreshTokenRejected)
+      expect(store.map.has(series)).toBe(false)
+    })
+
+    it('refuses a resolver that returns another user carrying the same stamp', async () => {
+      const { error } = await refreshed(buildCredentialPrincipal({ ...USER, id: 'u2' }))
+
+      expect(error).toBeInstanceOf(ErrRefreshTokenRejected)
+    })
+
+    // The stamp is what proves a token's user: it stays on the server, out of every token a client can read.
+    it('keeps the stamp out of the access tokens it signs', async () => {
+      const { service } = make(vi.fn<RefreshPrincipalResolver>(async () => buildCredentialPrincipal(USER)))
+      const first = await service.issue(buildCredentialPrincipal(USER))
+      const next = await service.refresh(first.refreshToken)
+
+      for (const token of [first.accessToken, next.accessToken]) {
+        const payload = jwt.decode(token)
+        expect(payload.security_stamp).toBeUndefined()
+        expect(payload.roles).toBe('admin')
+      }
+    })
+
+    it('keeps the stamp out of the access tokens a custom claims mapper builds', async () => {
+      const service = new RefreshTokenService(jwt, new FakeStore(), {
+        resolve: () => buildCredentialPrincipal(USER),
+        accessTTL: 15 * Minute,
+        refreshTTL: 30 * Day,
+        claims: p => ({
+          sub: p.findFirst('sub')!.value as string,
+          all: p.claims().map(c => [c.type, c.value]),
+          stamps: p.identities.map(i => i.securityStamp ?? null),
+        }),
+      })
+      const first = await service.issue(buildCredentialPrincipal(USER))
+      const next = await service.refresh(first.refreshToken)
+
+      for (const token of [first.accessToken, next.accessToken]) {
+        const payload = jwt.decode(token)
+        expect(payload.all).toContainEqual(['roles', 'admin'])
+        // The mapper is handed the principal without the stamp, so not even one that asks for it can sign it in.
+        expect(payload.stamps).toEqual([null])
+        expect(JSON.stringify(payload)).not.toContain('stamp-1')
+      }
+    })
   })
 
   it('rejects and removes when the resolver returns null (user gone/disabled)', async () => {

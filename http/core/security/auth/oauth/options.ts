@@ -5,6 +5,7 @@ import type { IContext } from '../../../../context.js'
 import type { CookiePriority } from '../../../cookie/options.js'
 import type { CookieSecret } from '../../../cookie/signer.js'
 import type { Claim } from '../../identity.js'
+import type { CredentialUser } from '../credentials/user_provider.js'
 import type { TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
 import {
   assertSecureEndpoint,
@@ -34,6 +35,7 @@ type DefaultedKey =
   | 'subjectClaim'
   | 'tokenEndpointAuthMethod'
   | 'saveTokens'
+  | 'localUsers'
 
 /**
  * A plain OAuth 2.0 strategy, for providers that do not implement OpenID Connect.
@@ -141,12 +143,20 @@ export interface ResolvedOAuth2AuthenticationOptions {
    */
   saveTokens: boolean
   /**
+   * Signs in the application's user linked to the provider's user, found with
+   * `UserProvider.findByLogin(<strategy name>, <provider subject>)`, instead of the provider's user. A provider user
+   * with no linked user signs in as the provider's user.
+   */
+  localUsers: boolean
+  /**
    * Runs last on a successful callback, with the ticket about to be signed in and the provider's tokens. Return a
    * ticket to sign in instead, such as one for the application's own user. Whichever ticket is signed in records this
    * strategy as its issuing scheme, and carries the tokens only with `saveTokens`.
    *
-   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me is remembered by its `sub`, which the
-   * application's `UserProvider` looks up later: return a principal whose `sub` is the application's own user id.
+   * With `localUsers` on, `user` is the application user linked to the provider's user, and `ticket` signs that user
+   * in; `null` when none is linked, and `ticket` then signs the provider's user in. `undefined` with `localUsers` off.
+   * A ticket marked `isPersistent` on a cookie scheme with durable remember-me must hold a principal built with
+   * `buildCredentialPrincipal(...)` from the user's current record; any other is refused and the callback fails.
    *
    * `ctx.signal` aborts when the client leaves or the request times out: pass it to every call the hook makes. A
    * callback whose client left before its ticket is signed in signs nobody in.
@@ -155,6 +165,7 @@ export interface ResolvedOAuth2AuthenticationOptions {
     ctx: IContext,
     ticket: AuthenticationTicket,
     tokens: RemoteAuthenticationTokens,
+    user: CredentialUser | null | undefined,
   ) => Promise<AuthenticationTicket | void> | AuthenticationTicket | void
   onTokenValidated?: (
     ctx: IContext,
@@ -299,6 +310,7 @@ export function resolveOAuth2Options(
     usePKCE: input.usePKCE ?? true,
     tokenEndpointAuthMethod: input.tokenEndpointAuthMethod ?? 'client_secret_post',
     saveTokens: input.saveTokens ?? false,
+    localUsers: input.localUsers ?? false,
   }
 }
 
@@ -469,6 +481,12 @@ export class OAuth2AuthenticationOptionsBuilder {
   /** The scheme the callback signs the user in to. The default authenticate scheme unless set. */
   signInScheme(name: string): this {
     this.#options.signInScheme = name
+    return this
+  }
+
+  /** Signs in the application's user linked to the provider's user. See the option docs. */
+  localUsers(on = true): this {
+    this.#options.localUsers = on
     return this
   }
 

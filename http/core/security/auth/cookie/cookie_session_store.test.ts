@@ -9,7 +9,7 @@ import { node } from '../../../../platform/node.testkit.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { authentication } from '../../security.js'
 import type { CredentialUser } from '../credentials/index.js'
-import { UserProvider } from '../credentials/index.js'
+import { buildCredentialPrincipal, UserProvider } from '../credentials/index.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { unsealJWT } from '../internal/sealed_jwt.js'
 import { nowSeconds, type SeriesTokenRecord, type SeriesTokenRotation } from '../internal/series_token.js'
@@ -30,6 +30,7 @@ const NEWER = 'a-newer-session-secret-of-32-characters-or-more'
 const SESSION = 'caf.session'
 const REMEMBER = 'caf.remember'
 const SUBJECT = 'user123'
+const USER: CredentialUser = { id: SUBJECT, passwordHash: 'x', securityStamp: 'stamp-1', claims: [] }
 const EMAIL = 'jane.doe@example.com'
 
 /**
@@ -60,10 +61,8 @@ class FakeSessionStore implements CookieSessionStore {
 
   async removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
     for (const [key, stored] of this.sessions) {
-      if (
-        stored.subject === subject &&
-        (issuingScheme === undefined || stored.session.issuingScheme === issuingScheme)
-      ) {
+      const known = issuingScheme === undefined ? stored.subject : (stored.session.loginSubject ?? stored.subject)
+      if (known === subject && (issuingScheme === undefined || stored.session.issuingScheme === issuingScheme)) {
         this.sessions.delete(key)
       }
     }
@@ -144,7 +143,7 @@ class FakeUserProvider extends UserProvider {
   }
 
   override findById(id: string): CredentialUser | null {
-    return id === SUBJECT ? { id: SUBJECT, passwordHash: 'x', claims: [] } : null
+    return id === SUBJECT ? USER : null
   }
 }
 
@@ -370,6 +369,64 @@ describe('a cookie scheme with a session store', () => {
       expect(cookie).not.toContain('refresh-token')
     })
 
+    // A provider's user linked to an application user signs in under the application's id: the provider's own
+    // subject travels beside it, so the session can still be revoked by what the provider calls the user.
+    it('keeps the subject the issuing scheme knows the user by, and hands it back', async () => {
+      const store = new FakeSessionStore()
+      const handler = makeHandler(store)
+      const { cookie } = await signIn(
+        handler,
+        new AuthenticationTicket(principal(), 'Cookie', { issuingScheme: 'Google', loginSubject: 'g-1' }),
+      )
+
+      const { result } = await authenticate(handler, cookie)
+
+      expect(result.ticket!.properties?.loginSubject).toBe('g-1')
+      expect([...store.sessions.values()][0]!.session.loginSubject).toBe('g-1')
+    })
+
+    // A session of the application's own user still proves it came from the user's record once read back, so it can be
+    // remembered when signed in again; the stamp travels beside the claims, never among them.
+    it('keeps the security stamp of the identity, out of its claims', async () => {
+      const store = new FakeSessionStore()
+      const handler = makeHandler(store)
+      const { cookie } = await signIn(handler, new AuthenticationTicket(buildCredentialPrincipal(USER), 'Cookie'))
+
+      const { result } = await authenticate(handler, cookie)
+
+      expect(result.ticket!.principal.identities[0]!.securityStamp).toBe('stamp-1')
+      expect(result.ticket!.principal.claims().map(c => c.value)).not.toContain('stamp-1')
+      expect([...store.sessions.values()][0]!.session.identities[0]!.securityStamp).toBe('stamp-1')
+    })
+
+    it('fails closed when a stored identity carries a security stamp that is not a string', async () => {
+      const store = new FakeSessionStore()
+      const { cookie } = await signIn(makeHandler(store))
+      for (const stored of store.sessions.values()) {
+        Object.assign(stored.session.identities[0]!, { securityStamp: 42 })
+      }
+
+      const { result } = await authenticate(makeHandler(store), cookie)
+
+      expect(result.succeeded).toBe(false)
+      expect(result.error).toBeInstanceOf(Error)
+    })
+
+    it('keeps the login subject when the authenticated ticket is signed in again', async () => {
+      const store = new FakeSessionStore()
+      const handler = makeHandler(store)
+      const first = await signIn(
+        handler,
+        new AuthenticationTicket(principal(), 'Cookie', { issuingScheme: 'Google', loginSubject: 'g-1' }),
+      )
+      const { result } = await authenticate(handler, first.cookie)
+      store.sessions.clear()
+
+      await signIn(handler, result.ticket!)
+
+      expect([...store.sessions.values()][0]!.session.loginSubject).toBe('g-1')
+    })
+
     it('refuses a principal without a "sub" claim, which no removeBySubject could reach', async () => {
       const store = new FakeSessionStore()
       const { ctx, setCookie } = makeCtx()
@@ -402,7 +459,10 @@ describe('a cookie scheme with a session store', () => {
       const remember = new FakeRememberStore()
       const handler = makeHandler(store, o => o.rememberMe())
       handler.setRememberDeps({ get: () => remember }, { get: () => new FakeUserProvider() })
-      const first = await signIn(handler, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      const first = await signIn(
+        handler,
+        new AuthenticationTicket(buildCredentialPrincipal(USER), 'Cookie', { isPersistent: true }),
+      )
       // The session ran out; the remember-me credential did not.
       store.sessions.clear()
 
@@ -422,7 +482,10 @@ describe('a cookie scheme with a session store', () => {
       const remember = new FakeRememberStore()
       const handler = makeHandler(store, o => o.rememberMe())
       handler.setRememberDeps({ get: () => remember }, { get: () => new FakeUserProvider() })
-      const first = await signIn(handler, new AuthenticationTicket(principal(), 'Cookie', { isPersistent: true }))
+      const first = await signIn(
+        handler,
+        new AuthenticationTicket(buildCredentialPrincipal(USER), 'Cookie', { isPersistent: true }),
+      )
       const remembered = first.jar[REMEMBER]!
       const store_ = vi.spyOn(store, 'store').mockRejectedValueOnce(new Error('store is down'))
 
@@ -680,6 +743,19 @@ describe('a cookie scheme with a session store', () => {
     // A deployment's store serializer can return a shape-invalid session (a dropped identity, a partial row). That
     // must fail closed like any other bad session, not throw out of authenticate() and 500 every request carrying
     // the cookie.
+    it('fails closed when the stored login subject is not a string', async () => {
+      const store = new FakeSessionStore()
+      const { cookie } = await signIn(makeHandler(store))
+      for (const stored of store.sessions.values()) {
+        Object.assign(stored.session, { loginSubject: 42 })
+      }
+
+      const { result } = await authenticate(makeHandler(store), cookie)
+
+      expect(result.succeeded).toBe(false)
+      expect(result.error).toBeInstanceOf(Error)
+    })
+
     it('fails closed when the store returns a malformed session', async () => {
       const store = new FakeSessionStore()
       const { cookie } = await signIn(makeHandler(store))

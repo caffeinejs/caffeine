@@ -92,6 +92,7 @@ export interface OIDCSchemeConfig {
   loginPath?: string
   getClaimsFromUserInfoEndpoint?: boolean
   saveTokens?: boolean
+  localUsers?: boolean
   postLogoutRedirectUri?: string
   endSessionEndpoint?: string
   prompt?: 'none' | 'login' | 'consent' | 'select_account'
@@ -121,6 +122,7 @@ export interface OAuthSchemeConfig {
   roleClaimType?: string
   signInScheme?: string
   saveTokens?: boolean
+  localUsers?: boolean
   httpTimeout?: Duration
   showPii?: boolean
   challengeMode?: ChallengeMode
@@ -147,7 +149,11 @@ export type AuthSchemeConfig = JWTSchemeConfig &
   Omit<OAuthSchemeConfig, 'tokenEndpointAuthMethod'> &
   OIDCSchemeConfig
 
-/** `credentials.*`: the identity stamped on a principal built from a username and password. */
+/**
+ * `credentials.*`: the identity stamped on a principal built from a username and password. `roleClaimType` also reads
+ * the roles of the application's own users signed in through an OAuth strategy with `localUsers`, and restored by
+ * remember-me, whether or not `addCredentials(...)` is called.
+ */
 export interface AuthCredentialsConfig {
   scheme?: string
   roleClaimType?: string
@@ -293,6 +299,7 @@ const oidc: SchemeAppliers<OIDCAuthenticationOptionsBuilder, OIDCSchemeConfig> =
   loginPath: (b, v) => b.loginPath(v),
   getClaimsFromUserInfoEndpoint: (b, v) => b.getClaimsFromUserInfoEndpoint(v),
   saveTokens: (b, v) => b.saveTokens(v),
+  localUsers: (b, v) => b.localUsers(v),
   postLogoutRedirectUri: (b, v) => b.postLogoutRedirectURI(v),
   endSessionEndpoint: (b, v) => b.endSessionEndpoint(v),
   prompt: (b, v) => b.prompt(v),
@@ -320,6 +327,7 @@ const oauth: SchemeAppliers<OAuth2AuthenticationOptionsBuilder, OAuthSchemeConfi
   roleClaimType: (b, v) => b.roleClaimType(v),
   signInScheme: (b, v) => b.signInScheme(v),
   saveTokens: (b, v) => b.saveTokens(v),
+  localUsers: (b, v) => b.localUsers(v),
   httpTimeout: (b, v) => b.httpTimeout(v),
   showPii: (b, v) => b.showPii(v),
   challengeMode: (b, v) => b.challengeMode(v),

@@ -120,18 +120,16 @@ describe.skipIf(!up)('durable remember-me held in Redis', () => {
   }
 
   /** A browser that signed in with "remember me" and whose session cookie has since gone, as it does overnight. */
-  async function returning(app: RunningApp): Promise<Browser> {
+  async function returning(app: RunningApp, identifier = 'alice', password = 'wonderland'): Promise<Browser> {
     const browser = new Browser()
-    expect(
-      (await browser.postJSON(`${app.origin}/auth/login`, { identifier: 'alice', password: 'wonderland' })).status,
-    ).toBe(200)
+    expect((await browser.postJSON(`${app.origin}/auth/login`, { identifier, password })).status).toBe(200)
     await browser.dropCookie(app.origin, SESSION)
 
     return browser
   }
 
   beforeAll(async () => {
-    users.set('alice', { id: 'alice', passwordHash: await hasher.hash('wonderland') })
+    users.set('alice', { id: 'alice', securityStamp: randomUUID(), passwordHash: await hasher.hash('wonderland') })
 
     redis = await connectRedis()
     running = await start(() => ({}))
@@ -155,6 +153,17 @@ describe.skipIf(!up)('durable remember-me held in Redis', () => {
     expect(page.json()).toEqual({ sub: 'alice', remembered: true })
     expect((await browser.cookie(origin, REMEMBER))!.value).not.toBe(before)
     expect(await browser.cookie(origin, SESSION)).toBeDefined()
+  })
+
+  // A new password, a disabled account: whatever replaced the user's stamp ends every browser that remembers them.
+  it('stops remembering once the user stamp has changed', async () => {
+    users.set('carol', { id: 'carol', securityStamp: randomUUID(), passwordHash: await hasher.hash('looking-glass') })
+    const browser = await returning(running, 'carol', 'looking-glass')
+
+    users.set('carol', { ...users.get('carol')!, securityStamp: randomUUID() })
+
+    expect((await browser.xhr(`${origin}/private`)).status).toBe(401)
+    expect(await browser.cookie(origin, REMEMBER)).toBeUndefined()
   })
 
   it('does not mark a session that came from a sign-in', async () => {

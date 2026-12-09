@@ -14,7 +14,7 @@ function manualClock() {
   return { now: () => ms, advance: (by: number) => void (ms += by) }
 }
 
-function session(subject: string, issuingScheme = 'Google'): StoredCookieSession {
+function session(subject: string, issuingScheme = 'Google', loginSubject?: string): StoredCookieSession {
   return {
     subject,
     session: {
@@ -28,6 +28,7 @@ function session(subject: string, issuingScheme = 'Google'): StoredCookieSession
         },
       ],
       issuingScheme,
+      ...(loginSubject === undefined ? {} : { loginSubject }),
     },
   }
 }
@@ -154,5 +155,41 @@ describe('TestCookieSessionStore.removeBySubject()', () => {
     expect(await store.retrieve('github')).toBeUndefined()
     expect(await store.retrieve('google')).toEqual(session('123', 'Google'))
     expect(await store.retrieve('other-subject')).toEqual(session('456', 'GitHub'))
+  })
+
+  // A provider's user linked to an application user signs in under the application's id. Revoked by what the provider
+  // calls the user, every session the provider signed in goes, whatever id it carries.
+  it('matches the subject the issuing scheme knows the user by, when one is given', async () => {
+    const store = new TestCookieSessionStore()
+    await store.store('linked', session('app-7', 'Google', 'g-1'), 1 * Hour)
+    await store.store('unlinked', session('g-1', 'Google', 'g-1'), 1 * Hour)
+    await store.store('other-scheme', session('g-1', 'GitHub'), 1 * Hour)
+
+    await store.removeBySubject('g-1', 'Google')
+
+    expect(await store.retrieve('linked')).toBeUndefined()
+    expect(await store.retrieve('unlinked')).toBeUndefined()
+    expect(await store.retrieve('other-scheme')).toEqual(session('g-1', 'GitHub'))
+  })
+
+  it("matches the principal's sub when no issuing scheme is given", async () => {
+    const store = new TestCookieSessionStore()
+    await store.store('linked', session('app-7', 'Google', 'g-1'), 1 * Hour)
+    await store.store('unlinked', session('g-1', 'Google', 'g-1'), 1 * Hour)
+
+    await store.removeBySubject('app-7')
+
+    expect(await store.retrieve('linked')).toBeUndefined()
+    expect(await store.retrieve('unlinked')).toEqual(session('g-1', 'Google', 'g-1'))
+  })
+
+  // The application's id is not a subject the provider knows.
+  it("does not match the application's id against the issuing scheme's subject", async () => {
+    const store = new TestCookieSessionStore()
+    await store.store('linked', session('app-7', 'Google', 'g-1'), 1 * Hour)
+
+    await store.removeBySubject('app-7', 'Google')
+
+    expect(await store.retrieve('linked')).toEqual(session('app-7', 'Google', 'g-1'))
   })
 })

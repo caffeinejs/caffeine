@@ -11,7 +11,7 @@ import {
   Router,
 } from '@caffeinejs/http'
 import { Hour } from '@caffeinejs/std/duration'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { startApp, type RunningApp } from './internal/app.js'
 import { Browser, type Page } from './internal/browser/index.js'
@@ -655,6 +655,71 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
 
       expect(await store.retrieve('first-scheme-key')).toBeUndefined()
       expect((await store.retrieve('second-scheme-key'))?.session.issuingScheme).toBe(OAUTH2)
+    })
+
+    describe('a provider user linked to an application user', () => {
+      const providerSubject = randomUUID()
+      const local = randomUUID()
+      const stored = (sub: string, issuingScheme: string, loginSubject?: string) => ({
+        subject: sub,
+        session: {
+          authenticated: true,
+          identities: [
+            {
+              authenticationType: issuingScheme,
+              authenticated: true,
+              roleClaimType: 'roles',
+              claims: [{ type: 'sub', value: sub, issuer: '' }],
+            },
+          ],
+          issuingScheme,
+          ...(loginSubject === undefined ? {} : { loginSubject }),
+        },
+      })
+
+      // Signed in under the application's id, the session still goes when the provider's user is revoked.
+      it("revokes the linked session by the provider's subject, and leaves another scheme's alone", async () => {
+        await store.store('linked-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        await store.store('other-key', stored(providerSubject, OAUTH2), 1 * Hour)
+
+        await store.removeBySubject(providerSubject, OIDC)
+
+        expect(await store.retrieve('linked-key')).toBeUndefined()
+        expect((await store.retrieve('other-key'))?.session.issuingScheme).toBe(OAUTH2)
+      })
+
+      it("revokes the linked session by the application's id", async () => {
+        await store.store('linked-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        await store.store('other-key', stored(providerSubject, OAUTH2), 1 * Hour)
+
+        await store.removeBySubject(local)
+
+        expect(await store.retrieve('linked-key')).toBeUndefined()
+        expect((await store.retrieve('other-key'))?.session.issuingScheme).toBe(OAUTH2)
+      })
+
+      // A sign-in that lands while a revocation is under way is not lost from the index: the revocation removes the
+      // sessions it read, never the index itself, so the next one still finds the newcomer.
+      it('keeps a session stored while a revocation runs reachable by the next one', async () => {
+        await store.store('first-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        const sMembers = redis.sMembers.bind(redis)
+        const spy = vi.spyOn(redis, 'sMembers').mockImplementationOnce(async (key: Parameters<typeof sMembers>[0]) => {
+          const members = await sMembers(key)
+          await store.store('second-key', stored(local, OIDC, providerSubject), 1 * Hour)
+          return members
+        })
+
+        try {
+          await store.removeBySubject(providerSubject, OIDC)
+        } finally {
+          spy.mockRestore()
+        }
+
+        expect(await store.retrieve('first-key')).toBeUndefined()
+        expect(await store.retrieve('second-key')).toBeDefined()
+        await store.removeBySubject(providerSubject, OIDC)
+        expect(await store.retrieve('second-key')).toBeUndefined()
+      })
     })
 
     it('ends the session at the provider too, and comes back to the registered post-logout URL', async () => {

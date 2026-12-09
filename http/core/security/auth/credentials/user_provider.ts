@@ -1,4 +1,7 @@
+import { errMessage } from '@caffeinejs/std/err'
+
 import type { Claim } from '../../identity.js'
+import { ErrAuthConfiguration } from '../errors.js'
 
 /**
  * A user record resolved by a {@link UserProvider}, carrying just what credential verification needs:
@@ -7,7 +10,14 @@ import type { Claim } from '../../identity.js'
  */
 export interface CredentialUser {
   id: string
-  passwordHash: string
+  /**
+   * A random, unguessable value the application stores with the user and replaces whenever the user's credentials or
+   * access change: a new password, a disabled account, a removed login. A remembered sign-in or a refresh token issued
+   * under an older stamp is refused.
+   */
+  securityStamp: string
+  /** Absent for a user without a password, such as one who only signs in through a provider: password sign-in is refused. */
+  passwordHash?: string
   claims?: Claim[]
 }
 
@@ -31,5 +41,27 @@ export abstract class UserProvider {
    */
   findById(_id: string): Promise<CredentialUser | null> | CredentialUser | null {
     throw new Error('UserProvider.findById must be implemented to use durable remember-me')
+  }
+
+  /**
+   * Looks up the application user linked to a provider's user: `scheme` is the OAuth strategy's name, `subject` the
+   * provider's identifier for the user. `null` when none is linked.
+   *
+   * Used by an OAuth strategy with `localUsers` on. Throws by default; override it to use that option.
+   *
+   * @throws ErrAuthConfiguration when not overridden.
+   */
+  findByLogin(scheme: string, _subject: string): Promise<CredentialUser | null> | CredentialUser | null {
+    throw new ErrAuthConfiguration(
+      errMessage(
+        `Cannot map a "${scheme}" sign-in to an application user: the bound UserProvider does not implement "findByLogin"`,
+      )
+        .solutions(
+          'Override "findByLogin(scheme, subject)" in the bound UserProvider',
+          `Or turn "localUsers" off on "${scheme}"`,
+        )
+        .reference('@caffeinejs/http', ErrAuthConfiguration)
+        .build(),
+    )
   }
 }

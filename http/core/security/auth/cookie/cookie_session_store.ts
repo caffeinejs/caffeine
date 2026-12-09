@@ -9,6 +9,8 @@ export interface CookieSessionIdentity {
   /** The claim type the restored identity reads roles from. */
   roleClaimType: string
   claims: Array<{ type: string; value: unknown; issuer: string }>
+  /** The `securityStamp` of the user record the identity was built from, when it was built from one. */
+  securityStamp?: string
 }
 
 /**
@@ -23,6 +25,8 @@ export interface CookieSession {
   persistent?: boolean
   /** The scheme whose sign-in wrote the session. */
   issuingScheme: string
+  /** The subject the issuing OAuth strategy knows the user by. */
+  loginSubject?: string
 }
 
 /** A session held server-side, addressed by an opaque key carried in the cookie. */
@@ -66,11 +70,13 @@ export interface CookieSessionStore {
   remove(key: string): Promise<void>
 
   /**
-   * Revokes every session belonging to one user, for sign-out-everywhere and erasure requests. With `issuingScheme`,
-   * only the sessions that scheme signed in: two identity providers may each have a user with the same subject.
+   * Revokes every session belonging to one user, for sign-out-everywhere and erasure requests, matched on the
+   * principal's `sub`. With `issuingScheme`, only the sessions that scheme signed in, matched on the subject that
+   * scheme knows the user by: the session's `loginSubject`, or else its `sub`. Two identity providers may each have
+   * a user with the same subject, and a provider's user may be linked to an application user with another id.
    *
-   * Implementations need a secondary index keyed by subject, not just a keyspace: a Redis store needs a SET per
-   * subject alongside the session keys.
+   * Implementations need secondary indexes, not just a keyspace: one keyed by `sub`, and one keyed by issuing scheme
+   * plus that subject. A Redis store needs a SET for each alongside the session keys.
    */
   removeBySubject(subject: string, issuingScheme?: string): Promise<void>
 }
@@ -93,6 +99,10 @@ export function assertValidSession(value: unknown): asserts value is CookieSessi
     throw new TypeError('session has no issuingScheme')
   }
 
+  if (session.loginSubject !== undefined && !isNonEmptyString(session.loginSubject)) {
+    throw new TypeError('session has a loginSubject that is not a string')
+  }
+
   if (typeof session.authenticated !== 'boolean') {
     throw new TypeError('session does not say whether its principal was authenticated')
   }
@@ -111,6 +121,9 @@ export function assertValidSession(value: unknown): asserts value is CookieSessi
     }
     if (!Array.isArray(fields.claims)) {
       throw new TypeError('session has an identity whose claims are not an array')
+    }
+    if (fields.securityStamp !== undefined && !isNonEmptyString(fields.securityStamp)) {
+      throw new TypeError('session has an identity whose securityStamp is not a string')
     }
     for (const claim of fields.claims as unknown[]) {
       if (claim === null || typeof claim !== 'object' || !('value' in claim)) {

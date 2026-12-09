@@ -47,6 +47,11 @@ export interface AuthenticationProperties {
    * sessions it issued.
    */
   issuingScheme?: string
+  /**
+   * The subject the issuing OAuth strategy knows the user by: the provider's identifier, also when `sub` is an
+   * application user's id. A scheme that keeps sessions records it and hands it back.
+   */
+  loginSubject?: string
 }
 
 export class AuthenticationTicket {

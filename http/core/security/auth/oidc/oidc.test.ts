@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { IContext } from '../../../../context.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import type { CookieSessionStore } from '../cookie/cookie_session_store.js'
+import { type CredentialUser, UserProvider } from '../credentials/user_provider.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { encodeState } from '../internal/remote/state_store.js'
 import { wireSignIn } from '../sign_in.testkit.js'
@@ -2091,6 +2092,27 @@ describe('OIDCAuthenticationHandler', () => {
           expect(result.succeeded).toBe(false)
           expect(result.error).toBeInstanceOf(Error)
         })
+      })
+
+      // The application's own user, linked to the provider's: signed in under the application's id.
+      it('signs in the application user linked to the provider user, with localUsers', async () => {
+        const linked: CredentialUser = { id: 'app-9', securityStamp: 'stamp-9', claims: [] }
+        class Users extends UserProvider {
+          findByIdentifier = vi.fn(() => null)
+          override findById = vi.fn((id: string) => (id === 'app-9' ? linked : null))
+          override findByLogin = vi.fn((scheme: string, subject: string) =>
+            scheme === NAME && subject === 'user123' ? linked : null,
+          )
+        }
+        const users = new Users()
+
+        const { cookie, sessionOf, failure } = await signIn({ options: { localUsers: true }, wire: { users } })
+
+        expect(failure).toBeUndefined()
+        expect(users.findByLogin).toHaveBeenCalledWith(NAME, 'user123')
+        const { principal, properties } = (await sessionOf(cookie)).ticket!
+        expect(principal.findFirst('sub')?.value).toBe('app-9')
+        expect(properties?.loginSubject).toBe('user123')
       })
 
       describe('onTicketReceived', () => {

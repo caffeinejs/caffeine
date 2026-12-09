@@ -34,6 +34,7 @@ export {
   CredentialsService,
   type CredentialsServiceOptions,
   type CredentialUser,
+  hasCurrentStamp,
   PasswordHasher,
   type ScryptParams,
   ScryptPasswordHasher,
