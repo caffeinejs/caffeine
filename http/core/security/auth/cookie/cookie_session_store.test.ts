@@ -240,6 +240,36 @@ describe('a cookie scheme with a session store', () => {
       }
     })
 
+    // The reference lives as long as the session it points to: time spent removing the previous session is not added.
+    it('counts the reference expiry from when the session was stored, not from when the previous one was removed', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.now())
+
+      try {
+        const store = new FakeSessionStore()
+        const handler = makeHandler(store, o => o.maxAge(8 * Hour))
+        const first = await signIn(handler)
+        // A minute on, so the replacement's expiry cannot be the previous reference's.
+        vi.setSystemTime(Date.now() + 1 * Minute)
+        const [previous] = [...store.sessions.keys()]
+        const remove = store.remove.bind(store)
+        vi.spyOn(store, 'remove').mockImplementation(async key => {
+          if (key === previous) {
+            vi.setSystemTime(Date.now() + 1 * Hour)
+          }
+
+          return remove(key)
+        })
+        const storedAt = nowSeconds()
+
+        const second = await signIn(handler, undefined, { [SESSION]: first.cookie })
+
+        expect((await openSessionRef(second.cookie, SECRET, 'Cookie')).exp).toBe(storedAt + (8 * Hour) / Second)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     // The claims never leave the server at all, a strictly stronger statement than the sealed cookie's, which
     // merely keeps them unreadable.
     it('puts no claim value in the cookie, not even encrypted', async () => {

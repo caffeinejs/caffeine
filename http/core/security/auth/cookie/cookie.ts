@@ -540,6 +540,10 @@ export class CookieAuthenticationHandler
     // be left to the store implementation.
     const key = randomBytes(32).toString('base64url')
     await store.store(key, { session, subject, tokens }, span)
+    // Counted from once the session is stored, where its lifetime in the store starts: a store slower than the lifetime
+    // would otherwise hand out a dead cookie, and removing the previous session below must not stretch it past the
+    // session it points to.
+    const exp = nowSeconds() + span / Second
 
     // The client may have left while the session was being stored: it goes again, and the previous one stands.
     if (ctx.signal.aborted) {
@@ -558,8 +562,7 @@ export class CookieAuthenticationHandler
         throw e
       }
     }
-    // Counted from once the session is stored: a store slower than the lifetime would otherwise hand out a dead cookie.
-    const exp = nowSeconds() + span / Second
+
     this.#setSessionCookie(ctx, await sealSessionRef(key, this.#secrets, this.#name, exp), persistent, span)
   }
 
