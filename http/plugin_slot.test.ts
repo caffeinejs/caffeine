@@ -7,7 +7,7 @@ import { ErrConfiguration } from './core/error/common.js'
 import { hookPlugin, type HookBatch } from './core/lifecycle/batch.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 import type { HTTPPlugin, HTTPSetupContext } from './plugin.js'
 import { PluginSlot } from './plugin_slot.js'
 
@@ -189,7 +189,7 @@ describe('what use() resolves at start-up', () => {
   function newApp(configure: (container: CaffeineIoC) => void = () => {}): WebApplication<any, any, any> {
     const container = new CaffeineIoC()
     configure(container)
-    const created = createWebApplication({ adapter: node(), container }).mount(
+    const created = createWebApplication({ adapter: adapter(), container }).mount(
       new Router('/x').get('/', () => 'x'),
       new Router('/a').get('/', () => 'a'),
       new Router('/b').get('/', () => 'b'),

@@ -10,7 +10,7 @@ import {
   type IRouteGroup,
   type WebApplication,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * A plugin learns the application's routes from `onRoute`, and finds what Caffeine compiled on the route and its
@@ -59,7 +59,7 @@ describe('route metadata on onRoute', () => {
 
   it('reaches onRoute for decorated and programmatic routes', async () => {
     const seen: Seen[] = []
-    app = createWebApplication({ adapter: node() }).use(observer(seen)).mount(routerWithOneRoute()) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).use(observer(seen)).mount(routerWithOneRoute()) as WebApplication
     await app.bootstrap()
 
     const get = (url: string) => seen.find(s => s.url === url && s.methods.includes('GET'))

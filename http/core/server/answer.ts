@@ -64,7 +64,8 @@ const HOP_BY_HOP = new Set([
 ])
 
 // The codings `fetch` decodes, leaving `Content-Encoding` and the encoded `Content-Length` on the body it decoded:
-// `zstd` only where the bundled undici, from 7.11, and zlib both decode it (Node 24, not Node 22).
+// `zstd` only where `fetch` and zlib both decode it: Bun's `fetch` does, the bundled undici from 7.11 (Node 24, not
+// Node 22).
 const DECODED_BY_FETCH = new Set(['gzip', 'x-gzip', 'deflate', 'br', ...(fetchDecodesZstd() ? ['zstd'] : [])])
 
 /** The headers that describe an answer's body, which an answer put in its place must not carry over. */
@@ -107,10 +108,11 @@ export class ErrResponseBodyConsumed extends ErrCaffeineWebApplication {
  *
  * A stream, a typed array and a string go out as they are; anything else goes out as JSON, under a JSON type only.
  * A `Blob`, a `File` and an `ArrayBuffer` would go out as `{}`, so an `ArrayBuffer` goes out as a view of its bytes
- * and a `Blob` is streamed rather than read into memory, since one can be a file on disk. A stream is labelled `application/octet-stream`, as a typed array is, unless
- * the route or the handler named a type. A `Response` is taken apart here rather than handed on: its status and
- * headers reach the reply before the `onSend` hooks run, so they see what goes out, and a HEAD route, which
- * cannot measure a `Response`, gets a body it can drop. An async iterable or a generator is sent chunk by chunk.
+ * and a `Blob` as it is, never read into memory, since one can be a file on disk. A stream is labelled
+ * `application/octet-stream`, as a typed array is, unless the route or the handler named a type. A `Response` is
+ * taken apart here rather than handed on: its status and headers reach the reply before the `onSend` hooks run, so
+ * they see what goes out, and a HEAD route, which cannot measure a `Response`, gets a body it can drop. An async
+ * iterable or a generator is sent chunk by chunk.
  */
 export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = false): unknown {
   if (typeof value !== 'object' || value === null) {
@@ -126,7 +128,7 @@ export function payloadOf(reply: AnswerTarget, value: unknown, keepStatus = fals
   if (value instanceof Blob) {
     defaultType(reply, value.type || MediaType.APPLICATION_OCTET_STREAM)
     reply.header('content-length', String(value.size))
-    return value.stream()
+    return value
   }
 
   if (value instanceof ArrayBuffer) {
@@ -179,9 +181,9 @@ function unwrap(target: AnswerTarget, response: Response, keepStatus: boolean): 
 
   const headers = response.headers
   const describesConnection = connectionFields(headers)
-  // A body `fetch` decoded: its coding and its encoded length describe bytes this body no longer holds.
-  const decoded =
-    (response.type === 'basic' || response.type === 'cors') && decodedByFetch(headers.get('content-encoding'))
+  // A body `fetch` decoded: its coding and its encoded length describe bytes this body no longer holds. Only `fetch`
+  // gives a Response a URL: one built by hand has none.
+  const decoded = response.url !== '' && decodedByFetch(headers.get('content-encoding'))
 
   // A plain copy otherwise: `set-cookie` is appended, every other header replaced.
   for (const [name, value] of headers) {
@@ -229,6 +231,10 @@ function decodedByFetch(contentEncoding: string | null): boolean {
 }
 
 function fetchDecodesZstd(): boolean {
+  if (globalThis.process?.versions?.bun !== undefined) {
+    return typeof zlib.createZstdDecompress === 'function'
+  }
+
   const [major = 0, minor = 0] = (globalThis.process?.versions?.undici ?? '').split('.').map(Number)
 
   return typeof zlib.createZstdDecompress === 'function' && (major > 7 || (major === 7 && minor >= 11))
@@ -443,8 +449,9 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
 }
 
 /**
- * A Node stream answer kept as the handler returned it, so a platform that pipes Node streams sends it as it is. What
- * reads the payload through the context, an `onSend` hook among them, gets it as web bytes instead.
+ * A Node stream or a `Blob` answer kept as the handler returned it, so the platform sends it as it is: a `Blob` on any
+ * platform, a Node stream on one that pipes them. What reads the payload through the context, an `onSend` hook among
+ * them, gets it as web bytes instead.
  */
 export class HeldStream {
   #bytes?: ReadableStream<Uint8Array>
@@ -515,6 +522,10 @@ function serialize(ctx: Context, payload: unknown, status: number): SendPayload 
     return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
   }
 
+  if (payload instanceof Blob) {
+    return new HeldStream(payload)
+  }
+
   if (typeof payload === 'object' && payload !== null && isStream(payload)) {
     return isWebStream(payload) ? asBytes(ctx, payload) : new HeldStream(payload)
   }
@@ -553,19 +564,11 @@ function serializeJSON(
 }
 
 /**
- * A Node or web stream as a stream of bytes. A `Response` reads only `Uint8Array` chunks, and `Readable.from(['a'])`
- * yields strings, which go out encoded as UTF-8.
+ * A Node or web stream, or a `Blob`, as a stream of bytes. A `Response` reads only `Uint8Array` chunks, and
+ * `Readable.from(['a'])` yields strings, which go out encoded as UTF-8.
  */
 export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array> {
-  // A Node stream through `Readable.toWeb`, whose cancel destroys it: `ReadableStream.from` would leave one nothing has
-  // read yet open, with what is behind it, a file or a socket.
-  const source = isWebStream(stream)
-    ? (stream as ReadableStream<unknown>)
-    : stream instanceof Readable
-      ? (Readable.toWeb(stream) as ReadableStream<unknown>)
-      : ReadableStream.from(stream as AsyncIterable<unknown>)
-
-  return source.pipeThrough(
+  return webStreamOf(stream).pipeThrough(
     new TransformStream<unknown, Uint8Array>({
       transform(chunk, controller) {
         if (typeof chunk === 'string') {
@@ -586,6 +589,21 @@ export function asBytes(ctx: Context, stream: object): ReadableStream<Uint8Array
       },
     }),
   )
+}
+
+// `stream` as a web stream. A Node stream goes through `Readable.toWeb`, whose cancel destroys it: `ReadableStream.from`
+// would leave one nothing has read yet open, with what is behind it, a file or a socket.
+function webStreamOf(stream: object): ReadableStream<unknown> {
+  if (isWebStream(stream)) {
+    return stream as ReadableStream<unknown>
+  }
+  if (stream instanceof Blob) {
+    return stream.stream() as ReadableStream<unknown>
+  }
+  if (stream instanceof Readable) {
+    return Readable.toWeb(stream) as ReadableStream<unknown>
+  }
+  return ReadableStream.from(stream as AsyncIterable<unknown>)
 }
 
 function isChunkSource(value: unknown): value is ChunkSource {

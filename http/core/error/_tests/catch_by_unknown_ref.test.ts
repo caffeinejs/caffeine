@@ -10,7 +10,7 @@ import {
   Get,
   type ActionResult,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 // Isolated: the unresolvable reference poisons every app build in its module, so it must be the only
 // error-handler concern in this file.
@@ -30,7 +30,7 @@ void [UnknownRefController]
 
 describe('@CatchWith with an unregistered handler', () => {
   it('rejects when the referenced handler has no binding', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     await expect(app.bootstrap()).rejects.toThrow(ErrConfiguration)
   })

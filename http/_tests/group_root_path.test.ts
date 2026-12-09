@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, type ActionResult, type WebApplication, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * What a group's prefix and a route at `/` compose to.
@@ -30,7 +30,7 @@ function collectURLs(urls: string[]): HTTPPlugin {
 describe('a group prefix and a route at "/"', () => {
   it('composes to the bare prefix, not to a trailing slash', async () => {
     const urls: string[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(collectURLs(urls))
       .mount(new Router('/app').get('/', () => ({ ok: true }))) as WebApplication
     await app.bootstrap()
@@ -44,7 +44,7 @@ describe('a group prefix and a route at "/"', () => {
   })
 
   it('answers the bare path and the trailing slash', async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/app').get('/', () => ({ ok: true })),
     ) as WebApplication
     await app.bootstrap()
@@ -60,7 +60,7 @@ describe('a group prefix and a route at "/"', () => {
 
   it('composes a nested mount the same way', async () => {
     const urls: string[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(collectURLs(urls))
       .mount(new Router('/api').mount(new Router('/v1').get('/', () => ({ ok: true })))) as WebApplication
     await app.bootstrap()
@@ -83,7 +83,7 @@ describe('a group prefix and a route at "/"', () => {
     }
     void [RootController]
 
-    const app = createWebApplication({ adapter: node() }) as WebApplication
+    const app = createWebApplication({ adapter: adapter() }) as WebApplication
     await app.bootstrap()
 
     try {
@@ -95,7 +95,7 @@ describe('a group prefix and a route at "/"', () => {
 
   // A wildcard answers what follows its parent, not the parent.
   it('leaves the parent of a wildcard to a route of its own', async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router().get('/dash/*', ctx => `[${(ctx.req.param('*') ?? 'missing').split('/').join(',')}]`),
     ) as WebApplication
     await app.bootstrap()
@@ -115,7 +115,7 @@ describe('a group prefix and a route at "/"', () => {
 
   // A route at the parent answers it, its HEAD included.
   it("answers a route declared at a wildcard's parent", async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router()
         .get('/dash/*', () => 'wildcard')
         .get('/dash', ctx => {

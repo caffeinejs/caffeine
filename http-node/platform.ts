@@ -114,7 +114,7 @@ export function createNodePlatform(logger: Logger): NodePlatform {
         : (x.res.req.headers as Record<string, string>),
     request: (x, limit, ctx) => requestOf(x, platform.protocol(x), ctx.signal, limit),
     requestBodyLimited: true,
-    hasBody: x => declaresBody(x.res.req),
+    hasBody: x => x.body !== undefined && x.res.req.headers['content-length'] !== '0',
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
@@ -126,8 +126,10 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     watch: (x, onLeave) => watchClient(x.res, onLeave),
     remoteAddress: x => socketField(x.res, 'remoteAddress'),
     context: x => ({ name: 'node', incoming: x.res.req, outgoing: x.res }),
-    respond: (x, head, payload, hooks) => {
+    respond: (x, head, answer, hooks) => {
       const res = x.res
+      // Node sends a `Blob` as the stream of its bytes, under the length the engine wrote.
+      const payload = answer instanceof Blob ? answer.stream() : answer
       // Read before the head is written: `end()` is taken from a response whose client has left, too.
       const gone = clientGone(res)
       keepWhileRead(x)

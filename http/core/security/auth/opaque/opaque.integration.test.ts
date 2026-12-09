@@ -17,7 +17,7 @@ import {
   Authentication,
   Authorization,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 class FakeOpaqueStore extends OpaqueTokenStore {
   validate(token: string): Principal | null {
@@ -40,7 +40,7 @@ class FakeOpaqueStore extends OpaqueTokenStore {
 function opaqueBuilder() {
   const container = new CaffeineIoC()
   container.bind(OpaqueTokenStore, t => t.toClass(FakeOpaqueStore))
-  const builder = createWebApplication({ adapter: node(), container })
+  const builder = createWebApplication({ adapter: adapter(), container })
   // Only the policy this file's own controller references — no cross-section superset needed, since
   // each test file has an isolated decorator registrar.
   builder.install(

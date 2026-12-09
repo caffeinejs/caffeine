@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { type AdapterSettings, type WebApplication, Router } from '../../index.js'
-import { node, type NodeAdapter } from '../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
 import { ErrPipelineSealed } from '../error/common.js'
 import { listenersOf, type ListenerBuilder, type ListenerConfigurer } from './listener.js'
 
@@ -63,7 +63,7 @@ describe('listeners', () => {
   })
 
   it('serves a router mounted on a listener a feature added, on that listener alone', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .server(() => ({ listen: listener }))
       .install(
         new Probe('probe', l =>
@@ -81,7 +81,7 @@ describe('listeners', () => {
   it('serves a router mounted on both the application and a listener on each, since neither claims it', async () => {
     const jobs = new Router('/jobs').get('/', () => 'jobs')
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('probe', l => l.mount(jobs))
       .mount(jobs) as WebApplication
     await app.bootstrap()
@@ -95,17 +95,23 @@ describe('listeners', () => {
   })
 
   it('hands the callback the resolved configuration, so a port read from it is the one listened on', async () => {
-    const free = await new Promise<number>(resolve => {
-      const probe = createServer().listen(0, '127.0.0.1', () => {
-        const { port } = probe.address() as { port: number }
-        probe.close(() => resolve(port))
+    // Below every OS's ephemeral range (Linux starts it at 32768, macOS and Windows at 49152): a port the OS assigns,
+    // the application's own server on port 0 included, can never be the one the probe just freed.
+    const listenable = (port: number) =>
+      new Promise<boolean>(resolve => {
+        const probe = createServer()
+        probe.once('error', () => resolve(false))
+        probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)))
       })
-    })
+    let free = 20_000 + Math.floor(Math.random() * 10_000)
+    while (!(await listenable(free))) {
+      free++
+    }
     const schema = $t.Object({ admin: $t.Object({ host: $t.String(), port: $t.Number() }) })
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ admin: { host: '127.0.0.1', port: free } }))
       .build().config
-    app = createWebApplication({ adapter: node(), config: conf })
+    app = createWebApplication({ adapter: adapter(), config: conf })
       .server(() => ({ listen: listener }))
       .listener('admin', (l, { config }) => l.server(() => ({ listen: config.admin }))) as WebApplication
 
@@ -115,7 +121,7 @@ describe('listeners', () => {
   })
 
   it('keeps the order listeners were added in, the application before the features it configures', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .install(new Probe('probe'))
       .listener('admin')
       .listener('metrics') as WebApplication
@@ -126,7 +132,7 @@ describe('listeners', () => {
   })
 
   it('refuses a name a feature takes after the application took it, when the application starts', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin').install(new Probe('admin')) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).listener('admin').install(new Probe('admin')) as WebApplication
 
     await expect(app.bootstrap()).rejects.toMatchObject({
       code: 'ERR_CONFIGURATION',
@@ -135,7 +141,7 @@ describe('listeners', () => {
   })
 
   it('refuses a listener added once the application has started: nothing would build it', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     expect(() => app!.listener('late')).toThrow(ErrApplicationStarted)
@@ -143,7 +149,7 @@ describe('listeners', () => {
 
   it('refuses a listener a feature adds through a kit it kept past start-up', async () => {
     const keeper = new Keeper()
-    app = createWebApplication({ adapter: node() }).install(keeper) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).install(keeper) as WebApplication
     await app.bootstrap()
 
     expect(() => listenersOf(keeper.kit!).add('late')).toThrow(ErrApplicationStarted)
@@ -165,7 +171,7 @@ describe('ListenerBuilder on… methods', () => {
   // run, so it is refused.
   it('refuses a plugin and a hook added to a builder kept past its server being built', async () => {
     let kept: ListenerBuilder | undefined
-    const app = createWebApplication({ adapter: node() }).listener('admin', l => {
+    const app = createWebApplication({ adapter: adapter() }).listener('admin', l => {
       kept = l
     })
 
@@ -189,7 +195,7 @@ describe('ListenerBuilder on… methods', () => {
 
   // A listener's hooks are its own: the application's server never runs them.
   it('runs a listener hook on that listener alone', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l.onSend(ctx => void ctx.header('x-listener', 'admin')).mount(new Router('/jobs').get('/', () => 'jobs')),
       )
@@ -219,7 +225,7 @@ describe('ListenerBuilder on… methods', () => {
       // Never ends: the caller cancels it.
       return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
     })
-    const app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    const app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l
         .onClose(() => void trace.push('onClose'))
         .onReady(() => void trace.push('onReady'))

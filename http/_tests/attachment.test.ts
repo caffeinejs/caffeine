@@ -15,7 +15,7 @@ import {
   type IContext,
   Router,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import {
   expectPatternedBody,
   expectRangeAnswer,
@@ -218,7 +218,7 @@ class GuardedReportsController {
 
 void [ReportsController, GuardedReportsController]
 
-const app = createWebApplication({ adapter: node() }).mount(routes)
+const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
 beforeAll(async () => {
   await app.bootstrap()

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, Use, type WebApplication } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * Scenario: a controller's `@Use(...)` taking an `HTTPPlugin`. The hooks it adds run in front of the controller's
@@ -56,7 +56,7 @@ describe('HTTPPlugin on a controller', () => {
   })
 
   it("runs its hooks in front of the controller's routes alone", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const sub = await app.request('/ctl/sub')

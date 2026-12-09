@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, Prefix } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * Kept in its own file: `@Controller` registers into a module-global registry that every later
@@ -23,7 +23,7 @@ describe('API versioning — decorated controllers', () => {
     }
 
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
     await app.bootstrap()
 
     expect(await (await app.request('/v1/pets')).json()).toEqual({ prefixed: true })

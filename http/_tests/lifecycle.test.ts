@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 describe('Adapter Lifecycle', () => {
   it('a container OnBootstrap hook runs before the first request is served', async () => {
@@ -27,7 +27,7 @@ describe('Adapter Lifecycle', () => {
 
     void [LifecycleController, Warmup]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     await app.bootstrap()
 
@@ -57,7 +57,7 @@ describe('Adapter Lifecycle', () => {
 
     void [Lc3Controller, Resource]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     await app.bootstrap()
     await app.close()
@@ -76,7 +76,7 @@ describe('Adapter Lifecycle', () => {
 
     void [Lc4Controller]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const beforeClose = await app.request('/lc4/ping')

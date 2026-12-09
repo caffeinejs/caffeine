@@ -1,5 +1,10 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import { ErrHTTPBadRequest, type FetchContextPlatform, type ServerAddress } from '@caffeinejs/http'
+import {
+  ErrHTTPBadRequest,
+  ErrHTTPContentTooLarge,
+  type FetchContextPlatform,
+  type ServerAddress,
+} from '@caffeinejs/http'
 import {
   addressOf,
   configurationError,
@@ -92,17 +97,30 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
     const idle = Math.floor(IDLE_TIMEOUT / Second)
     // Built once Bun's server exists, before it is handed a request: what `ctx.platform.runtime` holds.
     let runtime: readonly unknown[] = []
+    // The requests whose body was refused: each is answered with `connection: close`.
+    const refused = new WeakSet<Request>()
     const platform: ServerPlatform<Request, FetchContextPlatform, Response> = {
       ...fetchPlatform,
       requestLifetime: 'local',
       headers,
-      readBody,
+      readBody: (request, limit, declared) =>
+        readBody(request, limit, declared).catch((err: unknown) => {
+          if (err instanceof ErrHTTPContentTooLarge) {
+            refused.add(request)
+          }
+          throw err
+        }),
+      refuseBody: request => {
+        refused.add(request)
+      },
       // The peer is the socket's, never a header's: what `trustProxy` by address decides on.
       remoteAddress: request => this.#server?.requestIP(request)?.address,
       // The idle cut comes back as the answer is handed over: Bun drops a request's own timeout once it completes.
       respond: (request, head, payload, hooks) => {
         this.#server?.timeout(request, idle)
-        return fetchPlatform.respond(request, head, payload, hooks)
+        // A refused body closes the connection after the answer, rather than being read on; HTTP/2 drops the field.
+        const sent = refused.has(request) ? { ...head, headers: { ...head.headers, connection: 'close' } } : head
+        return fetchPlatform.respond(request, sent, payload, hooks)
       },
     }
     const engine = this.#engine
@@ -147,9 +165,10 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
   /** Cuts every connection and every request still in flight. Called only once the shutdown budget is spent. */
   async forceTeardown(): Promise<void> {
     this.#stopped = true
-    await this.#inProcess.forceTeardown()
+    // Bun's connections go first: Bun answers a handler that fails while its connection is open with its own 500.
     // Nothing waits on a forced stop: a failure of it must not surface as an unhandled rejection.
     void this.#server?.stop(true).catch(() => undefined)
+    await this.#inProcess.forceTeardown()
   }
 }
 

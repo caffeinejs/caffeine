@@ -14,7 +14,7 @@ import {
   Router,
   ActionResult,
 } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 // A custom response kind with NO view involvement: it renders itself through the platform-neutral
 // Context API alone. Proves the adapter dispatches any ResponseResult subclass, not just ViewResult, and
@@ -66,7 +66,7 @@ void [CustomController]
 
 describe('custom ResponseResult dispatch', () => {
   async function buildApp() {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e => e.globalHandlers(CustomErrorHandler))
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e => e.globalHandlers(CustomErrorHandler))
     await app.bootstrap()
     return app
   }
@@ -182,7 +182,7 @@ describe('number, boolean and null results', () => {
 
   void [ScalarController]
 
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -229,7 +229,7 @@ describe('ResponderKit', () => {
   }
 
   it("hands a Responder the application's bindings", async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/kit').get('/').handler(() => new GreetingResult()),
     )
     app.container.bind(kGreeting, t => t.toValue('hello'))
@@ -252,7 +252,7 @@ describe('ResponderKit', () => {
         return 'replacing'
       }
     }
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/kit')
         .get('/')
         .handler(() => new GreetingResult())
@@ -271,7 +271,7 @@ describe('ResponderKit', () => {
   })
 
   it('hands it the bindings on a request no route matched', async () => {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e => e.globalHandlers(NotFoundGreeting))
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e => e.globalHandlers(NotFoundGreeting))
     app.container.bind(kGreeting, t => t.toValue('hello'))
     await app.bootstrap()
 

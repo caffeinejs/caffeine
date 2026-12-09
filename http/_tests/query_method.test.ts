@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { createWebApplication } from '../application.js'
 import { $p } from '../core/routing/picker.js'
 import { Controller, Args, Query } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 // Isolated file: registering a @Query controller forces a QUERY route onto every app built in the
 // same module, the decorator registry being module-global.
@@ -19,7 +19,7 @@ describe('@Query verb (OpenAPI 3.2 QUERY method)', () => {
     }
     void [QueryController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/query-test', {

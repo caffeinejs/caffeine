@@ -2,14 +2,16 @@ import { connect } from 'node:http2'
 import { createServer } from 'node:net'
 
 import { ErrApplicationNotReady } from '@caffeinejs/application'
+import { newNoopLogger, type LogFn, type Logger } from '@caffeinejs/application/logger'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
 import { type HTTPPlugin, Router } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 import { healthProbes } from '../../health/index.js'
+import { accepts } from './accepts.js'
 
 /**
  * A listener's lifecycle follows the application's own server: it starts after it — the first listen to
@@ -20,6 +22,17 @@ import { healthProbes } from '../../health/index.js'
 const listener = { host: '127.0.0.1', port: 0 }
 
 const jobs = () => new Router('/jobs').get('/', () => ({ jobs: true }))
+
+/** The application logger, pushing into `listened` the `address` of each line that reports a server listening. */
+function recordListening(listened: string[]): Logger {
+  const info = ((obj: unknown) => {
+    if (typeof obj === 'object' && obj !== null && 'address' in obj) {
+      listened.push(String(obj.address))
+    }
+  }) as LogFn
+  const logger: Logger = { ...newNoopLogger(), info, child: () => logger }
+  return logger
+}
 
 describe('the lifecycle of a listener', () => {
   let app: WebApplication<never, never, unknown, NodeAdapter> | undefined
@@ -38,7 +51,9 @@ describe('the lifecycle of a listener', () => {
 
   it("listens after the application's own server, and closes after it", async () => {
     const events: string[] = []
-    app = createWebApplication({ adapter: node() })
+    const listened: string[] = []
+    app = createWebApplication({ adapter: adapter() })
+      .logger(b => b.use(recordListening(listened)))
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -48,25 +63,21 @@ describe('the lifecycle of a listener', () => {
       .server(() => ({ listen: listener }))
       .onClose(() => void events.push('main closed')) as WebApplication<never, never, unknown, NodeAdapter>
 
-    await app.bootstrap()
-    app.instance.once('listening', () => events.push('main listening'))
-    app.listeners.get('admin')!.instance.once('listening', () => events.push('admin listening'))
-
     await app.run()
+    const origins = [app.address!.origin, app.listeners.get('admin')!.address!.origin]
     await app.close()
     app = undefined
 
-    expect(events).toEqual(['main listening', 'admin listening', 'main closed', 'admin closed'])
+    expect(listened).toEqual(origins)
+    expect(events).toEqual(['main closed', 'admin closed'])
   })
 
   it('drains background work on its owning listener before each close hook', async () => {
     const mainWork = Promise.withResolvers<void>()
     const adminWork = Promise.withResolvers<void>()
-    const mainStopped = Promise.withResolvers<void>()
-    const adminStopped = Promise.withResolvers<void>()
     const events: string[] = []
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -91,8 +102,8 @@ describe('the lifecycle of a listener', () => {
 
     await app.run()
     const admin = app.listeners.get('admin')!
-    app.instance.once('close', () => mainStopped.resolve())
-    admin.instance.once('close', () => adminStopped.resolve())
+    const mainOrigin = app.address!.origin
+    const adminOrigin = admin.address!.origin
     let closing: Promise<void> | undefined
 
     try {
@@ -100,13 +111,13 @@ describe('the lifecycle of a listener', () => {
       expect(await (await admin.request('/background')).text()).toBe('admin')
       closing = app.close()
 
-      await Promise.race([mainStopped.promise, closing])
+      await vi.waitFor(async () => expect(await accepts(mainOrigin)).toBe(false))
       expect(events).toEqual([])
-      expect(admin.instance.listening).toBe(true)
+      expect(await accepts(adminOrigin)).toBe(true)
       expect(await (await admin.request('/jobs')).json()).toEqual({ jobs: true })
 
       mainWork.resolve()
-      await Promise.race([adminStopped.promise, closing])
+      await vi.waitFor(async () => expect(await accepts(adminOrigin)).toBe(false))
       expect(events).toEqual(['main closed'])
     } finally {
       mainWork.resolve()
@@ -119,7 +130,7 @@ describe('the lifecycle of a listener', () => {
   })
 
   it("keeps a listener answering while the application's own server drains, its readiness turning 503", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.server(() => ({ listen: listener })).use(healthProbes()))
       .shutdown(s => s.drainDelay(300)) as WebApplication<never, never, unknown, NodeAdapter>
 
@@ -137,12 +148,13 @@ describe('the lifecycle of a listener', () => {
     // No await in between: the flip has to be visible on the very next poll, over the listener's own port.
     expect((await fetch(`${origin}/readyz`)).status).toBe(503)
     expect((await fetch(`${origin}/livez`)).status).toBe(200)
-    expect(admin.instance.listening).toBe(true)
+    // The fetches above may ride a kept-alive connection: a new one shows the listener still accepts.
+    expect(await accepts(origin)).toBe(true)
 
     await vi.advanceTimersByTimeAsync(300)
     vi.useRealTimers()
     await closing
-    expect(admin.instance.listening).toBe(false)
+    expect(await accepts(origin)).toBe(false)
     app = undefined
   })
 
@@ -154,7 +166,7 @@ describe('the lifecycle of a listener', () => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.server(() => ({ listen: listener })).mount(jobs()))
       .server(() => ({ http2: true, listen: listener }))
       .shutdown(s => s.drainDelay(0).shutdownTimeout(5 * Second))
@@ -195,7 +207,7 @@ describe('the lifecycle of a listener', () => {
     let release!: () => void
     const held = new Promise<void>(resolve => (release = resolve))
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -210,14 +222,14 @@ describe('the lifecycle of a listener', () => {
       .shutdown(s => s.drainDelay(0).shutdownTimeout(200)) as WebApplication<never, never, unknown, NodeAdapter>
 
     await app.run()
-    const admin = app.listeners.get('admin')!
-    const request = fetch(`${admin.address!.origin}/slow`).catch((error: unknown) => error)
+    const origin = app.listeners.get('admin')!.address!.origin
+    const request = fetch(`${origin}/slow`).catch((error: unknown) => error)
     await inFlight
 
     const error = await app.close().catch((error: unknown) => error)
 
     expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
-    expect(admin.instance.listening).toBe(false)
+    expect(await accepts(origin)).toBe(false)
     expect(await request).toBeInstanceOf(Error)
 
     release()
@@ -238,7 +250,7 @@ describe('the lifecycle of a listener', () => {
     it('reports a listener that cannot close, the others closed all the same', async () => {
       const failure = new Error('admin cannot close')
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
@@ -248,14 +260,14 @@ describe('the lifecycle of a listener', () => {
         .server(() => ({ listen: listener })) as WebApplication<never, never, unknown, NodeAdapter>
 
       await app.run()
-      const servers = [app.instance, app.listeners.get('admin')!.instance]
+      const origins = [app.address!.origin, app.listeners.get('admin')!.address!.origin]
 
       const error = await app.close().catch((error: unknown) => error)
 
       expect(error).toBeInstanceOf(AggregateError)
       expect((error as AggregateError).errors).toHaveLength(1)
       expect((error as AggregateError).errors[0]).toBe(failure)
-      expect(servers.map(instance => instance.listening)).toEqual([false, false])
+      expect(await Promise.all(origins.map(accepts))).toEqual([false, false])
       app = undefined
     })
 
@@ -263,7 +275,7 @@ describe('the lifecycle of a listener', () => {
       const ownFailure = new Error('own cannot close')
       const adminFailure = new Error('admin cannot close')
 
-      app = createWebApplication({ adapter: node() })
+      app = createWebApplication({ adapter: adapter() })
         .listener('admin', l =>
           l
             .server(() => ({ listen: listener }))
@@ -288,7 +300,7 @@ describe('the lifecycle of a listener', () => {
   })
 
   it('has no listeners to reach before bootstrap, and none when none was installed', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
 
     expect(() => app!.listeners).toThrow(ErrApplicationNotReady)
 
@@ -305,7 +317,7 @@ describe('the lifecycle of a listener', () => {
       })
     })
 
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l.server(() => ({ listen: listener })).mount(jobs()),
     ) as WebApplication<never, never, unknown, NodeAdapter>
 
@@ -317,7 +329,7 @@ describe('the lifecycle of a listener', () => {
   })
 
   it('answers an injected request on a listener, with nothing listening', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l.server(() => ({ listen: listener })).mount(jobs()),
     ) as WebApplication<never, never, unknown, NodeAdapter>
 

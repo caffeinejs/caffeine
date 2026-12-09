@@ -51,38 +51,24 @@ export interface IServer<I = unknown> {
   /**
    * Sends `request` to this server without a socket, whether or not it is listening: a pass-through, not a client.
    *
-   * It takes `fetch`'s arguments but is not `fetch`. The request goes as `fetch(request, options)` would send it,
-   * `options` applying over a `Request` as they do there, and the answer comes back as the server wrote it: a redirect
-   * is neither followed nor refused, whatever `redirect` says, and a compressed body is not decoded. Only the fields
-   * that describe a connection are left out, since none carried it. The call settles once the server starts writing,
-   * and the body streams as it is written.
+   * It takes `fetch`'s arguments but is not `fetch`: the route is handed the `Request` that `new Request(request,
+   * options)` builds, as it is, and the answer comes back as the server wrote it.
+   * A path names a route on `http://localhost`. Nothing is measured or framed as a socket would: the request carries
+   * the headers its caller wrote, and no `Content-Length` it did not. A redirect is neither followed nor refused, and
+   * a compressed body is not decoded. The call settles once the server starts writing, and the body streams as it is
+   * written.
    *
-   * A request body streams under its own `Content-Length` or `Transfer-Encoding`, as one a server received carries.
-   * Without either, a body `options` gives as text, bytes, a `Blob` or a form is read whole first and sent under its
-   * length, as `fetch` measures it, and any other, such as a stream or the body of a `Request`, streams as it comes. A
-   * request with no body goes under the length `fetch` writes, whatever it declares: `0` for a method that expects a
-   * body, such as POST, PUT or PATCH, and none for any other. Once the answer's body has been read, cancelled or has
-   * failed, what the server left of the request body is let go, its stream cancelled, as a server closing the
-   * connection drops it: the answer never waits on it.
-   *
-   * What `fetch` would refuse to send is refused with a `TypeError`, as `fetch` refuses it: a `Content-Length` that is
-   * not a count of bytes, or one beside `Transfer-Encoding`, and a body whose stream fails, its failure the `cause`. The
-   * call rejects with it, or the answer's body fails with it once the answer is handed over.
-   *
-   * A body its `Content-Length` does not describe reaches the server as one a socket brought: its read fails with a
-   * 400 Bad Request, longer or shorter, and never yields a byte past that length. A body is checked only as far as it is
-   * read: what is let go unread is not checked. A request with a body leaves out `keepalive` and the `no-cors` mode,
-   * which a request a server received never carries.
-   *
-   * An abort rejects the call, or fails the body being read, with the signal's reason, and the handler sees its request
-   * close (`ctx.signal`).
+   * An abort rejects the call, or fails the streamed body being read, with the signal's reason, and the handler sees its
+   * request close (`ctx.signal`). An answer of text, bytes or a `Blob` is handed over whole, and an abort leaves it
+   * readable.
    *
    * No socket carries the request: it is seen as `http` from `127.0.0.1`, whatever its URL's scheme. Under a
    * `trustProxy` that trusts loopback, its `X-Forwarded-*` headers decide both, so a runtime handing on the requests it
    * received must not leave a client's own in them.
    *
    * It runs on the fetch platform under every adapter: `ctx.platform.name` is `'fetch'`, under `node()` too. Its
-   * `ctx.req.raw` is held to the route's body limit, as one a socket brought is.
+   * `ctx.req.raw` is the `Request` built from its arguments, not held to the route's body limit: the route's own reads
+   * are.
    *
    * A runtime that calls its handler with a second argument of its own hands on the request alone, or that argument is
    * read as `options`: `Bun.serve({ fetch: request => app.request(request) })`.
