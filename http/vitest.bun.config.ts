@@ -28,5 +28,17 @@ export default defineConfig({
     environment: 'node',
     testTimeout: 30000,
     hookTimeout: 30000,
+    coverage: {
+      provider: 'v8',
+      // The adapter under test, @caffeinejs/http-bun, sits outside this project's root.
+      allowExternal: true,
+      reporter: [
+        'text',
+        // Paths from the repository root, as in the root config's report, so the two reports name the same files.
+        ['lcov', { projectRoot: fileURLToPath(new URL('..', import.meta.url)) }],
+        'json-summary',
+      ],
+      exclude: ['examples/**', '**/_tests/**', '**/_testdata/**', '**/*.testkit.ts', '**/*.gen.ts', '**/dist/**'],
+    },
   },
 })
