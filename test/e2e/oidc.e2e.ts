@@ -3,18 +3,20 @@ import { randomUUID } from 'node:crypto'
 import {
   authentication,
   AuthenticationService,
+  type CookieAuthenticationOptionsBuilder,
   type OAuth2AuthenticationOptionsBuilder,
   type OIDCAuthenticationOptionsBuilder,
   Authentication,
   Authorization,
   Router,
 } from '@caffeinejs/http'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { Hour } from '@caffeinejs/std/duration'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { startApp, type RunningApp } from './internal/app.js'
 import { Browser, type Page } from './internal/browser/index.js'
 import { reachable } from './internal/redis/index.js'
-import { REDIS_URL, RedisTicketStore, connectRedis, type RedisClient } from './internal/redis/stores.js'
+import { REDIS_URL, RedisCookieSessionStore, connectRedis, type RedisClient } from './internal/redis/stores.js'
 import { OAUTH_SERVER, oauthServerUp, springLogin } from './internal/spring/index.js'
 import { required } from './internal/strict.js'
 
@@ -26,6 +28,12 @@ const SESSION_SECRET = 'spring-oidc-e2e-session-secret-32c!!'
 
 const OIDC = 'spring'
 const OAUTH2 = 'spring-oauth2'
+const SESSION_COOKIE = 'e2e_oidc_session'
+
+/** The session the strategies sign in to: the Cookie scheme, which is also the default. */
+function cookieScheme(c: CookieAuthenticationOptionsBuilder): CookieAuthenticationOptionsBuilder {
+  return c.sessionSecret(SESSION_SECRET).cookieName(SESSION_COOKIE).secure(false)
+}
 
 function springOIDC(o: OIDCAuthenticationOptionsBuilder): OIDCAuthenticationOptionsBuilder {
   return o
@@ -96,7 +104,7 @@ async function signIn(browser: Browser, url: string, username = 'alice', passwor
 }
 
 async function sessionCookie(browser: Browser) {
-  const cookie = await browser.cookieLike(ORIGIN, '_session')
+  const cookie = await browser.cookieLike(ORIGIN, SESSION_COOKIE)
   if (cookie === undefined) {
     throw new Error('The browser holds no session cookie')
   }
@@ -115,7 +123,11 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
       running = await startApp(
         app =>
           app
-            .install(Authentication(auth => auth.addOIDC(OIDC, springOIDC)))
+            .install(
+              Authentication(auth =>
+                auth.addCookie(cookieScheme).addOIDC(OIDC, springOIDC).default('Cookie').defaultChallenge(OIDC),
+              ),
+            )
             .use(authentication())
             .mount(routes(OIDC)),
         {
@@ -414,11 +426,11 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
 
       expect((await browser.postJSON(`${ORIGIN}/logout`, {})).status).toBe(200)
 
-      expect(await browser.cookieLike(ORIGIN, '_session')).toBeUndefined()
+      expect(await browser.cookieLike(ORIGIN, SESSION_COOKIE)).toBeUndefined()
       expect((await browser.xhr(`${ORIGIN}/me`)).status).toBe(401)
 
       // The documented limit of a sealed cookie: nothing server-side exists to revoke, so the copy lives on
-      // until it expires. A ticket store is what changes that.
+      // until it expires. A session store is what changes that.
       expect((await copy.xhr(`${ORIGIN}/me`)).status).toBe(200)
     })
   })
@@ -430,16 +442,20 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
           app
             .install(
               Authentication(auth =>
-                auth.addOIDC(OIDC, o =>
-                  o
-                    .clientID('caffeine-oidc')
-                    .clientSecret('caffeine-oidc-secret')
-                    .sessionSecret(SESSION_SECRET)
-                    .callbackURL(`${ORIGIN}/oidc/callback`)
-                    .discoveryURL(OAUTH_SERVER)
-                    .issuer(OAUTH_SERVER)
-                    .scopes('openid', 'email'),
-                ),
+                auth
+                  .addCookie(cookieScheme)
+                  .addOIDC(OIDC, o =>
+                    o
+                      .clientID('caffeine-oidc')
+                      .clientSecret('caffeine-oidc-secret')
+                      .sessionSecret(SESSION_SECRET)
+                      .callbackURL(`${ORIGIN}/oidc/callback`)
+                      .discoveryURL(OAUTH_SERVER)
+                      .issuer(OAUTH_SERVER)
+                      .scopes('openid', 'email'),
+                  )
+                  .default('Cookie')
+                  .defaultChallenge(OIDC),
               ),
             )
             .use(authentication())
@@ -463,15 +479,19 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
           app
             .install(
               Authentication(auth =>
-                auth.addOIDC(OIDC, o =>
-                  o
-                    .clientID('caffeine-oidc')
-                    .clientSecret('caffeine-oidc-secret')
-                    .sessionSecret(SESSION_SECRET)
-                    .callbackURL(`${ORIGIN}/oidc/callback`)
-                    .discoveryURL(OAUTH_SERVER)
-                    .issuer('http://localhost:9000/not-the-issuer'),
-                ),
+                auth
+                  .addCookie(cookieScheme)
+                  .addOIDC(OIDC, o =>
+                    o
+                      .clientID('caffeine-oidc')
+                      .clientSecret('caffeine-oidc-secret')
+                      .sessionSecret(SESSION_SECRET)
+                      .callbackURL(`${ORIGIN}/oidc/callback`)
+                      .discoveryURL(OAUTH_SERVER)
+                      .issuer('http://localhost:9000/not-the-issuer'),
+                  )
+                  .default('Cookie')
+                  .defaultChallenge(OIDC),
               ),
             )
             .use(authentication())
@@ -506,7 +526,11 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
       running = await startApp(
         app =>
           app
-            .install(Authentication(auth => auth.addOIDC(OIDC, springOIDC)))
+            .install(
+              Authentication(auth =>
+                auth.addCookie(cookieScheme).addOIDC(OIDC, springOIDC).default('Cookie').defaultChallenge(OIDC),
+              ),
+            )
             .use(authentication())
             .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
             .mount(new Router('/dashboard').get('/', ctx => ({ sub: ctx.user.findFirst('sub')?.value }))),
@@ -529,28 +553,31 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
     })
   })
 
-  describe.skipIf(!redisUp)('with sessions held in a Redis ticket store', () => {
+  describe.skipIf(!redisUp)('with sessions held in a Redis session store', () => {
     let running: RunningApp
     let redis: RedisClient
-    let store: RedisTicketStore
+    let store: RedisCookieSessionStore
 
     beforeAll(async () => {
       redis = await connectRedis()
-      store = new RedisTicketStore(redis, `caffeine:auth:e2e:${randomUUID()}`)
+      store = new RedisCookieSessionStore(redis, `caffeine:auth:e2e:${randomUUID()}`)
 
       running = await startApp(
         app =>
           app
             .install(
               Authentication(auth =>
-                auth.addOIDC(OIDC, o =>
-                  springOIDC(o)
-                    .ticketStore(store)
-                    .saveTokens()
-                    // Endpoints are configured by hand here, so nothing advertises where to end the session.
-                    .endSessionEndpoint(`${OAUTH_SERVER}/connect/logout`)
-                    .postLogoutRedirectURI(`${ORIGIN}/signed-out`),
-                ),
+                auth
+                  .addCookie(c => cookieScheme(c).sessionStore(store))
+                  .addOIDC(OIDC, o =>
+                    springOIDC(o)
+                      .saveTokens()
+                      // Endpoints are configured by hand here, so nothing advertises where to end the session.
+                      .endSessionEndpoint(`${OAUTH_SERVER}/connect/logout`)
+                      .postLogoutRedirectURI(`${ORIGIN}/signed-out`),
+                  )
+                  .default('Cookie')
+                  .defaultChallenge(OIDC),
               ),
             )
             .use(authentication())
@@ -568,7 +595,7 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
       const browser = new Browser()
       await signIn(browser, `${ORIGIN}/me`)
 
-      // A reference to the ticket is a fraction of a sealed session carrying the claims.
+      // A reference to the stored session is a fraction of a sealed session carrying the claims.
       expect((await sessionCookie(browser)).value.length).toBeLessThan(400)
       expect((await browser.xhr(`${ORIGIN}/me`)).json()).toEqual({ sub: 'alice', email: 'alice@example.com' })
     })
@@ -603,6 +630,98 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
       expect((await other.xhr(`${ORIGIN}/me`)).status).toBe(200)
     })
 
+    // Two identity providers may each have a user with the same subject: revoking one's session leaves the other's.
+    it('revokes the sessions of one issuing scheme for a subject, and leaves the other scheme alone', async () => {
+      const subject = randomUUID()
+      const stored = (issuingScheme: string) => ({
+        subject,
+        session: {
+          authenticated: true,
+          identities: [
+            {
+              authenticationType: issuingScheme,
+              authenticated: true,
+              roleClaimType: 'roles',
+              claims: [{ type: 'sub', value: subject, issuer: '' }],
+            },
+          ],
+          issuingScheme,
+        },
+      })
+      await store.store('first-scheme-key', stored(OIDC), 1 * Hour)
+      await store.store('second-scheme-key', stored(OAUTH2), 1 * Hour)
+
+      await store.removeBySubject(subject, OIDC)
+
+      expect(await store.retrieve('first-scheme-key')).toBeUndefined()
+      expect((await store.retrieve('second-scheme-key'))?.session.issuingScheme).toBe(OAUTH2)
+    })
+
+    describe('a provider user linked to an application user', () => {
+      const providerSubject = randomUUID()
+      const local = randomUUID()
+      const stored = (sub: string, issuingScheme: string, loginSubject?: string) => ({
+        subject: sub,
+        session: {
+          authenticated: true,
+          identities: [
+            {
+              authenticationType: issuingScheme,
+              authenticated: true,
+              roleClaimType: 'roles',
+              claims: [{ type: 'sub', value: sub, issuer: '' }],
+            },
+          ],
+          issuingScheme,
+          ...(loginSubject === undefined ? {} : { loginSubject }),
+        },
+      })
+
+      // Signed in under the application's id, the session still goes when the provider's user is revoked.
+      it("revokes the linked session by the provider's subject, and leaves another scheme's alone", async () => {
+        await store.store('linked-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        await store.store('other-key', stored(providerSubject, OAUTH2), 1 * Hour)
+
+        await store.removeBySubject(providerSubject, OIDC)
+
+        expect(await store.retrieve('linked-key')).toBeUndefined()
+        expect((await store.retrieve('other-key'))?.session.issuingScheme).toBe(OAUTH2)
+      })
+
+      it("revokes the linked session by the application's id", async () => {
+        await store.store('linked-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        await store.store('other-key', stored(providerSubject, OAUTH2), 1 * Hour)
+
+        await store.removeBySubject(local)
+
+        expect(await store.retrieve('linked-key')).toBeUndefined()
+        expect((await store.retrieve('other-key'))?.session.issuingScheme).toBe(OAUTH2)
+      })
+
+      // A sign-in that lands while a revocation is under way is not lost from the index: the revocation removes the
+      // sessions it read, never the index itself, so the next one still finds the newcomer.
+      it('keeps a session stored while a revocation runs reachable by the next one', async () => {
+        await store.store('first-key', stored(local, OIDC, providerSubject), 1 * Hour)
+        const sMembers = redis.sMembers.bind(redis)
+        const spy = vi.spyOn(redis, 'sMembers').mockImplementationOnce(async (key: Parameters<typeof sMembers>[0]) => {
+          const members = await sMembers(key)
+          await store.store('second-key', stored(local, OIDC, providerSubject), 1 * Hour)
+          return members
+        })
+
+        try {
+          await store.removeBySubject(providerSubject, OIDC)
+        } finally {
+          spy.mockRestore()
+        }
+
+        expect(await store.retrieve('first-key')).toBeUndefined()
+        expect(await store.retrieve('second-key')).toBeDefined()
+        await store.removeBySubject(providerSubject, OIDC)
+        expect(await store.retrieve('second-key')).toBeUndefined()
+      })
+    })
+
     it('ends the session at the provider too, and comes back to the registered post-logout URL', async () => {
       const browser = new Browser()
       await signIn(browser, `${ORIGIN}/me`)
@@ -630,7 +749,14 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
         app =>
           app
             .install(
-              Authentication(auth => auth.addOIDC(OIDC, springOIDC).addOAuth2(OAUTH2, springOAuth2).default(OIDC)),
+              Authentication(auth =>
+                auth
+                  .addCookie(cookieScheme)
+                  .addOIDC(OIDC, springOIDC)
+                  .addOAuth2(OAUTH2, springOAuth2)
+                  .default('Cookie')
+                  .defaultChallenge(OIDC),
+              ),
             )
             .use(authentication())
             .mount(
@@ -649,20 +775,23 @@ describe.skipIf(!up)('OIDC sign-in against Spring Authorization Server', () => {
 
     afterAll(() => running.close())
 
-    it('signs in through whichever strategy the route names, each with its own cookies', async () => {
+    it('signs in through whichever strategy the route names, into the one session cookie', async () => {
       const browser = new Browser()
 
       const viaOIDC = await signIn(browser, `${ORIGIN}/via-oidc`)
       expect(viaOIDC.json()).toEqual({ via: OIDC })
 
-      // Already signed in at the provider, so the second strategy completes without a login form.
+      // Already signed in at the provider, so the second strategy completes without a login form. It did not
+      // issue the session the browser holds, so it signs the user in again.
       const viaOAuth2 = await browser.navigate(`${ORIGIN}/via-oauth2`)
       expect(viaOAuth2.url).toBe(`${ORIGIN}/via-oauth2`)
       expect(viaOAuth2.json()).toEqual({ via: OAUTH2 })
 
-      const names = (await browser.cookies(ORIGIN)).map(cookie => cookie.key)
-      expect(names).toContain(`__oidc_${OIDC}_session`)
-      expect(names).toContain(`__oauth2_${OAUTH2}_session`)
+      // One cookie scheme holds one session per browser: the later sign-in replaced the earlier one.
+      const sessions = (await browser.cookies(ORIGIN)).filter(cookie => cookie.key === SESSION_COOKIE)
+      expect(sessions).toHaveLength(1)
+      expect((await browser.xhr(`${ORIGIN}/via-oauth2`)).status).toBe(200)
+      expect((await browser.xhr(`${ORIGIN}/via-oidc`)).status).toBe(401)
     })
 
     it('does not accept one strategy’s session on a route naming the other', async () => {

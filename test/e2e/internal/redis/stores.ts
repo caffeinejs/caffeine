@@ -2,16 +2,16 @@ import { createHash, randomBytes } from 'node:crypto'
 
 import {
   Claim,
+  type CookieSessionStore,
   Identity,
   OpaqueTokenStore,
   Principal,
   RefreshTokenStore,
   RememberMeTokenStore,
-  type RemoteAuthenticationTicket,
-  type RemoteAuthenticationTicketStore,
   type SeriesTokenRecord,
   type SeriesTokenRotation,
   type SeriesTokenStore,
+  type StoredCookieSession,
 } from '@caffeinejs/http'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
@@ -40,8 +40,8 @@ function digest(secret: string): string {
   return createHash('sha256').update(secret).digest('base64url')
 }
 
-/** Sessions of the OpenID Connect and OAuth 2.0 strategies, held server-side so they can be revoked. */
-export class RedisTicketStore implements RemoteAuthenticationTicketStore {
+/** Cookie sessions, held server-side so they can be revoked. */
+export class RedisCookieSessionStore implements CookieSessionStore {
   readonly #redis: RedisClient
   readonly #prefix: string
 
@@ -51,43 +51,62 @@ export class RedisTicketStore implements RemoteAuthenticationTicketStore {
     this.#prefix = prefix
   }
 
-  async store(key: string, ticket: RemoteAuthenticationTicket, ttl: Duration): Promise<void> {
+  async store(key: string, session: StoredCookieSession, ttl: Duration): Promise<void> {
     const id = digest(key)
-    const index = this.#subject(ticket.subject)
+    const indexes = [this.#subject(session.subject), this.#loginOf(session)]
     const ttlSeconds = Math.ceil(ttl / Second)
 
-    await this.#redis
-      .multi()
-      .set(this.#ticket(id), JSON.stringify(ticket), { EX: ttlSeconds })
-      .sAdd(index, id)
-      // The index outlives its longest ticket and no longer; a stale member is harmless, since its ticket is gone.
-      .expire(index, ttlSeconds, 'GT')
-      .expire(index, ttlSeconds, 'NX')
-      .exec()
+    const multi = this.#redis.multi().set(this.#session(id), JSON.stringify(session), { EX: ttlSeconds })
+    for (const index of indexes) {
+      // Each index outlives its longest session and no longer; a stale member is harmless, since its session is gone.
+      multi.sAdd(index, id).expire(index, ttlSeconds, 'GT').expire(index, ttlSeconds, 'NX')
+    }
+    await multi.exec()
   }
 
-  async retrieve(key: string): Promise<RemoteAuthenticationTicket | undefined> {
-    const value = await this.#redis.get(this.#ticket(digest(key)))
-    return value === null ? undefined : (JSON.parse(value) as RemoteAuthenticationTicket)
+  async retrieve(key: string): Promise<StoredCookieSession | undefined> {
+    const value = await this.#redis.get(this.#session(digest(key)))
+    return value === null ? undefined : (JSON.parse(value) as StoredCookieSession)
   }
 
   async remove(key: string): Promise<void> {
-    await this.#redis.del(this.#ticket(digest(key)))
+    await this.#redis.del(this.#session(digest(key)))
   }
 
-  async removeBySubject(subject: string): Promise<void> {
-    const index = this.#subject(subject)
+  async removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
+    // By `sub`, or, with a scheme, by the subject that scheme knows the user by: two providers may each have a user
+    // with this subject, and a provider's user may be linked to an application user with another id.
+    const index = issuingScheme === undefined ? this.#subject(subject) : this.#login(issuingScheme, subject)
     const ids = await this.#redis.sMembers(index)
 
-    await this.#redis.del([index, ...ids.map(id => this.#ticket(id))])
+    for (const id of ids) {
+      const value = await this.#redis.get(this.#session(id))
+      const multi = this.#redis.multi().del(this.#session(id)).sRem(index, id)
+      if (value !== null) {
+        const stored = JSON.parse(value) as StoredCookieSession
+        const other = issuingScheme === undefined ? this.#loginOf(stored) : this.#subject(stored.subject)
+        multi.sRem(other, id)
+      }
+      // Members only, never the whole index: a session stored since `sMembers` keeps its place, and Redis drops an
+      // empty set by itself.
+      await multi.exec()
+    }
   }
 
-  #ticket(id: string): string {
-    return `${this.#prefix}:ticket:${id}`
+  #session(id: string): string {
+    return `${this.#prefix}:session:${id}`
   }
 
   #subject(subject: string): string {
     return `${this.#prefix}:subject:${subject}`
+  }
+
+  #login(scheme: string, subject: string): string {
+    return `${this.#prefix}:login:${encodeURIComponent(scheme)}:${encodeURIComponent(subject)}`
+  }
+
+  #loginOf(stored: StoredCookieSession): string {
+    return this.#login(stored.session.issuingScheme, stored.session.loginSubject ?? stored.subject)
   }
 }
 
@@ -178,6 +197,8 @@ class RedisSeriesTokens implements Pick<
         tokenHash: record.tokenHash,
         expiresAt: String(record.expiresAt),
         createdAt: String(record.createdAt),
+        // A field Redis cannot hold empty: written only when the series has a stamp.
+        ...(record.securityStamp === undefined ? {} : { securityStamp: record.securityStamp }),
       })
       .expireAt(key, record.expiresAt)
       .sAdd(this.#subject(record.subject), record.series)
@@ -198,6 +219,7 @@ class RedisSeriesTokens implements Pick<
       createdAt: Number(stored.createdAt),
       previousTokenHash: stored.previousTokenHash,
       rotatedAt: stored.rotatedAt === undefined ? undefined : Number(stored.rotatedAt),
+      securityStamp: stored.securityStamp,
     }
   }
 

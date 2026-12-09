@@ -85,6 +85,9 @@ describe('authentication options set from the environment', () => {
             Authentication((auth, { config }) =>
               auth
                 .config(config.auth)
+                .addCookie(c =>
+                  c.sessionSecret('e2e-session-secret-at-least-32-chars!!').cookieName('e2e_session').secure(false),
+                )
                 .addOAuth2('oauth', o =>
                   o
                     .clientID('code-client')
@@ -94,7 +97,9 @@ describe('authentication options set from the environment', () => {
                     .tokenEndpoint('https://provider.invalid/token')
                     .userInfoEndpoint('https://provider.invalid/userinfo')
                     .callbackURL('http://localhost/auth/callback'),
-                ),
+                )
+                .default('Cookie')
+                .defaultChallenge('oauth'),
             ),
           )
           .use(authentication()),

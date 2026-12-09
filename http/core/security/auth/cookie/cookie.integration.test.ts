@@ -34,7 +34,12 @@ const SECRET = 'session-secret-that-is-at-least-32-bytes!'
 let ALICE_HASH = ''
 
 function alice(): CredentialUser {
-  return { id: 'alice', passwordHash: ALICE_HASH, claims: [new Claim('roles', 'admin', '')] }
+  return {
+    id: 'alice',
+    securityStamp: 'stamp-alice',
+    passwordHash: ALICE_HASH,
+    claims: [new Claim('roles', 'admin', '')],
+  }
 }
 
 /** Whether the account still exists. A remember-me credential outlives its sign-in by weeks, and an account may not. */

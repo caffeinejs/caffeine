@@ -11,6 +11,7 @@ import { authentication } from '../../../../core/security/security.js'
 import {
   AuthenticationService,
   AuthenticationTicket,
+  buildCredentialPrincipal,
   Claim,
   type CredentialUser,
   CredentialsService,
@@ -48,6 +49,7 @@ const configured = (auth: Record<string, unknown>) =>
   newConfiguration(schema).source(new InlineConfigSource({ auth })).build().config
 
 const ada = () => new Principal(true, new Identity('test', true, [new Claim('sub', 'ada', '')]))
+const ADA: CredentialUser = { id: 'ada', securityStamp: 'stamp-ada' }
 
 class SeriesStore {
   readonly records = new Map<string, SeriesTokenRecord>()
@@ -102,8 +104,13 @@ describe('authentication options set from the tree', () => {
     const store = new SeriesStore()
     const container = new CaffeineIoC()
     container.bind(RememberMeTokenStore, t => t.toValue(store as unknown as RememberMeTokenStore))
-    // Reloads the user when a session is restored. Nothing is restored here, but the scheme wants one bound.
-    container.bind(UserProvider, t => t.toValue({ findByIdentifier: () => null } as unknown as UserProvider))
+    // Reloads the user when a session is restored, and proves the one a persistent sign-in remembers.
+    container.bind(UserProvider, t =>
+      t.toValue({
+        findByIdentifier: () => null,
+        findById: (id: string) => (id === 'ada' ? ADA : null),
+      } as unknown as UserProvider),
+    )
 
     const app = createWebApplication({
       adapter: node(),
@@ -121,7 +128,11 @@ describe('authentication options set from the tree', () => {
           .authorize({ allowAnonymous: true })
           .inject({ auth: AuthenticationService })
           .post('/', async (ctx, { auth }) => {
-            await auth.persist(ctx, 'Cookie', new AuthenticationTicket(ada(), 'Cookie', { isPersistent: true }))
+            await auth.persist(
+              ctx,
+              'Cookie',
+              new AuthenticationTicket(buildCredentialPrincipal(ADA), 'Cookie', { isPersistent: true }),
+            )
             return { ok: true }
           }),
       )
@@ -156,6 +167,7 @@ describe('authentication options set from the tree', () => {
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOAuth2('oauth', o =>
                 o
                   .clientID(provider.clientID)
@@ -165,7 +177,9 @@ describe('authentication options set from the tree', () => {
                   .tokenEndpoint(provider.tokenEndpoint)
                   .userInfoEndpoint(provider.userInfoEndpoint)
                   .callbackURL(provider.callbackURL),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oauth'),
           ),
         )
         .use(authentication())
@@ -197,6 +211,7 @@ describe('authentication options set from the tree', () => {
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOIDC('oidc', o =>
                 o
                   .clientID(provider.clientID)
@@ -205,7 +220,9 @@ describe('authentication options set from the tree', () => {
                   .issuer('https://provider.test')
                   .discoveryURL('https://provider.test/.well-known/openid-configuration')
                   .callbackURL(provider.callbackURL),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -263,7 +280,10 @@ describe('authentication options set from the tree', () => {
           Authentication((a, { config }) =>
             a
               .config(config.auth)
-              .addOIDC('oidc', o => o.clientSecret(provider.clientSecret).sessionSecret(SESSION_SECRET).issuer(ISSUER)),
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
+              .addOIDC('oidc', o => o.clientSecret(provider.clientSecret).sessionSecret(SESSION_SECRET).issuer(ISSUER))
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -334,6 +354,7 @@ describe('authentication options set from the tree', () => {
             Authentication((a, { config }) =>
               a
                 .config(config.auth)
+                .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
                 .addOIDC('oidc', o =>
                   o
                     .clientID('code-client')
@@ -343,7 +364,9 @@ describe('authentication options set from the tree', () => {
                     .authorizationEndpoint(`${ISSUER}/authorize`)
                     .tokenEndpoint(`${ISSUER}/token`)
                     .callbackURL('https://app.test/signin/back'),
-                ),
+                )
+                .default('Cookie')
+                .defaultChallenge('oidc'),
             ),
           )
           .use(authentication())
@@ -374,6 +397,7 @@ describe('authentication options set from the tree', () => {
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOIDC('oidc', o =>
                 o
                   .clientID('code-client')
@@ -385,7 +409,9 @@ describe('authentication options set from the tree', () => {
                   .jwksURI(`${ISSUER}/jwks`)
                   .endSessionEndpoint(`${ISSUER}/logout`)
                   .callbackURL('https://app.test/signin/back'),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -463,6 +489,7 @@ describe('authentication options set from the tree', () => {
         Authentication((a, { config }) =>
           a
             .config(config.auth)
+            .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
             .addOAuth2('oauth', o =>
               o
                 .clientID(provider.clientID)
@@ -473,7 +500,9 @@ describe('authentication options set from the tree', () => {
                 .userInfoEndpoint(provider.userInfoEndpoint)
                 .subjectClaim('id')
                 .callbackURL(provider.callbackURL),
-            ),
+            )
+            .default('Cookie')
+            .defaultChallenge('oauth'),
         ),
       )
       .use(authentication())
@@ -583,7 +612,12 @@ describe('authentication options set from the tree', () => {
       }
 
       findByIdentifier(): CredentialUser {
-        return { id: 'ada', passwordHash: this.passwordHash, claims: [new Claim('groups', 'admin', '')] }
+        return {
+          id: 'ada',
+          securityStamp: 'stamp-ada',
+          passwordHash: this.passwordHash,
+          claims: [new Claim('groups', 'admin', '')],
+        }
       }
     }
 

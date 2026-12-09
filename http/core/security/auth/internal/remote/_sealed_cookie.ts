@@ -1,16 +1,16 @@
 import type { CookieSecret } from '../../../../cookie/signer.js'
-import { openJWT, sealJWT, sealingKey, unsealJWT, type OpenedJWT } from '../sealed_jwt.js'
+import { sealJWT, sealingKey, unsealJWT } from '../sealed_jwt.js'
 
 /**
- * What a cookie of the OAuth-family strategies is for, carried as the token's `typ` and folded into its key.
+ * What a cookie of the OAuth-family strategies is for, carried as the token's `typ` and folded into its key: the
+ * state of a sign-in under way, the only cookie a strategy writes.
  *
- * Two axes of separation. Purpose means a token sealed as state cannot be opened as a session even if the `typ`
- * check were bypassed: the wrong purpose fails at the key before the claim check runs. Strategy means two handlers
- * sharing one `sessionSecret` cannot read each other's cookies at all, so a session minted by one identity
- * provider is inert at the other. The builder refuses two schemes under one name, which is what keeps this
- * namespace unique across protocols without the protocol appearing in it.
+ * The purpose keeps a state token apart from every other sealed token, even one sealed under the same secret: the
+ * wrong purpose fails at the key before the claim check runs. The strategy name keeps two handlers sharing one
+ * `sessionSecret` from reading each other's state. The builder refuses two schemes under one name, which is what keeps
+ * this namespace unique across protocols without the protocol appearing in it.
  */
-export type OIDCTokenPurpose = 'oidc-state+jwt' | 'oidc-session+jwt' | 'oidc-ticket+jwt'
+export type OIDCTokenPurpose = 'oidc-state+jwt'
 
 const info = (purpose: OIDCTokenPurpose, scheme: string) => `caffeine:oidc:${purpose}:${scheme}`
 
@@ -35,13 +35,4 @@ export function unsealCookie<T>(
   scheme: string,
 ): Promise<T> {
   return unsealJWT<T>(cookie, purpose, secret, info(purpose, scheme))
-}
-
-export function openCookie<T>(
-  cookie: string,
-  purpose: OIDCTokenPurpose,
-  secret: CookieSecret,
-  scheme: string,
-): Promise<OpenedJWT<T>> {
-  return openJWT<T>(cookie, purpose, secret, info(purpose, scheme))
 }

@@ -1,9 +1,9 @@
-import type { RemoteAuthenticationTicket, RemoteAuthenticationTicketStore } from '@caffeinejs/http'
+import type { CookieSessionStore, StoredCookieSession } from '@caffeinejs/http'
 import type { Duration } from '@caffeinejs/std/duration'
 
-export interface TestOIDCTicketStoreOptions {
+export interface TestCookieSessionStoreOptions {
   /**
-   * Time source for ticket expiry, in milliseconds.
+   * Time source for session expiry, in milliseconds.
    *
    * Defaults to a monotonic clock, so a wall-clock adjustment cannot extend a session. Pass
    * a counter to drive expiry deterministically — fake timers do not reach a monotonic clock.
@@ -11,13 +11,13 @@ export interface TestOIDCTicketStoreOptions {
   clock?: { now: () => number }
 }
 
-interface StoredTicket {
-  ticket: RemoteAuthenticationTicket
+interface StoredEntry {
+  session: StoredCookieSession
   expiresAt: number
 }
 
 /**
- * In-process ticket store for tests.
+ * In-process cookie session store for tests.
  *
  * Not a production store, and named so that using it as one is visible at the call site. It
  * keeps everything in a `Map` belonging to a single process: behind more than one instance a
@@ -29,64 +29,66 @@ interface StoredTicket {
  * is the right trade: an index has to be kept in step with expiry and eviction, and an index
  * that drifts is worse than no index in exactly the operation that exists for erasure.
  */
-export class TestOIDCTicketStore implements RemoteAuthenticationTicketStore {
-  readonly #tickets = new Map<string, StoredTicket>()
+export class TestCookieSessionStore implements CookieSessionStore {
+  readonly #sessions = new Map<string, StoredEntry>()
   readonly #now: () => number
 
-  constructor(options?: TestOIDCTicketStoreOptions) {
+  constructor(options?: TestCookieSessionStoreOptions) {
     this.#now = options?.clock?.now ?? (() => performance.now())
   }
 
-  store(key: string, ticket: RemoteAuthenticationTicket, ttl: Duration): Promise<void> {
-    this.#tickets.set(key, { ticket, expiresAt: this.#now() + ttl })
+  store(key: string, session: StoredCookieSession, ttl: Duration): Promise<void> {
+    this.#sessions.set(key, { session, expiresAt: this.#now() + ttl })
     return Promise.resolve()
   }
 
-  retrieve(key: string): Promise<RemoteAuthenticationTicket | undefined> {
-    const stored = this.#tickets.get(key)
+  retrieve(key: string): Promise<StoredCookieSession | undefined> {
+    const stored = this.#sessions.get(key)
     if (!stored) {
       return Promise.resolve(undefined)
     }
 
     if (this.#now() >= stored.expiresAt) {
-      this.#tickets.delete(key)
+      this.#sessions.delete(key)
       return Promise.resolve(undefined)
     }
 
-    return Promise.resolve(stored.ticket)
+    return Promise.resolve(stored.session)
   }
 
   remove(key: string): Promise<void> {
-    this.#tickets.delete(key)
+    this.#sessions.delete(key)
     return Promise.resolve()
   }
 
-  removeBySubject(subject: string): Promise<void> {
-    for (const [key, stored] of this.#tickets) {
-      if (stored.ticket.subject === subject) {
-        this.#tickets.delete(key)
+  removeBySubject(subject: string, issuingScheme?: string): Promise<void> {
+    for (const [key, stored] of this.#sessions) {
+      const { subject: sub, session } = stored.session
+      const known = issuingScheme === undefined ? sub : (session.loginSubject ?? sub)
+      if (known === subject && (issuingScheme === undefined || session.issuingScheme === issuingScheme)) {
+        this.#sessions.delete(key)
       }
     }
 
     return Promise.resolve()
   }
 
-  /** Live ticket count, expired entries dropped. For assertions. */
+  /** Live session count, expired entries dropped. For assertions. */
   get size(): number {
     this.#purgeExpired()
-    return this.#tickets.size
+    return this.#sessions.size
   }
 
-  /** Forgets every ticket. Use between test cases sharing one store. */
+  /** Forgets every session. Use between test cases sharing one store. */
   clear(): void {
-    this.#tickets.clear()
+    this.#sessions.clear()
   }
 
   #purgeExpired(): void {
     const now = this.#now()
-    for (const [key, stored] of this.#tickets) {
+    for (const [key, stored] of this.#sessions) {
       if (now >= stored.expiresAt) {
-        this.#tickets.delete(key)
+        this.#sessions.delete(key)
       }
     }
   }

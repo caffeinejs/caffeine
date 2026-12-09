@@ -44,17 +44,3 @@ export class ErrOIDCCallback extends RemoteAuthenticationError {
     this.name = 'ErrOIDCCallback'
   }
 }
-
-/**
- * ErrOIDCSession is thrown when a presented session cookie cannot be read.
- *
- * Expired, tampered with, sealed under a different secret, or a state cookie replayed as a
- * session. Never surfaces to the client: the authentication result falls back to anonymous
- * and the authorization layer decides what to do.
- */
-export class ErrOIDCSession extends RemoteAuthenticationError {
-  constructor(message: string) {
-    super(message, 'ERR_OIDC_SESSION', 401, 'Authentication required')
-    this.name = 'ErrOIDCSession'
-  }
-}

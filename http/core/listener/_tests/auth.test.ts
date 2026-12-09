@@ -182,17 +182,21 @@ describe('a listener with authentication and authorization', () => {
   describe('OIDC', () => {
     const oidc = () =>
       Authentication(auth =>
-        auth.addOIDC('Google', opts =>
-          opts
-            .clientID('ops-client')
-            .clientSecret('ops-client-secret')
-            .sessionSecret('ops-oidc-test-session-secret-32ch!')
-            .callbackURL('https://app.example.com/oidc/callback')
-            .authorizationEndpoint('https://idp.example.com/auth')
-            .tokenEndpoint('https://idp.example.com/token')
-            .jwksURI('https://idp.example.com/jwks')
-            .issuer('https://idp.example.com'),
-        ),
+        auth
+          .addCookie(c => c.sessionSecret('ops-oidc-test-session-secret-32ch!').secure(false))
+          .addOIDC('Google', opts =>
+            opts
+              .clientID('ops-client')
+              .clientSecret('ops-client-secret')
+              .sessionSecret('ops-oidc-test-session-secret-32ch!')
+              .callbackURL('https://app.example.com/oidc/callback')
+              .authorizationEndpoint('https://idp.example.com/auth')
+              .tokenEndpoint('https://idp.example.com/token')
+              .jwksURI('https://idp.example.com/jwks')
+              .issuer('https://idp.example.com'),
+          )
+          .default('Cookie')
+          .defaultChallenge('Google'),
       )
 
     // The routes register once, on the first gate to install, and the application's own server is built first.

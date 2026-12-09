@@ -7,9 +7,10 @@ import { basicAuthHeader } from '../internal/remote/client_auth.js'
 import { ErrOAuthCallback } from '../internal/remote/errors.js'
 import { redactPii } from '../internal/remote/pii.js'
 import { RemoteAuthenticationHandler } from '../internal/remote/remote.js'
-import type { RemoteAuthenticationIdentity, RemoteAuthenticationTokens } from '../internal/remote/remote.js'
+import type { RemoteAuthenticationIdentity } from '../internal/remote/remote.js'
 import type { RemoteAuthenticationState } from '../internal/remote/state_store.js'
 import { fetchUserInfo } from '../internal/remote/userinfo.js'
+import type { RemoteAuthenticationTokens } from '../ticket.js'
 import type { OAuth2AuthenticationOptions, ResolvedOAuth2AuthenticationOptions } from './options.js'
 import { resolveOAuth2Options } from './options.js'
 
@@ -82,7 +83,15 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
       )
     }
 
-    return { claims: this.#mapClaims(userInfo), subject: String(subject) }
+    // The subject is the key a user is recognized by. A structured value, or a number JSON could not keep exact,
+    // would write two provider accounts down as one.
+    if (typeof subject !== 'string' && !Number.isSafeInteger(subject)) {
+      throw this.callbackFailure(
+        `user info field "${this.options.subjectClaim}" is neither a string nor a whole number it can be told apart by`,
+      )
+    }
+
+    return { claims: this.#mapClaims(userInfo), subject: String(subject), tokens }
   }
 
   async #exchangeCode(

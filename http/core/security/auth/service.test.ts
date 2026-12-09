@@ -4,8 +4,10 @@ import type { IContext } from '../../../context.js'
 import { Claim, Identity, Principal } from '../index.js'
 import { ErrAuthSchemeNotFound } from './errors.js'
 import { type AuthenticationHandler, BaseAuthenticationHandler } from './handler.js'
+import { OAuth2AuthenticationHandler } from './oauth/oauth.js'
 import { AuthenticationSchemeProvider } from './scheme_provider.js'
 import { AuthenticationService } from './service.js'
+import { wireSignIn } from './sign_in.testkit.js'
 import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket } from './ticket.js'
 
 // A fresh one per test: the per-request authentication record lives on the context now, so a context
@@ -113,6 +115,47 @@ describe('AuthenticationCoordinator', () => {
       const result = await coordinator.authenticate(ctx, 'Bearer')
 
       expect(result.ticket!.properties).toBe(props)
+    })
+
+    // The strategy answers with what the cookie scheme decided, and the cookie scheme's own run was mapped: mapping the
+    // strategy's answer again would hand the mapper a principal it had already replaced.
+    it('maps a principal an OAuth strategy authenticated once', async () => {
+      const strategy = new OAuth2AuthenticationHandler('Google', {
+        clientID: 'client',
+        clientSecret: 'secret',
+        sessionSecret: 'service-test-secret-at-least-32-chars',
+        callbackURL: 'https://app.example.com/auth/google',
+        authorizationEndpoint: 'https://provider.example.com/authorize',
+        tokenEndpoint: 'https://provider.example.com/token',
+        userInfoEndpoint: 'https://provider.example.com/me',
+      })
+      const mapped = makePrincipal('mapped')
+      const mapperFn = vi.fn().mockReturnValue(mapped)
+      const { service, cookie } = wireSignIn(strategy, { mapper: mapperFn })
+
+      const signedIn: Array<[string, string]> = []
+      const persisting = {
+        req: { cookie: () => undefined, basePath: '', header: () => undefined },
+        signal: new AbortController().signal,
+        cookie: (name: string, value: string) => void signedIn.push([name, value]),
+        header: vi.fn().mockReturnThis(),
+      } as unknown as IContext
+      await service.persist(
+        persisting,
+        'Cookie',
+        new AuthenticationTicket(makePrincipal('original'), 'Google', { issuingScheme: 'Google' }),
+      )
+      expect(signedIn).toHaveLength(1)
+
+      const request = {
+        req: { cookie: (name: string) => (name === signedIn[0][0] ? signedIn[0][1] : undefined) },
+        signal: new AbortController().signal,
+      } as unknown as IContext
+      const result = await service.authenticate(request, 'Google')
+
+      expect(signedIn[0][0]).toBe(cookie.options.cookieName)
+      expect(mapperFn).toHaveBeenCalledTimes(1)
+      expect(result.ticket!.principal).toBe(mapped)
     })
 
     it('does not call mapper when authentication does not succeed', async () => {

@@ -10,6 +10,7 @@ import { ErrAuthConfiguration } from '../errors.js'
 import { callbackFailure, routedPath } from './routes.js'
 
 const ISSUER = 'https://oidc-provider.example.com'
+const SESSION_SECRET = 'oidc-routes-test-secret-at-least-32ch'
 
 let app: { close(): Promise<void> } | undefined
 
@@ -24,7 +25,7 @@ function addOIDC(auth: AuthenticationBuilder<unknown>, name: string): Authentica
     opts
       .clientID('client')
       .clientSecret('secret')
-      .sessionSecret('oidc-routes-test-secret-at-least-32ch')
+      .sessionSecret(SESSION_SECRET)
       .callbackURL(`https://app.example.com/auth/${name.toLowerCase()}`)
       .authorizationEndpoint(`${ISSUER}/auth`)
       .tokenEndpoint(`${ISSUER}/token`)
@@ -34,43 +35,42 @@ function addOIDC(auth: AuthenticationBuilder<unknown>, name: string): Authentica
 }
 
 describe('the OIDC routes on the engine', () => {
-  it('warns on the logger of a strategy no route names', async () => {
+  // Strategies that only sign users in to the cookie scheme are reached through their sign-in routes, so no route
+  // naming them is no misconfiguration.
+  it('warns of nothing for strategies that only sign users in', async () => {
     const warn = vi.fn()
     const built = createWebApplication()
       .logger(b => b.use({ ...newNoopLogger(), warn }))
-      .install(Authentication(auth => addOIDC(addOIDC(auth, 'Google'), 'Okta').default('Google')))
+      .install(
+        Authentication(auth =>
+          addOIDC(
+            addOIDC(
+              auth.addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false)),
+              'Google',
+            ),
+            'Okta',
+          ).default('Cookie'),
+        ),
+      )
       .use(authentication())
     app = built
     await built.bootstrap()
 
     const warnings = warn.mock.calls.map(call => String(call[1]))
-    expect(warnings.filter(message => message.includes('can never authenticate a request'))).toEqual([
-      expect.stringContaining('"Okta" can never authenticate a request'),
-    ])
-  })
-
-  it('warns of nothing once a route names the strategy', async () => {
-    const warn = vi.fn()
-    const built = createWebApplication()
-      .logger(b => b.use({ ...newNoopLogger(), warn }))
-      .install(Authentication(auth => addOIDC(addOIDC(auth, 'Google'), 'Okta').default('Google')))
-      .use(authentication())
-      .mount(
-        new Router('/okta')
-          .authorize({ schemes: ['Okta'] })
-          .get('/')
-          .handler(() => 'ok'),
-      )
-    app = built
-    await built.bootstrap()
-
-    expect(warn.mock.calls.some(call => String(call[1]).includes('can never authenticate a request'))).toBe(false)
+    expect(warnings.filter(message => message.startsWith('OAuth strategies'))).toEqual([])
   })
 
   // A route of the application at the callback path would answer the identity provider instead of the strategy.
   it('refuses a route at a callback path', async () => {
     const built = createWebApplication()
-      .install(Authentication(auth => addOIDC(auth, 'Google')))
+      .install(
+        Authentication(auth =>
+          addOIDC(
+            auth.addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false)),
+            'Google',
+          ).default('Cookie'),
+        ),
+      )
       .use(authentication())
       .mount(new Router('/auth/google').get('/').handler(() => 'mine'))
     app = built

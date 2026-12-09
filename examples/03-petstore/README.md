@@ -16,7 +16,7 @@ A CaffeineJS HTTP app modelled on the **Modern Petstore OpenAPI 3.2** specificat
 - **One schema file per feature**, in the `$t` dialect from `@caffeinejs/application/schema`. A `$t` schema is JSON
   Schema, so it compiles straight into a validator — and the DTO types are inferred from it with
   `InferSchema`, so nothing is declared twice.
-- **Auth**: two segregated schemes — GitHub OAuth 2.0 as the default, and Basic guarding the API docs.
+- **Auth**: two segregated schemes — a Cookie session as the default, which GitHub OAuth 2.0 signs users in to (and the default challenge), and Basic guarding the API docs.
 - **Server-side rendering** with `@caffeinejs/html`: JSX components, no template engine and no render step.
 - The OpenAPI 3.2 **QUERY** search verb.
 - **Generated API docs** via `@caffeinejs/openapi`: an OpenAPI 3.2 document derived from the routes themselves —
@@ -245,12 +245,13 @@ One consequence worth noticing:
 
 ## Auth
 
-Two schemes, deliberately segregated:
+Two schemes guard routes, deliberately segregated, and a third signs users in:
 
-| Scheme                 | Covers                                    | How a route selects it                                         |
-| ---------------------- | ----------------------------------------- | -------------------------------------------------------------- |
-| **GitHub** (OAuth 2.0) | every application route                   | it is the **default** — no route names a scheme                |
-| **Basic**              | `/docs`, `/openapi.json`, `/openapi.yaml` | `.secure(s => s.schemes('Basic'))`, the one scheme-naming site |
+| Scheme                 | Covers                                    | How a route selects it                                                           |
+| ---------------------- | ----------------------------------------- | -------------------------------------------------------------------------------- |
+| **Cookie**             | every application route                   | it holds the session and is the **default** — no route names a scheme            |
+| **GitHub** (OAuth 2.0) | the sign-in, at `/login/github`           | it signs users in to Cookie and is the **default challenge** for anonymous calls |
+| **Basic**              | `/docs`, `/openapi.json`, `/openapi.yaml` | `.secure(s => s.schemes('Basic'))`, the one scheme-naming site                   |
 
 A route accepts **only** the schemes it names. So a signed-in GitHub session does not open the documentation, and
 Basic credentials do not authenticate the API — which is what makes the split real rather than cosmetic.

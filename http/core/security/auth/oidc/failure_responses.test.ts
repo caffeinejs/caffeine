@@ -77,18 +77,22 @@ function application(onFail?: (ctx: IContext, error: Error) => void, logged: Log
     .logger(b => b.use(recordTo(logged)))
     .install(
       Authentication(auth =>
-        auth.addOIDC('Provider', o => {
-          o.clientID('client')
-            .clientSecret('client-secret')
-            .sessionSecret(SESSION_SECRET)
-            .callbackURL('https://app.example.com/oidc/callback')
-            .discoveryURL(ISSUER)
-            .issuer(ISSUER)
+        auth
+          .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
+          .addOIDC('Provider', o => {
+            o.clientID('client')
+              .clientSecret('client-secret')
+              .sessionSecret(SESSION_SECRET)
+              .callbackURL('https://app.example.com/oidc/callback')
+              .discoveryURL(ISSUER)
+              .issuer(ISSUER)
 
-          if (onFail !== undefined) {
-            o.onFail(onFail)
-          }
-        }),
+            if (onFail !== undefined) {
+              o.onFail(onFail)
+            }
+          })
+          .default('Cookie')
+          .defaultChallenge('Provider'),
       ),
     )
     .use(authentication())

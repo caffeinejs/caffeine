@@ -5,6 +5,7 @@ import type { JWTVerifyGetKey } from 'jose'
 
 import type { IContext } from '../../../../context.js'
 import { Claim } from '../../identity.js'
+import { ErrAuthSessionStoreUnavailable } from '../errors.js'
 import { basicAuthHeader, type TokenEndpointAuthMethod } from '../internal/remote/client_auth.js'
 import { redactPii, redactPiiList } from '../internal/remote/pii.js'
 import { selectPKCEMethod } from '../internal/remote/pkce.js'
@@ -16,7 +17,7 @@ import { REGISTERED_CLAIMS } from '../registered_claims.js'
 import { assertAccessTokenHash } from './_at_hash.js'
 import { fetchDiscovery } from './discovery.js'
 import type { OIDCDiscoveryDocument } from './discovery.js'
-import { ErrOIDCCallback, ErrOIDCConfiguration, ErrOIDCDiscovery, ErrOIDCSession } from './errors.js'
+import { ErrOIDCCallback, ErrOIDCConfiguration, ErrOIDCDiscovery } from './errors.js'
 import { resolveOIDCOptions } from './options.js'
 import type { OIDCAuthenticationOptions, OIDCTokens, ResolvedOIDCAuthenticationOptions } from './options.js'
 
@@ -40,7 +41,6 @@ export interface OAuthCallbackHandler {
   readonly callbackPath: string
   readonly loginPath: string
   readonly schemeName: string
-  readonly sessionCookieName: string
   readonly stateCookieName: string
   processCallback(ctx: IContext): Promise<void>
   startSignIn(ctx: IContext): Promise<void>
@@ -53,14 +53,6 @@ export interface OIDCHandlerEntry {
 
 export interface OIDCMeta {
   handlers: OIDCHandlerEntry[]
-  /**
-   * OAuth strategies that no request can reach unless a route names them.
-   *
-   * The builder can tell which strategies are neither the default nor selectable through a Forward
-   * default, but not which routes name schemes — only the router phase sees those. So it reports the
-   * candidates and the configurer, which does see the routes, decides whether any are genuinely dead.
-   */
-  unreachableCandidates: string[]
 }
 
 /**
@@ -88,10 +80,6 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
 
   protected override callbackError(message: string): Error {
     return new ErrOIDCCallback(errMessage(message).reference('@caffeinejs/http', ErrOIDCCallback).build())
-  }
-
-  protected override sessionError(message: string): Error {
-    return new ErrOIDCSession(errMessage(message).reference('@caffeinejs/http', ErrOIDCSession).build())
   }
 
   // ---------------------------------------------------------------- protocol seams
@@ -263,13 +251,8 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
       this.options.claimActions?.remove,
     )
 
-    // `payload.sub` rather than a mapped claim — a claimMapper may legitimately drop it, and
-    // without a subject the session could never be revoked by user.
-    return {
-      claims,
-      subject: payload.sub,
-      tokens: this.options.saveTokens ? tokens : undefined,
-    }
+    // `payload.sub` rather than a mapped claim — a claimMapper may legitimately drop it.
+    return { claims, subject: payload.sub, tokens }
   }
 
   /**
@@ -280,22 +263,36 @@ export class OIDCAuthenticationHandler extends RemoteAuthenticationHandler<Resol
    * believing they signed out — on a shared machine, the next person is one click from their
    * account.
    *
-   * The local session is dropped first: if the redirect fails or the user abandons it midway,
-   * the outcome is a signed-out user, not a live session and a false sense of security.
+   * The local session — the one this strategy signed in to its sign-in scheme — is dropped first: if the redirect
+   * fails or the user abandons it midway, the outcome is a signed-out user, not a live session and a false sense of
+   * security.
+   *
+   * Only this strategy's own session is ended here. A session another scheme signed in, or one that cannot be read,
+   * is left alone, and nobody is sent to the provider. A request with no session at all is still sent there, so a
+   * user signed out here can end the provider's session too.
    *
    * Reached through `AuthenticationService.signOut(ctx, scheme)`.
    *
    * @throws ErrOIDCConfiguration when no end-session endpoint is configured and the provider advertises none. The
    * session here is gone by then.
+   * @throws ErrAuthSessionStoreUnavailable when the sign-in scheme's session store cannot be read: nothing is ended,
+   * and nobody is sent to the provider.
    */
   override async signOut(ctx: IContext): Promise<void> {
-    // Read the id_token before revoking — revocation is what makes the ticket unreachable.
-    const idToken = (await this.currentTicket(ctx))?.tokens?.idToken
+    const { result, ours } = await this.issuedHere(ctx)
+    if (result.error instanceof ErrAuthSessionStoreUnavailable) {
+      throw result.error
+    }
+    if (result.error !== undefined || (result.succeeded && !ours)) {
+      return
+    }
 
-    // Local sign-out first and unconditionally, as the doc above promises. Whatever happens
-    // resolving the provider endpoint below, the session on this side is already gone: a
-    // provider whose discovery endpoint is down must never be the reason a user stays signed
-    // in here.
+    // Read before revoking — revocation is what makes the session unreachable.
+    const idToken = ours ? result.ticket!.properties?.tokens?.idToken : undefined
+
+    // Local sign-out first, as the doc above promises. Whatever happens resolving the provider endpoint below, the
+    // session on this side is already gone: a provider whose discovery endpoint is down must never be the reason a
+    // user stays signed in here.
     await this.revoke(ctx)
 
     // Prefer the explicitly configured endpoint, and only reach for discovery when it is

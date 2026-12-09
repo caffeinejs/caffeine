@@ -36,6 +36,8 @@ export interface SeriesTokenRecord {
   previousTokenHash?: string
   /** When {@link previousTokenHash} was superseded, epoch seconds. */
   rotatedAt?: number
+  /** The `securityStamp` of the user the series was issued for, when its principal carried one. */
+  securityStamp?: string
 }
 
 /** What one rotation writes. Grouped, not positional: four bare arguments invite transposition. */
@@ -51,6 +53,10 @@ export interface SeriesTokenRotation {
  *
  * No production implementation ships with this package, deliberately: an in-process store is a footgun once there
  * is more than one instance. Supply one backed by whatever the deployment already shares — Redis, a database.
+ *
+ * Implementations must keep every field of a record: `create` and `findBySeries` round-trip it, `securityStamp`
+ * included, and `rotate` leaves the fields it is not given as they were. The stored stamp is what a restore or a
+ * refresh compares with the user's current one.
  */
 export abstract class SeriesTokenStore {
   /** Persists a freshly minted series. */

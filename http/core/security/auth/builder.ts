@@ -31,7 +31,8 @@ import type { AuthSchemeDescriptor, AuthSchemeFlows } from './descriptor.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from './errors.js'
 import { ForwardAuthenticationHandler } from './forward/forward.js'
 import { AuthenticationGates } from './gates.js'
-import type { AuthenticationHandler } from './handler.js'
+import { type AuthenticationHandler, isSignInHandler } from './handler.js'
+import { RemoteAuthenticationHandler } from './internal/remote/remote.js'
 import { JWTAuthenticationHandler } from './jwt/jwt.js'
 import { JWTAuthenticationOptionsBuilder } from './jwt/jwt_options.js'
 import { JWTService } from './jwt/jwt_service.js'
@@ -78,11 +79,19 @@ interface SchemeRegistration {
 
 interface BuiltScheme {
   handler: AuthenticationHandler
-  /** How the scheme expects its credential, for whoever documents the routes it protects. */
-  descriptor: AuthSchemeDescriptor
+  /**
+   * How the scheme expects its credential, for whoever documents the routes it protects. Unset for the OAuth-family
+   * kinds, whose credential is their sign-in scheme's, known only once the defaults resolve.
+   */
+  descriptor?: AuthSchemeDescriptor
+  /** How an OAuth-family strategy's sign-in is obtained, which its descriptor carries on top of its sign-in scheme's. */
+  obtainedBy?: ObtainedBy
   /** Set by the OAuth-family kinds: they answer on a callback route, which the server has to register. */
   callback?: OAuthCallbackHandler
 }
+
+/** The part of a descriptor that says how a credential is obtained rather than how it travels. */
+type ObtainedBy = Pick<AuthSchemeDescriptor, 'flows' | 'openIdConnectURL'>
 
 /** What building one kind of scheme takes: the options builder it starts from, the configuration it accepts, and
  * the handler its options make. */
@@ -154,7 +163,7 @@ const OIDC_KIND: SchemeKindSpec<OIDCAuthenticationOptionsBuilder, OIDCSchemeConf
         ? { openIdConnectURL: resolved.discoveryURL }
         : { flows: authorizationCodeFlow(resolved.authorizationEndpoint, resolved.tokenEndpoint, resolved.scopes) }
 
-    return { handler, callback: handler, descriptor: sessionCookieScheme(handler, obtainedBy) }
+    return { handler, callback: handler, obtainedBy }
   },
 }
 
@@ -181,9 +190,7 @@ function oauthKind(
       return {
         handler,
         callback: handler,
-        descriptor: sessionCookieScheme(handler, {
-          flows: authorizationCodeFlow(authorizationEndpoint, tokenEndpoint, scopes),
-        }),
+        obtainedBy: { flows: authorizationCodeFlow(authorizationEndpoint, tokenEndpoint, scopes) },
       }
     },
   }
@@ -198,6 +205,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   // How each scheme expects credentials, recorded here because this is the one place that knows: `addStrategy`
   // receives a handler it cannot interrogate, and by configure time everything is a Provider wrapper.
   readonly #descriptors: Map<string, AuthSchemeDescriptor> = new Map()
+  // How each OAuth-family strategy's sign-in is obtained, kept until its sign-in scheme is known.
+  readonly #obtainedBy: Map<string, ObtainedBy> = new Map()
   // Declared but not yet built, in call order — the order the schemes are registered in still decides which is
   // the implicit default when only one exists.
   readonly #registrations: SchemeRegistration[] = []
@@ -489,7 +498,12 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     for (const registration of this.#registrations) {
       const built = registration.build(this.#config?.schemes?.[registration.name])
 
-      this.#describe(registration.name, built.descriptor)
+      if (built.descriptor !== undefined) {
+        this.#describe(registration.name, built.descriptor)
+      }
+      if (built.obtainedBy !== undefined) {
+        this.#obtainedBy.set(registration.name, built.obtainedBy)
+      }
       this.#schemes.set(registration.name, built.handler)
 
       if (built.callback !== undefined) {
@@ -507,6 +521,15 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#credentials !== undefined && this.#config?.credentials !== undefined) {
       this.#credentials = { ...this.#credentials, ...stripUndefined(this.#config.credentials) }
     }
+  }
+
+  /**
+   * The claim type the application's own users' roles are read with, whichever way they sign in: password, a linked
+   * provider login, or a remember-me restore. `credentials.roleClaimType` from configuration or `addCredentials(...)`,
+   * even when no password sign-in is registered.
+   */
+  #localRoleClaimType(): string {
+    return this.#credentials?.roleClaimType ?? this.#config?.credentials?.roleClaimType ?? 'roles'
   }
 
   #doConfigure(kit: FeatureConfigureKit<C>): void {
@@ -600,7 +623,14 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
         keyOrHandler.setRememberDeps(
           wrapLazily<RememberMeTokenStore>(kit.container, RememberMeTokenStore),
           wrapLazily<UserProvider>(kit.container, UserProvider),
+          this.#localRoleClaimType(),
         )
+      }
+
+      // A strategy that signs in the application's own users looks them up through the bound user provider, and reads
+      // their roles the way password sign-in does.
+      if (keyOrHandler instanceof RemoteAuthenticationHandler && keyOrHandler.options.localUsers) {
+        keyOrHandler.setUserProvider(wrapLazily<UserProvider>(kit.container, UserProvider), this.#localRoleClaimType())
       }
     }
 
@@ -670,7 +700,6 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
 
       const meta: OIDCMeta = {
         handlers: this.#oidcHandlers.map(h => ({ callbackPath: h.callbackPath, handler: h })),
-        unreachableCandidates: this.#unreachableCandidates(defaultScheme),
       }
 
       // Bound only here, so "no OIDC strategy was configured" is expressed as the binding not existing rather
@@ -678,15 +707,93 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       // through the ref.
       kit.container.bind(OIDCRoutesRef, t => t.toValue(new OIDCRoutesRef(meta)).internal())
     }
+
+    this.#wireSignIn(service, schemeProvider, defaultScheme)
   }
 
   /**
-   * Rejects configurations where two OIDC strategies would collide or one would be unreachable.
+   * Gives every OAuth-family strategy the scheme its callback signs users in to — its `signInScheme`, or else the
+   * default authenticate scheme — and describes the strategy by that scheme's credential.
+   *
+   * A strategy keeps no session of its own, so one whose sign-in scheme cannot keep one would sign nobody in: refused
+   * here, before any request. A scheme registered by container key cannot be looked at yet, and is checked by the
+   * strategy on first use.
+   *
+   * @throws ErrAuthSchemeNotFound when the sign-in scheme is not registered.
+   * @throws ErrAuthConfiguration when the sign-in scheme forwards or keeps no session, or when the strategy saves
+   * tokens and its cookie sign-in scheme has no session store.
+   */
+  #wireSignIn(
+    service: AuthenticationService,
+    schemeProvider: AuthenticationSchemeProvider,
+    defaultScheme: string,
+  ): void {
+    for (const [strategyName, strategy] of this.#schemes) {
+      if (!(strategy instanceof RemoteAuthenticationHandler)) {
+        continue
+      }
+
+      const name = strategy.options.signInScheme ?? defaultScheme
+      if (!this.#schemes.has(name)) {
+        throw new ErrAuthSchemeNotFound(name, [...this.#schemes.keys()])
+      }
+
+      const target = this.#schemes.get(name)
+      if (!isValidKey(target)) {
+        const reason =
+          target instanceof ForwardAuthenticationHandler
+            ? 'it forwards to a scheme chosen per request'
+            : isSignInHandler(target)
+              ? undefined
+              : 'it keeps no session'
+
+        if (reason !== undefined) {
+          throw new ErrAuthConfiguration(
+            errMessage(
+              `Cannot configure authentication: OAuth strategy "${strategyName}" cannot sign in to "${name}": ${reason}`,
+            )
+              .solutions(
+                'Name a cookie scheme with "signInScheme(...)" on the strategy',
+                'Or register one with "addCookie(...)" and make it the default with "default(...)"',
+              )
+              .reference('@caffeinejs/http', ErrAuthConfiguration)
+              .build(),
+          )
+        }
+      }
+
+      if (
+        strategy.options.saveTokens &&
+        target instanceof CookieAuthenticationHandler &&
+        target.options.sessionStore === undefined
+      ) {
+        throw new ErrAuthConfiguration(
+          errMessage(
+            `Cannot configure authentication: OAuth strategy "${strategyName}" saves tokens, but its sign-in scheme "${name}" has no session store`,
+          )
+            .solutions(`Give "${name}" a store with "sessionStore(...)"`, 'Or turn "saveTokens" off')
+            .reference('@caffeinejs/http', ErrAuthConfiguration)
+            .build(),
+        )
+      }
+
+      strategy.setSignIn(service, name, schemeProvider.schemeFor(name)!)
+
+      // The strategy's credential is its sign-in scheme's; how one is obtained rides along. A sign-in scheme that
+      // says nothing of itself still leaves a cookie credential, so a gate refuses a server whose cookies are off.
+      this.#describe(strategyName, {
+        ...(this.#descriptors.get(name) ?? { kind: 'apiKey', in: 'cookie' }),
+        ...this.#obtainedBy.get(strategyName),
+      })
+    }
+  }
+
+  /**
+   * Rejects configurations where two OIDC strategies would collide.
    *
    * Every check here is for a failure that is silent at runtime: colliding cookies look like
-   * random logouts, a duplicate callback path resolves to whichever route registered first,
-   * and a second strategy that is never the default simply never authenticates anyone. All of
-   * them are cheap to detect at startup and expensive to diagnose in production.
+   * failed sign-ins, and a duplicate callback path resolves to whichever route registered first.
+   * Both are cheap to detect at startup and expensive to diagnose in production.
    *
    * Note that two strategies sharing an *issuer* is allowed: one identity provider with two
    * client registrations is a normal setup, and it is safe once cookies, callback paths and
@@ -723,21 +830,12 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
         owners.set(value, handler.schemeName)
       }
     }
-
-    // Registering several OAuth strategies without a Forward default used to be rejected outright, on the
-    // grounds that the pipeline authenticates the default scheme only and every other strategy would be
-    // dead weight. That stopped being true once a route could name its own schemes: `/login/google` and
-    // `/login/github`, each naming one, is a perfectly good configuration.
-    //
-    // The underlying hazard is still real, so it is still reported — just as what it actually is, a
-    // strategy nothing can reach, rather than as a demand for a particular default. Forward remains the
-    // way to choose per request when routes do not name schemes themselves.
   }
 
   /**
    * Rejects two schemes writing cookies of one name, whatever their kinds: each would overwrite the other's, which
    * reads as random sign-outs. A cookie scheme writes its session cookie, and its remember-me cookie when that is on;
-   * an OAuth-family strategy writes its session cookie and a family of state cookies under one name.
+   * an OAuth-family strategy writes a family of state cookies under one name.
    *
    * An OAuth-family handler the application builds and hands to `addStrategy` is not checked: it gets no sign-in or
    * callback route either, so it never signs anyone in.
@@ -771,24 +869,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     for (const handler of this.#oidcHandlers) {
-      claim(cookies, handler.schemeName, 'session cookie name', handler.sessionCookieName)
       claim(states, handler.schemeName, 'state cookie name', handler.stateCookieName)
     }
-  }
-
-  /**
-   * OAuth strategies that no request can reach unless a route names them.
-   *
-   * A Forward default can select any scheme per request, so it makes all of them reachable. Otherwise the
-   * pipeline authenticates the default only, and everything else depends on a route naming it — which the
-   * builder cannot see. See {@link OIDCMeta.unreachableCandidates}.
-   */
-  #unreachableCandidates(defaultScheme: string): string[] {
-    if (this.#schemes.get(defaultScheme) instanceof ForwardAuthenticationHandler) {
-      return []
-    }
-
-    return this.#oidcHandlers.map(handler => handler.schemeName).filter(name => name !== defaultScheme)
   }
 }
 
@@ -841,24 +923,4 @@ function authorizationCodeFlow(
       scopes: scopes ?? [],
     },
   }
-}
-
-/**
- * Describes an OAuth-family strategy by the transport it actually accepts.
- *
- * Every strategy in this family ends its sign-in by sealing a session into a cookie, and `authenticate()`
- * reads that cookie and nothing else — never an `Authorization` header. So the transport is an API key in a
- * cookie. Describing it as `oauth2` instead promises consumers a bearer token the handler would reject, and
- * a documentation UI acting on that promise runs the browser-side token exchange, which providers refuse
- * cross-origin anyway: the visible failure is a CORS error, and the invisible one is that the token it was
- * trying to obtain would not have authenticated anything.
- *
- * The sign-in is not lost. It rides along in `flows` or `openIdConnectURL`, which say how the credential is
- * obtained rather than how it travels.
- */
-function sessionCookieScheme(
-  handler: { readonly sessionCookieName: string },
-  obtainedBy: Pick<AuthSchemeDescriptor, 'flows' | 'openIdConnectURL'>,
-): AuthSchemeDescriptor {
-  return { kind: 'apiKey', in: 'cookie', name: handler.sessionCookieName, ...obtainedBy }
 }

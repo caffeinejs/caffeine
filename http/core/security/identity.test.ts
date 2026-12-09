@@ -39,6 +39,16 @@ describe('Identity', () => {
     expect(identity.claims).toHaveLength(3)
   })
 
+  // The stamp proves the identity came from a user record: a copy with other claims still came from it.
+  it('keeps its security stamp, apart from its claims, in every identity it answers with', () => {
+    const identity = new Identity('test', true, [claim('sub', 'u1'), claim('scope', 'a')], 'roles', 'stamp-1')
+
+    expect(identity.securityStamp).toBe('stamp-1')
+    expect(identity.withClaims(claim('email', 'a@b.c')).securityStamp).toBe('stamp-1')
+    expect(identity.withoutClaims(c => c.type === 'scope').securityStamp).toBe('stamp-1')
+    expect(identity.claims.map(c => c.value)).toEqual(['u1', 'a'])
+  })
+
   it('cannot be changed through the claims it hands out, nor through the array it was given', () => {
     const given = [claim('sub', 'u1')]
     const identity = new Identity('test', true, given)

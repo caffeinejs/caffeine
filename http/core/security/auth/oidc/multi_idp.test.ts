@@ -1,24 +1,17 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
-import { contextKey } from '@caffeinejs/di'
 import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
 import type { HTTPSetupContext } from '../../../../plugin.js'
-import { PluginSlot } from '../../../../plugin_slot.js'
-import type { HookBatch } from '../../../lifecycle/batch.js'
-import { findMyWayMatcher } from '../../../matcher/find_my_way.js'
-import { useEntry } from '../../../middleware/use_list.js'
-import { Claim } from '../../index.js'
+import { Claim, Identity, Principal } from '../../identity.js'
 import { AuthenticationBuilder } from '../builder.js'
 import { ForwardAuthenticationHandler } from '../forward/forward.js'
 import { sanitizeSchemeName } from '../internal/remote/config.js'
-import { claimsToSession, encodeSession } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
-import { nowSeconds } from '../internal/series_token.js'
+import { wireSignIn } from '../sign_in.testkit.js'
+import { AuthenticationTicket } from '../ticket.js'
 import { OIDCAuthenticationHandler } from './oidc.js'
-import { OIDCRoutesRef } from './oidc_routes_ref.js'
 import { resolveOIDCOptions } from './options.js'
-import { mountOIDCRoutes } from './routes.js'
 
 const SESSION_SECRET = 'multi-idp-test-secret-at-least-32ch!!'
 const GOOGLE = 'https://accounts.google.example.com'
@@ -44,10 +37,12 @@ function makeCtx(cookies: Record<string, string> = {}) {
       query: (key?: string) => (key === undefined ? {} : undefined),
       header: () => undefined,
     },
+    signal: new AbortController().signal,
     cookie: vi.fn().mockReturnThis(),
     deleteCookie: vi.fn().mockReturnThis(),
     redirect: vi.fn().mockReturnThis(),
     status: vi.fn().mockReturnThis(),
+    header: vi.fn().mockReturnThis(),
   } as unknown as IContext
 }
 
@@ -79,65 +74,7 @@ async function configure(build: (b: AuthenticationBuilder) => void): Promise<voi
 }
 
 /**
- * Runs what configuring OIDC produced and collects the warnings it emitted.
- *
- * An unreachable strategy is only ever observable as a warning, so the routes the configure step bound through
- * {@link OIDCRoutesRef} are mounted against a setup-context double and the logger's warnings are captured — the
- * same thing an application would see in its log.
- */
-async function configureAndCollectWarnings(
-  build: (b: AuthenticationBuilder) => void,
-  scope: 'server' | 'router' = 'server',
-): Promise<string[]> {
-  const builder = new AuthenticationBuilder()
-  build(builder)
-  const { kit, bound } = makeKit()
-  await builder[kFeatureConfigure](kit)
-
-  const ref = bound.get(OIDCRoutesRef) as OIDCRoutesRef | undefined
-  if (ref === undefined) {
-    return []
-  }
-
-  // The warning is decided in `onReady`, once routes have registered, so the double runs those hooks. No route
-  // registers here, which is what leaves a non-default strategy unreachable. A router's slot sits in its server's.
-  const slot = scope === 'server' ? new PluginSlot() : new PluginSlot('', new PluginSlot())
-  slot.forServer({
-    name: undefined,
-    basePath: '',
-    matcher: findMyWayMatcher,
-    address: () => undefined,
-    contextKey: contextKey<IContext>('test'),
-  })
-  const warn = vi.fn()
-  const context = { logger: { warn, error: vi.fn() }, server: slot } as unknown as HTTPSetupContext
-  const meta = ref.meta
-
-  const batches: HookBatch[] = []
-  await slot.resolve(
-    [
-      useEntry(
-        undefined,
-        { register: (registering: HTTPSetupContext) => mountOIDCRoutes(registering, meta) },
-        undefined,
-        false,
-      ),
-    ],
-    context,
-    'here',
-    batch => batches.push(batch),
-  )
-  for (const batch of batches) {
-    for (const onReady of batch.onReady) {
-      await onReady(batch.kit)
-    }
-  }
-
-  return warn.mock.calls.map(call => String(call[1]))
-}
-
-/**
- * T-MULTI-01 / T-MULTI-05: the isolation guarantee, stated on defaults alone.
+ * T-MULTI-05: the isolation guarantee, stated on defaults alone.
  *
  * Two strategies configured with nothing but their own client details — the same
  * `sessionSecret`, because in practice it comes from one environment variable — must not be
@@ -146,24 +83,6 @@ async function configureAndCollectWarnings(
 describe('two OIDC strategies on default configuration', () => {
   const google = new OIDCAuthenticationHandler('Google', optionsFor(GOOGLE))
   const okta = new OIDCAuthenticationHandler('Okta', optionsFor(OKTA))
-
-  it('T-MULTI-01: writes to different cookie names', () => {
-    expect(google.sessionCookieName).toBe('__Host-oidc_Google_session')
-    expect(okta.sessionCookieName).toBe('__Host-oidc_Okta_session')
-    expect(google.stateCookieName).not.toBe(okta.stateCookieName)
-  })
-
-  it("T-MULTI-05: cannot read the other strategy's session even sharing a secret", async () => {
-    const session = claimsToSession([new Claim('sub', 'u1', GOOGLE)], 'Google')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Google', nowSeconds() + 3600)
-
-    // Presented under Okta's own cookie name, so the name check cannot be what rejects it.
-    const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
-
-    expect(result.succeeded).toBe(false)
-    // The HKDF info differs, so this fails at decryption — before any payload is parsed.
-    expect(result.error).toBeInstanceOf(Error)
-  })
 
   it("T-MULTI-05: cannot read the other strategy's state cookie", async () => {
     const state = await encodeState(
@@ -197,34 +116,55 @@ describe('two OIDC strategies on default configuration', () => {
     ).resolves.not.toBe(state)
   })
 
-  it("T-MULTI-04: a session naming another scheme is not this handler's to accept", async () => {
-    // Sealed with Okta's key so it decrypts, but claiming Google inside. The payload check is
-    // the backstop for a deployment that shares cookie names between strategies.
-    const session = claimsToSession([new Claim('sub', 'u1', GOOGLE)], 'Google')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', nowSeconds() + 3600)
+  // Both sign in to one cookie scheme, which holds one session per browser: what is in it is whoever signed in last,
+  // and only that strategy takes it for its own.
+  it('each strategy accepts only the sessions it signed in', async () => {
+    const asGoogle = wireSignIn(google)
+    const asOkta = wireSignIn(okta)
+    const sessionCookie = asGoogle.cookie.options.cookieName!
 
-    const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
+    /** The cookie the sign-in of `strategy` leaves in the browser. */
+    async function signedInBy(strategy: OIDCAuthenticationHandler, wired: typeof asGoogle, issuer: string) {
+      const login = makeCtx()
+      const principal = new Principal(
+        true,
+        new Identity(strategy.schemeName, true, [new Claim('sub', 'u1', issuer)], 'roles'),
+      )
+      await wired.service.persist(
+        login,
+        'Cookie',
+        new AuthenticationTicket(principal, strategy.schemeName, { issuingScheme: strategy.schemeName }),
+      )
 
-    expect(result.succeeded).toBe(false)
-    // none(), not fail(): it is simply not this strategy's credential.
-    expect(result.error).toBeUndefined()
-  })
+      return vi.mocked(login.cookie).mock.calls.find(call => call[0] === sessionCookie)![1] as string
+    }
 
-  it('accepts its own session', async () => {
-    const session = claimsToSession([new Claim('sub', 'u1', OKTA)], 'Okta')
-    const cookie = await encodeSession(session, SESSION_SECRET, 'Okta', nowSeconds() + 3600)
+    const fromGoogle = await signedInBy(google, asGoogle, GOOGLE)
+    const fromOkta = await signedInBy(okta, asOkta, OKTA)
 
-    const result = await okta.authenticate(makeCtx({ [okta.sessionCookieName]: cookie }))
+    const own = await asGoogle.service.authenticate(makeCtx({ [sessionCookie]: fromGoogle }), 'Google')
+    expect(own.succeeded).toBe(true)
+    expect(own.ticket!.principal.findFirst('sub')?.issuer).toBe(GOOGLE)
 
-    expect(result.succeeded).toBe(true)
-    expect(result.ticket!.principal.findFirst('sub')?.value).toBe('u1')
+    // Not its session: none(), not fail(), since it is simply not this strategy's credential.
+    const other = await asOkta.service.authenticate(makeCtx({ [sessionCookie]: fromGoogle }), 'Okta')
+    expect(other.succeeded).toBe(false)
+    expect(other.error).toBeUndefined()
+
+    const reverse = await asGoogle.service.authenticate(makeCtx({ [sessionCookie]: fromOkta }), 'Google')
+    expect(reverse.succeeded).toBe(false)
+    expect(reverse.error).toBeUndefined()
+
+    // The cookie scheme itself reads either.
+    const cookieReads = await asOkta.service.authenticate(makeCtx({ [sessionCookie]: fromGoogle }), 'Cookie')
+    expect(cookieReads.succeeded).toBe(true)
   })
 })
 
 describe('cookie name derivation', () => {
   it('sanitizes characters a cookie name cannot carry', () => {
     const handler = new OIDCAuthenticationHandler('My IdP', optionsFor(GOOGLE))
-    expect(handler.sessionCookieName).toBe('__Host-oidc_My_IdP_session')
+    expect(handler.stateCookieName).toBe('__Host-oidc_My_IdP_state')
   })
 
   it.each(['My IdP', 'a@b.c', 'ünïcode'])('always produces a legal cookie name (%j)', name => {
@@ -243,11 +183,14 @@ describe('cookie name derivation', () => {
         callbackURL: 'http://localhost:3000/cb',
       }),
     )
-    expect(handler.sessionCookieName).toBe('__oidc_Dev_session')
+    expect(handler.stateCookieName).toBe('__oidc_Dev_state')
   })
 })
 
 describe('startup validation', () => {
+  /** The cookie scheme the strategies sign in to. */
+  const addCookie = (b: AuthenticationBuilder) => b.addCookie(o => o.sessionSecret(SESSION_SECRET).secure(false))
+
   const addOIDC = (b: AuthenticationBuilder, name: string, issuer: string, overrides = {}) =>
     b.addOIDC(name, o => {
       const opts = optionsFor(issuer, overrides)
@@ -257,9 +200,7 @@ describe('startup validation', () => {
         .callbackURL(opts.callbackURL)
         .discoveryURL(opts.discoveryURL)
         .issuer(opts.issuer)
-      if ('sessionCookieName' in opts) {
-        o.sessionCookieName(opts.sessionCookieName as string)
-      }
+        .signInScheme('Cookie')
       if ('loginPath' in opts) {
         o.loginPath(opts.loginPath as string)
       }
@@ -268,6 +209,7 @@ describe('startup validation', () => {
   it('T-MULTI-02: rejects two strategies sharing a callback path', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
         addOIDC(b, 'Okta', OKTA, { callbackURL: 'https://app.example.com/auth/google' })
         b.forward('auth', () => 'Google').default('auth')
@@ -275,21 +217,12 @@ describe('startup validation', () => {
     ).rejects.toThrow(/share the callbackPath/)
   })
 
-  it('rejects two strategies sharing an explicit session cookie name', async () => {
-    await expect(
-      configure(b => {
-        addOIDC(b, 'Google', GOOGLE, { sessionCookieName: 'shared' })
-        addOIDC(b, 'Okta', OKTA, { sessionCookieName: 'shared' })
-        b.forward('auth', () => 'Google').default('auth')
-      }),
-    ).rejects.toThrow(/share the session cookie name "shared"/)
-  })
-
   // Each strategy answers on two paths, and both are routes. Left to the server, a collision is reported as a
   // duplicate route, which names neither strategy nor the option that caused it.
   it('rejects two strategies sharing a sign-in path', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE, { loginPath: '/signin' })
         addOIDC(b, 'Okta', OKTA, { loginPath: '/signin' })
         b.forward('auth', () => 'Google').default('auth')
@@ -300,6 +233,7 @@ describe('startup validation', () => {
   it("rejects a sign-in path that is another strategy's callback path", async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
         addOIDC(b, 'Okta', OKTA, { loginPath: '/auth/google' })
         b.forward('auth', () => 'Google').default('auth')
@@ -319,15 +253,6 @@ describe('startup validation', () => {
     ).rejects.toThrow(/"Site" and "Admin" share the session cookie name "caf.session"/)
   })
 
-  it('rejects a cookie scheme and an OIDC strategy on one session cookie name', async () => {
-    await expect(
-      configure(b => {
-        b.addCookie('Site', o => o.sessionSecret('session-secret-at-least-32-chars-long!!').cookieName('shared'))
-        addOIDC(b, 'Google', GOOGLE, { sessionCookieName: 'shared' })
-      }),
-    ).rejects.toThrow(/"Site" and "Google" share the session cookie name "shared"/)
-  })
-
   it("rejects a remember-me cookie on another scheme's session cookie name", async () => {
     const SECRET = 'session-secret-at-least-32-chars-long!!'
 
@@ -339,67 +264,24 @@ describe('startup validation', () => {
     ).rejects.toThrow(/"Site" and "Admin" share the session cookie name "admin.session"/)
   })
 
-  it('names both offending strategies', async () => {
-    await expect(
-      configure(b => {
-        addOIDC(b, 'Google', GOOGLE, { sessionCookieName: 'shared' })
-        addOIDC(b, 'Okta', OKTA, { sessionCookieName: 'shared' })
-        b.forward('auth', () => 'Google').default('auth')
-      }),
-    ).rejects.toThrow(/"Google" and "Okta"/)
-  })
-
   // Previously rejected outright, on the grounds that only the default scheme is authenticated. That
   // stopped being true once a route could name its own schemes — `/login/google` and `/login/okta`, each
-  // naming one, is a working configuration. A strategy nothing reaches is
-  // still reported, but as a start-up warning from the configurer that can actually see the routes.
+  // naming one, is a working configuration. The strategies only sign users in, to the cookie scheme that is the default.
   it('T-MULTI-07: accepts several OIDC strategies without a Forward default', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
         addOIDC(b, 'Okta', OKTA)
-        b.default('Google')
+        b.default('Cookie')
       }),
     ).resolves.toBeUndefined()
-  })
-
-  it('T-MULTI-07b: reports the strategies that no request could reach', async () => {
-    const warnings = await configureAndCollectWarnings(b => {
-      addOIDC(b, 'Google', GOOGLE)
-      addOIDC(b, 'Okta', OKTA)
-      b.default('Google')
-    })
-
-    // Google is the default; Okta depends on a route naming it, which the builder cannot see.
-    expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain('"Okta" can never authenticate a request')
-  })
-
-  it('T-MULTI-07c: reports nothing when a Forward default can select any of them', async () => {
-    const warnings = await configureAndCollectWarnings(b => {
-      addOIDC(b, 'Google', GOOGLE)
-      addOIDC(b, 'Okta', OKTA)
-      b.forward('auth', () => 'Google').default('auth')
-    })
-
-    expect(warnings).toEqual([])
-  })
-
-  // A gate on a router sees the routes of that router alone, whatever its path: a route of another names a scheme it
-  // cannot see.
-  it('T-MULTI-07d: leaves the warning to a gate on a server', async () => {
-    const warnings = await configureAndCollectWarnings(b => {
-      addOIDC(b, 'Google', GOOGLE)
-      addOIDC(b, 'Okta', OKTA)
-      b.default('Google')
-    }, 'router')
-
-    expect(warnings).toEqual([])
   })
 
   it('T-MULTI-08: accepts several OIDC strategies behind a Forward default', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
         addOIDC(b, 'Okta', OKTA)
         b.forward('auth', () => 'Google').default('auth')
@@ -412,6 +294,7 @@ describe('startup validation', () => {
   it('T-MULTI-08b: rejects a default scheme that names no registered strategy', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
         addOIDC(b, 'Okta', OKTA)
         b.forward('auth', () => 'Google').default('AuthTypo')
@@ -425,6 +308,7 @@ describe('startup validation', () => {
   it('T-MULTI-08c: rejects two OAuth strategies sharing a name', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Duplicate', GOOGLE)
         addOIDC(b, 'Duplicate', OKTA, { callbackURL: 'https://app.example.com/auth/okta' })
         b.forward('auth', () => 'Duplicate').default('auth')
@@ -435,8 +319,9 @@ describe('startup validation', () => {
   it('does not require Forward for a single OIDC strategy', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         addOIDC(b, 'Google', GOOGLE)
-        b.default('Google')
+        b.default('Cookie')
       }),
     ).resolves.toBeUndefined()
   })
@@ -452,6 +337,7 @@ describe('startup validation', () => {
   it('T-MULTI-09: allows two strategies against the same issuer', async () => {
     await expect(
       configure(b => {
+        addCookie(b)
         b.addOIDC('Users', o =>
           o
             .clientID('users-client')
@@ -459,7 +345,8 @@ describe('startup validation', () => {
             .sessionSecret(SESSION_SECRET)
             .callbackURL('https://app.example.com/auth/users')
             .discoveryURL(GOOGLE)
-            .issuer(GOOGLE),
+            .issuer(GOOGLE)
+            .signInScheme('Cookie'),
         )
         b.addOIDC('Admins', o =>
           o
@@ -468,7 +355,8 @@ describe('startup validation', () => {
             .sessionSecret(SESSION_SECRET)
             .callbackURL('https://app.example.com/auth/admins')
             .discoveryURL(GOOGLE)
-            .issuer(GOOGLE),
+            .issuer(GOOGLE)
+            .signInScheme('Cookie'),
         )
         b.forward('auth', () => 'Users').default('auth')
       }),

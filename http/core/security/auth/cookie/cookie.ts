@@ -1,11 +1,15 @@
+import { randomBytes } from 'node:crypto'
+
 import type { Provider } from '@caffeinejs/di'
 import { type Duration, Second, truncate } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../../../context.js'
 import type { CookieSerializeOptions } from '../../../cookie/options.js'
 import { Claim, Identity, Principal } from '../../identity.js'
-import { buildCredentialPrincipal, type UserProvider } from '../credentials/index.js'
-import { BaseAuthenticationHandler } from '../handler.js'
+import { buildCredentialPrincipal, hasCurrentStamp, type UserProvider } from '../credentials/index.js'
+import { ErrAuthConfiguration, ErrAuthSessionStoreUnavailable } from '../errors.js'
+import { BaseAuthenticationHandler, type SignInAuthenticationHandler } from '../handler.js'
 import { noStore } from '../internal/no_store.js'
 import {
   challengeHeaders,
@@ -13,7 +17,7 @@ import {
   returnTargetOf,
   shouldRedirectChallenge,
 } from '../internal/remote/config.js'
-import { sealingSecrets, type OpenedJWT, type SealingSecret } from '../internal/sealed_jwt.js'
+import { sealingSecrets, type SealingSecret } from '../internal/sealed_jwt.js'
 import {
   newSeriesToken,
   nowSeconds,
@@ -22,9 +26,15 @@ import {
   rotateSeriesToken,
   type SeriesTokenPolicy,
 } from '../internal/series_token.js'
-import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket } from '../ticket.js'
-import { openSession, sealSession } from './_session_cookie.js'
+import {
+  AuthenticateResult,
+  type AuthenticationProperties,
+  AuthenticationTicket,
+  type RemoteAuthenticationTokens,
+} from '../ticket.js'
+import { openSession, openSessionRef, sealSession, sealSessionRef } from './_session_cookie.js'
 import type { CookieAuthenticationOptions } from './cookie_options.js'
+import { assertValidSession, type CookieSession } from './cookie_session_store.js'
 import type { RememberMeTokenStore } from './remember_me_token_store.js'
 
 /**
@@ -33,19 +43,27 @@ import type { RememberMeTokenStore } from './remember_me_token_store.js'
  */
 export const REMEMBERED_CLAIM = 'remembered'
 
-interface SealedClaim {
-  type: string
-  value: unknown
-  issuer: string
+/** A session the cookie carried, restored: what it holds, and what the cookie it came in says about it. */
+interface OpenedSession {
+  principal: Principal
+  session: CookieSession
+  /** When the cookie's token expires, in seconds since the epoch. */
+  exp: number
+  /** Whether an older secret opened the cookie, so it is sealed again with the current one. */
+  renew: boolean
+  /** The stored session's key, with a session store. */
+  key?: string
+  tokens?: RemoteAuthenticationTokens
 }
 
-interface SessionPayload {
-  scheme: string
-  claims: SealedClaim[]
-  roleClaimType: string
-  /** Whether the cookie carries `Max-Age`. Absent from a session sealed before it was recorded, which is not resealed. */
-  persistent?: boolean
-}
+/**
+ * What reading the session cookie came to. `unreadable` will never be accepted and is cleared; `missing` is a
+ * reference whose stored session is gone, left in place since a newer one may be on its way; `outage` is a store that
+ * could not answer.
+ */
+type SessionRead =
+  | { status: 'opened'; opened: OpenedSession }
+  | { status: 'unreadable' | 'missing' | 'outage'; error: Error }
 
 /**
  * Cookie session scheme, carrying the principal in an encrypted JWT.
@@ -55,9 +73,12 @@ interface SessionPayload {
  * credentials with `CredentialsService` and then persists the session via `AuthenticationService`.
  * Needs cookies on: a gate refuses to start on a server whose cookies are off.
  *
- * The session is the sealed cookie itself, so between issue and expiry nothing server-side is consulted —
- * `validatePrincipal` is the hook for applications that need a say. Durable remember-me is the one part that
- * keeps state.
+ * Without a `sessionStore` the session is the sealed cookie itself, so between issue and expiry nothing server-side is
+ * consulted — `validatePrincipal` is the hook for applications that need a say. With one, the cookie carries only the
+ * key of a session kept in the store, which can be revoked before it expires.
+ *
+ * It is the scheme an OAuth strategy signs users in to: a session restores the principal as it was persisted, its
+ * identity type and role claim type included, and remembers which scheme signed it in.
  *
  * `challenge` and `forbid` both answer a browser navigation with a redirect and everything else with a
  * status, so one scheme can serve a page and an API.
@@ -66,12 +87,18 @@ interface SessionPayload {
  * `UserProvider`), a persistent series+token credential survives session-cookie expiry, rotates on
  * each use, detects stolen-token replay, and is revocable server-side.
  */
-export class CookieAuthenticationHandler extends BaseAuthenticationHandler<CookieAuthenticationOptions> {
+export class CookieAuthenticationHandler
+  extends BaseAuthenticationHandler<CookieAuthenticationOptions>
+  implements SignInAuthenticationHandler
+{
+  readonly signsIn = true
+
   readonly #name: string
   readonly #secrets: readonly SealingSecret[]
 
   #rememberStore: Provider<RememberMeTokenStore> | undefined
   #userProvider: Provider<UserProvider> | undefined
+  #localRoleClaimType = 'roles'
 
   constructor(name: string, options: CookieAuthenticationOptions) {
     super(options)
@@ -81,11 +108,17 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
 
   /**
    * Injected at configure time (Forward/opaque-style) when durable remember-me is enabled, so the
-   * container-bound store and user provider resolve lazily.
+   * container-bound store and user provider resolve lazily. `roleClaimType` is the one every sign-in of the
+   * application's own users reads roles with, so a restored user has the roles they signed in with.
    */
-  setRememberDeps(store: Provider<RememberMeTokenStore>, userProvider: Provider<UserProvider>): void {
+  setRememberDeps(
+    store: Provider<RememberMeTokenStore>,
+    userProvider: Provider<UserProvider>,
+    roleClaimType = 'roles',
+  ): void {
     this.#rememberStore = store
     this.#userProvider = userProvider
+    this.#localRoleClaimType = roleClaimType
   }
 
   #durable(): boolean {
@@ -94,46 +127,64 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
 
   async authenticate(ctx: IContext): Promise<AuthenticateResult> {
     const raw = ctx.req.cookie(this.options.cookieName!)
-    let unreadable: Error | undefined
+    let refused: Error | undefined
 
     if (raw) {
-      let fromCookie: { principal: Principal; session: OpenedJWT<SessionPayload> } | undefined
-
-      // Only the unsealing is guarded. `validatePrincipal` runs outside it: when the application cannot tell
+      // Only the reading is guarded. `validatePrincipal` runs outside it: when the application cannot tell
       // whether a session still stands — its store is down — that is an error to surface, not a reason to treat
       // a good cookie as a forged one and quietly sign the user out.
-      try {
-        fromCookie = await this.#principalFromCookie(raw)
-      } catch (e) {
-        unreadable = e as Error
-      }
+      const read = await this.#read(raw)
 
-      if (fromCookie !== undefined) {
-        const principal = await this.#validate(ctx, fromCookie.principal)
+      if (read.status === 'opened') {
+        const { opened } = read
+        const principal = await this.#validate(ctx, opened.principal)
         if (principal) {
-          if (fromCookie.session.renew) {
-            await this.#resealSession(ctx, fromCookie.session)
+          if (opened.renew) {
+            await this.#reseal(ctx, opened)
           }
 
-          return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
+          return AuthenticateResult.success(
+            new AuthenticationTicket(principal, this.#name, {
+              issuingScheme: opened.session.issuingScheme,
+              loginSubject: opened.session.loginSubject,
+              tokens: opened.tokens,
+            }),
+          )
         }
 
-        // The hook rejected the session. Clear the cookie so the browser stops presenting a credential
-        // that will never be accepted again, then go on as if none had been sent.
-        this.#clearSessionCookie(ctx)
+        // The hook rejected the session. It goes, and the browser stops presenting a credential that will never
+        // be accepted again; then on as if none had been sent.
+        await this.#discard(ctx, opened.key)
         return AuthenticateResult.none()
       }
 
-      // Expired, tampered with, or sealed under another secret: it will never be accepted, so it goes too.
-      this.#clearSessionCookie(ctx)
-      await this.options.onFail?.(ctx, unreadable!)
+      // A store that cannot answer says nothing about the session: the request fails, and the cookie stays.
+      if (read.status === 'outage') {
+        await this.options.onFail?.(ctx, read.error)
+        return AuthenticateResult.fail(read.error)
+      }
+
+      // Expired, tampered with, or sealed under another secret: it will never be accepted, so it goes too. A
+      // reference whose session is gone stays: a sign-in may have replaced it in a response still on its way, and
+      // clearing it here could land after that response and delete the newer session.
+      if (read.status === 'unreadable') {
+        this.#clearSessionCookie(ctx)
+      }
+
+      refused = read.error
+      await this.options.onFail?.(ctx, refused)
     }
 
     if (this.#durable()) {
-      return this.#refreshFromRemember(ctx)
+      const remembered = await this.#refreshFromRemember(ctx)
+      // With no remember-me credential to restore from, a session that was refused stays refused: it says nothing of
+      // whose it was, which is not the same as no session at all.
+      return remembered.succeeded || remembered.error !== undefined || refused === undefined
+        ? remembered
+        : AuthenticateResult.fail(refused)
     }
 
-    return unreadable === undefined ? AuthenticateResult.none() : AuthenticateResult.fail(unreadable)
+    return refused === undefined ? AuthenticateResult.none() : AuthenticateResult.fail(refused)
   }
 
   /**
@@ -152,35 +203,100 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
     return validate === undefined ? principal : validate(ctx, principal)
   }
 
+  /**
+   * Signs the ticket's principal in: writes the session, and with durable remember-me and `isPersistent`, a
+   * remember-me credential.
+   *
+   * The session records the scheme that signed the user in — `properties.issuingScheme`, or else the ticket's
+   * `scheme` — and the subject that scheme knows the user by, `properties.loginSubject`, and keeps both when an
+   * authenticated ticket is persisted again.
+   *
+   * @throws ErrAuthConfiguration when the ticket carries provider tokens and the scheme has no session store: they
+   * are never written into the cookie.
+   * @throws ErrAuthConfiguration with durable remember-me and `isPersistent`, when the principal was not built from the
+   * current record of the user its `sub` names.
+   */
   override async persist(ctx: IContext, ticket: AuthenticationTicket): Promise<void> {
+    const tokens = ticket.properties?.tokens
+    if (tokens !== undefined && this.options.sessionStore === undefined) {
+      throw new ErrAuthConfiguration(
+        errMessage(
+          `Cannot persist a session in cookie scheme "${this.#name}": the ticket carries provider tokens and the scheme has no session store`,
+        )
+          .solutions(
+            'Give the cookie scheme a store with "sessionStore(...)"',
+            'Or turn "saveTokens" off on the strategy that signed the user in',
+          )
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
+    }
+
+    const issuingScheme = ticket.properties?.issuingScheme ?? ticket.scheme
+    const loginSubject = ticket.properties?.loginSubject
     // `isPersistent` is the only name for this flag: keeping a `rememberMe` alias that the type
     // rejects but the runtime honours would mean the compiler and the behaviour disagree.
     const rememberMe = ticket.properties?.isPersistent === true
 
     if (this.#durable()) {
+      // Proven before anything is written, so a refused sign-in leaves no session, no series and no cookie behind.
+      const remembered = rememberMe ? await this.#rememberedUser(ticket.principal) : undefined
+
       // Session cookie is always short (dies with the browser); the remember cookie is the persistence.
-      await this.#writeSessionCookie(ctx, ticket.principal, this.options.maxAge!, false)
-      if (rememberMe) {
-        await this.#issueRemember(ctx, ticket.principal)
+      await this.#writeSessionCookie(
+        ctx,
+        ticket.principal,
+        this.options.maxAge!,
+        false,
+        issuingScheme,
+        tokens,
+        loginSubject,
+      )
+
+      // Whoever the browser remembered is replaced by this sign-in, once it stands: left in place, their credential
+      // would sign them back in when this session ends. The cookie goes even when the request did not carry it, as a
+      // callback from another site does not: a new credential, when asked for, takes its place.
+      await this.#retireRemember(ctx)
+      if (remembered) {
+        await this.#issueRemember(ctx, remembered)
+      } else {
+        this.#clearRememberCookie(ctx)
       }
       return
     }
 
     // Stateless mode: rememberMe extends the session cookie itself into a persistent one.
     const ttl = rememberMe ? this.options.rememberMeMaxAge! : this.options.maxAge!
-    await this.#writeSessionCookie(ctx, ticket.principal, ttl, rememberMe)
+    await this.#writeSessionCookie(ctx, ticket.principal, ttl, rememberMe, issuingScheme, tokens, loginSubject)
   }
 
+  /**
+   * Signs the user out here: drops the stored session, if any, and clears the cookies.
+   *
+   * The cookies are cleared even when the session store throws, so the browser never keeps something that still
+   * looks like a session; the store's error is rethrown after, since a sign-out that did not revoke must not report
+   * success.
+   */
   override async revoke(ctx: IContext): Promise<void> {
+    let storeFailure: { error: unknown } | undefined
+    try {
+      const key = await this.#storedKey(ctx)
+      if (key !== undefined) {
+        await this.options.sessionStore!.remove(key)
+      }
+    } catch (e) {
+      storeFailure = { error: e }
+    }
+
     this.#clearSessionCookie(ctx)
 
     if (this.#durable()) {
-      const rawRemember = ctx.req.cookie(this.options.rememberMeCookieName!)
-      const parsed = rawRemember ? parseToken(rawRemember) : null
-      if (parsed) {
-        await this.#rememberStore!.get().remove(parsed.series)
-      }
+      await this.#retireRemember(ctx)
       this.#clearRememberCookie(ctx)
+    }
+
+    if (storeFailure !== undefined) {
+      throw storeFailure.error
     }
   }
 
@@ -283,70 +399,287 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
 
   // --- session cookie -------------------------------------------------------
 
-  async #principalFromCookie(raw: string): Promise<{ principal: Principal; session: OpenedJWT<SessionPayload> }> {
-    const session = await openSession<SessionPayload>(raw, this.#secrets, this.#name)
-    const payload = session.claims
-    const claims = payload.claims.map(c => new Claim(c.type, c.value, c.issuer))
-    const identity = new Identity(payload.scheme, true, claims, payload.roleClaimType ?? this.options.roleClaimType)
-    return { principal: new Principal(true, identity), session }
+  /** Reads the session the cookie carries: sealed in it, or kept in the session store under the key it seals. */
+  async #read(raw: string): Promise<SessionRead> {
+    const store = this.options.sessionStore
+
+    if (store === undefined) {
+      try {
+        const opened = await openSession<CookieSession>(raw, this.#secrets, this.#name)
+        const { principal, session } = this.#restore(opened.claims)
+        return { status: 'opened', opened: { principal, session, exp: opened.exp, renew: opened.renew } }
+      } catch (e) {
+        return { status: 'unreadable', error: e as Error }
+      }
+    }
+
+    let ref: { key: string; exp: number; renew: boolean }
+    try {
+      ref = await openSessionRef(raw, this.#secrets, this.#name)
+    } catch (e) {
+      return { status: 'unreadable', error: e as Error }
+    }
+
+    // Every path out of here other than a live session refuses it, so a store that is down or answers nonsense is
+    // never the reason someone is let in.
+    let stored: Awaited<ReturnType<typeof store.retrieve>>
+    try {
+      stored = await store.retrieve(ref.key)
+    } catch (e) {
+      return { status: 'outage', error: new ErrAuthSessionStoreUnavailable(this.#name, e) }
+    }
+
+    if (stored === undefined) {
+      return { status: 'missing', error: new Error('Cookie session was revoked or has expired') }
+    }
+
+    try {
+      const { principal, session } = this.#restore(stored.session)
+      return {
+        status: 'opened',
+        opened: { principal, session, exp: ref.exp, renew: ref.renew, key: ref.key, tokens: stored.tokens },
+      }
+    } catch (e) {
+      return { status: 'missing', error: e as Error }
+    }
   }
 
-  async #writeSessionCookie(ctx: IContext, principal: Principal, ttl: Duration, persistent: boolean): Promise<void> {
-    const payload: SessionPayload = {
-      scheme: this.#name,
-      claims: principal.claims().map(c => ({ type: c.type, value: c.value, issuer: c.issuer })),
-      roleClaimType: this.options.roleClaimType!,
+  /**
+   * Rebuilds the principal a session holds, each identity with the type and role claim type it was signed in with.
+   *
+   * @throws TypeError for a malformed session, such as one sealed before its shape changed: the user signs in again.
+   */
+  #restore(session: unknown): { principal: Principal; session: CookieSession } {
+    assertValidSession(session)
+
+    const identities = session.identities.map(
+      i =>
+        new Identity(
+          i.authenticationType,
+          i.authenticated,
+          i.claims.map(c => new Claim(c.type, c.value, c.issuer)),
+          i.roleClaimType,
+          i.securityStamp,
+        ),
+    )
+    return { principal: new Principal(session.authenticated, identities), session }
+  }
+
+  /**
+   * Writes the session of `principal`: sealed in the cookie, or kept in the session store with only its key in the
+   * cookie. Each identity keeps its type and role claim type, so the principal comes back as it was signed in.
+   */
+  async #writeSessionCookie(
+    ctx: IContext,
+    principal: Principal,
+    ttl: Duration,
+    persistent: boolean,
+    issuingScheme: string,
+    tokens?: RemoteAuthenticationTokens,
+    loginSubject?: string,
+  ): Promise<void> {
+    const identities = principal.identities.map(i => ({
+      authenticationType: i.authenticationType,
+      authenticated: i.authenticated,
+      roleClaimType: i.roleClaimType,
+      claims: i.claims.map(c => ({ type: c.type, value: c.value, issuer: c.issuer })),
+      ...(i.securityStamp === undefined ? {} : { securityStamp: i.securityStamp }),
+    }))
+    const session: CookieSession = {
+      authenticated: principal.authenticated,
+      // A principal with no identity still comes back as one of this scheme, holding no claims.
+      identities:
+        identities.length > 0
+          ? identities
+          : [
+              {
+                authenticationType: this.#name,
+                authenticated: true,
+                roleClaimType: this.options.roleClaimType!,
+                claims: [],
+              },
+            ],
       persistent,
+      issuingScheme,
+      ...(loginSubject === undefined ? {} : { loginSubject }),
     }
 
     // The token's `exp` and the cookie's `Max-Age` count whole seconds.
     const span = truncate(ttl, Second)
-    await this.#writeSealed(ctx, payload, nowSeconds() + span / Second, span)
+    const store = this.options.sessionStore
+
+    if (store === undefined) {
+      const exp = nowSeconds() + span / Second
+      const sealed = await sealSession(session as unknown as Record<string, unknown>, this.#secrets, this.#name, exp)
+      this.#setSessionCookie(ctx, sealed, persistent, span)
+      return
+    }
+
+    // Coercing a missing `sub` to '' would store a session no `removeBySubject` could ever reach.
+    const subject = principal.findFirst('sub')?.value
+    if (typeof subject !== 'string' || subject.length === 0) {
+      throw new ErrAuthConfiguration(
+        errMessage(
+          `Cannot persist a session in cookie scheme "${this.#name}": the principal has no "sub" claim, which the session store indexes by`,
+        )
+          .solutions(
+            'Keep a "sub" claim in the principal you persist',
+            'Or, signing in through an OAuth strategy, keep "sub" in its "claimMapper(...)" or return a principal with one from "onTicketReceived(...)"',
+          )
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
+    }
+
+    const previous = await this.#storedKey(ctx)
+
+    // A client that left would never receive the cookie, and the store would keep a session nobody holds.
+    ctx.signal.throwIfAborted()
+
+    // The scheme owns key generation: the key is the bearer credential for the whole session, so its entropy cannot
+    // be left to the store implementation.
+    const key = randomBytes(32).toString('base64url')
+    await store.store(key, { session, subject, tokens }, span)
+    // Counted from once the session is stored, where its lifetime in the store starts: a store slower than the lifetime
+    // would otherwise hand out a dead cookie, and removing the previous session below must not stretch it past the
+    // session it points to.
+    const exp = nowSeconds() + span / Second
+
+    // The client may have left while the session was being stored: it goes again, and the previous one stands.
+    if (ctx.signal.aborted) {
+      await store.remove(key).catch(() => undefined)
+      ctx.signal.throwIfAborted()
+    }
+
+    // Signing in again while signed in would otherwise orphan the previous session for the rest of its lifetime,
+    // leaving a revocable session nobody holds a cookie for. It goes only once its replacement is stored, so a sign-in
+    // that fails leaves the browser's session working; and the replacement goes with it if it cannot be retired.
+    if (previous !== undefined) {
+      try {
+        await store.remove(previous)
+      } catch (e) {
+        await store.remove(key).catch(() => undefined)
+        throw e
+      }
+    }
+
+    this.#setSessionCookie(ctx, await sealSessionRef(key, this.#secrets, this.#name, exp), persistent, span)
   }
 
   /**
-   * Seals a session an older secret opened with the current one. What was sealed is sealed again, not a principal
-   * `validatePrincipal` swapped in, and it keeps its expiry.
+   * Seals a session an older secret opened with the current one, or its reference with a session store. What was
+   * sealed is sealed again, not a principal `validatePrincipal` swapped in, and it keeps its expiry.
    *
    * A session sealed before its persistence was recorded is left as it is: whether its cookie outlives the browser
    * cannot be told from its lifetime once `maxAge` may have changed. It opens with the older secret until it expires.
    */
-  async #resealSession(ctx: IContext, session: OpenedJWT<SessionPayload>): Promise<void> {
-    const { scheme, claims, roleClaimType, persistent } = session.claims
-    const left = (session.exp - nowSeconds()) * Second
+  async #reseal(ctx: IContext, opened: OpenedSession): Promise<void> {
+    const { session, exp, key } = opened
+    const left = (exp - nowSeconds()) * Second
 
-    if (persistent === undefined || left <= 0) {
+    if (session.persistent === undefined || left <= 0) {
       return
     }
 
-    await this.#writeSealed(ctx, { scheme, claims, roleClaimType, persistent }, session.exp, left)
+    // The session's own fields only: what was opened also carries the token's claims, such as its expiry.
+    const { authenticated, identities, persistent, issuingScheme, loginSubject } = session
+    const sealed =
+      key === undefined
+        ? await sealSession(
+            {
+              authenticated,
+              identities,
+              persistent,
+              issuingScheme,
+              ...(loginSubject === undefined ? {} : { loginSubject }),
+            },
+            this.#secrets,
+            this.#name,
+            exp,
+          )
+        : await sealSessionRef(key, this.#secrets, this.#name, exp)
+    this.#setSessionCookie(ctx, sealed, session.persistent, left)
   }
 
-  /** `exp` is when the token expires, in seconds since the epoch, and `maxAge` the `Max-Age` of a persistent cookie. */
-  async #writeSealed(ctx: IContext, payload: SessionPayload, exp: number, maxAge: Duration): Promise<void> {
-    const sealed = await sealSession(payload as unknown as Record<string, unknown>, this.#secrets, this.#name, exp)
+  /** `maxAge` is the `Max-Age` of a persistent cookie. */
+  #setSessionCookie(ctx: IContext, value: string, persistent: boolean, maxAge: Duration): void {
     // Persistent cookie carries Max-Age; a session cookie omits it and dies with the browser. Either
     // way the sealed token's own `exp` is the hard cap, so a surviving cookie past expiry still fails.
     ctx.cookie(
       this.options.cookieName!,
-      sealed,
-      this.#cookieOpts(ctx, this.options.cookieName!, payload.persistent === true ? maxAge : undefined),
+      value,
+      this.#cookieOpts(ctx, this.options.cookieName!, persistent ? maxAge : undefined),
     )
     noStore(ctx)
   }
 
+  /** The key of the stored session the request's cookie refers to, with a session store; nothing to act on else. */
+  async #storedKey(ctx: IContext): Promise<string | undefined> {
+    const raw = ctx.req.cookie(this.options.cookieName!)
+    if (this.options.sessionStore === undefined || !raw) {
+      return undefined
+    }
+
+    try {
+      return (await openSessionRef(raw, this.#secrets, this.#name)).key
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Drops a session that will not be accepted again: from the session store, and from the browser. */
+  async #discard(ctx: IContext, key: string | undefined): Promise<void> {
+    try {
+      if (key !== undefined) {
+        await this.options.sessionStore!.remove(key)
+      }
+    } finally {
+      this.#clearSessionCookie(ctx)
+    }
+  }
+
   // --- durable remember-me --------------------------------------------------
 
-  async #issueRemember(ctx: IContext, principal: Principal): Promise<void> {
+  /**
+   * The user a persistent sign-in remembers: the one `findById` returns for its `sub`, provided the principal was
+   * built from that user's current record. Answers with the values it checked, not the provider's record, which may
+   * change while the sign-in is still being written.
+   */
+  async #rememberedUser(principal: Principal): Promise<{ subject: string; securityStamp: string }> {
     // Coercing a missing `sub` to '' would mint a record no `findById` could ever resolve, and whose
     // `removeBySubject('')` would either revoke nothing or revoke every other subjectless record.
     const sub = principal.findFirst('sub')?.value
     if (typeof sub !== 'string' || sub.length === 0) {
-      throw new Error('Cannot issue a remember-me credential: principal has no "sub" claim')
+      throw new ErrAuthConfiguration(
+        errMessage(`Cannot remember a sign-in in cookie scheme "${this.#name}": the principal has no "sub" claim`)
+          .solutions('Keep a "sub" claim in the principal you persist')
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
     }
 
-    const { record, token } = newSeriesToken(sub, this.#rememberPolicy())
-    await this.#rememberStore!.get().create(record)
+    const user = await this.#userProvider!.get().findById(sub)
+    if (!user || !hasCurrentStamp(principal, user)) {
+      throw new ErrAuthConfiguration(
+        errMessage(
+          `Cannot remember a sign-in in cookie scheme "${this.#name}": the principal was not built from the current record of the user its "sub" names`,
+        )
+          .solutions(
+            'Build the principal with "buildCredentialPrincipal(...)" from the user "UserProvider.findById(...)" returns',
+            'Or turn "localUsers" on for the OAuth strategy that signs the user in',
+            'Or sign the ticket in without "isPersistent"',
+          )
+          .reference('@caffeinejs/http', ErrAuthConfiguration)
+          .build(),
+      )
+    }
+
+    return { subject: user.id, securityStamp: user.securityStamp }
+  }
+
+  async #issueRemember(ctx: IContext, remembered: { subject: string; securityStamp: string }): Promise<void> {
+    const { record, token } = newSeriesToken(remembered.subject, this.#rememberPolicy())
+    await this.#rememberStore!.get().create({ ...record, securityStamp: remembered.securityStamp })
     this.#setRememberCookie(ctx, token)
   }
 
@@ -372,15 +705,29 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
       return this.#rememberRefused(ctx, reading.reason)
     }
 
+    // A series read back without a stamp proves nothing whoever its user is, and says so apart, since that is a store
+    // not keeping the field: refused before any user is looked up.
+    const stamp = reading.record.securityStamp
+    if (typeof stamp !== 'string' || stamp.length === 0) {
+      await store.remove(reading.record.series)
+      return this.#rememberRefused(ctx, 'unstamped')
+    }
+
     const user = await this.#userProvider!.get().findById(reading.record.subject)
     if (!user) {
       await store.remove(reading.record.series)
       return this.#rememberRefused(ctx, 'unknown')
     }
 
+    // The series lives only as long as the stamp it was issued under: a new password or a disabled account ends it.
+    if (stamp !== user.securityStamp) {
+      await store.remove(reading.record.series)
+      return this.#rememberRefused(ctx, 'revoked')
+    }
+
     const [identity] = buildCredentialPrincipal(user, {
       scheme: this.#name,
-      roleClaimType: this.options.roleClaimType,
+      roleClaimType: this.#localRoleClaimType,
     }).identities
     const remembered = new Principal(true, identity.withClaims(new Claim(REMEMBERED_CLAIM, true, '')))
 
@@ -402,9 +749,10 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
       }
     }
 
-    await this.#writeSessionCookie(ctx, principal, this.options.maxAge!, false)
+    // A remembered session is the scheme's own: it holds no provider tokens, and this scheme signed it in.
+    await this.#writeSessionCookie(ctx, principal, this.options.maxAge!, false, this.#name)
 
-    return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
+    return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name, { issuingScheme: this.#name }))
   }
 
   async #rememberRefused(ctx: IContext, reason: string): Promise<AuthenticateResult> {
@@ -442,6 +790,15 @@ export class CookieAuthenticationHandler extends BaseAuthenticationHandler<Cooki
   #clearSessionCookie(ctx: IContext): void {
     ctx.deleteCookie(this.options.cookieName!, this.#cookieOpts(ctx, this.options.cookieName!))
     noStore(ctx)
+  }
+
+  /** Drops the series of the remember-me credential the request carries, if it carries one. */
+  async #retireRemember(ctx: IContext): Promise<void> {
+    const raw = ctx.req.cookie(this.options.rememberMeCookieName!)
+    const parsed = raw ? parseToken(raw) : null
+    if (parsed) {
+      await this.#rememberStore!.get().remove(parsed.series)
+    }
   }
 
   #clearRememberCookie(ctx: IContext): void {
