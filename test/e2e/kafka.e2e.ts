@@ -14,6 +14,7 @@ import {
   KafkaParams,
   KafkaRetry,
   KafkaTemplate,
+  kafkaTemplate,
   retryTopics,
 } from '@caffeinejs/kafka'
 import {
@@ -59,6 +60,7 @@ const TIERS = `caffeine-e2e-retry-tiers-${RUN}`
 const BYTES = `caffeine-e2e-retry-bytes-${RUN}`
 const FATAL = `caffeine-e2e-retry-fatal-${RUN}`
 const RECOVER = `caffeine-e2e-resilience-recover-${RUN}`
+const ISOLATION = `caffeine-e2e-isolation-${RUN}`
 
 // Profiles keep each application to its own handlers: the suite app runs `SourceConsumer`, the delivery apps
 // `DeliveryConsumer`, and the start-position app that must fail `StartFailConsumer` alone.
@@ -293,6 +295,32 @@ class RecoverConsumer {
   }
 }
 
+// Two named instances on one topic, each in its own group; only the audit one dead-letters what it fails on. Each
+// records the key with the value, and the audit producer writes its keys with a prefix, so a send through the wrong
+// instance's producer shows.
+@KafkaHandler({ instance: 'orders' })
+@Profile('kafka-isolation')
+class OrdersConsumer {
+  @KafkaListener({ topic: ISOLATION })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
+  }
+}
+
+@KafkaHandler({ instance: 'audit' })
+@Profile('kafka-isolation')
+class AuditConsumer {
+  @KafkaListener({ topic: ISOLATION })
+  @KafkaParams(k => [k.context()])
+  async onRecord(ctx: KafkaContext): Promise<void> {
+    await recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
+    if (ctx.value === 'poison') {
+      throw new Error('poison')
+    }
+  }
+}
+
 const up = required('kafka', await reachable(KAFKA_BROKER))
 
 describe.skipIf(!up)('kafka', () => {
@@ -306,7 +334,7 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, DESER], 1)
     await createTopics([PARTS], 2)
     await createTopics([SPLIT], 4)
-    await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER], 1)
+    await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
     await app.run()
   })
 
@@ -705,6 +733,57 @@ describe.skipIf(!up)('kafka', () => {
       expect(Buffer.compare(record.rawValue!, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)
+    })
+  })
+
+  describe('named instances', () => {
+    it('keeps two named instances isolated', async context => {
+      const a = `caffeine-e2e-isolation-a-${RUN}`
+      const b = `caffeine-e2e-isolation-b-${RUN}`
+      // `retryTopics({ attempts: 1 })` has no retry tier and names the group's dead-letter topic, so the engine creates
+      // it at start: the client never auto-creates the topic a send names.
+      const isolated = createApplication({ profiles: ['kafka-isolation'] })
+        .install(Kafka('orders', k => k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(a)))
+        .install(
+          Kafka('audit', k =>
+            k
+              .brokers(KAFKA_BROKER)
+              .clientId('caffeine-e2e')
+              .groupId(b)
+              .serializers({ key: key => (key === undefined ? undefined : Buffer.from(`audit:${key}`)) })
+              .retryTopics({ attempts: 1 })
+              .deadLetter(),
+          ),
+        )
+      context.onTestFinished(() => isolated.close())
+      await isolated.run()
+
+      const orders = isolated.container.get(OrdersConsumer)
+      const audit = isolated.container.get(AuditConsumer)
+      const ordersTemplate = isolated.container.get(kafkaTemplate('orders'))
+      const auditTemplate = isolated.container.get(kafkaTemplate('audit'))
+      expect(ordersTemplate).not.toBe(auditTemplate)
+
+      await ordersTemplate.send(ISOLATION, 'ok', { key: 'k' })
+      await auditTemplate.send(ISOLATION, 'poison', { key: 'k' })
+
+      expect(await recorder.received(orders, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
+      expect(await recorder.received(audit, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
+
+      const [dead] = await readRecords(`${ISOLATION}-${b}.DLT`, 1, context)
+      expect(Buffer.compare(dead!.value, Buffer.from(JSON.stringify('poison')))).toBe(0)
+
+      await isolated.close()
+
+      expect(await committedOffset(a, ISOLATION)).toBe(2n)
+      expect(await committedOffset(b, ISOLATION)).toBe(2n)
+
+      const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
+      try {
+        expect(await admin.listTopics()).not.toContain(`${ISOLATION}-${a}.DLT`)
+      } finally {
+        await admin.close()
+      }
     })
   })
 

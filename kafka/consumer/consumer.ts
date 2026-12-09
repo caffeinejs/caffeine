@@ -1,5 +1,5 @@
 import { type Provider, Scopes } from '@caffeinejs/di'
-import { Second } from '@caffeinejs/std/duration'
+import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import {
@@ -87,7 +87,7 @@ interface Group extends DeclaredTopics {
   groupId: string
   deserializers?: KafkaDeserializers
   topics: Set<string>
-  autocommit?: boolean | number
+  autocommit?: boolean | Duration
   concurrency: number
   maxBuffered: number
   routes: Map<string, Route[]>
@@ -95,7 +95,7 @@ interface Group extends DeclaredTopics {
 
 /** What every listener of one Kafka group id must resolve to the same value for. */
 interface GroupSettings {
-  autocommit: boolean | number | undefined
+  autocommit: boolean | Duration | undefined
   concurrency: number
   maxBuffered: number
 }
@@ -145,7 +145,7 @@ interface Worker {
   readonly group: Group
   readonly groupId: string
   readonly topics: string[]
-  readonly autocommit: boolean | number | undefined
+  readonly autocommit: boolean | Duration | undefined
   readonly deserializers: KafkaDeserializers // already wrapped
   readonly fallbackMode: KafkaFallbackMode
   consumer?: ConsumerClient
@@ -404,7 +404,7 @@ export class KafkaListenerContainer {
     group: Group,
     groupId: string,
     topics: string[],
-    autocommit: boolean | number | undefined,
+    autocommit: boolean | Duration | undefined,
     deserializers: KafkaDeserializers,
     fallbackMode: KafkaFallbackMode,
   ): Worker {
@@ -810,13 +810,18 @@ export class KafkaListenerContainer {
       return
     }
 
-    const fmt = (value: boolean | number | undefined): string => (value === undefined ? 'unset' : String(value))
+    const fmt = (setting: string, value: boolean | number | undefined): string => {
+      if (value === undefined) {
+        return 'unset'
+      }
+      return setting === 'autocommit' && typeof value === 'number' ? `${value}ms` : String(value)
+    }
     for (const setting of ['autocommit', 'concurrency', 'maxBuffered'] as const) {
       if (first[setting] !== resolved[setting]) {
         throw new ErrKafkaGroupConflict(
           errMessage(
-            `Cannot start Kafka listener "${handler}": its ${setting} ${fmt(resolved[setting])} differs from ` +
-              `${fmt(first[setting])} on listener "${first.handler}" in group "${groupId}"`,
+            `Cannot start Kafka listener "${handler}": its ${setting} ${fmt(setting, resolved[setting])} differs from ` +
+              `${fmt(setting, first[setting])} on listener "${first.handler}" in group "${groupId}"`,
           )
             .solutions(
               `Set the same ${setting} on every @KafkaListener of group "${groupId}"`,
@@ -1286,7 +1291,7 @@ export class KafkaListenerContainer {
       get nacked(): boolean {
         return signals.nacked
       },
-      get nackDelay(): number | undefined {
+      get nackDelay(): Duration | undefined {
         return signals.nackDelay
       },
       reset: (n: number): void => {

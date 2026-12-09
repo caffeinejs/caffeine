@@ -141,6 +141,34 @@ export class ErrKafkaInvalidDrainTimeout extends ErrKafka {
   }
 }
 
+/** Thrown when a retry backoff `delay` or `max` is not a duration from 0ms to 2147483647ms. */
+export class ErrKafkaInvalidBackOff extends ErrKafka {
+  constructor(field: 'delay' | 'max', value: Duration) {
+    super(
+      errMessage(`Cannot configure Kafka backoff ${field}: ${value}ms is not a duration from 0ms to 2147483647ms`)
+        .solutions(`Set the backoff ${field} to a duration such as 500 * Millisecond`)
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidBackOff)
+        .build(),
+      'ERR_KAFKA_INVALID_BACK_OFF',
+    )
+    this.name = 'ErrKafkaInvalidBackOff'
+  }
+}
+
+/** Thrown at start when a `@KafkaListener` method declares a parameter whose type is not a Kafka parameter. */
+export class ErrKafkaInvalidParameter extends ErrKafka {
+  constructor(type: string) {
+    super(
+      errMessage(`Cannot inject a Kafka listener parameter: "${type}" is not a Kafka parameter type`)
+        .solutions('Declare the listener parameters with @KafkaParams, such as @KafkaParams(k => [k.value()])')
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidParameter)
+        .build(),
+      'ERR_KAFKA_INVALID_PARAMETER',
+    )
+    this.name = 'ErrKafkaInvalidParameter'
+  }
+}
+
 /** Carried by the container's `error` event when a consumer's message stream ends while the container runs. */
 export class ErrKafkaStreamEnded extends ErrKafka {
   constructor(groupId: string) {

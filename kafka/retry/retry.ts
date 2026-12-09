@@ -1,7 +1,9 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { KafkaMessage } from '../config.js'
 import { ErrKafkaNackExhausted } from '../errors.js'
 import { RetryHeaders } from '../symbols.js'
-import { delayFor, type RetryPolicy, sleep } from './error_handling.js'
+import { assertBackOff, delayFor, type RetryPolicy, sleep } from './error_handling.js'
 
 /** Internal: marks the strategy {@link blockingRetry} returns, which never publishes a record. */
 export const kBlocking = Symbol('@caffeinejs/kafka:blocking')
@@ -13,7 +15,7 @@ export const kBlocking = Symbol('@caffeinejs/kafka:blocking')
  */
 export interface RetryTopic {
   topic: string
-  delay: number
+  delay: Duration
   partitions?: number
 }
 
@@ -35,8 +37,8 @@ export interface RetryDelivery {
   readonly acked: boolean
   /** Whether the handler called `ctx.nack()` during the last {@link invoke}. */
   readonly nacked: boolean
-  /** The delay (ms) the handler requested via `ctx.nack(delay)`, if any. */
-  readonly nackDelay?: number
+  /** The delay the handler requested via `ctx.nack(delay)`, if any. */
+  readonly nackDelay?: Duration
   /**
    * Aborted when the container starts to stop, the consumer fails, or a join revokes the record's partition. A strategy
    * passes it to every wait; a wait it ends rejects, and the record stays uncommitted for redelivery.
@@ -100,8 +102,11 @@ export interface RetryTopicOptions {
  * In-process blocking retry: re-invokes the handler up to `attempts` times with backoff, stalling only the
  * current partition (other partitions of the same consumer keep flowing). On exhaustion — or a non-retryable
  * error — it recovers (dead-letter/custom). This is v3's behaviour and the default when `.retry(policy)` is set.
+ *
+ * @throws ErrKafkaInvalidBackOff when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
 export function blockingRetry(policy: RetryPolicy): RetryStrategy {
+  assertBackOff(policy.backoff)
   const attempts = Math.max(1, policy.attempts)
 
   const strategy: RetryStrategy & { [kBlocking]: true } = {
@@ -146,8 +151,11 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
  * is published to the group's next `${source}-${groupId}-retry-N` topic — each an isolated consumer with its own escalating delay
  * tier — and the source offset advances immediately, so live traffic never blocks. Exhausting the last tier (or
  * a non-retryable error) dead-letters the record.
+ *
+ * @throws ErrKafkaInvalidBackOff when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  */
 export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}): RetryStrategy {
+  assertBackOff(policy.backoff)
   const attempts = Math.max(1, policy.attempts)
   const namer = options.topicNamer ?? ((source, level, groupId) => `${source}-${groupId}-retry-${level}`)
   const dltNamer = options.deadLetterNamer ?? ((source, groupId) => `${source}-${groupId}.DLT`)
@@ -192,7 +200,7 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
         const err = failure instanceof Error ? failure : new Error(String(failure))
         await delivery.forward(namer(delivery.sourceTopic, attempt - 1, delivery.groupId), {
           [RetryHeaders.ATTEMPT]: String(attempt + 1),
-          [RetryHeaders.NOT_BEFORE]: String(Date.now() + delay),
+          [RetryHeaders.NOT_BEFORE]: String(Date.now() + Math.ceil(delay)),
           'x-exception-class': err.name,
           'x-exception-message': err.message,
         })

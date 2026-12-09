@@ -3,8 +3,8 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
 import { ErrKafkaMissingBrokers } from './errors.js'
+import { Kafka, type KafkaConfigurer } from './feature.js'
 import { KafkaListenerContainer } from './index.js'
-import { Kafka, type KafkaConfigurer } from './plugin.js'
 import { kafkaTemplate, Keys } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 

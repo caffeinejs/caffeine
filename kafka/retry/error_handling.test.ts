@@ -1,4 +1,4 @@
-import { Minute, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
@@ -70,6 +70,14 @@ describe('delayFor', () => {
   it('is zero without a backoff', () => {
     expect(delayFor(undefined, 3)).toBe(0)
   })
+
+  it('caps an exponential delay with no max at the timer limit', () => {
+    expect(delayFor({ type: 'exponential', delay: 1 * Second }, 40)).toBe(MAX_TIMER_DELAY)
+  })
+
+  it('keeps a zero exponential delay at zero however many attempts', () => {
+    expect(delayFor({ type: 'exponential', delay: 0 }, 1025)).toBe(0)
+  })
 })
 
 describe('sleep', () => {
@@ -82,6 +90,17 @@ describe('sleep', () => {
     const slept = track(sleep(1 * Second))
 
     await vi.advanceTimersByTimeAsync(999)
+    expect(slept.outcome).toEqual({ state: 'pending' })
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(slept.outcome).toEqual({ state: 'resolved' })
+  })
+
+  it('waits whole milliseconds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const slept = track(sleep(1.5 * Millisecond))
+
+    await vi.advanceTimersByTimeAsync(1)
     expect(slept.outcome).toEqual({ state: 'pending' })
 
     await vi.advanceTimersByTimeAsync(1)
@@ -161,6 +180,19 @@ describe('deadLetterRecoverer', () => {
     expect(message.headers['x-original-partition']).toBe('3')
     expect(message.headers['x-original-offset']).toBe('7')
     expect(message.headers['x-attempts']).toBe('3')
+    // A stack trace names the service's files and code: it is left out unless asked for.
+    expect(message.headers['x-exception-stacktrace']).toBeUndefined()
+  })
+
+  it('adds the stack trace only when asked', async () => {
+    const sendMessage = vi.fn().mockResolvedValue(undefined)
+    const template = { sendMessage } as unknown as KafkaTemplate
+    const recover = deadLetterRecoverer(template, { stackTrace: true })
+    const error = new ErrBad('boom')
+
+    await recover(fakeMessage(), error, { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+
+    expect(sendMessage.mock.calls[0][0].headers['x-exception-stacktrace']).toBe(error.stack)
   })
 
   it('stamps the original coordinates a retry-topic record carries', async () => {

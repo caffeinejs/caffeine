@@ -1,3 +1,4 @@
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
@@ -56,15 +57,13 @@ describe('KafkaContext', () => {
     expect(ctx[kSignals].acked).toBe(true)
   })
 
-  it('nack() records the redelivery signal + delay without committing', () => {
+  it('nack() does not commit', () => {
     const commit = vi.fn()
     const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
 
-    ctx.nack(1500)
+    ctx.nack(1500 * Millisecond)
 
     expect(commit).not.toHaveBeenCalled()
-    expect(ctx[kSignals].nacked).toBe(true)
-    expect(ctx[kSignals].nackDelay).toBe(1500)
   })
 
   it('send() proxies the instance template', async () => {

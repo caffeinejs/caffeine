@@ -1,4 +1,5 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
+import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
 import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
@@ -13,16 +14,16 @@ export interface ListenerSpec {
   handlerName: string | symbol
   /** Topics this method subscribes to. */
   topics: string[]
-  /** Consumer group id; falls back to the plugin default when omitted. */
+  /** Consumer group id; falls back to the instance's `groupId` when omitted. */
   groupId?: string
   /**
    * The `@platformatic/kafka` autocommit of this listener's group, used only under `ackMode: 'auto'`. Unset or `true`
-   * commits each fetched batch as it arrives, before its records are handled. A number commits on that interval in
-   * milliseconds (at least 100), whatever has been handled. `false` turns autocommit off: then only `ctx.ack()`
-   * commits. Every listener of a group must set the same value; otherwise, or when it is set under another ack mode,
-   * start fails with `ErrKafkaGroupConflict`.
+   * commits each fetched batch as it arrives, before its records are handled. A `Duration` of at least
+   * `100 * Millisecond` commits on that interval, whatever has been handled. `false` turns autocommit off: then only
+   * `ctx.ack()` commits. Every listener of a group must set the same value; otherwise, or when it is set under
+   * another ack mode, start fails with `ErrKafkaGroupConflict`.
    */
-  autocommit?: boolean | number
+  autocommit?: boolean | Duration
   /** Ordered parameter pickers (from `@KafkaParams`); when absent the handler receives the raw message. */
   parameters?: ParameterPickOptions<KafkaMessage>[]
   /** Per-listener retry policy (from `@KafkaRetry` with a policy); becomes blocking retry. */
@@ -58,7 +59,7 @@ export class ListenerBuilder {
   #handlerName?: string | symbol
   #topics?: string[]
   #groupId?: string
-  #autocommit?: boolean | number
+  #autocommit?: boolean | Duration
   #parameters?: ParameterPickOptions<KafkaMessage>[]
   #retry?: RetryPolicy
   #retryStrategy?: RetryStrategy
@@ -83,7 +84,7 @@ export class ListenerBuilder {
     return this
   }
 
-  autocommit(autocommit: boolean | number): this {
+  autocommit(autocommit: boolean | Duration): this {
     this.#autocommit = autocommit
     return this
   }
