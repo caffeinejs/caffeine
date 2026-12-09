@@ -24,7 +24,7 @@ describe('DefaultResponseHandler (property)', () => {
       fc.string(),
     ),
   ])('keeps an error body as the converter reads it, or as its text', async (status, text) => {
-    const error = await new DefaultResponseHandler(JSONResponseConverter)
+    const error = await new DefaultResponseHandler(new JSONResponseConverter())
       .handle(new FetchyRequest('GET', 'http://x.test', '/x'), new Response(text, { status }))
       .catch((caught: unknown) => caught)
 
