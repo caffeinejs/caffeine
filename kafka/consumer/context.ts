@@ -145,7 +145,11 @@ export class KafkaContext<Value = unknown> {
     this[kSignals].nackDelay = delay
   }
 
-  /** Produces a message through this instance's `KafkaTemplate`. */
+  /**
+   * Produces a message through this instance's `KafkaTemplate`.
+   *
+   * @throws ErrKafkaSend when the send fails.
+   */
   send<T = unknown>(topic: string, value: T, options?: SendOptions): Promise<void> {
     return this.#template.send(topic, value, options)
   }

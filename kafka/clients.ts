@@ -140,13 +140,30 @@ function isAuthenticationFailure(error: unknown): boolean {
   return findErrorBy(error as Error, 'code', 'PLT_KFK_AUTHENTICATION') !== null
 }
 
+// The error id the broker answered with, when it answered with one.
+function brokerErrorID(error: unknown): string | undefined {
+  const protocol = findErrorBy(error as Error, 'code', 'PLT_KFK_PROTOCOL')
+  return protocol !== null && typeof protocol.apiId === 'string' ? protocol.apiId : undefined
+}
+
 // What went wrong, for a provisioning error's first line: the broker's error id, or the library's message.
 function reason(error: unknown): string {
-  const protocol = findErrorBy(error as Error, 'code', 'PLT_KFK_PROTOCOL')
-  if (protocol !== null && typeof protocol.apiId === 'string') {
-    return protocol.apiId
+  return brokerErrorID(error) ?? String((error as Error | undefined)?.message ?? error).replace(/\.$/, '')
+}
+
+/**
+ * Why a send failed, for an error's first line: the broker's error id, or a fixed description. Never the error's
+ * message, which may quote a record.
+ */
+export function sendFailure(error: unknown): string {
+  const id = brokerErrorID(error)
+  if (id !== undefined) {
+    return id
   }
-  return String((error as Error | undefined)?.message ?? error).replace(/\.$/, '')
+  if (findErrorBy(error as Error, 'code', 'PLT_KFK_NETWORK') !== null) {
+    return 'the broker cannot be reached'
+  }
+  return 'the producer rejected the records'
 }
 
 /**

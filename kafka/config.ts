@@ -23,6 +23,7 @@ import {
   ErrKafkaInvalidDuration,
   ErrKafkaInvalidOption,
   ErrKafkaInvalidSize,
+  type ErrKafkaSend,
 } from './errors.js'
 import {
   assertBackOff,
@@ -251,6 +252,7 @@ export interface ResolvedKafkaConfig {
   concurrency: number
   maxBuffered: number
   onError?: (error: unknown, message: KafkaMessage) => void
+  onSendError?: (error: ErrKafkaSend) => void
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
@@ -267,6 +269,7 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & { tls?: bo
       | 'recoverer'
       | 'onDeserializationError'
       | 'onError'
+      | 'onSendError'
     >
   >
 
@@ -587,5 +590,6 @@ export function resolveConfig(
     concurrency,
     maxBuffered,
     onError: config.onError,
+    onSendError: config.onSendError,
   }
 }

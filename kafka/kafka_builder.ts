@@ -21,7 +21,7 @@ import {
 } from './config.js'
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { ErrKafkaMissingBrokers } from './errors.js'
+import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator } from './health.js'
 import { KafkaLifecycle } from './lifecycle.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
@@ -72,6 +72,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #concurrency?: number
   #maxBuffered?: number
   #onError?: (error: unknown, message: KafkaMessage) => void
+  #onSendError?: (error: ErrKafkaSend) => void
   #health = false
 
   constructor(clients: KafkaClients, name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
@@ -302,6 +303,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
+   * Observes every send of `KafkaTemplate.send`, `sendMessage` and `sendBatch` (and so of `KafkaContext.send`) that
+   * rejects with {@link ErrKafkaSend}, with that error: for logs and metrics. It cannot change the outcome, and it is not
+   * awaited: what it throws, or a promise it returns rejects with, is ignored. Handle a failed send, a fallback
+   * included, where the send is awaited. Retry and dead-letter forwards and `producer()` do not reach it.
+   */
+  onSendError(handler: (error: ErrKafkaSend) => void): this {
+    this.#onSendError = handler
+    return this
+  }
+
+  /**
    * Adds this instance's consumers to the application's readiness check. Off by default.
    *
    * Readiness only, never liveness: restarting the process does not bring a broker back. Each instance decides for
@@ -417,6 +429,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         recoverer: this.#recoverer,
         onDeserializationError: this.#onDeserializationError,
         onError: this.#onError,
+        onSendError: this.#onSendError,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )

@@ -173,6 +173,14 @@ describe('kafka configuration', () => {
     await built.close()
   })
 
+  it('puts the onSendError hook on the resolved config', async () => {
+    const handler = (): void => undefined
+
+    const config = await resolveWith(k => k.brokers('b').onSendError(handler))
+
+    expect(config.onSendError).toBe(handler)
+  })
+
   // `deadLetter` is a boolean in config and an object in code; the object cannot travel, so code wins.
   it('prefers the code-set dead-letter options over the configured boolean', async () => {
     const topic = (): string => 'custom.DLT'

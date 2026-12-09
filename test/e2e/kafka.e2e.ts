@@ -6,6 +6,7 @@ import { Profile } from '@caffeinejs/di'
 import {
   type DeserializationErrorRecord,
   ErrKafkaAuthentication,
+  ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   Kafka,
   type KafkaCompression,
@@ -883,8 +884,9 @@ describe.skipIf(!up)('kafka', () => {
 
   describe('producer and headers', () => {
     it('writes each record once through the idempotent producer', async context => {
+      const seen: ErrKafkaSend[] = []
       const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-idempotent-${RUN}`, k =>
-        k.brokers(KAFKA_BROKER),
+        k.brokers(KAFKA_BROKER).onSendError(error => seen.push(error)),
       )
       await producing.run()
       const template = producing.container.get<KafkaTemplate>(KafkaTemplate)
@@ -902,6 +904,7 @@ describe.skipIf(!up)('kafka', () => {
       for (const batch of batches) {
         expect(batch.producerId).toBeGreaterThanOrEqual(0n)
       }
+      expect(seen).toEqual([])
     })
 
     it.for(CODECS)('round-trips %s compression', async (compression, context) => {
@@ -982,8 +985,12 @@ describe.skipIf(!up)('kafka', () => {
     // The library retries the refused connection before it gives up, so this takes a while: a send, the shortest path
     // to the broker, keeps it inside the budget.
     it('refuses a mutual-TLS connection without a client certificate', { timeout: 60_000 }, async context => {
+      const seen: ErrKafkaSend[] = []
       const anonymous = secureApp(context, 'kafka-producer', `caffeine-e2e-mtls-anon-${RUN}`, k =>
-        k.brokers(KAFKA_MTLS_BROKER).tls({ ca: testTLSCertificate() }),
+        k
+          .brokers(KAFKA_MTLS_BROKER)
+          .tls({ ca: testTLSCertificate() })
+          .onSendError(error => seen.push(error)),
       )
       await anonymous.run()
 
@@ -992,8 +999,19 @@ describe.skipIf(!up)('kafka', () => {
         .send(SECURE, `mtls-anon-${RUN}`)
         .catch((reason: unknown) => reason)
 
-      expect(findErrorBy(error as Error, 'code', 'PLT_KFK_NETWORK')).not.toBeNull()
-      expect(error).not.toBeInstanceOf(ErrKafkaAuthentication)
+      if (!(error instanceof ErrKafkaSend)) {
+        throw new Error(`expected ErrKafkaSend, got ${String(error)}`)
+      }
+      if (!(error.cause instanceof Error)) {
+        throw new Error('expected an Error cause')
+      }
+      expect(findErrorBy(error.cause, 'code', 'PLT_KFK_NETWORK')).not.toBeNull()
+      expect(error.cause).not.toBeInstanceOf(ErrKafkaAuthentication)
+      expect(error.records).toEqual([
+        { topic: SECURE, value: `mtls-anon-${RUN}`, key: undefined, headers: undefined, partition: undefined },
+      ])
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toBe(error)
     })
 
     it('fails start-up with ErrKafkaAuthentication on a wrong password', async context => {

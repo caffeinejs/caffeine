@@ -3,8 +3,10 @@ import { Second } from '@caffeinejs/std/duration'
 import { noopSerializer } from '@platformatic/kafka'
 import { describe, it, expect } from 'vitest'
 
+import { FakeBroker } from './broker.testkit.js'
 import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
 import { resolveConnection } from './connection.js'
+import { ErrKafkaSend } from './errors.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSendBytes } from './symbols.js'
 import { KafkaTemplate } from './template.js'
@@ -22,6 +24,9 @@ interface FakeRuntimeOptions {
   producer?: ResolvedKafkaConfig['producer']
   /** The 0-based creation order of the producers whose `close()` rejects with `Error('close <order>')`. */
   rejectClose?: number[]
+  /** Replaces the built-in fake clients. */
+  clients?: KafkaClients
+  onSendError?: (error: ErrKafkaSend) => void
 }
 
 function fakeRuntime(options: FakeRuntimeOptions = {}): {
@@ -70,15 +75,28 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     serializers: options.serializers ?? {},
     deserializers: {},
     topicProvisioning: { autoCreate: true, partitions: 1 },
+    onSendError: options.onSendError,
   }
 
   return {
-    runtime: { name: 'test', container: {} as Container, config, clients },
+    runtime: { name: 'test', container: {} as Container, config, clients: options.clients ?? clients },
     sent,
     configs,
     created: () => configs.length,
     closed: () => closedCount,
   }
+}
+
+// The error a send rejected with; fails the test when it fulfilled or rejected with anything else.
+async function sendError(sending: Promise<void>): Promise<ErrKafkaSend> {
+  const outcome = await sending.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  if (!(outcome instanceof ErrKafkaSend)) {
+    throw new Error(`expected ErrKafkaSend, got ${String(outcome)}`)
+  }
+  return outcome
 }
 
 describe('KafkaTemplate', () => {
@@ -114,8 +132,11 @@ describe('KafkaTemplate', () => {
       { topic: 'b', value: 2 },
     ])
 
-    expect(sent[0].messages).toHaveLength(1)
-    expect(sent[1].messages).toHaveLength(2)
+    expect(sent[0].messages).toEqual([{ topic: 't', value: 'v', key: 'k' }])
+    expect(sent[1].messages).toEqual([
+      { topic: 'a', value: 1 },
+      { topic: 'b', value: 2 },
+    ])
   })
 
   it('does not send an empty batch', async () => {
@@ -250,6 +271,174 @@ describe('KafkaTemplate', () => {
       await expect(template.close()).rejects.toThrow('close 1')
 
       expect(closed()).toBe(2)
+    })
+  })
+
+  describe('send errors', () => {
+    const boom = new Error('down')
+    const failing = (): FakeBroker => new FakeBroker({ sendError: m => (m.topic === 'down' ? boom : undefined) })
+
+    // A producer error may quote what it was sent; the message reaches logs, so it never carries that text.
+    it('keeps the producer error text out of the message, and in the cause', async () => {
+      const quoting = new Error('cannot write secret-value')
+      const broker = new FakeBroker({ sendError: () => quoting })
+      const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+
+      const err = await sendError(template.send('down', 'secret-value'))
+
+      expect(err.message).not.toContain('secret-value')
+      expect(err.cause).toBe(quoting)
+    })
+
+    it('send rejects with ErrKafkaSend holding the record it built and the cause', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+
+      const err = await sendError(template.send('down', { id: 1 }, { key: 'k', headers: { h: '1' }, partition: 0 }))
+
+      expect(err.code).toBe('ERR_KAFKA_SEND')
+      expect(err.cause).toBe(boom)
+      expect(err.records).toEqual([{ topic: 'down', value: { id: 1 }, key: 'k', headers: { h: '1' }, partition: 0 }])
+      expect(broker.sent).toEqual([])
+    })
+
+    it('sendMessage rejects with the message it was given, and reports it', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+      const message = { topic: 'down', value: 1 }
+
+      const err = await sendError(template.sendMessage(message))
+
+      expect(err.cause).toBe(boom)
+      expect(err.records).toHaveLength(1)
+      expect(err.records[0]).toBe(message)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toBe(err)
+    })
+
+    it('sendBatch rejects with every message of the batch, in order, and reports it', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+      const a = { topic: 'down', value: 1 }
+      const b = { topic: 'down', value: 2 }
+
+      const err = await sendError(template.sendBatch([a, b]))
+
+      expect(err.cause).toBe(boom)
+      expect(err.records).toHaveLength(2)
+      expect(err.records[0]).toBe(a)
+      expect(err.records[1]).toBe(b)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toBe(err)
+    })
+
+    // The caller may reuse its array while the send is in flight; the error names what was sent.
+    it('sendBatch rejects with the batch as sent, whatever the caller does to its array meanwhile', async () => {
+      const gate = Promise.withResolvers<void>()
+      const broker = new FakeBroker({ sendGate: gate.promise, sendError: m => (m.topic === 'down' ? boom : undefined) })
+      const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+      const a = { topic: 'down', value: 1 }
+      const b = { topic: 'down', value: 2 }
+      const batch = [a, b]
+
+      const rejected = sendError(template.sendBatch(batch))
+      batch.length = 0
+      gate.resolve()
+      const err = await rejected
+
+      expect(err.cause).toBe(boom)
+      expect(err.records).toHaveLength(2)
+      expect(err.records[0]).toBe(a)
+      expect(err.records[1]).toBe(b)
+    })
+
+    it('hands onSendError the very error the send rejects with, once', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+
+      const err = await sendError(template.send('down', 1))
+
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toBe(err)
+    })
+
+    it('rejects with ErrKafkaSend when onSendError throws', async () => {
+      const broker = failing()
+      const template = new KafkaTemplate(
+        fakeRuntime({
+          clients: broker.clients(),
+          onSendError: () => {
+            throw new Error('hook')
+          },
+        }).runtime,
+      )
+
+      const err = await sendError(template.send('down', 1))
+
+      expect(err.cause).toBe(boom)
+    })
+
+    it('rejects without waiting for onSendError, and leaves no unhandled rejection when the hook rejects', async () => {
+      const broker = failing()
+      const unhandled: unknown[] = []
+      const record = (reason: unknown): number => unhandled.push(reason)
+      process.on('unhandledRejection', record)
+      try {
+        const held = Promise.withResolvers<void>()
+        const template = new KafkaTemplate(
+          fakeRuntime({ clients: broker.clients(), onSendError: (): void => held.promise as unknown as void }).runtime,
+        )
+
+        const err = await sendError(template.send('down', 1))
+        expect(err.cause).toBe(boom)
+
+        held.reject(new Error('hook'))
+        await new Promise(resolve => setImmediate(resolve))
+        expect(unhandled).toEqual([])
+      } finally {
+        process.off('unhandledRejection', record)
+      }
+    })
+
+    it('never calls onSendError for a send the producer accepts', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+
+      await template.send('up', 1)
+      await template.sendMessage({ topic: 'up', value: 2 })
+      await template.sendBatch([
+        { topic: 'up', value: 3 },
+        { topic: 'up', value: 4 },
+      ])
+
+      expect(seen).toEqual([])
+      expect(broker.sent).toHaveLength(4)
+    })
+
+    it('leaves a send through producer() unwrapped and unreported', async () => {
+      const broker = failing()
+      const seen: ErrKafkaSend[] = []
+      const template = new KafkaTemplate(
+        fakeRuntime({ clients: broker.clients(), onSendError: e => seen.push(e) }).runtime,
+      )
+
+      await expect(template.producer().send({ messages: [{ topic: 'down', value: 1 }] })).rejects.toBe(boom)
+      expect(seen).toEqual([])
     })
   })
 })

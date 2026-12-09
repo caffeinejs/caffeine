@@ -2,7 +2,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { KafkaProducerAcks } from './config.js'
+import type { KafkaOutboundMessage, KafkaProducerAcks } from './config.js'
 
 /** Base error for the Kafka integration. */
 export class ErrKafka extends Error {
@@ -238,6 +238,40 @@ export class ErrKafkaTopicProvisioning extends ErrKafka {
       options,
     )
     this.name = 'ErrKafkaTopicProvisioning'
+  }
+}
+
+// A topic as a message prints it: quoted, with every character that could start a new line in a log escaped.
+function quotedTopic(topic: string): string {
+  return JSON.stringify(topic).replace(
+    /[\u0085\u2028\u2029]/g,
+    char => String.raw`\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
+/**
+ * Thrown by `KafkaTemplate.send`, `sendMessage` and `sendBatch`, and so by `KafkaContext.send`, when a send fails.
+ * `records` are the records as given, before serialization; the cause is the error the send failed with.
+ *
+ * A record of a batch may have been written even so: the producer sends each partition leader's records in its own
+ * request. `records` is not enumerable, so a logger that serializes the error leaves the record values out.
+ */
+export class ErrKafkaSend extends ErrKafka {
+  declare readonly records: readonly KafkaOutboundMessage[]
+
+  constructor(records: readonly KafkaOutboundMessage[], reason: string, options: ErrorOptions) {
+    const topics = [...new Set(records.map(record => record.topic))]
+    const count = records.length === 1 ? '1 record' : `${records.length} records`
+    const where = `${topics.length === 1 ? 'topic' : 'topics'} ${topics.map(quotedTopic).join(', ')}`
+    super(
+      errMessage(`Cannot send ${count} to Kafka ${where}: ${reason}`)
+        .reference('@caffeinejs/kafka', ErrKafkaSend)
+        .build(),
+      'ERR_KAFKA_SEND',
+      options,
+    )
+    this.name = 'ErrKafkaSend'
+    Object.defineProperty(this, 'records', { value: records })
   }
 }
 
