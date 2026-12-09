@@ -65,3 +65,23 @@ export class ErrMultipartPartSkipped extends ErrCaffeineWebApplication {
     this.name = 'ErrMultipartPartSkipped'
   }
 }
+
+/**
+ * `stream()` or `streams()` on a multipart body `formData()` was called on, which reads it whole: its files can no
+ * longer be streamed. Answers 500.
+ */
+export class ErrMultipartBodyBuffered extends ErrCaffeineWebApplication {
+  constructor() {
+    super(
+      errMessage('Cannot stream the files: formData() reads the multipart body whole')
+        .solutions(
+          'Remove the formData(), file() or files() call that runs before the handler, such as one in an onBeforeHandler hook',
+          'Read the files with formData(), file() or files() instead of stream() or streams()',
+        )
+        .reference('@caffeinejs/http', ErrMultipartBodyBuffered)
+        .build(),
+      'ERR_MULTIPART_BODY_BUFFERED',
+    )
+    this.name = 'ErrMultipartBodyBuffered'
+  }
+}

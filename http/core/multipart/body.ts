@@ -4,7 +4,7 @@ import { ErrCaffeineWebApplication } from '../error/common.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { parsePartHead, type PartHead } from './_headers.js'
 import { MultipartParser } from './_parser.js'
-import { ErrMultipartLimit, ErrMultipartPartSkipped } from './errors.js'
+import { ErrMultipartBodyBuffered, ErrMultipartLimit, ErrMultipartPartSkipped } from './errors.js'
 
 /** A text part of a multipart body, read whole. */
 export interface MultipartField {
@@ -69,8 +69,10 @@ const UTF8 = new TextDecoder('utf-8', { ignoreBOM: true })
 /**
  * A request's multipart body, read once, forward, as it is asked for.
  *
- * {@link parts} streams it part by part, a file as a stream; {@link formData}, {@link file} and {@link files} buffer
- * the whole body. One beside the other sees what the other left: `formData()` after a few parts holds the rest.
+ * {@link parts} streams it part by part, a file as a stream, and {@link stream} and {@link streams} its files alone;
+ * {@link formData}, {@link file} and {@link files} buffer the whole body. One beside the other sees what the other
+ * left: `formData()` after a few parts holds the rest. Once `formData()` is called, {@link stream} and {@link streams}
+ * throw.
  */
 export class MultipartBody {
   readonly #source: ReadableStream<Uint8Array>
@@ -96,6 +98,9 @@ export class MultipartBody {
   /** `next()` calls, served in the order made. */
   #turn: Promise<unknown> = Promise.resolve()
   #form: Promise<FormData> | undefined
+  /** `formData()` failed, with `#formFailure`. */
+  #formFailed = false
+  #formFailure: unknown
 
   // What the sink reads as heads and fields arrive.
   #files = 0
@@ -145,7 +150,11 @@ export class MultipartBody {
    * as the client sent it. Compare media types by type and subtype, not as whole strings.
    */
   formData(): Promise<FormData> {
-    this.#form ??= this.#readForm()
+    this.#form ??= this.#readForm().catch((err: unknown) => {
+      this.#formFailed = true
+      this.#formFailure = err
+      throw err
+    })
     return this.#form
   }
 
@@ -166,6 +175,40 @@ export class MultipartBody {
     return [...form.values()].filter(value => value instanceof File)
   }
 
+  /**
+   * The first file not yet read, or the first under the field `name`, its bytes as a stream, handed over as soon as
+   * its headers arrive; `undefined` once none is left. The parts before it are dropped, fields included, and the
+   * parts after it stay for the next call.
+   *
+   * Finding it reads the parts before it and the file's headers: a malformed body, or a limit passed on the way, such
+   * as `maxFiles`, `maxFieldSize`, a `maxFileSize` of a file before it or the cap on a part's headers, rejects the
+   * call. The file's own `maxFileSize` fails its stream as it is read. Read the stream before asking for anything
+   * else: the next part skips what is left of it.
+   *
+   * @throws ErrMultipartBodyBuffered, as a rejection, once `formData()` has been called; the failure `formData()`
+   *   met, when it failed.
+   */
+  async stream(name?: string): Promise<MultipartFile | undefined> {
+    for await (const file of this.#streamFiles()) {
+      if (name === undefined || file.name === name) {
+        return file
+      }
+    }
+    return undefined
+  }
+
+  /**
+   * Every file not yet read, in the order sent, each as a stream handed over as soon as its headers arrive; the fields
+   * are dropped. Nothing is read until the first `next()`. The next file skips what is left of the one before.
+   *
+   * @throws ErrMultipartBodyBuffered once `formData()` has been called: from this call, or from the `next()` after
+   *   it; the failure `formData()` met, when it failed.
+   */
+  streams(): AsyncIterableIterator<MultipartFile> {
+    this.#refuseBuffered()
+    return this.#streamFiles()
+  }
+
   #nextPart(): Promise<IteratorResult<MultipartPart>> {
     if (this.#form !== undefined) {
       return Promise.resolve(DONE)
@@ -180,6 +223,32 @@ export class MultipartBody {
     })
     this.#turn = turn.catch(() => undefined)
     return turn
+  }
+
+  // Each file not yet read. Checked before every step: formData() may be called between two of them.
+  async *#streamFiles(): AsyncGenerator<MultipartFile, void, undefined> {
+    const parts = this.parts()
+    for (;;) {
+      this.#refuseBuffered()
+      const next = await parts.next()
+      if (next.done) {
+        return
+      }
+      if (next.value.kind === 'file') {
+        yield next.value
+      }
+    }
+  }
+
+  // formData() claims the body once it is called: the failure it met, when it failed, any other state a refusal.
+  #refuseBuffered(): void {
+    if (this.#form === undefined) {
+      return
+    }
+    if (this.#formFailed) {
+      throw this.#formFailure
+    }
+    throw new ErrMultipartBodyBuffered()
   }
 
   async #readForm(): Promise<FormData> {

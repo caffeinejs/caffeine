@@ -1,3 +1,4 @@
+import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { hasFileSchema } from '@caffeinejs/application/schema'
 import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
 
@@ -108,7 +109,9 @@ export class MultipartBuilder {
  * @throws ErrConfiguration at start-up for a setting that is not one, a size that is not a whole number of bytes above
  *   0, and a count that is not a whole number of 0 or more, on the builder or in a route's `multipart` option. Also for
  *   a route's `multipart` option that is not an object, and for one set on a route in its scope that carries a body
- *   and that it does not cover.
+ *   and that it does not cover. Also for the handler of a route it covers that takes `$multipart.stream()` or
+ *   `$multipart.streams()` beside `$multipart.file()`, `files()` or `formData()`, or that takes two
+ *   `$multipart.stream()` picks.
  */
 export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<MultipartBuilder, C>): HTTPPlugin<C> {
   return {
@@ -143,6 +146,7 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
           }
           return
         }
+        checkStreamPicks(route.route.parameters, where)
 
         // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
         const hooked = route.options[kMultipart] !== undefined
@@ -249,6 +253,22 @@ function count(config: MultipartConfig, key: 'maxFiles' | 'maxFields', where: st
     throw refusal(where, `"${key}" is not a whole number of 0 or more`, 'Write a count, such as 10')
   }
   return value
+}
+
+// Picks that buffer the body before the handler runs, and the stream picks they would leave nothing to stream.
+const BUFFERING_PICKS: ReadonlySet<string> = new Set(['multipart:file', 'multipart:files', 'multipart:formdata'])
+
+function checkStreamPicks(picks: readonly ParameterPickOptions<unknown>[], where: string): void {
+  const streamPicks = picks.filter(pick => pick.type === 'multipart:stream').length
+  const streaming = streamPicks > 0 || picks.some(pick => pick.type === 'multipart:streams')
+  if (streaming && (streamPicks > 1 || picks.some(pick => BUFFERING_PICKS.has(pick.type)))) {
+    throw refusal(
+      where,
+      'a $multipart.stream() or streams() pick sits beside a pick that reads the body before the handler runs, so it would have no file left to stream',
+      'Take the files with one $multipart.stream() or with $multipart.streams(), and drop $multipart.file(), files() and formData()',
+      'Read the whole body with $multipart.formData(), file() or files() alone',
+    )
+  }
 }
 
 function refusal(where: string, reason: string, ...solutions: string[]) {

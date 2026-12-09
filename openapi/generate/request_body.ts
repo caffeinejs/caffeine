@@ -13,10 +13,17 @@ export function carriesBody(method: string): boolean {
 }
 
 /** Pickers that mean the handler reads a multipart upload. */
-const MULTIPART_PICKERS = new Set(['multipart:file', 'multipart:files', 'multipart:formdata', 'multipart:parts'])
+const MULTIPART_PICKERS = new Set([
+  'multipart:file',
+  'multipart:files',
+  'multipart:formdata',
+  'multipart:parts',
+  'multipart:stream',
+  'multipart:streams',
+])
 
 /** Pickers naming a single file field, which is what lets the synthesized schema name its properties. */
-const NAMED_FILE_PICKERS = new Set(['multipart:file'])
+const NAMED_FILE_PICKERS = new Set(['multipart:file', 'multipart:stream'])
 
 /**
  * Derives an operation's request body, or `undefined` when it has none.
