@@ -3,10 +3,11 @@ import { describe, it, expect } from 'vitest'
 
 import { KafkaWithClients } from '../broker.testkit.js'
 import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from '../config.js'
+import { KafkaListenerContainer } from '../consumer/consumer.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
-import type { KafkaConfigurer } from '../plugin.js'
-import { kafkaTemplate } from '../symbols.js'
+import type { KafkaConfigurer } from '../feature.js'
+import { containerKey, kafkaTemplate } from '../symbols.js'
 import { KafkaTemplate } from '../template.js'
 
 // A minimal in-memory broker delivering producer sends to consumer streams by topic (isolated per file).
@@ -128,6 +129,7 @@ describe('named kafka instances', () => {
 
     const built = app
     await built.run()
+    expect(built.container.get(containerKey('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
 
     const def = built.container.get<KafkaTemplate>(KafkaTemplate)
     const orders = built.container.get<KafkaTemplate>(kafkaTemplate('orders'))

@@ -1,4 +1,5 @@
 import type { Feature } from '@caffeinejs/application'
+import type { Duration } from '@caffeinejs/std/duration'
 
 import type {
   AdminClient,
@@ -13,15 +14,15 @@ import type {
   TopicSpec,
 } from './config.js'
 import { kRaw } from './consumer/deser.js'
+import type { KafkaConfigurer } from './feature.js'
 import { KafkaBuilder } from './kafka_builder.js'
-import type { KafkaConfigurer } from './plugin.js'
 import { DEFAULT_INSTANCE } from './symbols.js'
 
 /** One call to a fake consumer's `consume`, as the engine made it. */
 export interface ConsumeCall {
   groupId: string
   topics: string[]
-  autocommit?: boolean | number
+  autocommit?: boolean | Duration
   fallbackMode?: KafkaFallbackMode
 }
 

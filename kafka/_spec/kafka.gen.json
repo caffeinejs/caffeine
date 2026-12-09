@@ -81,7 +81,8 @@
                   "type": "string"
                 },
                 "delay": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 }
               }
             },
@@ -97,13 +98,15 @@
                   "type": "string"
                 },
                 "delay": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 },
                 "multiplier": {
                   "type": "number"
                 },
                 "max": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 }
               }
             }

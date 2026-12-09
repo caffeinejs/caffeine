@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
+import { ErrKafkaInvalidParameter } from '../errors.js'
 import type { KafkaContext } from './context.js'
 import { compileArgs } from './pick_compiler.js'
 import { $k } from './pickers.js'
@@ -66,6 +67,19 @@ describe('compileArgs', () => {
   it('supports a custom pick function', async () => {
     const extract = compileArgs([$k.pick(m => `${m.topic}:${m.partition}`)])
     expect(await extract(message(), ctx)).toEqual(['orders:3'])
+  })
+
+  // A parameter decorator of another integration, such as an HTTP body, has no meaning on a Kafka record.
+  it("refuses a parameter type that is not Kafka's", () => {
+    let thrown: unknown
+    try {
+      compileArgs([{ type: 'http:body' }])
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(ErrKafkaInvalidParameter)
+    expect(thrown).toMatchObject({ code: 'ERR_KAFKA_INVALID_PARAMETER' })
   })
 
   it('awaits async custom picks', async () => {

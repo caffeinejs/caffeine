@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ErrKafkaGroupConflict,
+  ErrKafkaInvalidBackOff,
   ErrKafkaInvalidOption,
+  ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
   ErrKafkaUnknownInstance,
@@ -28,6 +30,7 @@ describe('ErrKafkaUnknownInstance', () => {
 describe('errors of the concurrency and retry structure', () => {
   it.each([
     ['ErrKafkaGroupConflict', 'ERR_KAFKA_GROUP_CONFLICT', () => new ErrKafkaGroupConflict('conflict')],
+    ['ErrKafkaInvalidBackOff', 'ERR_KAFKA_INVALID_BACK_OFF', () => new ErrKafkaInvalidBackOff('delay', -1)],
     ['ErrKafkaInvalidOption', 'ERR_KAFKA_INVALID_OPTION', () => new ErrKafkaInvalidOption('concurrency', 0)],
     [
       'ErrKafkaInvalidRetryAttempt',
@@ -35,6 +38,7 @@ describe('errors of the concurrency and retry structure', () => {
       () => new ErrKafkaInvalidRetryAttempt('orders-g-retry-0', undefined),
     ],
     ['ErrKafkaInvalidTopicName', 'ERR_KAFKA_INVALID_TOPIC_NAME', () => new ErrKafkaInvalidTopicName('bad topic')],
+    ['ErrKafkaInvalidParameter', 'ERR_KAFKA_INVALID_PARAMETER', () => new ErrKafkaInvalidParameter('http:body')],
   ])('names %s and codes it %s', (name, code, create) => {
     const err = create()
 

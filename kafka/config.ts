@@ -1,9 +1,15 @@
 import type { Ctor } from '@caffeinejs/di'
-import { type Duration, Second } from '@caffeinejs/std/duration'
+import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import type { Deserializers, Message, MessageToProduce, Serializers } from '@platformatic/kafka'
 
 import { ErrKafkaInvalidDrainTimeout, ErrKafkaInvalidOption } from './errors.js'
-import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
+import {
+  assertBackOff,
+  type DeadLetterOptions,
+  type ErrorClassifier,
+  type KafkaRecoverer,
+  type RetryPolicy,
+} from './retry/error_handling.js'
 import type { RetryStrategy } from './retry/retry.js'
 
 /** A consumed record handed to a `@KafkaListener` method. Alias of the platformatic `Message`. */
@@ -57,8 +63,9 @@ export type KafkaSerializers = Partial<Serializers<string, unknown, string, stri
 export type KafkaDeserializers = Partial<Deserializers<string, unknown, string, string>>
 
 /**
- * User-facing Kafka configuration, supplied through the plugin (`Kafka({ ... })`) or, later, application
- * config. `brokers` is the only required field.
+ * The data one Kafka instance reads from the application's configuration tree, handed over with
+ * `Kafka((k, { config }) => k.config(...))`. It holds settings only: what the instance runs on (serializers, the
+ * retry strategy, the error classification, the recoverer, the error hooks, dead-letter options) is set on the builder.
  */
 export interface KafkaConfig {
   /** One or more `host:port` bootstrap brokers. */
@@ -67,10 +74,6 @@ export interface KafkaConfig {
   clientId?: string
   /** Default consumer group id, used by listeners that do not declare their own. */
   groupId?: string
-  /** Overrides the default producer serializers (`{ key: string, value: json }`). */
-  serializers?: KafkaSerializers
-  /** Overrides the default consumer deserializers (`{ key: string, value: json }`). */
-  deserializers?: KafkaDeserializers
   /** Commit strategy; defaults to `record`. */
   ackMode?: KafkaAckMode
   /** Where a consumer group with no committed offset starts reading; defaults to `earliest`. */
@@ -84,40 +87,17 @@ export interface KafkaConfig {
   drainTimeout?: Duration
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */
   retry?: RetryPolicy
-  /** Instance-default retry strategy; overrides `retry`. Use `retryTopics` for non-blocking. */
-  retryStrategy?: RetryStrategy
   /** Auto-creation of the retry/dead-letter topics a non-blocking strategy declares. */
   topicProvisioning?: TopicProvisioning
-  /** Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` uses defaults; an object customizes it. */
-  deadLetter?: DeadLetterOptions | boolean
-  /** Exceptions that must never be retried (go straight to the recoverer). */
-  notRetryable?: Ctor<Error>[]
-  /** If set, only these exceptions are retried (everything else recovers immediately). */
-  retryable?: Ctor<Error>[]
-  /** Full control over retry classification; wins over `notRetryable`/`retryable`. */
-  classifier?: ErrorClassifier
   /**
-   * Terminal recoverer invoked after retries are exhausted. Overrides the built-in dead-letter recoverer.
-   *
-   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
-   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
-   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
-   * have committed the record, so it may not be redelivered.
+   * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` enables the built-in dead-letter
+   * recoverer; its options are set with the builder's `deadLetter(...)`.
    */
-  recoverer?: KafkaRecoverer
-  /**
-   * Handles records that fail deserialization (routed here instead of the listener).
-   *
-   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
-   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
-   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
-   * have committed the record, so it may not be redelivered.
-   */
-  onDeserializationError?: DeserializationErrorHandler
+  deadLetter?: boolean
   /**
    * How many failed deliveries of one record recovery may have before the engine treats the record as recovered and
    * commits it. Unset: under `record` and `manual` ack modes, a record whose recovery fails stays uncommitted until
-   * recovery succeeds, and is read again as {@link KafkaConfig.recoverer} describes.
+   * recovery succeeds, and is read again as the builder's `recoverer()` describes.
    *
    * Counted while the record's partition stays with this consumer: a partition it loses starts the count over.
    */
@@ -136,12 +116,6 @@ export interface KafkaConfig {
    * Every listener of a group must resolve to the same value.
    */
   maxBuffered?: number
-  /**
-   * Observation hook invoked when the pipeline finally gives up on a message (after retries, before/around
-   * recovery). Fire-and-forget — logging/metrics only; retry/skip/dead-letter decisions come from the config
-   * above.
-   */
-  onError?: (error: unknown, message: KafkaMessage) => void
 }
 
 /** Normalized configuration the runtime works with — brokers as an array, defaults filled in. */
@@ -170,6 +144,24 @@ export interface ResolvedKafkaConfig {
   onError?: (error: unknown, message: KafkaMessage) => void
 }
 
+/** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
+export type KafkaSettings = Omit<KafkaConfig, 'deadLetter'> &
+  Partial<
+    Pick<
+      ResolvedKafkaConfig,
+      | 'deadLetter'
+      | 'serializers'
+      | 'deserializers'
+      | 'retryStrategy'
+      | 'notRetryable'
+      | 'retryable'
+      | 'classifier'
+      | 'recoverer'
+      | 'onDeserializationError'
+      | 'onError'
+    >
+  >
+
 /** The producer surface the integration depends on (a narrow view of the platformatic `Producer`). */
 export interface ProducerClient {
   send(options: { messages: KafkaOutboundMessage[]; acks?: number }): Promise<unknown>
@@ -187,7 +179,7 @@ export interface ConsumerStream extends AsyncIterable<KafkaMessage> {
 export interface ConsumerClient {
   consume(options: {
     topics: string[]
-    autocommit?: boolean | number
+    autocommit?: boolean | Duration
     deserializers?: KafkaDeserializers
     fallbackMode: KafkaFallbackMode
   }): Promise<ConsumerStream>
@@ -234,19 +226,17 @@ export interface KafkaClients {
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
 
-// The largest delay `setTimeout` honours; above it, the timer fires after 1 ms instead.
-const MAX_TIMER_DELAY: Duration = 2_147_483_647
-
 const MAX_BUFFERED = 1024
 
 /**
  * Normalizes user config: brokers to an array, a default client id, and default (string/JSON) serializers.
  *
  * @throws ErrKafkaInvalidDrainTimeout when `drainTimeout` is not a positive duration a timer can wait.
+ * @throws ErrKafkaInvalidBackOff when the retry backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  * @throws ErrKafkaInvalidOption when `maxRecoveryFailures`, `concurrency` or `maxBuffered` is not a positive integer.
  */
 export function resolveConfig(
-  config: KafkaConfig,
+  config: KafkaSettings,
   defaults: {
     serializers: KafkaSerializers
     deserializers: KafkaDeserializers
@@ -258,6 +248,8 @@ export function resolveConfig(
   if (!(drainTimeout > 0 && drainTimeout <= MAX_TIMER_DELAY)) {
     throw new ErrKafkaInvalidDrainTimeout(drainTimeout)
   }
+
+  assertBackOff(config.retry?.backoff)
 
   const { maxRecoveryFailures } = config
   if (maxRecoveryFailures !== undefined && !isPositiveInteger(maxRecoveryFailures)) {

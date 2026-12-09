@@ -1,16 +1,17 @@
 import { newConfiguration, createApplication } from '@caffeinejs/application'
-import type { InferConfig } from '@caffeinejs/application/config'
+import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/config'
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import type { Container } from '@caffeinejs/di'
-import { Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
 import { KafkaWithClients } from './broker.testkit.js'
-import type { ConsumerClient, KafkaClients, ProducerClient, ResolvedKafkaConfig } from './config.js'
-import type { KafkaConfigurer } from './plugin.js'
+import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import { ErrKafkaInvalidBackOff } from './errors.js'
+import type { KafkaConfigurer } from './feature.js'
 import type { KafkaRuntime } from './runtime.js'
 import { runtimeKey } from './symbols.js'
 
@@ -56,9 +57,7 @@ describe('kafka configuration', () => {
     await built.close()
   })
 
-  // The regression the whole mechanism exists for: a builder method is a default, not a setting.
-  // Named exception: kafka is config-wins once `config(...)` is wired.
-  it('lets the environment override a builder-set broker list', async () => {
+  it("keeps a builder-set broker list over the environment's", async () => {
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
     const conf = newConfiguration(rootSchema)
@@ -71,8 +70,7 @@ describe('kafka configuration', () => {
     const built = app
     await built.bootstrap()
 
-    expect(configOf(built.container, 'default').brokers).toEqual(['prod-1:9092', 'prod-2:9092'])
-    // Untouched by the environment, so the code value still stands.
+    expect(configOf(built.container, 'default').brokers).toEqual(['localhost:9092'])
     expect(configOf(built.container, 'default').groupId).toBe('svc')
 
     await built.close()
@@ -88,7 +86,7 @@ describe('kafka configuration', () => {
       .build().config
     const app = createApplication({ config: conf })
       .install(kfk((k, { config }) => k.config(config.kafka.default).brokers('b1:9092').groupId('svc')))
-      .install(kfk((k, { config }) => k.config(config.kafka.orders).brokers('b2:9092').groupId('orders'), 'orders'))
+      .install(kfk((k, { config }) => k.config(config.kafka.orders).brokers('b2:9092'), 'orders'))
 
     const built = app
     await built.bootstrap()
@@ -99,6 +97,20 @@ describe('kafka configuration', () => {
     expect(configOf(built.container, 'orders').groupId).toBe('orders-canary')
 
     await built.close()
+  })
+
+  it('fills in from configuration what the builder leaves unset', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(env({ KAFKA__DEFAULT__GROUP_ID: 'from-env' }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').groupId).toBe('from-env')
+
+    await app.close()
   })
 
   it('re-points reads and code-set defaults together via the constructor-supplied config', async () => {
@@ -213,23 +225,18 @@ describe('kafka configuration', () => {
     await built.close()
   })
 
-  // `.deadLetter(false)` is an explicit disable, not an unset scalar that configuration may turn back on.
-  it('keeps an explicit deadLetter(false) against a configured true', async () => {
-    const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
-      i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
-    const conf = newConfiguration(rootSchema)
-      .source(new InlineConfigSource({ kafka: { default: { brokers: ['b:9092'], deadLetter: true } } }))
-      .build().config
-    const app = createApplication({ config: conf }).install(
-      kfk((k, { config }) => k.config(config.kafka.default).deadLetter(false)),
+  // The block is data: a parsed object that smuggles dead-letter options in must not reach the recoverer.
+  it('uses only a boolean deadLetter from the configuration block', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k =>
+        k.config(JSON.parse('{"brokers":"b:9092","deadLetter":{"stackTrace":true}}') as Partial<KafkaConfig>),
+      ),
     )
+    await app.bootstrap()
 
-    const built = app
-    await built.bootstrap()
+    expect(configOf(app.container, 'default').deadLetter).toBeUndefined()
 
-    expect(configOf(built.container, 'default').deadLetter).toBe(false)
-
-    await built.close()
+    await app.close()
   })
 
   // Activation is the builder call, never the tree.
@@ -263,6 +270,145 @@ describe('kafka configuration', () => {
     const config = configOf(app.container, 'default')
     expect(config.fallbackMode).toBe('latest')
     expect(config.drainTimeout).toBe(5 * Second)
+
+    await app.close()
+  })
+
+  it('reads backoff durations from text in configuration', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__RETRY__ATTEMPTS: '3',
+          KAFKA__DEFAULT__RETRY__BACKOFF__TYPE: 'fixed',
+          KAFKA__DEFAULT__RETRY__BACKOFF__DELAY: '250ms',
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').retry?.backoff?.delay).toBe(250 * Millisecond)
+
+    await app.close()
+  })
+
+  it('reads exponential backoff durations from text in configuration', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__RETRY__ATTEMPTS: '3',
+          KAFKA__DEFAULT__RETRY__BACKOFF__TYPE: 'exponential',
+          KAFKA__DEFAULT__RETRY__BACKOFF__DELAY: '250ms',
+          KAFKA__DEFAULT__RETRY__BACKOFF__MAX: '2s',
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').retry?.backoff).toMatchObject({
+      type: 'exponential',
+      delay: 250 * Millisecond,
+      max: 2 * Second,
+    })
+
+    await app.close()
+  })
+
+  it('refuses a bare-number backoff delay in configuration', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__RETRY__ATTEMPTS: '3',
+          KAFKA__DEFAULT__RETRY__BACKOFF__TYPE: 'fixed',
+          KAFKA__DEFAULT__RETRY__BACKOFF__DELAY: '250',
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrConfigValidation)
+
+    await app.close()
+  })
+
+  it('refuses an out-of-range configured backoff at bootstrap', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        new InlineConfigSource({
+          kafka: { default: { retry: { attempts: 2, backoff: { type: 'fixed', delay: '2147483648ms' } } } },
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ErrKafkaInvalidBackOff)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_BACK_OFF' })
+
+    await app.close()
+  })
+
+  it('refuses an out-of-range backoff set in code at bootstrap', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k =>
+        k.brokers('b').retry({ attempts: 2, backoff: { type: 'fixed', delay: MAX_TIMER_DELAY + 1 } }),
+      ),
+    )
+
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ErrKafkaInvalidBackOff)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_BACK_OFF' })
+
+    await app.close()
+  })
+
+  it('keeps every setter over the configuration block', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k =>
+        k
+          .brokers('code:9092')
+          .clientId('code')
+          .groupId('code')
+          .ackMode('manual')
+          .fallbackMode('latest')
+          .drainTimeout(5 * Second)
+          .retry({ attempts: 2 })
+          .topicProvisioning({ autoCreate: false })
+          .maxRecoveryFailures(3)
+          .config({
+            brokers: 'cfg:9092',
+            clientId: 'cfg',
+            groupId: 'cfg',
+            ackMode: 'auto',
+            fallbackMode: 'fail',
+            drainTimeout: 9 * Second,
+            retry: { attempts: 7 },
+            topicProvisioning: { autoCreate: true },
+            maxRecoveryFailures: 9,
+          }),
+      ),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.brokers).toEqual(['code:9092'])
+    expect(config.clientId).toBe('code')
+    expect(config.groupId).toBe('code')
+    expect(config.ackMode).toBe('manual')
+    expect(config.fallbackMode).toBe('latest')
+    expect(config.drainTimeout).toBe(5 * Second)
+    expect(config.retry).toEqual({ attempts: 2 })
+    expect(config.topicProvisioning.autoCreate).toBe(false)
+    expect(config.maxRecoveryFailures).toBe(3)
 
     await app.close()
   })
@@ -355,7 +501,7 @@ describe('kafka configuration', () => {
     await set.close()
   })
 
-  it('reads concurrency and maxBuffered from the configuration tree over the builder', async () => {
+  it("keeps the builder's concurrency and maxBuffered over the configuration tree", async () => {
     const conf = newConfiguration(rootSchema)
       .source(env({ KAFKA__DEFAULT__CONCURRENCY: '3', KAFKA__DEFAULT__MAX_BUFFERED: '50' }))
       .build().config
@@ -366,8 +512,8 @@ describe('kafka configuration', () => {
     )
     await app.bootstrap()
 
-    expect(configOf(app.container, 'default').concurrency).toBe(3)
-    expect(configOf(app.container, 'default').maxBuffered).toBe(50)
+    expect(configOf(app.container, 'default').concurrency).toBe(7)
+    expect(configOf(app.container, 'default').maxBuffered).toBe(70)
 
     await app.close()
   })

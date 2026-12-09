@@ -6,7 +6,7 @@ import { FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
-import type { KafkaConfigurer } from '../../plugin.js'
+import type { KafkaConfigurer } from '../../feature.js'
 import { blockingRetry, retryTopics } from '../../retry/retry.js'
 
 @KafkaHandler()

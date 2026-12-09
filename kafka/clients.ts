@@ -84,7 +84,7 @@ export const defaultKafkaClients: KafkaClients = {
         // `committed` resumes from the group's committed offsets; `fallbackMode` covers partitions without one.
         const consumeOptions: Record<string, unknown> = {
           topics: options.topics,
-          autocommit: options.autocommit,
+          autocommit: typeof options.autocommit === 'number' ? Math.ceil(options.autocommit) : options.autocommit,
           mode: MessagesStreamModes.COMMITTED,
           fallbackMode,
         }

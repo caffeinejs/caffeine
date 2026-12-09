@@ -4,12 +4,12 @@ import { $t } from '@caffeinejs/application/schema'
 import type { KafkaConfig } from '../config.js'
 
 const backoffSchema = $t.Union([
-  $t.Object({ type: $t.Literal('fixed'), delay: $t.Number() }),
+  $t.Object({ type: $t.Literal('fixed'), delay: $t.Duration() }),
   $t.Object({
     type: $t.Literal('exponential'),
-    delay: $t.Number(),
+    delay: $t.Duration(),
     multiplier: $t.Optional($t.Number()),
-    max: $t.Optional($t.Number()),
+    max: $t.Optional($t.Duration()),
   }),
 ])
 
@@ -17,8 +17,8 @@ const backoffSchema = $t.Union([
  * The schema of one kafka instance's configuration block, satisfying {@link KafkaConfig}. Hand the node to
  * `Kafka((k, { config }) => k.config(...))`.
  *
- * Everything left out (serializers, the retry strategy, the classifier, the recoverer, the error hooks, and
- * the object form of `deadLetter`) is a function or a class, and stays in code.
+ * It covers every member of {@link KafkaConfig}. The backoff `delay` and `max` are durations written as text, such
+ * as `500ms` or `2s`.
  *
  * Nothing is defaulted here: the feature owns its defaults. `brokers` is a `$t.List` so
  * `KAFKA__DEFAULT__BROKERS=a:9092,b:9092` works as well as a JSON array, and it stays optional so a missing broker

@@ -1,6 +1,8 @@
 import { token } from '@caffeinejs/di'
 
 import type { KafkaListenerContainer } from './consumer/consumer.js'
+import type { KafkaHealthIndicator } from './health.js'
+import type { KafkaLifecycle } from './lifecycle.js'
 import type { KafkaRuntime } from './runtime.js'
 import type { KafkaTemplate } from './template.js'
 
@@ -11,15 +13,12 @@ export const DEFAULT_INSTANCE = 'default'
  * Well-known label/tag symbols for the Kafka integration.
  *
  * - `KAFKA_HANDLER` labels every `@KafkaHandler` class (discovery, like the HTTP `CONTROLLER` label).
- * - `KAFKA_CONTAINER` labels every per-instance `KafkaListenerContainer` so the plugin can start/stop them all.
- * - `KAFKA_HEALTH` also labels the `KafkaListenerContainer` of every instance that enabled `health()`, the ones
- *   readiness reports.
+ * - `KAFKA_CONTAINER` labels every per-instance `KafkaListenerContainer` so the feature can start/stop them all.
  * - `KAFKA_INSTANCE` tags a handler class with the name of the instance it belongs to.
  */
 export const Keys = {
   KAFKA_HANDLER: Symbol.for('@caffeinejs/kafka:handler'),
   KAFKA_CONTAINER: Symbol.for('@caffeinejs/kafka:container'),
-  KAFKA_HEALTH: Symbol.for('@caffeinejs/kafka:health'),
   KAFKA_INSTANCE: Symbol.for('@caffeinejs/kafka:instance'),
 }
 
@@ -59,3 +58,13 @@ export function containerKey(name: string) {
 
 /** Internal: the `KafkaTemplate` method that sends a record's key and value as the bytes already in hand. */
 export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
+
+/** Internal: the DI key of the lifecycle that starts the engines, one per instance. */
+export function lifecycleKey(name: string) {
+  return token<KafkaLifecycle>(Symbol.for(`@caffeinejs/kafka:lifecycle:${name}`))
+}
+
+/** Internal: the DI key of the readiness indicator of an instance that enabled `health()`. */
+export function healthKey(name: string) {
+  return token<KafkaHealthIndicator>(Symbol.for(`@caffeinejs/kafka:health:${name}`))
+}

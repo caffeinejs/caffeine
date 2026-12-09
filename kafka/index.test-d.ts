@@ -1,3 +1,5 @@
+import { expectTypeOf } from 'vitest'
+
 import * as kafka from './index.js'
 
 /**
@@ -24,3 +26,20 @@ void fallbackMode
 // @ts-expect-error — only the start positions `@platformatic/kafka` knows are accepted.
 const unknownFallbackMode: kafka.KafkaFallbackMode = 'committed'
 void unknownFallbackMode
+
+// The configuration block carries data only: what the instance runs on is set on the builder.
+expectTypeOf<keyof kafka.KafkaConfig>().toEqualTypeOf<
+  | 'brokers'
+  | 'clientId'
+  | 'groupId'
+  | 'ackMode'
+  | 'fallbackMode'
+  | 'drainTimeout'
+  | 'retry'
+  | 'topicProvisioning'
+  | 'deadLetter'
+  | 'maxRecoveryFailures'
+  | 'concurrency'
+  | 'maxBuffered'
+>()
+expectTypeOf<kafka.KafkaConfig['deadLetter']>().toEqualTypeOf<boolean | undefined>()

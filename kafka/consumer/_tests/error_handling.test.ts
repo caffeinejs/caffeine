@@ -1,5 +1,6 @@
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
@@ -8,7 +9,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
-import type { KafkaConfigurer } from '../../plugin.js'
+import type { KafkaConfigurer } from '../../feature.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { retryTopics } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
@@ -105,6 +106,27 @@ class NackConsumer {
       return
     }
     nackState.done.resolve(nackState.attempts)
+  }
+}
+
+let nackDelayState: {
+  attempts: number
+  first: ReturnType<typeof deferred<void>>
+  second: ReturnType<typeof deferred<void>>
+}
+
+@KafkaHandler()
+class NackDelayConsumer {
+  @KafkaListener({ topic: 'ep-nack-delay' })
+  @KafkaParams(k => [k.context()])
+  onEvent(ctx: KafkaContext): void {
+    nackDelayState.attempts++
+    if (nackDelayState.attempts === 1) {
+      ctx.nack(1 * Second)
+      nackDelayState.first.resolve()
+      return
+    }
+    nackDelayState.second.resolve()
   }
 }
 
@@ -505,5 +527,31 @@ describe('error pipeline', () => {
     expect(await nackState.done.promise).toBe(2)
 
     await built.close()
+  })
+
+  it('waits the delay ctx.nack() asks for before re-delivering', async () => {
+    nackDelayState = { attempts: 0, first: deferred(), second: deferred() }
+    const broker = new FakeBroker()
+    const built = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP).ackMode('manual').retry({ attempts: 3 })),
+    )
+    await built.run()
+    // Faked before the send: the engine arms its wait the moment the handler returns.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-nack-delay', { x: 1 })
+      await nackDelayState.first.promise
+
+      await vi.advanceTimersByTimeAsync(999 * Millisecond)
+      expect(nackDelayState.attempts).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(1 * Millisecond)
+      await nackDelayState.second.promise
+      expect(nackDelayState.attempts).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      await built.close()
+    }
   })
 })
