@@ -677,8 +677,9 @@ export class ErrFetchyInvalidPathArgument extends ErrFetchy {
 
 /**
  * Thrown when a call's argument cannot be sent as the parameter it is bound to, such as a keyless `Query()` argument
- * that is not a `Map`, a `URLSearchParams` or a `QueryString`, or a path or query argument holding a lone surrogate,
- * which a URL cannot carry. Nothing is sent. The message names the parameter or the argument's type, never its value.
+ * that is not a `Map`, a `URLSearchParams` or a `QueryString`, a path or query argument holding a lone surrogate,
+ * which a URL cannot carry, or a query argument holding an invalid `Date`. Nothing is sent. The message names the
+ * parameter or the argument's type, never its value.
  */
 export class ErrFetchyInvalidArgument extends ErrFetchy {
   constructor(message: string) {
@@ -750,6 +751,26 @@ export function malformedArgument(
       .solutions(
         'Pass value.toWellFormed(), which replaces each lone surrogate with U+FFFD',
         'Cut strings at code point boundaries, such as with Array.from(value).slice(0, n).join("")',
+      )
+      .reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument)
+      .build(),
+  )
+}
+
+/**
+ * Builds the {@link ErrFetchyInvalidArgument} for a query argument holding an invalid `Date`, which has no ISO 8601
+ * text. It names the parameter, never the value.
+ */
+export function invalidDateArgument(
+  method: string,
+  path: string,
+  parameter: URLParamDescriptor,
+): ErrFetchyInvalidArgument {
+  return new ErrFetchyInvalidArgument(
+    errMessage(`Cannot build request "${method} ${path}": ${parameterLabel(parameter)} holds an invalid Date`)
+      .solutions(
+        'Pass a valid Date, or its ISO 8601 text',
+        'Check the Date before the call, such as with Number.isNaN(date.getTime())',
       )
       .reference('@caffeinejs/fetchy', ErrFetchyInvalidArgument)
       .build(),

@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm'
+
 import { describe, expect, it } from 'vitest'
 
 import { API } from '../decorators/api.js'
@@ -12,7 +14,7 @@ import { Query } from '../decorators/params/query.js'
 import { QueryName } from '../decorators/params/query_name.js'
 import { Signal } from '../decorators/params/signal.js'
 import { DELETE, GET, POST } from '../decorators/verbs.js'
-import { ErrFetchyMissingPathArgument } from '../errors.js'
+import { ErrFetchyInvalidArgument, ErrFetchyMissingPathArgument } from '../errors.js'
 import { newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
@@ -302,5 +304,119 @@ describe('the request an operation builds', () => {
     controller.abort(reason)
     expect(sent?.aborted).toBe(true)
     expect(sent?.reason).toBe(reason)
+  })
+})
+
+const ISO = '2026-10-01T12:34:56.789Z'
+const AT = new Date(ISO)
+const IN_URL = '2026-10-01T12%3A34%3A56.789Z' // ISO as both clients percent-encode it in a query
+const LATER = new Date('2026-10-02T00:00:00.000Z')
+const LATER_IN_URL = '2026-10-02T00%3A00%3A00.000Z'
+const foreignDate = (): Date => runInNewContext(`new Date('${ISO}')`) as Date
+const calledADate = { [Symbol.toStringTag]: 'Date', toString: () => 'not-a-date' }
+
+@API()
+class EventsAPI {
+  @GET('/events')
+  @Params([Query('since')])
+  since(_since: unknown): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events')
+  @Params([Query('day')])
+  days(_days: unknown[]): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events')
+  @Params([Query()])
+  map(_query: Map<string, unknown>): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events')
+  @Params([QueryName()])
+  name(_name: unknown): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events')
+  @Params([QueryName()])
+  names(_names: unknown[]): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events?since={since}')
+  @Params([Param('since')])
+  inPath(_since: unknown): Promise<unknown> {
+    return noop()
+  }
+
+  @GET('/events/{id}?since={since}')
+  @Params([Param('id'), Param('since')])
+  inPathAndQuery(_id: unknown, _since: unknown): Promise<unknown> {
+    return noop()
+  }
+}
+
+describe('query Dates', () => {
+  type Call = (api: EventsAPI) => Promise<unknown>
+
+  it.each<[string, Call, string]>([
+    ['a Query() Date', api => api.since(AT), `?since=${IN_URL}`],
+    [
+      'each Date of a Query() list in order, null left out',
+      api => api.days([AT, null, LATER]),
+      `?day=${IN_URL}&day=${LATER_IN_URL}`,
+    ],
+    ['a Date in a keyless Query() Map', api => api.map(new Map([['since', AT]])), `?since=${IN_URL}`],
+    ['a QueryName() Date', api => api.name(AT), `?${IN_URL}`],
+    ['each Date of a QueryName() list in order', api => api.names([AT, LATER]), `?${IN_URL}%2C${LATER_IN_URL}`],
+    ['a Date in a placeholder the path query holds', api => api.inPath(AT), `?since=${IN_URL}`],
+    [
+      'each Date of a list in a placeholder the path query holds in order',
+      api => api.inPath([AT, LATER]),
+      `?since=${IN_URL}%2C${LATER_IN_URL}`,
+    ],
+    ['a Date from another realm', api => api.since(foreignDate()), `?since=${IN_URL}`],
+  ])('sends %s as its ISO 8601 text', async (_case, call, query) => {
+    const { api, transport } = clientOf(EventsAPI)
+    await call(api)
+
+    expect(transport.lastRequest?.url).toBe(`http://example.test/events${query}`)
+  })
+
+  it('sends an object that only calls itself a Date as String() writes it', async () => {
+    const { api, transport } = clientOf(EventsAPI)
+    await api.since(calledADate)
+
+    expect(transport.lastRequest?.url).toBe('http://example.test/events?since=not-a-date')
+  })
+
+  it('sends a Date in a path segment as before, and only the one in the path query as its ISO 8601 text', async () => {
+    const { api, transport } = clientOf(EventsAPI)
+    await api.inPathAndQuery(AT, AT)
+
+    expect(transport.lastRequest?.url).toBe(
+      `http://example.test/events/${encodeURIComponent(String(AT))}?since=${IN_URL}`,
+    )
+  })
+
+  it.each<[string, Call]>([
+    ['Query(key)', api => api.since(new Date('x'))],
+    ['a Query(key) list', api => api.days([AT, new Date('x')])],
+    ['a keyless Query() Map', api => api.map(new Map([['since', new Date('x')]]))],
+    ['QueryName()', api => api.name(new Date('x'))],
+    ['a QueryName() list', api => api.names([AT, new Date('x')])],
+    ['a placeholder in the path query', api => api.inPath(new Date('x'))],
+    ['a list in a placeholder in the path query', api => api.inPath([AT, new Date('x')])],
+  ])('refuses an invalid Date in %s and sends nothing', async (_case, call) => {
+    const { api, transport } = clientOf(EventsAPI, 'http://example.test', 0)
+    const error = await call(api).catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrFetchyInvalidArgument)
+    expect((error as ErrFetchyInvalidArgument).code).toBe('ERR_FETCHY_INVALID_ARGUMENT')
+    expect(transport.sendCount).toBe(0)
   })
 })

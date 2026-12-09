@@ -239,7 +239,9 @@ describe('converters', () => {
 
   // Only an empty body is special. A body that is not JSON still fails loudly.
   it('still rejects a body that is not JSON', async () => {
-    await expect(JSONResponseConverter.convert(new Response('{', { status: 200 }))).rejects.toBeInstanceOf(SyntaxError)
+    await expect(new JSONResponseConverter().convert(new Response('{', { status: 200 }))).rejects.toBeInstanceOf(
+      SyntaxError,
+    )
   })
 
   it('TextResponseConverter returns the body as plain text via @UseResponseConverter', async () => {
