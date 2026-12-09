@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../../application.js'
 import { node } from '../../../platform/node.testkit.js'
-import type { MiddlewareFn } from '../../middleware/middleware.js'
+import type { HTTPPlugin } from '../../../plugin.js'
 import { Router } from './programmatic.js'
 
 let app: WebApplication | undefined
@@ -29,20 +29,21 @@ describe('Router.mount', () => {
 
 describe('Router.use', () => {
   const trace: string[] = []
-  const mw =
-    (name: string): MiddlewareFn =>
-    (_ctx, next) => {
-      trace.push(name)
-      next()
+  const hook =
+    (name: string): HTTPPlugin =>
+    ({ server }) => {
+      server.onRequest(() => {
+        trace.push(name)
+      })
     }
 
   afterEach(() => {
     trace.length = 0
   })
 
-  it("runs a router's middleware in front of its routes only", async () => {
+  it("runs the hook a router's plugin adds in front of its routes only", async () => {
     app = createWebApplication().mount(
-      new Router('/r').use(mw('r')).get('/', () => 'r'),
+      new Router('/r').use(hook('r')).get('/', () => 'r'),
       new Router('/s').get('/', () => 's'),
     ) as WebApplication
     await app.bootstrap()
@@ -58,10 +59,8 @@ describe('Router.use', () => {
   it("registers a router's plugin once per place", async () => {
     let runs = 0
     const shared = new Router('/r')
-      .use({
-        register() {
-          runs++
-        },
+      .use(() => {
+        runs++
       })
       .get('/', () => 'r')
     app = createWebApplication().mount(new Router('/a').mount(shared), new Router('/b').mount(shared)) as WebApplication
@@ -70,13 +69,15 @@ describe('Router.use', () => {
     expect(runs).toBe(2)
   })
 
-  it("builds a router's middleware from the setup context", async () => {
+  it("hands a router's plugin the setup context", async () => {
     let seen = false
     app = createWebApplication().mount(
       new Router('/r')
-        .useFn(({ logger }) => {
+        .use(({ logger, server }) => {
           seen = logger !== undefined
-          return mw('f')
+          server.onRequest(() => {
+            trace.push('f')
+          })
         })
         .get('/', () => 'r'),
     ) as WebApplication

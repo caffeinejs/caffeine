@@ -95,7 +95,7 @@ describe('the signal a store call carries', () => {
       sends.n++
     })
     app
-      .useFn(() =>
+      .use(
         cachePlugin({
           store,
           etagGenerator: undefined,

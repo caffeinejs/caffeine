@@ -76,7 +76,7 @@ describe('what the cache says about a response', () => {
     let failed = false
     const app = createWebApplication({ adapter: node() })
       .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
-      .useFn(({ server }) => {
+      .use(({ server }) => {
         server.onRoute(route => {
           route.onSend(() => {
             if (!failed) {

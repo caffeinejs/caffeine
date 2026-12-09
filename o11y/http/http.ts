@@ -507,12 +507,10 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * tracer provider records, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
  */
 export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new O11yHTTPBuilder()
-      configure?.(builder, context)
-      register(builder[kBuild](), context as HTTPSetupContext)
-    },
+  return context => {
+    const builder = new O11yHTTPBuilder()
+    configure?.(builder, context)
+    register(builder[kBuild](), context as HTTPSetupContext)
   }
 }
 

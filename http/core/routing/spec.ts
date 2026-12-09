@@ -5,13 +5,13 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import type { PluginTarget } from '../../plugin_slot.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import type { Guard } from '../guards/guard.js'
 import type { RequestHookName } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
-import type { UseEntry } from '../middleware/use_list.js'
 import { isPlainObject } from './_merge.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
 
@@ -40,7 +40,7 @@ export interface RouteGroupSpec<R> {
   catchBy?: ErrorHandlerRef[]
   guards?: InjectionToken<Guard>[]
   /** A controller's `@Use(...)` entries, in the order written. */
-  uses?: UseEntry[]
+  uses?: PluginTarget[]
   /** Hooks covering every route of the group, in the order written. */
   hooks?: AuthoredHooks
   /** A controller's methods that are hooks, `@OnRequest()` and its siblings, with the point each runs at. */

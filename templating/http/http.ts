@@ -29,7 +29,7 @@ export function View(name: string, model?: object, options?: Pick<RenderOptions,
   return new ViewResult(name, model, options)
 }
 
-/** This request's locals: data every `View(...)` it renders gets, under the view's own model, such as what a middleware sets. */
+/** This request's locals: data every `View(...)` it renders gets, under the view's own model, such as what a hook sets. */
 export function viewLocals(ctx: IContext): Record<string, unknown> {
   let locals = ctx.vars[kViewLocals]
 

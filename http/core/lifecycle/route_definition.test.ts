@@ -147,26 +147,22 @@ describe('callOnRoute', () => {
 })
 
 describe('route options written in onRoute', () => {
-  class Writing implements HTTPPlugin {
-    register({ server }: HTTPSetupContext): void {
-      server.onRoute(route => {
-        route.options.testWritten = 'written'
-      })
-    }
+  const writing: HTTPPlugin = ({ server }) => {
+    server.onRoute(route => {
+      route.options.testWritten = 'written'
+    })
   }
 
-  class Reading implements HTTPPlugin {
-    constructor(readonly seen: unknown[]) {}
-
-    register({ server }: HTTPSetupContext): void {
-      server.onRoute(route => void this.seen.push(route.options.testWritten))
+  function reading(seen: unknown[]): HTTPPlugin {
+    return ({ server }) => {
+      server.onRoute(route => void seen.push(route.options.testWritten))
     }
   }
 
   // How a plugin keeps a setting per route without a map of its own: the request reads it back.
   it('reaches the request through ctx.options', async () => {
     const app = createWebApplication()
-      .useFn(() => new Writing())
+      .use(writing)
       .mount(new Router('/w').get('/', ctx => ({ written: ctx.options.testWritten ?? null })))
 
     try {
@@ -181,8 +177,8 @@ describe('route options written in onRoute', () => {
   it("is seen by a later plugin's onRoute", async () => {
     const seen: unknown[] = []
     const app = createWebApplication()
-      .useFn(() => new Writing())
-      .useFn(() => new Reading(seen))
+      .use(writing)
+      .use(reading(seen))
       .mount(new Router('/w').get('/', () => 'ok'))
 
     try {

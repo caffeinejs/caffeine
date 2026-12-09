@@ -1,8 +1,6 @@
 import type { HTTPSetupContext } from '../../../plugin.js'
-import { PluginSlot, type SlotIdentity } from '../../../plugin_slot.js'
+import { PluginSlot, type PluginTarget, type SlotIdentity } from '../../../plugin_slot.js'
 import type { HookBatch } from '../../lifecycle/batch.js'
-import type { UseEntry } from '../../middleware/use_list.js'
-import type { LevelStep } from '../../server/hooks.js'
 import type { RouteGroupScope } from '../route.js'
 import { ScopeChains } from '../scope_chain.js'
 import { assertNotNestedInItself, scopePathOf } from './flatten.js'
@@ -12,7 +10,7 @@ import { stateOf, type RouterState } from './state.js'
 /** What one place left: its slot, what it runs in the order written, and the routers its plugins mounted. */
 interface Registered {
   readonly slot: PluginSlot
-  steps: readonly LevelStep[]
+  batches: readonly HookBatch[]
   mounted: readonly AnyRouter[]
 }
 
@@ -23,8 +21,8 @@ const NONE: readonly never[] = []
  * is mounted at.
  *
  * A place is a mount chain: a router or a controller with every router it is nested in. A router's `use(...)` and a
- * controller's `@Use(...)` entries resolve here, each plugin handed `context.server` scoped to that place: what it adds
- * runs in front of that scope's routes, with paths relative to it, and what it mounts nests under it. What it mounts is
+ * controller's `@Use(...)` entries resolve here, each plugin handed `context.server` scoped to that place: the hooks it
+ * adds run in front of that scope's routes, and what it mounts nests under it. What it mounts is
  * kept here, never written into the router, so a router mounted in two places, or into two applications, starts from
  * what it declared in each.
  */
@@ -55,11 +53,10 @@ export class ScopedPlugins {
   }
 
   /**
-   * What the place `scopes[0..at]` runs in front of its own routes, in the order written. Paths are relative to it: the
-   * engine rebases them under its path.
+   * The hooks the place `scopes[0..at]` runs in front of its own routes, in the order written.
    */
-  stepsOf(scopes: readonly RouteGroupScope[], at: number): readonly LevelStep[] {
-    return this.#places.get(scopes, at)?.steps ?? NONE
+  batchesOf(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[] {
+    return this.#places.get(scopes, at)?.batches ?? NONE
   }
 
   /**
@@ -91,7 +88,7 @@ export class ScopedPlugins {
    */
   async resolveController(
     scope: RouteGroupScope,
-    entries: readonly UseEntry[],
+    entries: readonly PluginTarget[],
     context: HTTPSetupContext,
   ): Promise<readonly AnyRouter[]> {
     const chain = [scope]
@@ -144,7 +141,7 @@ export class ScopedPlugins {
   /** Resolves one place's entries in its own slot, scoped to that place. */
   async #resolve(
     chain: readonly RouteGroupScope[],
-    entries: readonly UseEntry[],
+    entries: readonly PluginTarget[],
     parent: PluginSlot,
     context: HTTPSetupContext,
     where: string,
@@ -153,9 +150,14 @@ export class ScopedPlugins {
     slot.forServer(this.#identity)
 
     // Recorded first: a place is resolved once, whatever its plugins do.
-    const registered = this.#places.at(chain, () => ({ slot, steps: NONE, mounted: NONE }))
+    const registered = this.#places.at(chain, () => ({ slot, batches: NONE, mounted: NONE }))
 
-    registered.steps = await slot.resolve(entries, context, where, batch => this.#batches.push(batch))
+    const batches: HookBatch[] = []
+    await slot.resolve(entries, context, where, batch => {
+      batches.push(batch)
+      this.#batches.push(batch)
+    })
+    registered.batches = batches
     registered.mounted = adopt(chain.at(-1)!.key, slot.mounted)
 
     return registered

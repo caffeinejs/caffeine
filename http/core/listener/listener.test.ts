@@ -15,7 +15,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication } from '../../application.js'
 import { type AdapterSettings, type WebApplication, Router } from '../../index.js'
 import { node, type NodeAdapter } from '../../platform/node.testkit.js'
-import { listenersOf, type ListenerConfigurer } from './listener.js'
+import { ErrPipelineSealed } from '../error/common.js'
+import { listenersOf, type ListenerBuilder, type ListenerConfigurer } from './listener.js'
 
 /**
  * Listeners are a list the application keeps: the application adds to it with `.listener(...)`, a feature with
@@ -160,6 +161,32 @@ describe('listeners', () => {
 })
 
 describe('ListenerBuilder on… methods', () => {
+  // What a server runs is composed when it is built: a plugin or a hook added to a builder kept past that would never
+  // run, so it is refused.
+  it('refuses a plugin and a hook added to a builder kept past its server being built', async () => {
+    let kept: ListenerBuilder | undefined
+    const app = createWebApplication({ adapter: node() }).listener('admin', l => {
+      kept = l
+    })
+
+    try {
+      await app.bootstrap()
+
+      for (const late of [() => kept!.use(() => undefined), () => kept!.onRequest(() => undefined)]) {
+        let thrown: unknown
+        try {
+          late()
+        } catch (err) {
+          thrown = err
+        }
+        expect(thrown).toBeInstanceOf(ErrPipelineSealed)
+        expect((thrown as ErrPipelineSealed).code).toBe('ERR_PIPELINE_SEALED')
+      }
+    } finally {
+      await app.close()
+    }
+  })
+
   // A listener's hooks are its own: the application's server never runs them.
   it('runs a listener hook on that listener alone', async () => {
     const app = createWebApplication({ adapter: node() })

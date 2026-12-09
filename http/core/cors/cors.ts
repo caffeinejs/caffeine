@@ -1,7 +1,7 @@
 import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 
 import type { IContext } from '../../context.js'
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { isServerScope } from '../../plugin_slot.js'
 import { appendVary } from '../../vary.js'
 import { originProblem } from '../csrf/origin.js'
@@ -138,14 +138,12 @@ export class CORSBuilder {
  * its path, or a second policy on a router at the same path.
  */
 export function cors<C = unknown>(configure?: HTTPPluginConfigurer<CORSBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new CORSBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new CORSBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      return new CORSPolicy(builder[kBuild]()).register(context)
-    },
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    return corsPolicy(builder[kBuild]())(context)
   }
 }
 
@@ -165,16 +163,10 @@ interface ResolvedCORS {
   readonly maxAge: string | undefined
 }
 
-class CORSPolicy implements HTTPPlugin {
-  readonly #config: CORSConfig
-  readonly #own: ResolvedCORS
+function corsPolicy(config: CORSConfig): HTTPPlugin {
+  const own = resolve(config, 'build cors()')
 
-  constructor(config: CORSConfig) {
-    this.#config = config
-    this.#own = resolve(config, 'build cors()')
-  }
-
-  register(context: HTTPSetupContext): void {
+  return context => {
     // A request no route matches runs the server's own hooks, so a policy there sees every preflight. A router's or a
     // controller's sees those to its routes alone: it serves `OPTIONS` routes at its path and below for preflights to
     // match, answered in `onRequest` before their handler runs, which gives one it does not grant a path's 404. They
@@ -189,8 +181,6 @@ class CORSPolicy implements HTTPPlugin {
       )
     }
 
-    const own = this.#own
-    const config = this.#config
     // A request no route matched has the plugin's own.
     const policyOf = (route: RouteDefinition | undefined): ResolvedCORS | null => {
       const policy = route?.options[kCORSPolicy]

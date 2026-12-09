@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { node } from '../../platform/node.testkit.js'
-import { type HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { compression, type CompressionBuilder, type ContentCoding } from './compress.js'
@@ -499,9 +498,6 @@ describe('compression() reading its settings once', () => {
 
   // A later plugin's factory runs before routes are compiled, where a route's compression option is resolved.
   it("resolves a route's compression option against the settings it was built with, not a list changed later", async () => {
-    class Noop implements HTTPPlugin {
-      register(): void {}
-    }
     const list: ContentCoding[] = ['gzip']
     const zero = new Router('/zero')
       .config({ compression: { threshold: 0 } })
@@ -509,9 +505,8 @@ describe('compression() reading its settings once', () => {
       .handler(() => 'a'.repeat(100))
     const app = createWebApplication()
       .use(compression(c => c.config({ encodings: list })))
-      .useFn(() => {
+      .use(() => {
         list.splice(0, list.length, 'br')
-        return new Noop()
       })
       .mount(pets(), zero)
     apps.push(app)

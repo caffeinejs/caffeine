@@ -1,11 +1,13 @@
+import { token } from '@caffeinejs/di'
 import { expectTypeOf } from 'vitest'
 
 import {
   type AnyRouter,
+  Authentication,
   type ContextPlatform,
-  type HTTPSetupContext,
+  cors,
+  type HTTPPlugin,
   type IContext,
-  type Next,
   Router,
   type SendPayload,
 } from '../../../index.js'
@@ -14,6 +16,18 @@ import {
  * `AnyRouter` is what a plugin's `context.server.mount` and the test client take: a router stays one whatever its path,
  * routes and dependencies type it as. Nothing at run time checks it, so `npm run test:typecheck` is the test.
  */
+
+type AppConfig = { app: { x: number } }
+
+const kPlugin = token<HTTPPlugin>('plugin')
+const kTyped = token<HTTPPlugin<AppConfig>>('typed')
+const audit: HTTPPlugin<{ audit: { on: boolean } }> = () => undefined
+
+class Stamp {
+  register(): void {
+    return undefined
+  }
+}
 
 class Greeter {
   greet(): string {
@@ -52,45 +66,30 @@ new Router('/hooks')
 // @ts-expect-error -- onRoute is a server hook: it is added on an application, a listener or a plugin
 new Router('/hooks').onRoute(() => undefined)
 
-// @ts-expect-error A function given to use() takes (ctx, next)
-new Router('/u').use((_context: HTTPSetupContext) => undefined)
-
-class Audit {
-  register(_context: HTTPSetupContext<{ audit: { on: boolean } }>): void {
-    return undefined
-  }
-  handle(_ctx: IContext, next: Next): void {
-    next()
-  }
-}
-class Both {
-  register(_context: HTTPSetupContext): void {
-    return undefined
-  }
-  handle(_ctx: IContext, next: Next): void {
-    next()
-  }
-}
-
-// An object with both members is typed as both; a router's plugin sees the configuration as `unknown`.
-new Router().use({
-  register() {
-    return undefined
-  },
-  handle(_ctx, next) {
-    next()
-  },
+// A router's use() takes a plugin function, or a key bound to one, and a plugin sees the configuration as `unknown`.
+new Router().use(() => undefined)
+new Router().use(async () => undefined)
+new Router().use(context => {
+  context.server.onRequest(() => undefined)
 })
-new Router().use(new Both())
+new Router().use(kPlugin)
 
-// @ts-expect-error A register typed for another configuration
-new Router().use(new Audit())
-// @ts-expect-error A register typed for another configuration
-new Router().use('/a', new Audit())
-// @ts-expect-error A register typed for another configuration
-new Router().use(Audit)
-// @ts-expect-error A register typed for another configuration
-new Router().useFn(() => new Audit())
+// @ts-expect-error A plugin typed for another configuration
+new Router().use(audit)
+// @ts-expect-error A key typed for a plugin that requires an application configuration
+new Router().use(kTyped)
+// @ts-expect-error A plugin is a function, not a class
+new Router().use(Stamp)
+// @ts-expect-error A plugin is a function, not an object with register
+new Router().use({ register: () => undefined })
+// @ts-expect-error A function of (ctx, next) is not a plugin
+new Router().use((_ctx: IContext, next: () => void) => next())
+// @ts-expect-error A feature is installed with .install(...), not used
+new Router().use(Authentication(() => undefined))
+// @ts-expect-error A plugin takes no path
+new Router().use('/a', () => undefined)
+// @ts-expect-error The factory is called: a plugin is what it returns
+new Router().use(() => cors())
 
 // A route's raw body is read in one of two modes, named each time.
 new Router('/raw').post('/').body('buffer')

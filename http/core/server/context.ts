@@ -724,7 +724,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
 
   /**
    * Whether the first pass is over: the timeout fired, a forced close cut the request, or its answer was taken back.
-   * What its hooks, middleware and handler settle with later is dropped, and `waitUntil` is closed.
+   * What its hooks and handler settle with later is dropped, and `waitUntil` is closed.
    */
   get expired(): boolean {
     return this.#expired

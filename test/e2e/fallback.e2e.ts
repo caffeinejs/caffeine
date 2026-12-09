@@ -6,7 +6,6 @@ import {
   healthProbes,
   Router,
   type HTTPPlugin,
-  type HTTPSetupContext,
 } from '@caffeinejs/http'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -16,20 +15,18 @@ import { bearer, localJWT } from './internal/tokens.js'
 
 /**
  * "Every route requires a signed-in user unless it says otherwise", asked of the routes the application never mounted
- * itself: the ones a plugin mounts from its `register`. They carry no `@Authorize` to forget, so the fallback policy is
+ * itself: the ones a plugin mounts. They carry no `@Authorize` to forget, so the fallback policy is
  * the only thing standing in front of them.
  */
 
 const ok = () => ({ ok: true })
 
-class PlainRoutes implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.mount(
-      new Router().get('/admin-ui/users', ok).get('/assets-but-not-really', ok),
-      new Router('/assets').authorize({ allowAnonymous: true }).get('/app.js', ok),
-      new Router('/metrics').config(accessControlExempt()).get('/', ok),
-    )
-  }
+const plainRoutes: HTTPPlugin = ({ server }) => {
+  server.mount(
+    new Router().get('/admin-ui/users', ok).get('/assets-but-not-really', ok),
+    new Router('/assets').authorize({ allowAnonymous: true }).get('/app.js', ok),
+    new Router('/metrics').config(accessControlExempt()).get('/', ok),
+  )
 }
 
 describe('a fallback policy in front of routes a plugin registered on the server', () => {
@@ -48,7 +45,7 @@ describe('a fallback policy in front of routes a plugin registered on the server
         .use(authentication())
         .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
         .use(healthProbes())
-        .use(new PlainRoutes())
+        .use(plainRoutes)
         .mount(new Router('/compiled').get('/', ok)),
     )
   })

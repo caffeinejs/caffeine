@@ -282,46 +282,42 @@ export class IdempotencyHTTPBuilder {
  * streamed body with no fingerprint of its own, or a bad per-route `ttl`.
  */
 export function idempotency<C = unknown>(configure: HTTPPluginConfigurer<IdempotencyHTTPBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      if (!context.hasFeature('idempotency')) {
-        throw new ErrFeatureNotInstalled(
-          'idempotency',
-          'Install it on the application: ".install(Idempotency(i => i.store(...)))"',
+  return context => {
+    if (!context.hasFeature('idempotency')) {
+      throw new ErrFeatureNotInstalled(
+        'idempotency',
+        'Install it on the application: ".install(Idempotency(i => i.store(...)))"',
+      )
+    }
+
+    const builder = new IdempotencyHTTPBuilder()
+    configure(builder, context)
+    const plugin = builder[kSettings]()
+    const service = context.container.get(IdempotencyService)
+    const logger = context.logger.child({ name: 'idempotency' })
+
+    context.server.onRoute(route => {
+      const options = route.options.idempotency
+      if (options === undefined || options === false) {
+        return
+      }
+
+      // Two plugins would each claim the key under an owner of their own, and the second would always find the
+      // first's lease.
+      if (route.options[kIdempotencyClaimed] === true) {
+        throw new ErrIdempotencyConfiguration(
+          errMessage(
+            `Cannot protect "${route.methods.join('|')} ${route.url}": another idempotency() plugin already covers it`,
+          )
+            .solutions('Register idempotency() once over the route: on the application, or on its router or controller')
+            .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+            .build(),
         )
       }
 
-      const builder = new IdempotencyHTTPBuilder()
-      configure(builder, context)
-      const plugin = builder[kSettings]()
-      const service = context.container.get(IdempotencyService)
-      const logger = context.logger.child({ name: 'idempotency' })
-
-      context.server.onRoute(route => {
-        const options = route.options.idempotency
-        if (options === undefined || options === false) {
-          return
-        }
-
-        // Two plugins would each claim the key under an owner of their own, and the second would always find the
-        // first's lease.
-        if (route.options[kIdempotencyClaimed] === true) {
-          throw new ErrIdempotencyConfiguration(
-            errMessage(
-              `Cannot protect "${route.methods.join('|')} ${route.url}": another idempotency() plugin already covers it`,
-            )
-              .solutions(
-                'Register idempotency() once over the route: on the application, or on its router or controller',
-              )
-              .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
-              .build(),
-          )
-        }
-
-        // Served here: the start-up check Idempotency() binds finds the route covered.
-        route.options[kIdempotencyClaimed] = true
-        attachIdempotencyHooks(route, options, plugin, { service, logger, listener: context.server.name })
-      })
-    },
+      // Served here: the start-up check Idempotency() binds finds the route covered.
+      route.options[kIdempotencyClaimed] = true
+      attachIdempotencyHooks(route, options, plugin, { service, logger, listener: context.server.name })
+    })
   }
 }

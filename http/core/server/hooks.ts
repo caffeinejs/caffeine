@@ -2,9 +2,8 @@ import { runGuards, type CompiledGuard } from '@caffeinejs/application/framework
 
 import type { IContext } from '../../context.js'
 import { httpGuardDenial, type Guard, type GuardContext, type GuardTarget } from '../guards/guard.js'
-import { HookBatch } from '../lifecycle/batch.js'
+import type { HookBatch } from '../lifecycle/batch.js'
 import {
-  assertHookName,
   callbackEntry,
   REQUEST_HOOK_NAMES,
   type ErrorEntry,
@@ -13,11 +12,8 @@ import {
   type SendEntry,
 } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
-import { compileChain } from '../middleware/chain.js'
-import type { ResolvedMiddleware } from '../middleware/use_list.js'
 import type { CompiledHooks, IRouteGroup } from '../routing/route.js'
 import type { Context } from './context.js'
-import type { ResolvedServerSettings } from './settings.js'
 
 /** One flat array per request point: what a route runs. */
 export interface StoreHooks {
@@ -30,73 +26,20 @@ export interface StoreHooks {
   readonly onRequestEnd: readonly HookEntry<Context>[]
 }
 
-/** What a level runs, in the order written: a batch of hooks a plugin added, or one middleware. */
-export type LevelStep = HookBatch | ResolvedMiddleware
-
-/** One level in front of routes, the server's root or one scope at one path, in the order written. */
-export interface LevelInput {
-  /** Each middleware's path already joined to the scope's path. */
-  readonly steps: readonly LevelStep[]
-  /** The batches among `steps`, in order: their `onRoute` and server hooks. */
-  readonly batches: readonly HookBatch[]
-}
-
-/** The level of `steps`. */
-export function levelInput(steps: readonly LevelStep[]): LevelInput {
-  return { steps, batches: steps.filter(step => step instanceof HookBatch) }
-}
-
 /**
- * Compiles one level once, in the order written: per point, each batch's hooks where the batch stands, and one chain
- * per run of consecutive middleware.
- *
- * @throws ErrConfiguration for a middleware at a point that is not a request hook.
+ * Compiles one level once, the server's root or one scope at one path: per point, each batch's hooks in the order
+ * written.
  */
-export function compileLevel(level: LevelInput, settings: ResolvedServerSettings): StoreHooks {
+export function compileLevel(batches: readonly HookBatch[]): StoreHooks {
   const hooks = empty()
-  const pending = new Map<RequestHookName, ResolvedMiddleware[]>()
 
-  const flush = (point: RequestHookName): void => {
-    const list = pending.get(point)
-    if (list === undefined) {
-      return
-    }
-
-    const chain = compileChain<Context>(list, point)
-    pending.delete(point)
-    if (chain !== undefined) {
-      // A chain at a later point ignores the payload or the error, and keeps the payload.
-      ;(hooks[point] as unknown[]).push(
-        point === 'onSend' || point === 'onError' ? (ctx: Context) => chain(ctx) : chain,
-      )
-    }
-  }
-
-  for (const step of level.steps) {
-    if (step instanceof HookBatch) {
-      for (const point of REQUEST_HOOK_NAMES) {
-        const fns = step.request[point] as readonly ((...args: never[]) => unknown)[]
-        if (fns.length > 0) {
-          flush(point)
-          push(hooks, point, fns)
-        }
+  for (const batch of batches) {
+    for (const point of REQUEST_HOOK_NAMES) {
+      const fns = batch.request[point] as readonly ((...args: never[]) => unknown)[]
+      if (fns.length > 0) {
+        push(hooks, point, fns)
       }
-      continue
     }
-
-    const point = step.hook ?? 'onRequest'
-    assertHookName(point, REQUEST_HOOK_NAMES, `for a middleware on the ${settings.application}`)
-
-    let list = pending.get(point)
-    if (list === undefined) {
-      list = []
-      pending.set(point, list)
-    }
-    list.push(step)
-  }
-
-  for (const point of REQUEST_HOOK_NAMES) {
-    flush(point)
   }
 
   return hooks

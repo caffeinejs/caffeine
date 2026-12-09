@@ -186,7 +186,7 @@ export class ServerCookies<J extends CookieJar> {
     if (state === 'done') {
       throw new ErrCookieTooLate(
         errMessage(`Cannot set ${describeCookie(name)} signed: the response's cookies are already written`)
-          .solutions('Set it before the response is sent: in the handler, a middleware or a guard')
+          .solutions('Set it before the response is sent: in the handler, a hook or a guard')
           .reference('@caffeinejs/http', ErrCookieTooLate)
           .build(),
       )

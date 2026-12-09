@@ -4,7 +4,7 @@ import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Controller, Get, type HTTPPlugin, Responder, Router, type HTTPSetupContext } from '../index.js'
+import { Controller, Get, type HTTPPlugin, Responder, Router } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /**
@@ -18,12 +18,10 @@ describe('a handler that outlives its timeout', () => {
    * Long enough that the slow handler, at 50ms, resolves while the 503 sent at 30ms is still held open here. Only
    * there: held open past the timeout, a fast route's own response would be answered 503 over by the timer.
    */
-  class SlowSend implements HTTPPlugin {
-    constructor(private readonly runs: { n: number }) {}
-
-    register({ server }: HTTPSetupContext): void {
+  function slowSend(runs: { n: number }): HTTPPlugin {
+    return ({ server }) => {
       server.onSend(async (ctx, payload) => {
-        this.runs.n++
+        runs.n++
         if (ctx.req.url.endsWith('/slow')) {
           await sleep(60)
         }
@@ -76,7 +74,7 @@ describe('a handler that outlives its timeout', () => {
     await sendsOnce(async () => {
       const app = createWebApplication({ adapter: node() })
         .server(() => ({ handlerTimeout: 30 * Millisecond }))
-        .useFn(() => new SlowSend(runs))
+        .use(slowSend(runs))
       close = () => app.close()
       await app.bootstrap()
 
@@ -104,9 +102,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() })
-        .useFn(() => new SlowSend(runs))
-        .mount(timed)
+      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -134,9 +130,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() })
-        .useFn(() => new SlowSend(runs))
-        .mount(timed)
+      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -161,9 +155,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() })
-        .useFn(() => new SlowSend(runs))
-        .mount(timed)
+      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -207,18 +199,16 @@ describe('a Responder that rejects after its handler timed out', () => {
     const holding = Promise.withResolvers<void>()
     const held = Promise.withResolvers<void>()
     const statuses: number[] = []
-    const plugin = new (class implements HTTPPlugin {
-      register({ server }: HTTPSetupContext): void {
-        server.onSend(async (ctx, payload) => {
-          statuses.push(ctx.statusCode)
-          if (ctx.statusCode === 503) {
-            holding.resolve()
-            await held.promise
-          }
-          return payload
-        })
-      }
-    })()
+    const plugin: HTTPPlugin = ({ server }) => {
+      server.onSend(async (ctx, payload) => {
+        statuses.push(ctx.statusCode)
+        if (ctx.statusCode === 503) {
+          holding.resolve()
+          await held.promise
+        }
+        return payload
+      })
+    }
 
     class Failing extends Responder {
       async respond(): Promise<never> {
@@ -235,9 +225,7 @@ describe('a Responder that rejects after its handler timed out', () => {
         const failing = new Failing()
         return resolved ? Promise.resolve(failing) : failing
       })
-    const app = createWebApplication({ adapter: node() })
-      .useFn(() => plugin)
-      .mount(timed)
+    const app = createWebApplication({ adapter: node() }).use(plugin).mount(timed)
 
     try {
       await app.bootstrap()

@@ -11,7 +11,7 @@ import {
   type IContext,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPPluginFactory, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../security.js'
 
 /**
@@ -39,16 +39,13 @@ class NeverAuthenticates extends BaseAuthenticationHandler<object> {
 }
 
 /** Stands in for `@caffeinejs/cors`: stamps a header from an `onRequest` hook, and records that it ran. */
-function stamping(name: string, ran: string[]): HTTPPluginFactory {
-  return () =>
-    new (class implements HTTPPlugin {
-      register({ server }: HTTPSetupContext): void {
-        server.onRequest(ctx => {
-          ran.push(name)
-          ctx.header(`x-${name}`, 'yes')
-        })
-      }
-    })()
+function stamping(name: string, ran: string[]): HTTPPlugin {
+  return ({ server }) => {
+    server.onRequest(ctx => {
+      ran.push(name)
+      ctx.header(`x-${name}`, 'yes')
+    })
+  }
 }
 
 @Authorize()
@@ -64,9 +61,9 @@ void [GuardedController]
 function guardedApp(ran: string[]) {
   return createWebApplication({ adapter: node() })
     .install(Authentication(auth => auth.addStrategy('Never', new NeverAuthenticates()).default('Never')))
-    .useFn(stamping('before', ran))
+    .use(stamping('before', ran))
     .use(authentication())
-    .useFn(stamping('after', ran))
+    .use(stamping('after', ran))
 }
 
 describe('the authentication gate registers where it was written', () => {
