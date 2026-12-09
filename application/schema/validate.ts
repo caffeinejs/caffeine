@@ -5,6 +5,7 @@ import { HasTransform, TransformDecode, TransformDecodeError, TransformEncode, V
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
 import { compileAdditional, type CompiledIssue, type CompiledResult } from './_additional.js'
+import { compileConvert, compileDefault } from './_codegen.js'
 import { keywordOf } from './_keywords.js'
 import { materializeObjects } from './_materialize.js'
 import { type AnySchema, type InferSchema, isTypeBoxSchema, type SchemaIssue } from './schema.js'
@@ -141,12 +142,13 @@ function compileTypeBox(authored: TSchema, decode: boolean): (input: unknown) =>
   const schema = additional.schema
   const checker = TypeCompiler.Compile(schema)
   const decodes = decode && HasTransform(schema, [])
-  // Filling defaults walks the value without compiled code: a schema that declares none skips it.
-  const defaults = hasDefault(schema)
+  // A schema that declares no default has nothing to fill.
+  const fill = hasDefault(schema) ? compileDefault(schema) : undefined
+  const convert = compileConvert(schema)
 
   return input => {
-    let value = defaults ? Value.Default(schema, input) : input
-    value = Value.Convert(schema, value)
+    let value = fill === undefined ? input : fill(input)
+    value = convert(value)
 
     const issue = additional.apply(value)
     if (issue !== undefined) {
@@ -154,9 +156,10 @@ function compileTypeBox(authored: TSchema, decode: boolean): (input: unknown) =>
     }
 
     if (!checker.Check(value)) {
-      // A value `Check` refuses has at least one error; only the first is read.
+      // Only the first error is read. TypeBox lists them with its interpreted check, which can accept what the
+      // compiled one refuses, such as a number a pattern matches: the value is refused all the same.
       const [error] = checker.Errors(value)
-      return { ok: false, issue: compiledIssue(error) }
+      return { ok: false, issue: error === undefined ? unexplainedIssue() : compiledIssue(error) }
     }
 
     if (!decodes) {
@@ -190,6 +193,11 @@ function standardIssue(issue: CompiledIssue): StandardSchemaV1.Issue & { readonl
 
 function compiledIssue(error: ValueError): CompiledIssue {
   return { message: error.message, path: pointerSegments(error.path), code: keywordOf(error.type) }
+}
+
+// A value the check refuses with no error to say where: reported at the root.
+function unexplainedIssue(): CompiledIssue {
+  return { message: 'Expected a value the schema accepts', path: [], code: 'type' }
 }
 
 function compiledDecodeIssue(error: unknown): CompiledIssue {
