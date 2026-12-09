@@ -1,3 +1,5 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
 import type { KafkaTemplate, SendOptions } from '../template.js'
 
@@ -11,7 +13,7 @@ export const kSignals = Symbol('@caffeinejs/kafka:context-signals')
 export interface ContextSignals {
   acked: boolean
   nacked: boolean
-  nackDelay?: number
+  nackDelay?: Duration
   attempt: number
   /** How `ack()` commits under the current ack mode; unset means the record's own `commit()`. */
   commit?: () => Promise<void>
@@ -89,7 +91,7 @@ export class KafkaContext<Value = unknown> {
     return this.#message.value
   }
 
-  get headers(): Map<string, string> {
+  get headers(): Map<string, Buffer | undefined> {
     return this.#message.headers
   }
 
@@ -137,13 +139,17 @@ export class KafkaContext<Value = unknown> {
     return this.ack()
   }
 
-  /** Requests in-process re-delivery of this message, optionally after a delay (ms). */
-  nack(delayMs?: number): void {
+  /** Requests in-process re-delivery of this message, optionally after a delay. */
+  nack(delay?: Duration): void {
     this[kSignals].nacked = true
-    this[kSignals].nackDelay = delayMs
+    this[kSignals].nackDelay = delay
   }
 
-  /** Produces a message through this instance's `KafkaTemplate`. */
+  /**
+   * Produces a message through this instance's `KafkaTemplate`.
+   *
+   * @throws ErrKafkaSend when the send fails.
+   */
   send<T = unknown>(topic: string, value: T, options?: SendOptions): Promise<void> {
     return this.#template.send(topic, value, options)
   }

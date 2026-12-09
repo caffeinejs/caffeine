@@ -4,7 +4,7 @@ import type { TestProject } from 'vitest/node'
 
 import { createWebApplication } from '../../../application.js'
 import type { IContext } from '../../../context.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { cors } from '../../cors/cors.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { SSE, type SSEEvent } from '../sse.js'
@@ -170,7 +170,7 @@ export default async function setup(project: TestProject): Promise<() => Promise
   }
 
   const build = () =>
-    createWebApplication({ adapter: node() })
+    createWebApplication({ adapter: adapter() })
       .logger(b => b.use(newNoopLogger()))
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
       .shutdown(s => s.shutdownTimeout(1 * Second))

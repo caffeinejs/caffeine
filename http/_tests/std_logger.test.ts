@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 type Record_ = { severity: string; args: unknown[]; bindings: Bindings }
 
@@ -67,7 +67,7 @@ describe('a Caffeine Logger as the application logger', () => {
     void [LoggedController]
 
     const recorder = new Recorder()
-    const app = createWebApplication({ adapter: node(), logger: recorder as unknown as Logger })
+    const app = createWebApplication({ adapter: adapter(), logger: recorder as unknown as Logger })
     await app.bootstrap()
 
     const res = await app.request('/logged/ping')

@@ -19,15 +19,23 @@ import { UseResponseConverter } from '../decorators/response_converter.js'
 import { DELETE, GET, HEAD, HTTP, OPTIONS, PATCH, POST, PUT } from '../decorators/verbs.js'
 import {
   ErrFetchyClientNotBuilt,
+  ErrFetchyConversion,
   ErrFetchyEmptyClient,
+  ErrFetchyHTTP,
   ErrFetchyInvalidPathArgument,
   ErrFetchyInvalidRoute,
   ErrFetchyMissingAPIDecorator,
 } from '../errors.js'
-import { newClient } from '../fetchy_builder.js'
+import { Fetchy } from '../fetchy.js'
+import { type FetchyBuilder, newClient } from '../fetchy_builder.js'
 import { noop } from '../noop.js'
 import { JSONRequestBodyConverter, MultipartRequestBodyConverter } from '../request_body_converter.js'
-import { type ResponseConverter as ResponseConverterInstance, TextResponseConverter } from '../response_converter.js'
+import {
+  JSONResponseConverter,
+  type JSONReviver,
+  type ResponseConverter as ResponseConverterInstance,
+  TextResponseConverter,
+} from '../response_converter.js'
 import type { Transport } from '../transport.js'
 import { fakeJSONResponse, TestTransportFactory } from '../transport.testkit.js'
 
@@ -35,6 +43,10 @@ interface User {
   id: string
   name: string
 }
+
+const ISO = '2026-10-01T12:34:56.789Z'
+const AT = new Date(ISO)
+const revive = (_key: string, value: unknown) => (value === ISO ? new Date(ISO) : value)
 
 describe('Fetchy end-to-end (fake TransportFactory)', () => {
   it('builds a request from decorators, dispatches it, and converts the JSON response', async () => {
@@ -306,6 +318,117 @@ describe('Fetchy end-to-end (fake TransportFactory)', () => {
     transportFactory.transports[0].willRespond(new Response('hello'))
 
     await expect(api.greet()).resolves.toBe('hello')
+  })
+
+  describe('reviver', () => {
+    @API('/events')
+    class EventsAPI {
+      @GET('/')
+      get(): Promise<{ at: unknown }> {
+        return noop()
+      }
+
+      @GET('/raw')
+      @UseResponseConverter(new JSONResponseConverter())
+      raw(): Promise<{ at: unknown }> {
+        return noop()
+      }
+    }
+
+    function clientWith(configure: (builder: FetchyBuilder) => FetchyBuilder) {
+      const transportFactory = new TestTransportFactory()
+      const api = configure(newClient().baseURL('http://example.test').transportFactory(transportFactory))
+        .build()
+        .create(EventsAPI)
+
+      return { api, transport: transportFactory.transports[0] }
+    }
+
+    const err = new Error('x')
+    const throwing = () => {
+      throw err
+    }
+
+    it("`.reviver()` turns the dates of every operation's result into Dates", async () => {
+      const { api, transport } = clientWith(b => b.reviver(revive))
+      transport.willRespond(fakeJSONResponse(200, { at: ISO }))
+
+      expect(await api.get()).toEqual({ at: AT })
+    })
+
+    it('`.reviver()` reaches the body of an `ErrFetchyHTTP`', async () => {
+      const { api, transport } = clientWith(b => b.reviver(revive))
+      transport.willRespond(fakeJSONResponse(404, { at: ISO }))
+
+      const error = await api.get().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrFetchyHTTP)
+      expect((error as ErrFetchyHTTP).body).toEqual({ at: AT })
+    })
+
+    it('a reviver that throws on an error body leaves the body its exact text', async () => {
+      const { api, transport } = clientWith(b => b.reviver(throwing))
+      transport.willRespond(new Response('{"at":"x"}', { status: 404 }))
+
+      const error = await api.get().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrFetchyHTTP)
+      expect((error as ErrFetchyHTTP).body).toBe('{"at":"x"}')
+    })
+
+    it.each<[string, (builder: FetchyBuilder, reviver: JSONReviver) => FetchyBuilder]>([
+      ['reviver first', (b, reviver) => b.reviver(reviver).responseConverter(TextResponseConverter)],
+      ['converter first', (b, reviver) => b.responseConverter(TextResponseConverter).reviver(reviver)],
+    ])(
+      'a converter set with `.responseConverter()` wins over `.reviver()`, in either order: %s',
+      async (_order, configure) => {
+        const reviver = vi.fn(revive)
+        const { api, transport } = clientWith(b => configure(b, reviver))
+        transport.willRespond(new Response(JSON.stringify({ at: ISO })))
+
+        await expect(api.get()).resolves.toBe(JSON.stringify({ at: ISO }))
+        expect(reviver).toHaveBeenCalledTimes(0)
+      },
+    )
+
+    it('`@UseResponseConverter()` on an operation wins over `.reviver()`', async () => {
+      const { api, transport } = clientWith(b => b.reviver(revive))
+      transport.willRespond(fakeJSONResponse(200, { at: ISO }))
+      transport.willRespond(fakeJSONResponse(200, { at: ISO }))
+
+      expect(await api.raw()).toEqual({ at: ISO })
+      expect(await api.get()).toEqual({ at: AT })
+    })
+
+    it('a reviver that throws rejects the call as `ErrFetchyConversion` with the error as cause', async () => {
+      const { api, transport } = clientWith(b => b.reviver(throwing))
+      transport.willRespond(fakeJSONResponse(200, { at: ISO }))
+
+      const error = await api.get().catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrFetchyConversion)
+      expect((error as ErrFetchyConversion).cause).toBe(err)
+    })
+
+    it('`new JSONResponseConverter({ reviver })` given to `.responseConverter()` revives every operation', async () => {
+      const { api, transport } = clientWith(b => b.responseConverter(new JSONResponseConverter({ reviver: revive })))
+      transport.willRespond(fakeJSONResponse(200, { at: ISO }))
+
+      expect(await api.get()).toEqual({ at: AT })
+    })
+
+    it('a client built directly converts JSON with the default converter', async () => {
+      const transportFactory = new TestTransportFactory()
+      const api = new Fetchy({
+        baseURL: 'http://example.test',
+        transportFactory,
+        interceptors: [],
+        callAdapterFactories: [],
+      }).create(EventsAPI)
+      transportFactory.transports[0].willRespond(fakeJSONResponse(200, { at: ISO }))
+
+      expect(await api.get()).toEqual({ at: ISO })
+    })
   })
 
   it('@ResponseConverter overrides the converter for that method, ahead of the client-wide default', async () => {

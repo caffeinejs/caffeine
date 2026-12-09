@@ -12,12 +12,11 @@ import {
   type Guard,
   type GuardInput,
   type HTTPPlugin,
-  type HTTPSetupContext,
   Use,
   UseGuards,
   type WebApplication,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * A controller bound with `@BindTo(...)`: the controller counterpart of `l.mount(...)`, carrying its
@@ -32,15 +31,9 @@ const listener = { host: '127.0.0.1', port: 0 }
 class Teapot extends Error {}
 
 /** A plugin marking every response it covers with `header`. */
-class Marking implements HTTPPlugin {
-  readonly #header: string
-
-  constructor(header: string) {
-    this.#header = header
-  }
-
-  register({ server }: HTTPSetupContext): void {
-    server.onRequest(ctx => void ctx.header(this.#header, 'yes'))
+function marking(header: string): HTTPPlugin {
+  return ({ server }) => {
+    server.onRequest(ctx => void ctx.header(header, 'yes'))
   }
 }
 
@@ -52,7 +45,7 @@ class TokenGuard implements Guard {
 }
 
 @BindTo('admin')
-@Use(new Marking('x-controller-plugin'))
+@Use(marking('x-controller-plugin'))
 @UseGuards(TokenGuard)
 @Controller('/decorated')
 class DecoratedController {
@@ -83,7 +76,7 @@ describe('a controller bound with @BindTo', () => {
   })
 
   async function started(): Promise<{ main: string; admin: string }> {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.server(() => ({ listen: listener })))
       .server(() => ({ listen: listener }))
 

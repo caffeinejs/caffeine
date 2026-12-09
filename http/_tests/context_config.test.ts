@@ -6,8 +6,8 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { type MiddlewareFn, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { type RequestHook, Router } from '../index.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 const schema = $t.Object({
   catalog: $t.Object({ pageSize: $t.Number() }),
@@ -33,7 +33,7 @@ describe('ctx.config', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ catalog: { pageSize: 25 } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).mount(routes)
 
     await app.bootstrap()
 
@@ -48,11 +48,10 @@ describe('ctx.config', () => {
 
     // Reads the config, then re-points the source and refreshes before the handler runs. Whatever the handler
     // sees afterwards is what "the config does not move under a request" means.
-    const churn: MiddlewareFn<Record<never, never>, AppConfig> = async (ctx, next) => {
+    const churn: RequestHook<Record<never, never>, AppConfig> = async ctx => {
       seen.push(ctx.config)
       current = { catalog: { pageSize: 100 } }
       await app.container.refresher.refresh(CONFIG_REFRESH_LABEL as symbol)
-      return next()
     }
 
     const routes = new Router('/catalog').configType<AppConfig>().get('/page-size', ctx => {
@@ -63,14 +62,14 @@ describe('ctx.config', () => {
     const conf = newConfiguration(schema)
       .source(liveSource(() => current))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).mount(routes)
 
-    app.use(churn, { hook: 'onRequest' })
+    app.onRequest(churn)
 
     await app.bootstrap()
 
     expect(await (await app.request('/catalog/page-size')).json()).toEqual({ pageSize: 25 })
-    // The handler was served the very object the middleware took, not a second snapshot of the same values.
+    // The handler was served the very object the hook took, not a second snapshot of the same values.
     expect(seen[0]).toBe(seen[1])
 
     // The refresh was real: the next request is configured by what it resolved.
@@ -83,7 +82,7 @@ describe('ctx.config', () => {
   it('serves an application that declared no configuration at all', async () => {
     const routes = new Router('/plain').get('/', ctx => ({ keys: Object.keys(ctx.config) }))
 
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() }).mount(routes)
 
     await app.bootstrap()
 
@@ -108,7 +107,7 @@ describe('ctx.config', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ catalog: { pageSize: 25 } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).mount(routes)
 
     await app.bootstrap()
 
@@ -188,7 +187,7 @@ describe('ctx.config with an application schema', () => {
     const conf = newConfiguration(ownSchema)
       .source(new InlineConfigSource({ catalog: { pageSize: 25 } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf })
       .server(({ config }) => ({ listen: config.server }))
       .mount(routes)
 
@@ -209,7 +208,7 @@ describe('ctx.config with an application schema', () => {
     const conf = newConfiguration(ownSchema)
       .source(new InlineConfigSource({ catalog: { pageSize: 25 } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf })
       .server(({ config }) => ({ listen: config.server }))
       .mount(routes)
 
@@ -228,7 +227,7 @@ describe('ctx.config with an application schema', () => {
     const conf = newConfiguration($t.Object({ catalog: $t.Object({ pageSize: $t.Number() }) }))
       .source(new InlineConfigSource({ catalog: { pageSize: 25 }, server: { host: '127.0.0.1' } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(routes)
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).mount(routes)
 
     await app.bootstrap()
 
@@ -246,7 +245,7 @@ describe('ctx.config with an application schema', () => {
     })
 
     const conf = newConfiguration(withServer).build().config
-    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).server(
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).server(
       ({ config }) => ({ listen: config.server }),
     )
 

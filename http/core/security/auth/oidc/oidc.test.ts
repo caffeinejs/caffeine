@@ -1,16 +1,20 @@
-import { Hour, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
+import { Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose'
 import type { JWTVerifyGetKey, CryptoKey } from 'jose'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
-import { Claim } from '../../index.js'
-import { decodeSession, encodeSession, claimsToSession, openSessionCookie } from '../internal/remote/session_store.js'
+import { Claim, Identity, Principal } from '../../identity.js'
+import type { CookieSessionStore } from '../cookie/cookie_session_store.js'
+import { type CredentialUser, UserProvider } from '../credentials/user_provider.js'
+import { ErrAuthConfiguration } from '../errors.js'
 import { encodeState } from '../internal/remote/state_store.js'
-import { nowSeconds } from '../internal/series_token.js'
+import { wireSignIn } from '../sign_in.testkit.js'
+import { AuthenticationTicket } from '../ticket.js'
 import { accessTokenHash } from './_at_hash.js'
+import { ErrOIDCCallback } from './errors.js'
 import { OIDCAuthenticationHandler } from './oidc.js'
-import type { OIDCAuthenticationOptions } from './options.js'
+import { OIDCAuthenticationOptionsBuilder, type OIDCAuthenticationOptions } from './options.js'
 
 /** The strategy name these handlers are registered under; cookies are sealed per scheme. */
 const SCHEME = 'OIDC'
@@ -29,8 +33,6 @@ function makeBaseOptions(overrides: Partial<OIDCAuthenticationOptions> = {}): OI
     issuer: ISSUER,
     callbackURL: CALLBACK_URL,
     sessionSecret: SESSION_SECRET,
-    sessionCookieName: '__oidc_session',
-    sessionCookieTTL: 1 * Hour,
     stateCookieName: '__oidc_state',
     defaultRedirectPath: '/',
     scopes: ['openid', 'profile', 'email'],
@@ -97,151 +99,39 @@ const DISCOVERY_DOCUMENT = {
   code_challenge_methods_supported: ['S256', 'plain'],
 }
 
+/**
+ * A strategy wired to a `Cookie` sign-in scheme, as the authentication builder wires it, and what it takes to read
+ * the session its callback signs in: `sessionOf` authenticates the Cookie scheme for a browser holding the cookie the
+ * callback set.
+ */
+function wired(name: string, options: OIDCAuthenticationOptions, wire: Parameters<typeof wireSignIn>[1] = {}) {
+  const handler = new OIDCAuthenticationHandler(name, options)
+  const { service, cookie: cookieScheme } = wireSignIn(handler, wire)
+  const sessionCookie = cookieScheme.options.cookieName!
+
+  async function sessionOf(written: ReturnType<typeof vi.fn>, scheme = 'Cookie') {
+    const set = written.mock.calls.find(call => call[0] === sessionCookie) as [string, string] | undefined
+    const { ctx } = makeCtx({ cookies: set === undefined ? {} : { [sessionCookie]: set[1] } })
+
+    return service.authenticate(ctx, scheme)
+  }
+
+  /** The cookie of a user the Cookie scheme signed in itself, as a password login does. */
+  async function cookieLogin(): Promise<string> {
+    const login = makeCtx()
+    const principal = new Principal(true, new Identity('Credentials', true, [new Claim('sub', 'alice', '')]))
+    await service.persist(login.ctx, 'Cookie', new AuthenticationTicket(principal, 'Cookie'))
+
+    return login.cookie.mock.calls.find(call => call[0] === sessionCookie)![1] as string
+  }
+
+  return { handler, service, cookieScheme, sessionCookie, sessionOf, cookieLogin }
+}
+
 describe('OIDCAuthenticationHandler', () => {
   // A declared path: a missing leading "/" is added, as on the OAuth 2.0 handler they share.
   it('adds a missing leading slash to loginPath', () => {
     expect(new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ loginPath: 'sign-in' })).loginPath).toBe('/sign-in')
-  })
-
-  describe('authenticate() — session validation', () => {
-    it('returns none() when no session cookie', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
-      const { ctx } = makeCtx()
-      const result = await handler.authenticate(ctx)
-      expect(result.succeeded).toBe(false)
-      expect(result.error).toBeUndefined()
-    })
-
-    it('returns success with correct principal when session cookie is valid', async () => {
-      const claims = [new Claim('sub', 'user1', ISSUER), new Claim('email', 'u@x.com', ISSUER)]
-      const session = claimsToSession(claims, 'OIDC')
-      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
-
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
-      const { ctx } = makeCtx({ cookies: { __oidc_session: jwt } })
-      const result = await handler.authenticate(ctx)
-
-      expect(result.succeeded).toBe(true)
-      expect(result.ticket!.principal.findFirst('sub')?.value).toBe('user1')
-      expect(result.ticket!.principal.findFirst('email')?.value).toBe('u@x.com')
-    })
-
-    // The first secret seals and any opens; a session an older one opened goes back out under the first.
-    it('seals a session an older secret opened with the first, keeping its expiry', async () => {
-      const NEWER = 'a-newer-session-secret-of-32-characters-or-more'
-      const jwt = await encodeSession(
-        claimsToSession([new Claim('sub', 'user1', ISSUER)], 'OIDC'),
-        SESSION_SECRET,
-        SCHEME,
-        nowSeconds() + 3600,
-      )
-
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ sessionSecret: [NEWER, SESSION_SECRET] }))
-      const { ctx, cookie } = makeCtx({ cookies: { __oidc_session: jwt } })
-
-      expect((await handler.authenticate(ctx)).succeeded).toBe(true)
-
-      const [name, resealed, opts] = cookie.mock.calls[0] as [string, string, { maxAge: number }]
-      expect(name).toBe('__oidc_session')
-      // What is left of the hour, in milliseconds: a count of seconds here would expire the cookie at once.
-      expect(opts.maxAge).toBeGreaterThan(1 * Hour - 5 * Second)
-      expect(opts.maxAge).toBeLessThanOrEqual(1 * Hour)
-      expect((await openSessionCookie(resealed, NEWER, SCHEME)).exp).toBe(
-        (await openSessionCookie(jwt, SESSION_SECRET, SCHEME)).exp,
-      )
-      await expect(decodeSession(resealed, SESSION_SECRET, SCHEME)).rejects.toThrow()
-
-      // Opened with the first secret, the session stays as it is.
-      const current = makeCtx({ cookies: { __oidc_session: resealed } })
-      await handler.authenticate(current.ctx)
-      expect(current.cookie).not.toHaveBeenCalled()
-    })
-
-    // Ten minutes on, `Date.now` still reads the second before the one `new Date()` reads: what was sealed is copied,
-    // not recomputed.
-    it('keeps its expiry to the second when the clock turns over a second as it is sealed again', async () => {
-      const NEWER = 'a-newer-session-secret-of-32-characters-or-more'
-      const jwt = await encodeSession(
-        claimsToSession([new Claim('sub', 'user1', ISSUER)], 'OIDC'),
-        SESSION_SECRET,
-        SCHEME,
-        nowSeconds() + 3600,
-      )
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ sessionSecret: [NEWER, SESSION_SECRET] }))
-      const { ctx, cookie } = makeCtx({ cookies: { __oidc_session: jwt } })
-      const next = Math.ceil(Date.now() / 1000) * 1000 + 10 * Minute
-      vi.useFakeTimers({ toFake: ['Date'] })
-      vi.setSystemTime(next)
-      const now = vi.spyOn(Date, 'now').mockReturnValue(next - 1)
-
-      try {
-        await handler.authenticate(ctx)
-      } finally {
-        now.mockRestore()
-        vi.useRealTimers()
-      }
-
-      const resealed = cookie.mock.calls[0]![1] as string
-      expect((await openSessionCookie(resealed, NEWER, SCHEME)).exp).toBe(
-        (await openSessionCookie(jwt, SESSION_SECRET, SCHEME)).exp,
-      )
-    })
-
-    it('returns fail() when session cookie is expired or tampered', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
-      const { ctx } = makeCtx({ cookies: { __oidc_session: 'invalid.jwt.token' } })
-      const result = await handler.authenticate(ctx)
-
-      // A presented-but-invalid credential is a failure, not an absent one.
-      expect(result.succeeded).toBe(false)
-      expect(result.error).toBeInstanceOf(Error)
-    })
-
-    it('returns fail() when a state cookie is replayed as a session cookie', async () => {
-      const stateJWT = await encodeState(
-        {
-          state: 's',
-          nonce: 'n',
-          codeVerifier: 'cv',
-          pkceMethod: 'S256',
-          returnTo: '/',
-          scheme: SCHEME,
-          issuer: ISSUER,
-        },
-        SESSION_SECRET,
-        SCHEME,
-      )
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
-      const { ctx } = makeCtx({ cookies: { __oidc_session: stateJWT } })
-      const result = await handler.authenticate(ctx)
-
-      expect(result.succeeded).toBe(false)
-      expect(result.error?.message).toMatch(/typ/i)
-    })
-
-    it('fires onFail with the error when the session cookie is invalid', async () => {
-      const onFail = vi.fn()
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ onFail }))
-      const { ctx } = makeCtx({ cookies: { __oidc_session: 'invalid.jwt.token' } })
-
-      await handler.authenticate(ctx)
-
-      expect(onFail).toHaveBeenCalledOnce()
-      const [, error] = onFail.mock.calls[0] as [unknown, Error]
-      expect(error).toBeInstanceOf(Error)
-    })
-
-    it('does not fire onFail when no session cookie is present', async () => {
-      const onFail = vi.fn()
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ onFail }))
-      const { ctx } = makeCtx()
-
-      const result = await handler.authenticate(ctx)
-
-      expect(result.succeeded).toBe(false)
-      expect(result.error).toBeUndefined()
-      expect(onFail).not.toHaveBeenCalled()
-    })
   })
 
   describe('challenge()', () => {
@@ -687,62 +577,6 @@ describe('OIDCAuthenticationHandler', () => {
     })
   })
 
-  describe('revoke()', () => {
-    it('clears the session cookie so the user is signed out', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
-      const { ctx, deleteCookie } = makeCtx()
-
-      await handler.revoke(ctx)
-
-      expect(deleteCookie).toHaveBeenCalledOnce()
-      const [name] = deleteCookie.mock.calls[0] as [string]
-      expect(name).toBe('__oidc_session')
-    })
-
-    // A browser drops only the cookie whose domain and partition match, so the clear carries what the write did; and
-    // none of the server's own cookie defaults, `signed` among them, reach either.
-    it('clears the session cookie with the domain, partitioning and priority it was written with', async () => {
-      const handler = new OIDCAuthenticationHandler(
-        'OIDC',
-        makeBaseOptions({
-          secureCookie: true,
-          cookieDomain: 'app.example.com',
-          cookiePartitioned: true,
-          cookiePriority: 'high',
-        }),
-      )
-      const { ctx, deleteCookie } = makeCtx()
-
-      await handler.revoke(ctx)
-
-      expect(deleteCookie).toHaveBeenCalledWith('__oidc_session', {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/',
-        secure: true,
-        domain: 'app.example.com',
-        partitioned: true,
-        priority: 'high',
-        signed: false,
-      })
-    })
-  })
-
-  describe('roleClaimType', () => {
-    it('passes the configured role claim type through to the identity', async () => {
-      const claims = [new Claim('groups', ['admin'], ISSUER)]
-      const session = claimsToSession(claims, 'OIDC')
-      const jwt = await encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
-
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ roleClaimType: 'groups' }))
-      const { ctx } = makeCtx({ cookies: { __oidc_session: jwt } })
-      const result = await handler.authenticate(ctx)
-
-      expect(result.succeeded).toBe(true)
-      expect(result.ticket!.principal.isInRole('admin')).toBe(true)
-    })
-  })
-
   describe('forbid()', () => {
     it('sets 403 by default', async () => {
       const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions())
@@ -813,7 +647,7 @@ describe('OIDCAuthenticationHandler', () => {
       vi.unstubAllGlobals()
     })
 
-    async function makeStateCookie(nonce: string, state = 'st') {
+    async function makeStateCookie(nonce: string, state = 'st', scheme = SCHEME) {
       return encodeState(
         {
           state,
@@ -821,17 +655,17 @@ describe('OIDCAuthenticationHandler', () => {
           codeVerifier: 'cv',
           pkceMethod: 'S256',
           returnTo: '/dashboard',
-          scheme: SCHEME,
+          scheme,
           issuer: ISSUER,
         },
         SESSION_SECRET,
-        SCHEME,
+        scheme,
       )
     }
 
     describe('authorization error response', () => {
       it('reports the provider error rather than a missing code', async () => {
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           url: CALLBACK_PATH,
           query: { error: 'access_denied', error_description: 'User denied consent' },
@@ -846,7 +680,7 @@ describe('OIDCAuthenticationHandler', () => {
       // error_description is provider-authored free text: it can name the user or say why
       // they were refused, so it is redacted on the same terms as the token-endpoint one.
       it('redacts the provider description by default', async () => {
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           url: CALLBACK_PATH,
           query: { error: 'access_denied', error_description: 'jane.doe@example.com denied consent' },
@@ -858,7 +692,7 @@ describe('OIDCAuthenticationHandler', () => {
       })
 
       it('reveals the provider description when showPii is on', async () => {
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, showPii: true }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, showPii: true }))
         const { ctx } = makeCtx({
           url: CALLBACK_PATH,
           query: { error: 'access_denied', error_description: 'jane.doe@example.com denied consent' },
@@ -869,7 +703,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       it('keeps the description out of publicMessage either way', async () => {
         for (const showPii of [false, true]) {
-          const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, showPii }))
+          const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, showPii }))
           const { ctx } = makeCtx({
             url: CALLBACK_PATH,
             query: { error: 'access_denied', error_description: 'jane.doe@example.com denied consent' },
@@ -882,7 +716,7 @@ describe('OIDCAuthenticationHandler', () => {
       })
 
       it('reports an error with no description', async () => {
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({ url: CALLBACK_PATH, query: { error: 'server_error' } })
 
         await expect(handler.processCallback(ctx)).rejects.toThrow('provider returned "server_error"')
@@ -937,7 +771,7 @@ describe('OIDCAuthenticationHandler', () => {
       }
 
       async function callback(nonce: string, overrides: Partial<OIDCAuthenticationOptions> = {}) {
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions(overrides))
+        const { handler } = wired('OIDC', makeBaseOptions(overrides))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': await makeStateCookie(nonce) },
           query: { code: 'c', state: 'st' },
@@ -980,7 +814,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st', iss: 'https://attacker.example.com' },
@@ -994,7 +828,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st', iss: ISSUER },
@@ -1008,7 +842,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -1027,7 +861,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce, {}, { authorization_response_iss_parameter_supported: true })
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -1041,7 +875,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce, {}, { authorization_response_iss_parameter_supported: true })
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st', iss: ISSUER },
@@ -1060,7 +894,7 @@ describe('OIDCAuthenticationHandler', () => {
             advertised === undefined ? {} : { authorization_response_iss_parameter_supported: advertised },
           )
 
-          const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+          const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
           const { ctx } = makeCtx({
             cookies: { '__oidc_state.st': stateCookieJWT },
             query: { code: 'c', state: 'st', iss: 'https://attacker.example.com' },
@@ -1186,7 +1020,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver: (uri: string) => {
@@ -1237,7 +1071,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver: (uri: string) => {
@@ -1445,7 +1279,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver: resolver ? () => resolver : jwksResolver,
@@ -1593,7 +1427,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': await makeStateCookie(nonce) },
           query: { code: 'c', state: 'st' },
@@ -1746,7 +1580,7 @@ describe('OIDCAuthenticationHandler', () => {
       async function callbackWith(extraClaims: Record<string, unknown>, options: Record<string, unknown> = {}) {
         const nonce = 'age'
         mockFetch(nonce, extraClaims)
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -1819,41 +1653,35 @@ describe('OIDCAuthenticationHandler', () => {
         return seen
       }
 
-      async function runCallback(handler: OIDCAuthenticationHandler, nonce: string) {
+      /** Runs a callback, and hands back the session the Cookie scheme then holds for the browser. */
+      async function runCallback(options: Partial<OIDCAuthenticationOptions>, nonce: string) {
+        const { handler, sessionOf } = wired('OIDC', makeBaseOptions({ jwksResolver, ...options }))
         const { ctx, cookie } = makeCtx({
           cookies: { '__oidc_state.st': await makeStateCookie(nonce) },
           query: { code: 'c', state: 'st' },
         })
         await handler.processCallback(ctx)
-        const jwt = cookie.mock.calls.find(c => c[0] === '__oidc_session')![1] as string
-        return decodeSession(jwt, SESSION_SECRET, SCHEME)
+
+        return (await sessionOf(cookie)).ticket!.principal
       }
 
       it('does not call the endpoint unless asked', async () => {
         const seen = mockWithUserInfo('n', { sub: 'user123' })
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
 
-        await runCallback(handler, 'n')
+        await runCallback({}, 'n')
 
         expect(seen).toEqual([])
       })
 
       it('merges user info claims with the access token', async () => {
         const seen = mockWithUserInfo('n', { sub: 'user123', name: 'Jane Doe', groups: ['admin'] })
-        const handler = new OIDCAuthenticationHandler(
-          'OIDC',
-          makeBaseOptions({
-            jwksResolver,
-            getClaimsFromUserInfoEndpoint: true,
-          }),
-        )
 
-        const session = await runCallback(handler, 'n')
+        const principal = await runCallback({ getClaimsFromUserInfoEndpoint: true }, 'n')
 
         expect(seen).toEqual(['Bearer at'])
-        expect(session.claims.find(c => c.type === 'name')?.value).toBe('Jane Doe')
+        expect(principal.findFirst('name')?.value).toBe('Jane Doe')
         // From the id_token, still present alongside the merged fields.
-        expect(session.claims.find(c => c.type === 'email')?.value).toBe('user@example.com')
+        expect(principal.findFirst('email')?.value).toBe('user@example.com')
       })
 
       /**
@@ -1863,17 +1691,10 @@ describe('OIDCAuthenticationHandler', () => {
        */
       it('does not let user info overwrite an id_token claim', async () => {
         mockWithUserInfo('n', { sub: 'user123', email: 'attacker@evil.example.com' })
-        const handler = new OIDCAuthenticationHandler(
-          'OIDC',
-          makeBaseOptions({
-            jwksResolver,
-            getClaimsFromUserInfoEndpoint: true,
-          }),
-        )
 
-        const session = await runCallback(handler, 'n')
+        const principal = await runCallback({ getClaimsFromUserInfoEndpoint: true }, 'n')
 
-        expect(session.claims.find(c => c.type === 'email')?.value).toBe('user@example.com')
+        expect(principal.findFirst('email')?.value).toBe('user@example.com')
       })
 
       // §5.3.2: a response whose sub differs describes a different user than the one who just
@@ -1881,7 +1702,7 @@ describe('OIDCAuthenticationHandler', () => {
       // session. The spec says MUST NOT be used; using nothing at all is the safe reading.
       it('rejects a user info response whose sub does not match the id_token', async () => {
         mockWithUserInfo('n', { sub: 'someone-else', name: 'Mallory' })
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -1898,7 +1719,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       it('does not leak either sub when showPii is off', async () => {
         mockWithUserInfo('n', { sub: 'someone-else' })
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -1916,7 +1737,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       it('reports a provider that advertises no userinfo_endpoint', async () => {
         mockFetch('n')
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -1933,7 +1754,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       it('fails the sign-in when the endpoint errors', async () => {
         mockWithUserInfo('n', {}, 503)
-        const handler = new OIDCAuthenticationHandler(
+        const { handler } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -1998,7 +1819,7 @@ describe('OIDCAuthenticationHandler', () => {
         'stops waiting for the %s endpoint once the client has left',
         async silent => {
           const requested = providerSilentAt(silent, 'n')
-          const handler = new OIDCAuthenticationHandler(
+          const { handler } = wired(
             'OIDC',
             makeBaseOptions({ jwksResolver, httpTimeout: 60 * Second, getClaimsFromUserInfoEndpoint: true }),
           )
@@ -2039,10 +1860,7 @@ describe('OIDCAuthenticationHandler', () => {
             )
           }),
         )
-        const handler = new OIDCAuthenticationHandler(
-          'OIDC',
-          makeBaseOptions({ jwksResolver, httpTimeout: 60 * Second }),
-        )
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, httpTimeout: 60 * Second }))
         const request = new AbortController()
         const { ctx } = makeCtx({
           signal: request.signal,
@@ -2060,10 +1878,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       it('ends the token exchange at httpTimeout while the client waits', async () => {
         void providerSilentAt('token', 'n')
-        const handler = new OIDCAuthenticationHandler(
-          'OIDC',
-          makeBaseOptions({ jwksResolver, httpTimeout: 50 * Millisecond }),
-        )
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, httpTimeout: 50 * Millisecond }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': await makeStateCookie('n') },
           query: { code: 'c', state: 'st' },
@@ -2087,7 +1902,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler, sessionOf } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -2102,9 +1917,8 @@ describe('OIDCAuthenticationHandler', () => {
 
         await handler.processCallback(ctx)
 
-        const jwt = cookie.mock.calls.find(c => c[0] === '__oidc_session')![1] as string
-        const session = await decodeSession(jwt, SESSION_SECRET, SCHEME)
-        expect(session.claims.map(c => c.type)).toEqual(['sub'])
+        const { principal } = (await sessionOf(cookie)).ticket!
+        expect(principal.claims().map(c => c.type)).toEqual(['sub'])
       })
 
       // claimMapper is documented as the full override, so a mapper that deliberately emits a
@@ -2114,7 +1928,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler, sessionOf } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -2128,9 +1942,8 @@ describe('OIDCAuthenticationHandler', () => {
 
         await handler.processCallback(ctx)
 
-        const jwt = cookie.mock.calls.find(c => c[0] === '__oidc_session')![1] as string
-        const session = await decodeSession(jwt, SESSION_SECRET, SCHEME)
-        expect(session.claims.map(c => c.type)).toEqual(['sub', 'sid'])
+        const { principal } = (await sessionOf(cookie)).ticket!
+        expect(principal.claims().map(c => c.type)).toEqual(['sub', 'sid'])
       })
     })
 
@@ -2154,7 +1967,7 @@ describe('OIDCAuthenticationHandler', () => {
           SCHEME,
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2180,7 +1993,7 @@ describe('OIDCAuthenticationHandler', () => {
           SCHEME,
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2190,50 +2003,276 @@ describe('OIDCAuthenticationHandler', () => {
       })
     })
 
-    it('sets session cookie and redirects on successful callback', async () => {
-      const nonce = 'test-nonce'
-      const stateCookieJWT = await makeStateCookie(nonce)
-      mockFetch(nonce)
+    // The strategy keeps no session of its own: what its callback signs in is the sign-in scheme's.
+    describe('the session it signs in to the Cookie scheme', () => {
+      const NAME = 'Google'
+      const LEFT = new Error('client left')
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
-      const { ctx, cookie, redirect } = makeCtx({
-        url: CALLBACK_PATH + '?code=auth-code&state=st',
-        cookies: { '__oidc_state.st': stateCookieJWT },
-        query: { code: 'auth-code', state: 'st' },
+      /** Runs a callback of the strategy `NAME`. `failure` is what it rejected with, if it did. */
+      async function signIn({
+        options = {},
+        claims = {},
+        wire = {},
+        signal,
+      }: {
+        options?: Partial<OIDCAuthenticationOptions>
+        claims?: Record<string, unknown>
+        wire?: Parameters<typeof wireSignIn>[1]
+        signal?: AbortSignal
+      } = {}) {
+        const nonce = 'session-nonce'
+        mockFetch(nonce, claims)
+        const signedIn = wired(NAME, makeBaseOptions({ jwksResolver, ...options }), wire)
+        const { ctx, cookie, redirect } = makeCtx({
+          signal,
+          cookies: { '__oidc_state.st': await makeStateCookie(nonce, 'st', NAME) },
+          query: { code: 'c', state: 'st' },
+        })
+        const failure = await signedIn.handler.processCallback(ctx).then(
+          () => undefined,
+          (e: unknown) => e,
+        )
+
+        return { ...signedIn, cookie, redirect, failure }
+      }
+
+      it('signs the user in to the Cookie scheme, and sets no session cookie of its own', async () => {
+        const { cookie, redirect, sessionCookie, sessionOf, failure } = await signIn()
+
+        expect(failure).toBeUndefined()
+        // One cookie goes out, and it is the Cookie scheme's.
+        expect(cookie.mock.calls.map(call => call[0])).toEqual([sessionCookie])
+        expect((cookie.mock.calls[0] as [string, string, Record<string, unknown>])[2].httpOnly).toBe(true)
+        expect(redirect).toHaveBeenCalledWith('/dashboard', 302)
+
+        const { principal, properties } = (await sessionOf(cookie)).ticket!
+        expect(principal.findFirst('sub')?.value).toBe('user123')
+        expect(principal.findFirst('email')?.value).toBe('user@example.com')
+        expect(principal.identities.map(identity => identity.authenticationType)).toEqual(['Google'])
+        expect(properties?.issuingScheme).toBe('Google')
       })
 
-      await handler.processCallback(ctx)
+      describe('authenticate()', () => {
+        it('succeeds for the session it signed in', async () => {
+          const { cookie, sessionOf } = await signIn()
 
-      expect(cookie).toHaveBeenCalledOnce()
-      const [name, , opts] = cookie.mock.calls[0] as [string, string, Record<string, unknown>]
-      expect(name).toBe('__oidc_session')
-      expect(opts.httpOnly).toBe(true)
+          const result = await sessionOf(cookie, NAME)
 
-      expect(redirect).toHaveBeenCalledWith('/dashboard', 302)
-    })
+          expect(result.succeeded).toBe(true)
+          expect(result.ticket!.principal.findFirst('sub')?.value).toBe('user123')
+          expect(result.ticket!.properties?.issuingScheme).toBe('Google')
+        })
 
-    // `sessionCookieTTL` is a Duration and the sealed session's `exp` counts seconds: the hour sealed as it is written
-    // would last a thousand.
-    it('seals the session for sessionCookieTTL, and keeps the cookie as long', async () => {
-      const nonce = 'ttl-nonce'
-      const stateCookieJWT = await makeStateCookie(nonce)
-      mockFetch(nonce)
+        // Not its credential, so none() rather than fail(): the Cookie scheme's own session is somebody else's.
+        it('is none() for a session the Cookie scheme signed in itself', async () => {
+          const { service, sessionCookie, cookieLogin } = wired(NAME, makeBaseOptions({ jwksResolver }))
+          const { ctx } = makeCtx({ cookies: { [sessionCookie]: await cookieLogin() } })
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
-      const { ctx, cookie } = makeCtx({
-        url: CALLBACK_PATH + '?code=auth-code&state=st',
-        cookies: { '__oidc_state.st': stateCookieJWT },
-        query: { code: 'auth-code', state: 'st' },
+          const result = await service.authenticate(ctx, NAME)
+
+          expect(result.succeeded).toBe(false)
+          expect(result.error).toBeUndefined()
+        })
+
+        it('is none() when no session cookie is presented', async () => {
+          const { service } = wired(NAME, makeBaseOptions({ jwksResolver }))
+
+          const result = await service.authenticate(makeCtx().ctx, NAME)
+
+          expect(result.succeeded).toBe(false)
+          expect(result.error).toBeUndefined()
+        })
+
+        it('fails when the Cookie scheme refuses the cookie it was presented', async () => {
+          const { service, sessionCookie } = wired(NAME, makeBaseOptions({ jwksResolver }))
+          const { ctx } = makeCtx({ cookies: { [sessionCookie]: 'invalid.jwt.token' } })
+
+          const result = await service.authenticate(ctx, NAME)
+
+          expect(result.succeeded).toBe(false)
+          expect(result.error).toBeInstanceOf(Error)
+        })
       })
 
-      await handler.processCallback(ctx)
+      // The application's own user, linked to the provider's: signed in under the application's id.
+      it('signs in the application user linked to the provider user, with localUsers', async () => {
+        const linked: CredentialUser = { id: 'app-9', securityStamp: 'stamp-9', claims: [] }
+        class Users extends UserProvider {
+          findByIdentifier = vi.fn(() => null)
+          override findById = vi.fn((id: string) => (id === 'app-9' ? linked : null))
+          override findByLogin = vi.fn((scheme: string, subject: string) =>
+            scheme === NAME && subject === 'user123' ? linked : null,
+          )
+        }
+        const users = new Users()
 
-      const [, value, opts] = cookie.mock.calls[0] as [string, string, Record<string, unknown>]
-      const left = (await openSessionCookie(value, SESSION_SECRET, SCHEME)).exp - Math.floor(Date.now() / 1000)
+        const { cookie, sessionOf, failure } = await signIn({ options: { localUsers: true }, wire: { users } })
 
-      expect(opts.maxAge).toBe(1 * Hour)
-      expect(left).toBeGreaterThan(3600 - 5)
-      expect(left).toBeLessThanOrEqual(3600)
+        expect(failure).toBeUndefined()
+        expect(users.findByLogin).toHaveBeenCalledWith(NAME, 'user123')
+        const { principal, properties } = (await sessionOf(cookie)).ticket!
+        expect(principal.findFirst('sub')?.value).toBe('app-9')
+        expect(properties?.loginSubject).toBe('user123')
+      })
+
+      describe('onTicketReceived', () => {
+        it('hands the ticket about to be signed in and the provider tokens, and signs that ticket in when it returns nothing', async () => {
+          const onTicketReceived = vi.fn()
+          const { cookie, sessionOf, failure } = await signIn({ options: { onTicketReceived } })
+
+          expect(failure).toBeUndefined()
+          expect(onTicketReceived).toHaveBeenCalledOnce()
+          const [, ticket, tokens] = onTicketReceived.mock.calls[0] as [
+            unknown,
+            AuthenticationTicket,
+            Record<string, unknown>,
+          ]
+          expect(ticket.scheme).toBe('Google')
+          expect(ticket.principal.findFirst('sub')?.value).toBe('user123')
+          expect(tokens.accessToken).toBe('at')
+          expect(tokens.tokenType).toBe('Bearer')
+          expect(typeof tokens.idToken).toBe('string')
+
+          expect((await sessionOf(cookie)).ticket!.principal.findFirst('sub')?.value).toBe('user123')
+        })
+
+        it('signs in the ticket it returns instead, as this strategy and for as long as the ticket says', async () => {
+          const replacement = new AuthenticationTicket(
+            new Principal(true, new Identity('App', true, [new Claim('sub', 'app-user-1', 'app')])),
+            'Cookie',
+            { isPersistent: true },
+          )
+          const { cookie, cookieScheme, sessionCookie, sessionOf, failure } = await signIn({
+            options: { onTicketReceived: () => replacement },
+          })
+
+          expect(failure).toBeUndefined()
+          const [, , opts] = cookie.mock.calls.find(call => call[0] === sessionCookie) as [
+            string,
+            string,
+            { maxAge: number },
+          ]
+          expect(opts.maxAge).toBe(cookieScheme.options.rememberMeMaxAge)
+
+          const { principal, properties } = (await sessionOf(cookie)).ticket!
+          expect(principal.identities.map(identity => identity.authenticationType)).toEqual(['App'])
+          expect(principal.findFirst('sub')?.value).toBe('app-user-1')
+          expect(properties?.issuingScheme).toBe('Google')
+          // Signed in by this strategy, so it takes the session for its own.
+          expect((await sessionOf(cookie, NAME)).succeeded).toBe(true)
+        })
+
+        it('signs in the replacement ticket an asynchronous onTicketReceived of the public builder returns', async () => {
+          const replacement = new AuthenticationTicket(
+            new Principal(true, new Identity('App', true, [new Claim('sub', 'app-user-1', 'app')])),
+            'Cookie',
+          )
+          const nonce = 'session-nonce'
+          mockFetch(nonce)
+          const options = new OIDCAuthenticationOptionsBuilder()
+            .clientID(CLIENT_ID)
+            .clientSecret('test-client-secret')
+            .discoveryURL(ISSUER)
+            .issuer(ISSUER)
+            .callbackURL(CALLBACK_URL)
+            .sessionSecret(SESSION_SECRET)
+            .stateCookieName('__oidc_state')
+            .secureCookie(false)
+            .jwksResolver(jwksResolver)
+            .onTicketReceived(async () => replacement)
+            .build(NAME)
+          const { handler, sessionOf } = wired(NAME, options)
+          const { ctx, cookie } = makeCtx({
+            cookies: { '__oidc_state.st': await makeStateCookie(nonce, 'st', NAME) },
+            query: { code: 'c', state: 'st' },
+          })
+
+          await handler.processCallback(ctx)
+
+          const result = await sessionOf(cookie)
+          expect(result.succeeded).toBe(true)
+          expect(result.ticket!.principal.findFirst('sub')?.value).toBe('app-user-1')
+        })
+
+        // `undefined` is the only way to keep the ticket: anything else that is not a ticket is a mistake, and signing
+        // in the default instead would hide it.
+        it.each<[string, unknown]>([
+          ['an empty object', {}],
+          ['null', null],
+        ])('fails the callback and runs onFail once when it returns %s', async (_what, returned) => {
+          const onFail = vi.fn()
+          const { cookie, failure } = await signIn({ options: { onFail, onTicketReceived: () => returned as never } })
+
+          expect(failure).toBeInstanceOf(ErrOIDCCallback)
+          expect(onFail).toHaveBeenCalledOnce()
+          expect((onFail.mock.calls[0] as [unknown, Error])[1]).toBe(failure)
+          expect(cookie).not.toHaveBeenCalled()
+        })
+      })
+
+      // The browser that started the callback is gone: the cookie would reach nobody, and a session store would keep
+      // a session nobody holds.
+      it('signs nobody in once the client has left', async () => {
+        const request = new AbortController()
+        const sessions = {
+          store: vi.fn(async () => {}),
+          retrieve: vi.fn(async () => undefined),
+          remove: vi.fn(async () => {}),
+          removeBySubject: vi.fn(async () => {}),
+        } satisfies CookieSessionStore
+        const onFail = vi.fn()
+
+        const { cookie, failure } = await signIn({
+          options: { onFail, onTicketReceived: () => request.abort(LEFT) },
+          wire: { cookie: c => c.sessionStore(sessions) },
+          signal: request.signal,
+        })
+
+        expect(failure).toBe(LEFT)
+        expect(cookie).not.toHaveBeenCalled()
+        expect(sessions.store).not.toHaveBeenCalled()
+        expect(onFail).toHaveBeenCalledOnce()
+        expect((onFail.mock.calls[0] as [unknown, Error])[1]).toBe(LEFT)
+      })
+
+      describe('revoke()', () => {
+        it('clears the Cookie scheme cookie of a session it signed in', async () => {
+          const { handler, cookie, sessionCookie } = await signIn()
+          const value = cookie.mock.calls.find(call => call[0] === sessionCookie)![1] as string
+
+          const { ctx, deleteCookie } = makeCtx({ cookies: { [sessionCookie]: value } })
+          await handler.revoke(ctx)
+
+          expect(deleteCookie).toHaveBeenCalledOnce()
+          expect(deleteCookie).toHaveBeenCalledWith(sessionCookie, expect.any(Object))
+        })
+
+        it('leaves a session the Cookie scheme signed in itself', async () => {
+          const { handler, sessionCookie, cookieLogin } = wired(NAME, makeBaseOptions({ jwksResolver }))
+
+          const { ctx, deleteCookie } = makeCtx({ cookies: { [sessionCookie]: await cookieLogin() } })
+          await handler.revoke(ctx)
+
+          expect(deleteCookie).not.toHaveBeenCalled()
+        })
+      })
+
+      describe('roleClaimType', () => {
+        it('reads the roles of the signed-in identity from the claim type it is configured with', async () => {
+          const { cookie, sessionOf } = await signIn({
+            options: { roleClaimType: 'groups' },
+            claims: { groups: ['admin'] },
+          })
+
+          expect((await sessionOf(cookie)).ticket!.principal.isInRole('admin')).toBe(true)
+        })
+
+        it('reads them from "roles" unless told otherwise', async () => {
+          const { cookie, sessionOf } = await signIn({ claims: { groups: ['admin'] } })
+
+          expect((await sessionOf(cookie)).ticket!.principal.isInRole('admin')).toBe(false)
+        })
+      })
     })
 
     it('deletes state cookie during callback', async () => {
@@ -2241,7 +2280,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie(nonce)
       mockFetch(nonce)
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx, deleteCookie } = makeCtx({
         url: CALLBACK_PATH,
         cookies: { '__oidc_state.st': stateCookieJWT },
@@ -2255,7 +2294,7 @@ describe('OIDCAuthenticationHandler', () => {
     // A failed callback used to leave a live state cookie for the rest of its 600s TTL, so the flow it
     // belonged to stayed replayable after it had already been rejected.
     it('clears the state cookie even when the callback fails', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const stateCookieJWT = await encodeState(
         {
           state: 'st',
@@ -2280,13 +2319,13 @@ describe('OIDCAuthenticationHandler', () => {
     })
 
     it('throws when code query param is missing', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({ url: CALLBACK_PATH, query: { state: 'st' } })
       await expect(handler.processCallback(ctx)).rejects.toThrow('missing code parameter')
     })
 
     it('throws when state cookie is missing', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({ url: CALLBACK_PATH, query: { code: 'c', state: 'st' } })
       await expect(handler.processCallback(ctx)).rejects.toThrow('missing state cookie')
     })
@@ -2295,7 +2334,7 @@ describe('OIDCAuthenticationHandler', () => {
     // and the callback cannot see which host that was. Naming the one host it is ever sent to is what makes the
     // failure actionable rather than read as a cookie bug.
     it('names the callback URL host and the state lifetime when the state cookie is missing', async () => {
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({ url: CALLBACK_PATH, query: { code: 'c', state: 'st' } })
       await expect(handler.processCallback(ctx)).rejects.toThrow(
         'missing state cookie: the sign-in must start on the callback URL host "app.example.com" and come back within 10 minutes',
@@ -2316,7 +2355,7 @@ describe('OIDCAuthenticationHandler', () => {
         SESSION_SECRET,
         SCHEME,
       )
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({
         url: CALLBACK_PATH,
         // Planted under the name the *query* state derives, so the lookup succeeds and the sealed-vs-parameter
@@ -2331,7 +2370,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie('correct-nonce')
       mockFetch('wrong-nonce')
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({
         url: CALLBACK_PATH,
         cookies: { '__oidc_state.st': stateCookieJWT },
@@ -2346,7 +2385,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie('correct-nonce')
       mockFetch('wrong-nonce')
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, onFail }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, onFail }))
       const { ctx } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2365,7 +2404,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie(nonce)
       mockFetch(nonce)
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, onFail }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, onFail }))
       const { ctx } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2410,7 +2449,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFullTokenResponse(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, onTokenValidated }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, onTokenValidated }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2432,7 +2471,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFullTokenResponse(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler, sessionOf } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx, cookie } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2445,10 +2484,27 @@ describe('OIDCAuthenticationHandler', () => {
         expect(sessionJWT).not.toContain('the-refresh-token')
         expect(sessionJWT).not.toContain('the-access-token')
 
-        const { decodeSession } = await import('../internal/remote/session_store.js')
-        const session = await decodeSession(sessionJWT, SESSION_SECRET, SCHEME)
-        expect(JSON.stringify(session)).not.toContain('the-refresh-token')
-        expect(JSON.stringify(session)).not.toContain('the-access-token')
+        const { principal, properties } = (await sessionOf(cookie)).ticket!
+        expect(properties?.tokens).toBeUndefined()
+        expect(JSON.stringify(principal.claims())).not.toContain('the-refresh-token')
+        expect(JSON.stringify(principal.claims())).not.toContain('the-access-token')
+      })
+
+      // The strategy asks for them and the cookie scheme has nowhere server-side to keep them: the sign-in fails
+      // rather than put them where the client holds them.
+      it('fails the callback instead of writing saved tokens into a cookie that has no session store', async () => {
+        const nonce = 'saved-tokens-nonce'
+        const stateCookieJWT = await makeStateCookie(nonce)
+        mockFullTokenResponse(nonce)
+
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, saveTokens: true }))
+        const { ctx, cookie } = makeCtx({
+          cookies: { '__oidc_state.st': stateCookieJWT },
+          query: { code: 'c', state: 'st' },
+        })
+
+        await expect(handler.processCallback(ctx)).rejects.toBeInstanceOf(ErrAuthConfiguration)
+        expect(cookie).not.toHaveBeenCalled()
       })
 
       it('rejects an id_token whose at_hash does not bind the access token', async () => {
@@ -2472,7 +2528,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2502,7 +2558,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2531,7 +2587,7 @@ describe('OIDCAuthenticationHandler', () => {
         })
         vi.stubGlobal('fetch', fetchMock)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, ...options }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, ...options }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2630,7 +2686,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie('the-real-nonce')
         mockFetch('the-wrong-nonce')
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, showPii }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, showPii }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2686,7 +2742,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2705,7 +2761,7 @@ describe('OIDCAuthenticationHandler', () => {
         const stateCookieJWT = await makeStateCookie(nonce)
         mockFetch(nonce, { name: 'Jane Doe', picture: 'https://x/p.jpg', birthdate: '1985-07-04' })
 
-        const handler = new OIDCAuthenticationHandler(
+        const { handler, sessionOf } = wired(
           'OIDC',
           makeBaseOptions({
             jwksResolver,
@@ -2719,9 +2775,7 @@ describe('OIDCAuthenticationHandler', () => {
 
         await handler.processCallback(ctx)
 
-        const [, sessionJWT] = cookie.mock.calls[0] as [string, string]
-        const { decodeSession } = await import('../internal/remote/session_store.js')
-        const types = (await decodeSession(sessionJWT, SESSION_SECRET, SCHEME)).claims.map(c => c.type)
+        const types = (await sessionOf(cookie)).ticket!.principal.claims().map(c => c.type)
 
         expect(types).toContain('sub')
         expect(types).toContain('name')
@@ -2755,7 +2809,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2791,7 +2845,7 @@ describe('OIDCAuthenticationHandler', () => {
           }),
         )
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -2838,7 +2892,7 @@ describe('OIDCAuthenticationHandler', () => {
         }),
       )
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2864,7 +2918,7 @@ describe('OIDCAuthenticationHandler', () => {
         }),
       )
 
-      const handler = new OIDCAuthenticationHandler('Okta', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('Okta', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({
         cookies: { [`${handler.stateCookieName}.st`]: stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2890,7 +2944,7 @@ describe('OIDCAuthenticationHandler', () => {
         }),
       )
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2905,7 +2959,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie(nonce)
       mockFetch(nonce)
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, onTokenValidated }))
+      const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver, onTokenValidated }))
       const { ctx } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2923,7 +2977,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie(nonce)
       mockFetch(nonce, { groups: ['admin'] })
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+      const { handler, sessionOf } = wired('OIDC', makeBaseOptions({ jwksResolver }))
       const { ctx, cookie } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -2931,10 +2985,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       await handler.processCallback(ctx)
 
-      const [, sessionJWT] = cookie.mock.calls[0] as [string, string]
-      const { decodeSession } = await import('../internal/remote/session_store.js')
-      const session = await decodeSession(sessionJWT, SESSION_SECRET, SCHEME)
-      const types = session.claims.map(c => c.type)
+      const types = (await sessionOf(cookie)).ticket!.principal.claims().map(c => c.type)
 
       // User claims survive.
       expect(types).toContain('sub')
@@ -2957,7 +3008,7 @@ describe('OIDCAuthenticationHandler', () => {
         )
         mockFetch(nonce)
 
-        const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver }))
+        const { handler } = wired('OIDC', makeBaseOptions({ jwksResolver }))
         const { ctx, redirect } = makeCtx({
           cookies: { '__oidc_state.st': stateCookieJWT },
           query: { code: 'c', state: 'st' },
@@ -3005,7 +3056,7 @@ describe('OIDCAuthenticationHandler', () => {
       const stateCookieJWT = await makeStateCookie(nonce)
       mockFetch(nonce)
 
-      const handler = new OIDCAuthenticationHandler('OIDC', makeBaseOptions({ jwksResolver, claimMapper }))
+      const { handler, sessionOf } = wired('OIDC', makeBaseOptions({ jwksResolver, claimMapper }))
       const { ctx, cookie } = makeCtx({
         cookies: { '__oidc_state.st': stateCookieJWT },
         query: { code: 'c', state: 'st' },
@@ -3013,10 +3064,7 @@ describe('OIDCAuthenticationHandler', () => {
 
       await handler.processCallback(ctx)
       expect(claimMapper).toHaveBeenCalledOnce()
-      const [, sessionJWT] = cookie.mock.calls[0] as [string, string]
-      const { decodeSession } = await import('../internal/remote/session_store.js')
-      const session = await decodeSession(sessionJWT, SESSION_SECRET, SCHEME)
-      expect(session.claims[0].type).toBe('mapped')
+      expect((await sessionOf(cookie)).ticket!.principal.claims()[0].type).toBe('mapped')
     })
   })
 })

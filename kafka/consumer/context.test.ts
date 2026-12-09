@@ -1,3 +1,4 @@
+import { Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
@@ -12,8 +13,8 @@ function fakeMessage(commit: () => void = () => {}): KafkaMessage {
     partition: 2,
     offset: 42n,
     timestamp: 99n,
-    headers: new Map([['h', 'v']]),
-    headerEntries: [['h', 'v']],
+    headers: new Map([['h', Buffer.from('v')]]),
+    headerEntries: [['h', Buffer.from('v')]],
     leaderEpoch: 0,
     metadata: {},
     commit,
@@ -40,7 +41,7 @@ describe('KafkaContext', () => {
     expect(ctx.offset).toBe(42n)
     expect(ctx.key).toBe('k1')
     expect(ctx.value).toEqual({ id: 7 })
-    expect(ctx.headers.get('h')).toBe('v')
+    expect(ctx.headers.get('h')).toEqual(Buffer.from('v'))
     expect(ctx.groupId).toBe('g1')
     expect(ctx.instance).toBe('orders')
     expect(ctx.attempt).toBe(1)
@@ -56,15 +57,13 @@ describe('KafkaContext', () => {
     expect(ctx[kSignals].acked).toBe(true)
   })
 
-  it('nack() records the redelivery signal + delay without committing', () => {
+  it('nack() does not commit', () => {
     const commit = vi.fn()
     const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
 
-    ctx.nack(1500)
+    ctx.nack(1500 * Millisecond)
 
     expect(commit).not.toHaveBeenCalled()
-    expect(ctx[kSignals].nacked).toBe(true)
-    expect(ctx[kSignals].nackDelay).toBe(1500)
   })
 
   it('send() proxies the instance template', async () => {

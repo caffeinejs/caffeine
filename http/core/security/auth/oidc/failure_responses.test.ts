@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../../../application.js'
 import { type IContext, Authentication, Router } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../../plugin.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
+import { type HTTPPlugin } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
 import { ErrOAuthCallback } from '../internal/remote/errors.js'
 import { ErrOIDCDiscovery } from './errors.js'
@@ -60,12 +60,10 @@ const ALREADY_ANSWERED = [
 ]
 
 /** An `onSend` hook that awaits, counting its runs. */
-class SlowSend implements HTTPPlugin {
-  constructor(private readonly runs: { n: number }) {}
-
-  register({ server }: HTTPSetupContext): void {
+function slowSend(runs: { n: number }): HTTPPlugin {
+  return ({ server }) => {
     server.onSend(async (_ctx, payload) => {
-      this.runs.n++
+      runs.n++
       await sleep(20)
       return payload
     })
@@ -73,22 +71,26 @@ class SlowSend implements HTTPPlugin {
 }
 
 function application(onFail?: (ctx: IContext, error: Error) => void, logged: LogEntry[] = []) {
-  return createWebApplication({ adapter: node() })
+  return createWebApplication({ adapter: adapter() })
     .logger(b => b.use(recordTo(logged)))
     .install(
       Authentication(auth =>
-        auth.addOIDC('Provider', o => {
-          o.clientID('client')
-            .clientSecret('client-secret')
-            .sessionSecret(SESSION_SECRET)
-            .callbackURL('https://app.example.com/oidc/callback')
-            .discoveryURL(ISSUER)
-            .issuer(ISSUER)
+        auth
+          .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
+          .addOIDC('Provider', o => {
+            o.clientID('client')
+              .clientSecret('client-secret')
+              .sessionSecret(SESSION_SECRET)
+              .callbackURL('https://app.example.com/oidc/callback')
+              .discoveryURL(ISSUER)
+              .issuer(ISSUER)
 
-          if (onFail !== undefined) {
-            o.onFail(onFail)
-          }
-        }),
+            if (onFail !== undefined) {
+              o.onFail(onFail)
+            }
+          })
+          .default('Cookie')
+          .defaultChallenge('Provider'),
       ),
     )
     .use(authentication())
@@ -150,7 +152,7 @@ describe('a sign-in that cannot go ahead', () => {
   // The log has it, as information: a request somebody got wrong is not a fault for an operator to be paged about.
   it('keeps the detail of a 4xx from the client as well, and logs it as information, not as an error', async () => {
     const logged: LogEntry[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       // At `info`, since that is the level the record is expected at.
       .logger(b => b.use(recordTo(logged, 'info')))
       .mount(
@@ -176,7 +178,7 @@ describe('a sign-in that cannot go ahead', () => {
   })
 
   it('still describes an ordinary error the ordinary way', async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/broken').get('/', () => {
         throw Object.assign(new Error('teapot'), { statusCode: 418 })
       }),
@@ -224,7 +226,7 @@ describe('a callback that fails', () => {
     const runs = { n: 0 }
     const app = application(ctx => {
       ctx.redirect('/sign-in?failed=1', 303)
-    }).useFn(() => new SlowSend(runs))
+    }).use(slowSend(runs))
     await app.bootstrap()
 
     const res = await app.request('/oidc/callback?error=access_denied&state=abc')

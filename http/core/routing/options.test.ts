@@ -9,7 +9,7 @@ import type { IContext } from '../../context.js'
 import { Args } from '../../decorators/args.js'
 import { Controller } from '../../decorators/controller.js'
 import { Get } from '../../decorators/verbs.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { RouteOptions } from './options.js'
 import { $p } from './picker.js'
@@ -35,7 +35,7 @@ afterEach(async () => {
 })
 
 async function serve(...routers: AnyRouter[]) {
-  const built = createWebApplication({ adapter: node() }).mount(...routers)
+  const built = createWebApplication({ adapter: adapter() }).mount(...routers)
   app = built
   await built.bootstrap()
   return built
@@ -157,7 +157,7 @@ describe('route options', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ greeting: 'hi' }))
       .build().config
-    const built = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(
+    const built = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf }).mount(
       new Router('/r')
         .configType<AppConfig>()
         .config((o, { config }) => {
@@ -200,7 +200,7 @@ describe('route options', () => {
 
   it('names the router when its configurer throws', async () => {
     const thrown = new Error('no webhooks')
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/t')
         .name('throwing')
         .config(() => {
@@ -223,7 +223,7 @@ describe('route options', () => {
   // Whatever a configurer throws, the failure still names the route: a value with no string form is named by its type.
   it('names the router when its configurer throws a value that cannot be printed', async () => {
     const thrown: unknown = Object.create(null)
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/t')
         .name('throwing')
         .config(() => {
@@ -252,7 +252,7 @@ describe('route options', () => {
         throw new Error('no message')
       },
     })
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/t')
         .name('throwing')
         .config(() => {
@@ -276,7 +276,7 @@ describe('route options', () => {
 
   // The thrown error's own footer would otherwise follow this message's first line.
   it('keeps the first line of a thrown multi-line message alone', async () => {
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/t')
         .name('throwing')
         .config(() => {
@@ -310,7 +310,7 @@ describe('route options', () => {
 
   it('names the route when a route’s own configurer throws', async () => {
     const thrown = new Error('no webhooks')
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/t')
         .name('group')
         .get('/')
@@ -335,7 +335,7 @@ describe('route options', () => {
 
   // The router that holds the configurer is the one to look in, not a router nested under it.
   it('names the router that holds a throwing configurer, not one nested under it', async () => {
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/outer')
         .name('outer')
         .config(() => {
@@ -356,7 +356,7 @@ describe('route options', () => {
   // Nothing would wait on it: the options it writes later would never reach the route. The type refuses it too; this is
   // a caller the type does not reach.
   it('refuses to start when a configurer returns a promise', async () => {
-    const built = createWebApplication({ adapter: node() }).mount(
+    const built = createWebApplication({ adapter: adapter() }).mount(
       new Router('/p')
         .name('promised')
         .config((async () => undefined) as never)
@@ -419,7 +419,7 @@ describe('route options', () => {
 
   it('reads empty options when no route matched', async () => {
     const seen: unknown[] = []
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .onRequest(ctx => void seen.push(ctx.options))
       .mount(new Router('/r').config({ testA: 'a' }).get('/', echo))
     app = built
@@ -433,7 +433,7 @@ describe('route options', () => {
 // Each controller has a path of its own: `@Controller` registers into a registry every later container snapshots.
 describe('@RouteOptions', () => {
   async function serveControllers() {
-    const built = createWebApplication({ adapter: node(), container: new CaffeineIoC() })
+    const built = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() })
     app = built
     await built.bootstrap()
     return built
@@ -480,7 +480,7 @@ describe('@RouteOptions', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ greeting: 'hi' }))
       .build().config
-    const built = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf })
+    const built = createWebApplication({ adapter: adapter(), container: new CaffeineIoC(), config: conf })
     app = built
     await built.bootstrap()
 

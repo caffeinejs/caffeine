@@ -283,83 +283,81 @@ export class HelmetBuilder {
  * false.
  */
 export function helmet<C = unknown>(configure?: HTTPPluginConfigurer<HelmetBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new HelmetBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new HelmetBuilder()
+    configure?.(builder, context)
 
-      const { global = true, ...config } = builder[kBuild]()
-      if (typeof global !== 'boolean') {
+    const { global = true, ...config } = builder[kBuild]()
+    if (typeof global !== 'boolean') {
+      throw refusal(
+        'build helmet()',
+        '"global" must be true or false',
+        'Write "global: false" to cover only the routes that set helmet',
+      )
+    }
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    const own = resolve(config, 'build helmet()')
+
+    context.server.onRoute(route => {
+      const value = route.options.helmet
+      // A route that did not opt in is not this policy's: another one over it may cover it.
+      if (!global && (value === undefined || value === false)) {
+        return
+      }
+
+      const where = `serve "${route.methods.join('|')} ${route.url}"`
+      if (route.options[kHelmetPolicy] !== undefined) {
         throw refusal(
-          'build helmet()',
-          '"global" must be true or false',
-          'Write "global: false" to cover only the routes that set helmet',
+          where,
+          'it is covered by two helmet() policies',
+          'Register helmet() once and tune routes with .config({ helmet: { ... } })',
         )
       }
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      const own = resolve(config, 'build helmet()')
 
-      context.server.onRoute(route => {
-        const value = route.options.helmet
-        // A route that did not opt in is not this policy's: another one over it may cover it.
-        if (!global && (value === undefined || value === false)) {
-          return
-        }
-
-        const where = `serve "${route.methods.join('|')} ${route.url}"`
-        if (route.options[kHelmetPolicy] !== undefined) {
-          throw refusal(
-            where,
-            'it is covered by two helmet() policies',
-            'Register helmet() once and tune routes with .config({ helmet: { ... } })',
-          )
-        }
-
-        let policy: ResolvedHelmet | null
-        if (value === undefined || value === true) {
-          policy = own
-        } else if (value === false) {
-          policy = null
-        } else if (isPlainObject(value)) {
-          policy = resolve(overlayRoute(config, value), where)
-        } else {
-          throw refusal(
-            where,
-            'its helmet setting must be an object or a boolean',
-            'Write "helmet: { xFrameOptions: \'deny\' }" or "helmet: false"',
-          )
-        }
-
-        route.options[kHelmetPolicy] = policy
-        if (policy === null) {
-          return
-        }
-
-        // First of the route's send hooks, right after the handler: a nonce it took keeps the answer out of a
-        // response cache, whose hook decides what to store before the last ones run.
-        if (policy.csp?.hasNonce === true) {
-          route.onSend(keepOutOfCaches, { position: 'first' })
-        }
-        // Last of the route's send hooks: the status, the nonce and the headers are final only once every other hook,
-        // a response cache's included, has run.
-        route.onSend(writeRouteHeaders, { position: 'last' })
-      })
-
-      // A request no route matches runs the server's own hooks alone. The policy is told to it as early as it can be,
-      // for `cspNonce`, and its answer is written from the policy itself, whatever hook ran or did not.
-      if (global && isServerScope(context.server)) {
-        context.server.onRequest(ctx => {
-          if (ctx.route === undefined) {
-            ctx.vars.set(kUnmatchedPolicy, own)
-          }
-        })
-        context.server.onSend(ctx => {
-          if (ctx.route === undefined) {
-            writeHeaders(ctx, own)
-          }
-        })
+      let policy: ResolvedHelmet | null
+      if (value === undefined || value === true) {
+        policy = own
+      } else if (value === false) {
+        policy = null
+      } else if (isPlainObject(value)) {
+        policy = resolve(overlayRoute(config, value), where)
+      } else {
+        throw refusal(
+          where,
+          'its helmet setting must be an object or a boolean',
+          'Write "helmet: { xFrameOptions: \'deny\' }" or "helmet: false"',
+        )
       }
-    },
+
+      route.options[kHelmetPolicy] = policy
+      if (policy === null) {
+        return
+      }
+
+      // First of the route's send hooks, right after the handler: a nonce it took keeps the answer out of a
+      // response cache, whose hook decides what to store before the last ones run.
+      if (policy.csp?.hasNonce === true) {
+        route.onSend(keepOutOfCaches, { position: 'first' })
+      }
+      // Last of the route's send hooks: the status, the nonce and the headers are final only once every other hook,
+      // a response cache's included, has run.
+      route.onSend(writeRouteHeaders, { position: 'last' })
+    })
+
+    // A request no route matches runs the server's own hooks alone. The policy is told to it as early as it can be,
+    // for `cspNonce`, and its answer is written from the policy itself, whatever hook ran or did not.
+    if (global && isServerScope(context.server)) {
+      context.server.onRequest(ctx => {
+        if (ctx.route === undefined) {
+          ctx.vars.set(kUnmatchedPolicy, own)
+        }
+      })
+      context.server.onSend(ctx => {
+        if (ctx.route === undefined) {
+          writeHeaders(ctx, own)
+        }
+      })
+    }
   }
 }
 

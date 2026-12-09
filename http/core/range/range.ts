@@ -106,13 +106,20 @@ function decimalLess(a: string, b: string): boolean {
   return x.length === y.length ? x < y : x.length < y.length
 }
 
+/** A `multipart/byteranges` body, and its length in bytes. */
+export interface MultipartByteRanges {
+  /** The body: a `Blob`'s ranges are read from it as the body is read, and a range of bytes is copied. */
+  readonly body: ReadableStream<Uint8Array>
+  /** Its length in bytes, for `Content-Length`. */
+  readonly length: number
+}
+
 /**
  * Several ranges of `body` as one `multipart/byteranges` body, laid out as RFC 9110 §14.6 has it.
  *
  * Each part opens with the boundary's delimiter, names `type` and its range, and holds its bytes after a blank line;
- * the close delimiter ends the body. A `Blob`'s parts are slices of it, read as the answer is sent; bytes are copied
- * once, into the `Blob` that holds the answer. `type` and `boundary` are written as given, so neither may hold a line
- * break.
+ * the close delimiter ends the body. `type` and `boundary` are written as given, so neither may hold a line break.
+ * Cancelling the body cancels the slice being read.
  *
  * Each `[first, last]` is whole bytes inside the body, `0 <= first <= last < size`, as {@link byteRanges} returns
  * them.
@@ -125,9 +132,15 @@ export function multipartByteRanges(
   ranges: ReadonlyArray<readonly [number, number]>,
   type: string,
   boundary: string,
-): NodeBlob {
+): MultipartByteRanges {
   const size = body instanceof NodeBlob ? body.size : body.byteLength
-  const parts: Array<string | NodeBlob | Uint8Array<ArrayBuffer>> = []
+  const encoder = new TextEncoder()
+  const parts: Array<NodeBlob | Uint8Array> = []
+  let length = 0
+  const add = (part: NodeBlob | Uint8Array): void => {
+    parts.push(part)
+    length += part instanceof NodeBlob ? part.size : part.byteLength
+  }
 
   for (const [start, end] of ranges) {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || end >= size) {
@@ -146,14 +159,50 @@ export function multipartByteRanges(
       )
     }
 
-    parts.push(
-      `--${boundary}\r\nContent-Type: ${type}\r\nContent-Range: bytes ${start}-${end}/${size}\r\n\r\n`,
-      body instanceof NodeBlob ? body.slice(start, end + 1) : body.subarray(start, end + 1),
-      '\r\n',
+    add(
+      encoder.encode(`--${boundary}\r\nContent-Type: ${type}\r\nContent-Range: bytes ${start}-${end}/${size}\r\n\r\n`),
     )
+    // A range of bytes is copied: a reader handed a view would reach the whole buffer around it. A `Buffer`'s `slice` is
+    // a view, so the copy is made from one.
+    add(body instanceof NodeBlob ? body.slice(start, end + 1) : new Uint8Array(body.subarray(start, end + 1)))
+    add(encoder.encode('\r\n'))
   }
 
-  parts.push(`--${boundary}--\r\n`)
+  add(encoder.encode(`--${boundary}--\r\n`))
 
-  return new NodeBlob(parts)
+  return { body: concatenated(parts), length }
+}
+
+// `parts` one after another, as one stream. A `Blob` is streamed rather than joined into one: Bun's `new Blob(parts)`
+// drops the parts a file backs.
+function concatenated(parts: ReadonlyArray<NodeBlob | Uint8Array>): ReadableStream<Uint8Array> {
+  let next = 0
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        if (reader !== undefined) {
+          const { done, value } = await reader.read()
+          if (!done) {
+            controller.enqueue(value)
+            return
+          }
+          reader = undefined
+        }
+
+        const part = parts[next++]
+        if (part === undefined) {
+          controller.close()
+          return
+        }
+        if (!(part instanceof NodeBlob)) {
+          controller.enqueue(part)
+          return
+        }
+        reader = (part.stream() as ReadableStream<Uint8Array>).getReader()
+      }
+    },
+    cancel: reason => reader?.cancel(reason),
+  })
 }

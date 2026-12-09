@@ -2,7 +2,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { DEFAULT_HTTP_TIMEOUT } from '../../internal/remote/config.js'
 import { discardBody } from '../../internal/remote/discard.js'
-import type { RemoteAuthenticationTokens } from '../../internal/remote/remote.js'
+import type { RemoteAuthenticationTokens } from '../../ticket.js'
 import type { OAuth2AuthenticationOptions } from '../options.js'
 
 export const GITHUB_ENDPOINTS = {

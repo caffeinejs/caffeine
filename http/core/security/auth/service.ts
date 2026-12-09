@@ -6,6 +6,7 @@ import { AuthenticationState, type SchemeAuthentication } from './authentication
 import { ErrAuthSchemeNotFound } from './errors.js'
 import { ForwardAuthenticationHandler } from './forward/forward.js'
 import type { AuthenticationHandler } from './handler.js'
+import { RemoteAuthenticationHandler } from './internal/remote/remote.js'
 import type { AuthenticationSchemeProvider } from './scheme_provider.js'
 import { AuthenticateResult, type AuthenticationProperties, AuthenticationTicket } from './ticket.js'
 
@@ -46,9 +47,11 @@ export class AuthenticationService {
     const handler = this.#handlerFor(scheme).get()
     const result = await handler.authenticate(ctx)
 
-    // What a forwarding scheme hands back is what the scheme it picked decided, which came through here already.
+    // What a forwarding scheme or an OAuth strategy hands back is what another scheme decided, which came through here
+    // already.
+    const delegated = handler instanceof ForwardAuthenticationHandler || handler instanceof RemoteAuthenticationHandler
     const mapped =
-      result.succeeded && this.#mapper !== undefined && !(handler instanceof ForwardAuthenticationHandler)
+      result.succeeded && this.#mapper !== undefined && !delegated
         ? AuthenticateResult.success(
             new AuthenticationTicket(
               await this.#mapper.get()(ctx, result.ticket!.principal),

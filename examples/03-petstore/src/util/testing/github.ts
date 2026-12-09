@@ -6,8 +6,9 @@ import { GITHUB_SESSION_COOKIE, GITHUB_STATE_COOKIE } from '../../app.config.js'
 /**
  * Test helpers for driving the GitHub OAuth flow without a network.
  *
- * Shared because GitHub is now the application's default authentication scheme: any test that needs an
- * authenticated caller — not just the auth tests — has to complete this flow to obtain a session cookie.
+ * Shared because the Cookie scheme, which GitHub signs users in to, is the application's default authentication
+ * scheme: any test that needs an authenticated caller — not just the auth tests — has to complete this flow to obtain
+ * the session cookie. `GITHUB_SESSION_COOKIE` is that Cookie scheme's cookie name.
  *
  * Lives under `util/` rather than beside the auth feature because `pets/` and `orders/` need it too, and a
  * `_`-prefixed module would be private to its own directory.

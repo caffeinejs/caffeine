@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { CaffeineIoC } from '@caffeinejs/di'
 import {
   authentication,
@@ -108,11 +110,13 @@ describe('cookie session behind a credentials login', () => {
   beforeAll(async () => {
     users.set('alice', {
       id: 'alice',
+      securityStamp: randomUUID(),
       passwordHash: await hasher.hash('wonderland'),
       claims: [new Claim('roles', 'admin', ''), new Claim('email', 'alice@example.com', '')],
     })
     users.set('bob', {
       id: 'bob',
+      securityStamp: randomUUID(),
       passwordHash: await hasher.hash('builder'),
       claims: [new Claim('roles', 'user', '')],
     })
@@ -395,7 +399,7 @@ describe('a session cookie with the __Host- prefix', () => {
     const container = new CaffeineIoC()
     container.bind(Users, t => t.toSelf().extends())
     container.bind(PasswordHasher, t => t.toValue(hasher))
-    users.set('alice', { id: 'alice', passwordHash: await hasher.hash('wonderland') })
+    users.set('alice', { id: 'alice', securityStamp: randomUUID(), passwordHash: await hasher.hash('wonderland') })
 
     const running = await startApp(
       app =>

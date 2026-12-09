@@ -4,7 +4,7 @@ import type { TestProject } from 'vitest/node'
 
 import { createWebApplication } from '../../../application.js'
 import type { IContext } from '../../../context.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { cspNonce, helmet, type HelmetConfig } from '../helmet.js'
 
@@ -110,7 +110,7 @@ const routes = [
 // Starts the Caffeine server the browser tests load pages from, and provides its origin. It ends with the returned
 // function.
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .logger(b => b.use(newNoopLogger()))
     .use(helmet(h => h.contentSecurityPolicy({ directives: NO_UPGRADE })))
     .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))

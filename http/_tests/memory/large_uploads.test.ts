@@ -25,7 +25,7 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { decompression } from '../../core/compress/index.js'
 import { multipart, multipartBody, type MultipartBuilder } from '../../core/multipart/index.js'
 import { Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
  * That an upload read with `parts()` is streamed rather than held: the server's buffer memory stays under one bound
@@ -306,14 +306,14 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map(app => app.close()))
 })
 
-/** Serves `router` with `node()` on a free port, `multipart()` over it: its origin. */
+/** Serves `router` with `adapter()` on a free port, `multipart()` over it: its origin. */
 async function serve(
   router: Router<any, any, any, any, any>,
   options: { http2?: boolean; gzip?: boolean; configure?: (m: MultipartBuilder) => MultipartBuilder } = {},
 ): Promise<string> {
   // A client that stops part-way can leave the server a connection with no request on it, which its graceful close
   // would otherwise wait out (caffeinejs/caffeine#131).
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .server(() => ({ http2: options.http2 === true, listen: { host: '127.0.0.1', port: 0 } }))
     .shutdown(s => s.shutdownTimeout(1 * Second))
   if (options.gzip === true) {
@@ -690,7 +690,7 @@ describe('a large upload', () => {
 
   it('holds none of a body read whole that keeps arriving after its handler timed out', async () => {
     const started = Promise.withResolvers<void>()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, handlerTimeout: 1 * Second }))
       .shutdown(s => s.shutdownTimeout(1 * Second))
       .mount(
@@ -760,7 +760,7 @@ describe('a large upload', () => {
   // An HTTP/2 response reports `finish` only as its stream closes, which a client still sending holds open.
   it('holds none of a body read whole that keeps arriving over HTTP/2 after its handler timed out', async () => {
     const started = Promise.withResolvers<void>()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ http2: true, listen: { host: '127.0.0.1', port: 0 }, handlerTimeout: 1 * Second }))
       .shutdown(s => s.shutdownTimeout(1 * Second))
       .mount(

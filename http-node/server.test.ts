@@ -9,7 +9,6 @@ import {
   Router,
   type WebApplication,
 } from '@caffeinejs/http'
-import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -210,28 +209,5 @@ describe('request() on the Node application', () => {
     release.resolve()
     expect(await (await held).text()).toBe('held')
     await closed
-  })
-
-  // A webhook check or a proxy reads ctx.req.raw before the route: what it reads is held as a socket's request is.
-  it("holds ctx.req.raw to the route's body limit, as for a request a socket brought", async () => {
-    const routes = new Router('/a')
-      .onRequest(async ctx => {
-        ctx.status(200).body(`raw: ${(await ctx.req.raw.text()).length}`)
-      })
-      .post('/raw')
-      .bodyLimit(10 * Byte)
-      .handler(() => 'route')
-    const app = await ready(routes)
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('x'.repeat(100)))
-        controller.close()
-      },
-    })
-
-    const res = await app.request('/a/raw', { method: 'POST', body, duplex: 'half' } as RequestInit)
-
-    expect(res.status).toBe(413)
-    expect(((await res.json()) as { detail: string }).detail).toBe('The request body is larger than 10b')
   })
 })

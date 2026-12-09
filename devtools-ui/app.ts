@@ -4,13 +4,7 @@ import { fileURLToPath } from 'node:url'
 import type { Logger } from '@caffeinejs/application/logger'
 import { CaffeineIoC, type Container } from '@caffeinejs/di'
 import { html } from '@caffeinejs/html'
-import {
-  ErrHTTPMisdirectedRequest,
-  type MiddlewareFn,
-  csrf,
-  healthProbes,
-  createWebApplication,
-} from '@caffeinejs/http'
+import { ErrHTTPMisdirectedRequest, type RequestHook, csrf, healthProbes, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { staticFiles } from '@caffeinejs/static'
 
@@ -50,7 +44,9 @@ export function buildApp(options: BuildAppOptions = {}) {
       .logger((b, { config }) => b.level(config.log.level))
       .errorHandling(e => e.globalHandlers(PageErrorHandler, TargetErrorHandler))
       // Refuses DNS rebinding on any address, since behind a container's published port requests are not on loopback.
-      .useFn(({ config }) => allowedHosts(config.allowedHosts))
+      .use(({ server, config }) => {
+        server.onRequest(allowedHosts(config.allowedHosts))
+      })
       // The refresh forms change something in the application the UI reads: no other site may post them.
       .use(csrf())
       // `/livez`, `/readyz` and `/startupz`, for an orchestrator: they say whether the UI serves, whatever the devtools
@@ -75,10 +71,10 @@ export function buildApp(options: BuildAppOptions = {}) {
 // An orchestrator probes the address it reached the container on, and a probe answers nothing a page could read.
 const PROBES = new Set(['/livez', '/readyz', '/startupz'])
 
-function allowedHosts(names: readonly string[]): MiddlewareFn {
+function allowedHosts(names: readonly string[]): RequestHook {
   const allowed = new Set(names.map(name => name.toLowerCase()))
 
-  return (ctx, next) => {
+  return ctx => {
     const host = ctx.req.host
     const name = hostname(host)
 
@@ -87,8 +83,6 @@ function allowedHosts(names: readonly string[]): MiddlewareFn {
         `Cannot answer for host "${host}": this UI answers loopback names and those ${ALLOWED_HOSTS_VARIABLE} lists alone`,
       )
     }
-
-    return next()
   }
 }
 

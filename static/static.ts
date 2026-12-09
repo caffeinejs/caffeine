@@ -16,7 +16,6 @@ import {
   Router,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
-  type HTTPSetupContext,
   type IContext,
   type RouteMatcher,
   type RouteResponse,
@@ -166,26 +165,24 @@ const NAVIGATION_HEADERS = ['Sec-Fetch-Mode', 'Sec-Fetch-Dest', 'Accept'] as con
  * serves under any matcher. One `staticFiles(...)` takes several `.serve(...)` calls.
  */
 export function staticFiles<C = unknown>(configure?: StaticConfigurer<C>): HTTPPlugin<C> {
-  return {
-    async register(context) {
-      const builder = new StaticBuilder()
-      configure?.(builder, context)
-      const { mounts, allowProduction } = builder[kBuild]()
-      const prepared = await Promise.all(mounts.map(mount => prepareMount(mount, allowProduction)))
+  return async context => {
+    const builder = new StaticBuilder()
+    configure?.(builder, context)
+    const { mounts, allowProduction } = builder[kBuild]()
+    const prepared = await Promise.all(mounts.map(mount => prepareMount(mount, allowProduction)))
 
-      for (const mount of prepared) {
-        if (mount.mode === 'scan') {
-          context.logger.warn(
-            { root: mount.root },
-            allowProduction && isProduction()
-              ? 'Static files are served in scan mode in production'
-              : 'Static files are served in scan mode: a snapshot taken at start-up, without compressed variants',
-          )
-        }
+    for (const mount of prepared) {
+      if (mount.mode === 'scan') {
+        context.logger.warn(
+          { root: mount.root },
+          allowProduction && isProduction()
+            ? 'Static files are served in scan mode in production'
+            : 'Static files are served in scan mode: a snapshot taken at start-up, without compressed variants',
+        )
       }
+    }
 
-      return new StaticFiles(prepared, context.logger).register(context)
-    },
+    return serveFiles(prepared, context.logger)(context)
   }
 }
 
@@ -623,18 +620,8 @@ type StaticHandler = (ctx: IContext) => FileResponder | IContext | Promise<FileR
 /** The router as the plugin models it, to ask which route answers a URL. */
 type StaticMatcher = RouteMatcher<RouteTarget>
 
-class StaticFiles implements HTTPPlugin {
-  readonly #mounts: readonly PreparedMount[]
-  readonly #log: StaticLog
-
-  constructor(mounts: readonly PreparedMount[], log: StaticLog) {
-    this.#mounts = mounts
-    this.#log = log
-  }
-
-  register(context: HTTPSetupContext): void {
-    const mounts = this.#mounts
-    const log = this.#log
+function serveFiles(mounts: readonly PreparedMount[], log: StaticLog): HTTPPlugin {
+  return context => {
     const { server } = context
     // Where the plugin's routes start: what it mounts nests under it, so the URLs below are relative to it.
     const prefix = server.prefix

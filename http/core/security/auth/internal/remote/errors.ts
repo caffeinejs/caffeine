@@ -44,20 +44,6 @@ export class ErrOAuthCallback extends RemoteAuthenticationError {
   }
 }
 
-/**
- * ErrOAuthSession is thrown when a presented session cookie cannot be read.
- *
- * Expired, tampered with, sealed under a different secret or strategy, or revoked. Never
- * surfaces to the client: the authentication result falls back to anonymous and the
- * authorization layer decides what to do.
- */
-export class ErrOAuthSession extends RemoteAuthenticationError {
-  constructor(message: string) {
-    super(message, 'ERR_OAUTH_SESSION', 401, 'Authentication required')
-    this.name = 'ErrOAuthSession'
-  }
-}
-
 export function isRemoteAuthenticationError(e: unknown): e is RemoteAuthenticationError {
   return e instanceof RemoteAuthenticationError
 }

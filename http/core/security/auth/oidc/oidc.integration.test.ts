@@ -9,19 +9,16 @@ import {
   type IContext,
   Controller,
   Get,
-  Claim,
   Args,
   $p,
   Authentication,
   type AuthenticationGateBuilder,
   Router,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import type { HTTPPluginConfigurer } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
-import { encodeSession, claimsToSession } from '../internal/remote/session_store.js'
 import { encodeState } from '../internal/remote/state_store.js'
-import { nowSeconds } from '../internal/series_token.js'
 import type { OIDCAuthenticationOptions } from './options.js'
 
 const SESSION_SECRET = 'oidc-integration-test-secret-32ch!!'
@@ -31,6 +28,8 @@ const CALLBACK_URL = 'https://oidc-app.example.com/oidc/callback'
 const CALLBACK_PATH = '/oidc/callback'
 /** Cookie names and derived keys are namespaced by the strategy this app registers. */
 const SCHEME = 'Google'
+/** The Cookie scheme's cookie: the session a callback signs in. */
+const SESSION_COOKIE = 'oidc_it_session'
 
 function makeOIDCApp(
   jwksResolver?: (uri: string) => JWTVerifyGetKey,
@@ -46,7 +45,7 @@ function makeOIDCApp(
     onFail?: OIDCAuthenticationOptions['onFail']
   } = {},
 ) {
-  const builder = createWebApplication({ adapter: node() })
+  const builder = createWebApplication({ adapter: adapter() })
   if (basePath !== undefined) {
     builder.basePath(basePath)
   }
@@ -54,23 +53,27 @@ function makeOIDCApp(
   builder
     .install(
       Authentication(auth =>
-        auth.addOIDC('Google', opts => {
-          opts
-            .clientID(CLIENT_ID)
-            .clientSecret('oidc-client-secret')
-            .sessionSecret(SESSION_SECRET)
-            .callbackURL(callbackURL)
-            .authorizationEndpoint(`${ISSUER}/auth`)
-            .tokenEndpoint(`${ISSUER}/token`)
-            .jwksURI(`${ISSUER}/jwks`)
-            .issuer(ISSUER)
-          if (jwksResolver) {
-            opts.jwksResolver(jwksResolver)
-          }
-          if (onFail) {
-            opts.onFail(onFail)
-          }
-        }),
+        auth
+          .addCookie(c => c.sessionSecret(SESSION_SECRET).cookieName(SESSION_COOKIE).secure(false))
+          .addOIDC('Google', opts => {
+            opts
+              .clientID(CLIENT_ID)
+              .clientSecret('oidc-client-secret')
+              .sessionSecret(SESSION_SECRET)
+              .callbackURL(callbackURL)
+              .authorizationEndpoint(`${ISSUER}/auth`)
+              .tokenEndpoint(`${ISSUER}/token`)
+              .jwksURI(`${ISSUER}/jwks`)
+              .issuer(ISSUER)
+            if (jwksResolver) {
+              opts.jwksResolver(jwksResolver)
+            }
+            if (onFail) {
+              opts.onFail(onFail)
+            }
+          })
+          .default('Cookie')
+          .defaultChallenge('Google'),
       ),
     )
     .use(authentication(gate))
@@ -85,12 +88,46 @@ async function makeStateCookie(nonce: string, state = 'oidc-st', returnTo = '/da
   )
 }
 
-async function makeSessionCookie(claims: Claim[]) {
-  const session = claimsToSession(claims, 'Google')
-  return encodeSession(session, SESSION_SECRET, SCHEME, nowSeconds() + 3600)
+/**
+ * An application with a user signed in through the callback, and the cookie that sign-in gave them. `claims` ride
+ * in the id_token the provider's token endpoint answers with.
+ */
+async function signedInApp(claims: Record<string, unknown>) {
+  const pair = await generateKeyPair('RS256')
+  const localJwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k1', use: 'sig' }] })
+  const nonce = 'signed-in-nonce'
+  const idToken = await new SignJWT({ nonce, ...claims })
+    .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
+    .setIssuer(ISSUER)
+    .setAudience(CLIENT_ID)
+    .setIssuedAt()
+    .setExpirationTime('1h')
+    .sign(pair.privateKey)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, opts?: RequestInit) =>
+      opts?.method === 'POST'
+        ? { ok: true, json: () => Promise.resolve({ id_token: idToken, access_token: 'at', token_type: 'Bearer' }) }
+        : { ok: false, status: 404 },
+    ),
+  )
+
+  const app = makeOIDCApp(() => localJwks as JWTVerifyGetKey)
+  await app.bootstrap()
+
+  const res = await app.request(`${CALLBACK_PATH}?code=code&state=oidc-st`, {
+    headers: { cookie: `__Host-oidc_Google_state.oidc-st=${await makeStateCookie(nonce)}` },
+  })
+  const session = res.headers.getSetCookie().find(cookie => cookie.startsWith(`${SESSION_COOKIE}=`))!
+
+  return { app, cookie: session.split(';')[0] }
 }
 
 describe('OIDC integration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it('no session → protected route → 302 to provider auth URL with required params', async () => {
     @Authorize()
     @Controller('/oidc-int-challenge')
@@ -178,7 +215,7 @@ describe('OIDC integration', () => {
       )
     }
 
-    it("valid callback → 302 to returnTo, session cookie set, the flow's state cookie cleared and onFail not run", async () => {
+    it("valid callback → 302 to returnTo, the Cookie scheme's cookie set, the flow's state cookie cleared and onFail not run", async () => {
       const nonce = 'valid-nonce'
       mockTokenEndpoint(nonce)
 
@@ -193,7 +230,10 @@ describe('OIDC integration', () => {
 
       expect(res.status).toBe(302)
       expect(res.headers.get('location')).toBe('/dashboard')
-      expect(res.headers.get('set-cookie')).toContain('__Host-oidc_Google_session=')
+      const cookies = res.headers.getSetCookie()
+      expect(cookies.some(cookie => cookie.startsWith(`${SESSION_COOKIE}=`))).toBe(true)
+      // The strategy keeps no session of its own: what it signs in is the Cookie scheme's.
+      expect(cookies.some(cookie => cookie.includes('oidc_Google_session'))).toBe(false)
       const cleared = res.headers.getSetCookie().find(c => c.startsWith('__Host-oidc_Google_state.oidc-st='))
       expect(cleared).toMatch(/^__Host-oidc_Google_state\.oidc-st=;.*Max-Age=0/i)
       expect(onFail).not.toHaveBeenCalled()
@@ -225,10 +265,10 @@ describe('OIDC integration', () => {
         expect(res.status).toBe(302)
         expect(res.headers.get('location')).toBe('/api/dashboard')
 
-        // Unlike the cookie scheme's, a remote strategy's cookies stay at `/` under a base: a `__Host-` cookie is
-        // refused anywhere else. Applications sharing an origin tell them apart by name.
-        const session = res.headers.getSetCookie().find(cookie => cookie.startsWith('__Host-oidc_Google_session='))
-        expect(session).toMatch(/;\s*Path=\/(;|$)/i)
+        // The session is the cookie scheme's, which sits under the base: applications sharing an origin under
+        // different bases keep their sessions apart.
+        const session = res.headers.getSetCookie().find(cookie => cookie.startsWith(`${SESSION_COOKIE}=`))
+        expect(session).toMatch(/;\s*Path=\/api(;|$)/i)
       })
 
       it('answers the callback without the base as well, as any route is', async () => {
@@ -352,7 +392,7 @@ describe('OIDC integration', () => {
     })
   })
 
-  it('session cookie → 200 with correct claims on protected route', async () => {
+  it('the cookie a callback set → 200 with correct claims on protected route', async () => {
     @Authorize()
     @Controller('/oidc-int-session')
     class OIDCIntSessionController {
@@ -364,13 +404,9 @@ describe('OIDC integration', () => {
     }
     void [OIDCIntSessionController]
 
-    const sessionJWT = await makeSessionCookie([new Claim('sub', 'oidc-int-user', ISSUER)])
-    const app = makeOIDCApp()
-    await app.bootstrap()
+    const { app, cookie } = await signedInApp({ sub: 'oidc-int-user' })
 
-    const res = await app.request('/oidc-int-session', {
-      headers: { cookie: `__Host-oidc_Google_session=${sessionJWT}` },
-    })
+    const res = await app.request('/oidc-int-session', { headers: { cookie } })
 
     expect(res.status).toBe(200)
     const body = (await res.json()) as Record<string, unknown>
@@ -458,13 +494,9 @@ describe('OIDC integration', () => {
     }
     void [OIDCIntRoleOkController]
 
-    const sessionJWT = await makeSessionCookie([new Claim('sub', 'admin', ISSUER), new Claim('roles', 'admin', ISSUER)])
-    const app = makeOIDCApp()
-    await app.bootstrap()
+    const { app, cookie } = await signedInApp({ sub: 'admin', roles: 'admin' })
 
-    const res = await app.request('/oidc-int-role-ok', {
-      headers: { cookie: `__Host-oidc_Google_session=${sessionJWT}` },
-    })
+    const res = await app.request('/oidc-int-role-ok', { headers: { cookie } })
     expect(res.status).toBe(200)
   })
 
@@ -479,16 +511,9 @@ describe('OIDC integration', () => {
     }
     void [OIDCIntRole403Controller]
 
-    const sessionJWT = await makeSessionCookie([
-      new Claim('sub', 'viewer', ISSUER),
-      new Claim('roles', 'viewer', ISSUER),
-    ])
-    const app = makeOIDCApp()
-    await app.bootstrap()
+    const { app, cookie } = await signedInApp({ sub: 'viewer', roles: 'viewer' })
 
-    const res = await app.request('/oidc-int-role-403', {
-      headers: { cookie: `__Host-oidc_Google_session=${sessionJWT}` },
-    })
+    const res = await app.request('/oidc-int-role-403', { headers: { cookie } })
     expect(res.status).toBe(403)
   })
 

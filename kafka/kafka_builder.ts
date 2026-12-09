@@ -5,6 +5,8 @@ import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
+  type KafkaConsumerConfig,
+  type KafkaProducerConfig,
   type DeserializationErrorHandler,
   type KafkaAckMode,
   type KafkaClients,
@@ -17,14 +19,15 @@ import {
   resolveConfig,
   type TopicProvisioning,
 } from './config.js'
+import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { ErrKafkaMissingBrokers } from './errors.js'
+import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator } from './health.js'
 import { KafkaLifecycle } from './lifecycle.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { containerKey, DEFAULT_INSTANCE, kafkaTemplate, Keys, runtimeKey } from './symbols.js'
+import { containerKey, DEFAULT_INSTANCE, healthKey, kafkaTemplate, Keys, lifecycleKey, runtimeKey } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
@@ -33,9 +36,8 @@ import { KafkaTemplate } from './template.js'
  * time its `configure()` binds this instance's runtime, `KafkaTemplate`, and `KafkaListenerContainer` into
  * the container under per-instance keys. A second integration is `.install(Kafka('orders', k => ...))`.
  *
- * There is one read path for everything {@link config} is handed. It overlays the fluent methods for
- * `brokers`, `clientId`, `groupId`, and every other key it carries: `k.brokers('localhost:9092')` is a default a
- * deployment can redirect once {@link config} is wired.
+ * A fluent method is the last word: the block {@link config} is handed fills in only what the fluent methods leave
+ * unset.
  */
 export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   get [kFeatureName](): string {
@@ -47,6 +49,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientId?: string
+  #sasl?: KafkaSASLConfig
+  #tls?: boolean | KafkaTLSOptions
+  #producer?: KafkaProducerConfig
+  #consumer?: KafkaConsumerConfig
   #groupId?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
@@ -57,7 +63,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #retryStrategy?: RetryStrategy
   #topicProvisioning?: TopicProvisioning
   #deadLetter?: DeadLetterOptions | boolean
-  #deadLetterSet = false
   #notRetryable?: Ctor<Error>[]
   #retryable?: Ctor<Error>[]
   #classifier?: ErrorClassifier
@@ -67,6 +72,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #concurrency?: number
   #maxBuffered?: number
   #onError?: (error: unknown, message: KafkaMessage) => void
+  #onSendError?: (error: ErrKafkaSend) => void
   #health = false
 
   constructor(clients: KafkaClients, name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
@@ -77,10 +83,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * Reads the settings from a node of the configuration tree, e.g. `config.app.kafka`, or from an object written
-   * in code.
-   *
-   * Applied **over** what the fluent methods set, so `k.brokers(...)` is a default a deployment can redirect. The
-   * one exception is `deadLetter`: a `.deadLetter(...)` call stands.
+   * in code. Fills in what the fluent methods leave unset.
    */
   config(config: Partial<KafkaConfig>): this {
     this.#config = config
@@ -96,6 +99,47 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Client identifier reported to the broker. */
   clientId(clientId: string): this {
     this.#clientId = clientId
+    return this
+  }
+
+  /**
+   * SASL credentials for the producer, every consumer and the admin client. `PLAIN` sends the password as it is:
+   * without {@link tls}, anyone on the network path can read it. Replaces any `sasl` the configuration block sets.
+   */
+  sasl(options: KafkaSASLConfig): this {
+    this.#sasl = options
+    return this
+  }
+
+  /**
+   * TLS for the producer, every consumer and the admin client: `true` with the system's CAs, `false` for none, or the
+   * settings. Takes Node's own TLS options, such as a Buffer `key` or `pfx`, and also `caFile`, `certFile` and
+   * `keyFile`, read once at start-up. `rejectUnauthorized: false` turns certificate checks off, which only code can do:
+   * a configuration block keeps only the PEM fields of `KafkaTLSConfig`. Replaces any `tls` the block sets.
+   *
+   * @example
+   * k.tls({ ca: readFileSync('ca.pem', 'utf8'), certFile: '/etc/kafka/client.pem', keyFile: '/etc/kafka/client.key' })
+   */
+  tls(options: boolean | KafkaTLSOptions): this {
+    this.#tls = options
+    return this
+  }
+
+  /**
+   * Producer settings: `acks`, idempotence, compression, linger and batch size. The producer is idempotent with acks
+   * `all` by default; `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
+   */
+  producer(options: KafkaProducerConfig): this {
+    this.#producer = options
+    return this
+  }
+
+  /**
+   * Consumer settings, for every consumer of this instance: group timeouts and fetch sizes. Replaces any `consumer` the
+   * block sets.
+   */
+  consumer(options: KafkaConsumerConfig): this {
+    this.#consumer = options
     return this
   }
 
@@ -171,7 +215,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted. */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options
-    this.#deadLetterSet = true
     return this
   }
 
@@ -193,13 +236,27 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Terminal recoverer after retries are exhausted; overrides the built-in dead-letter recoverer. */
+  /**
+   * Terminal recoverer invoked after retries are exhausted. Overrides the built-in dead-letter recoverer.
+   *
+   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
+   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
+   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
+   * have committed the record, so it may not be redelivered.
+   */
   recoverer(recoverer: KafkaRecoverer): this {
     this.#recoverer = recoverer
     return this
   }
 
-  /** Handles records that fail deserialization (routed here instead of the listener). */
+  /**
+   * Handles records that fail deserialization (routed here instead of the listener).
+   *
+   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
+   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
+   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
+   * have committed the record, so it may not be redelivered.
+   */
   onDeserializationError(handler: DeserializationErrorHandler): this {
     this.#onDeserializationError = handler
     return this
@@ -246,6 +303,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
+   * Observes every send of `KafkaTemplate.send`, `sendMessage` and `sendBatch` (and so of `KafkaContext.send`) that
+   * rejects with {@link ErrKafkaSend}, with that error: for logs and metrics. It cannot change the outcome, and it is not
+   * awaited: what it throws, or a promise it returns rejects with, is ignored. Handle a failed send, a fallback
+   * included, where the send is awaited. Retry and dead-letter forwards and `producer()` do not reach it.
+   */
+  onSendError(handler: (error: ErrKafkaSend) => void): this {
+    this.#onSendError = handler
+    return this
+  }
+
+  /**
    * Adds this instance's consumers to the application's readiness check. Off by default.
    *
    * Readiness only, never liveness: restarting the process does not bring a broker back. Each instance decides for
@@ -279,46 +347,51 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     const cKey = containerKey(this.#name)
-    const health = this.#health ? [Keys.KAFKA_HEALTH] : []
 
     // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
-    // carrying cKey as a name alias. Named instances bind under their name key only.
+    // carrying cKey as a name alias. Named instances bind under their name key only. The binding stops the engine on
+    // `container.dispose()`, so an engine is stopped whenever it was created, whatever else start-up did.
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaListenerContainer, t =>
         t
           .toClass(KafkaListenerContainer, [rKey, tKey])
           .names(cKey)
-          .labels(Keys.KAFKA_CONTAINER, ...health),
+          .labels(Keys.KAFKA_CONTAINER)
+          .preDestroy(engine => engine.stop()),
       )
     } else {
       kit.container.bind(cKey, t =>
-        t.toClass(KafkaListenerContainer, [rKey, tKey]).labels(Keys.KAFKA_CONTAINER, ...health),
+        t
+          .toClass(KafkaListenerContainer, [rKey, tKey])
+          .labels(Keys.KAFKA_CONTAINER)
+          .preDestroy(engine => engine.stop()),
       )
     }
 
-    // Registered once, covering every configured instance: starts every engine on `container.init()` and
-    // stops it on `container.dispose()`. A second named instance rebinds the same thing, which replaces the first.
-    kit.container.rebind(KafkaLifecycle, t => t.toFactory(ctx => new KafkaLifecycle(ctx.container)))
+    kit.container.bind(lifecycleKey(this.#name), t =>
+      t.toFactory(ctx => new KafkaLifecycle(ctx.container, ctx.container.get(cKey))).bootstrap(l => l.onBootstrap()),
+    )
 
-    // Registered once, the same way, when any instance enabled it, and it reports those instances. Checked whenever
-    // something asks the application's `ApplicationHealth` — the HTTP probes, a Watt check — and then it is what
-    // makes readiness mean "consuming".
+    // Checked whenever something asks the application's `ApplicationHealth` — the HTTP probes, a Watt check — and then
+    // it is what makes readiness mean "consuming".
     if (this.#health) {
-      kit.container.rebind(KafkaHealthIndicator, t =>
-        t.toFactory(ctx => new KafkaHealthIndicator(ctx.container as Container)).extends(HealthIndicator),
+      kit.container.bind(healthKey(this.#name), t =>
+        t
+          .toFactory(ctx => new KafkaHealthIndicator(ctx.container.get(cKey), this[kFeatureName]))
+          .extends(HealthIndicator),
       )
     }
   }
 
   /**
-   * The builder's settings with the configured ones folded over them, plus everything a configuration tree
-   * cannot carry.
+   * The builder's settings, with the configured ones filling in what the builder left unset, plus everything a
+   * configuration tree cannot carry.
    *
    * @throws ErrKafkaMissingBrokers when no broker was named from either side. Checked here rather than on the
    *   builder: the brokers may arrive from either, so this is the first moment the answer is known.
    */
   #resolve(): ResolvedKafkaConfig {
-    const configured = this.#config?.brokers ?? this.#brokers
+    const configured = this.#brokers ?? this.#config?.brokers
     const brokers = configured === undefined ? [] : typeof configured === 'string' ? [configured] : [...configured]
 
     if (brokers.length === 0 || brokers.some(broker => broker.length === 0)) {
@@ -331,28 +404,32 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return resolveConfig(
       {
         brokers,
-        clientId: this.#config?.clientId ?? this.#clientId,
-        groupId: this.#config?.groupId ?? this.#groupId,
-        ackMode: this.#config?.ackMode ?? this.#ackMode,
-        drainTimeout: this.#config?.drainTimeout ?? this.#drainTimeout,
-        fallbackMode: this.#config?.fallbackMode ?? this.#fallbackMode,
-        retry: this.#config?.retry ?? this.#retry,
-        topicProvisioning: this.#config?.topicProvisioning ?? this.#topicProvisioning,
-        serializers: this.#config?.serializers ?? this.#serializers,
-        deserializers: this.#config?.deserializers ?? this.#deserializers,
-        retryStrategy: this.#config?.retryStrategy ?? this.#retryStrategy,
-        // Named in code — including an explicit `false` — stands. Configuration fills it in only when
-        // `.deadLetter(...)` was never called.
-        deadLetter: this.#deadLetterSet ? this.#deadLetter : (this.#config?.deadLetter ?? this.#deadLetter),
-        notRetryable: this.#config?.notRetryable ?? this.#notRetryable,
-        retryable: this.#config?.retryable ?? this.#retryable,
-        classifier: this.#config?.classifier ?? this.#classifier,
-        recoverer: this.#config?.recoverer ?? this.#recoverer,
-        onDeserializationError: this.#config?.onDeserializationError ?? this.#onDeserializationError,
-        maxRecoveryFailures: this.#config?.maxRecoveryFailures ?? this.#maxRecoveryFailures,
-        concurrency: this.#config?.concurrency ?? this.#concurrency,
-        maxBuffered: this.#config?.maxBuffered ?? this.#maxBuffered,
-        onError: this.#config?.onError ?? this.#onError,
+        clientId: this.#clientId ?? this.#config?.clientId,
+        sasl: this.#sasl ?? this.#config?.sasl,
+        tls: this.#tls ?? tlsFromConfig(this.#config?.tls),
+        producer: this.#producer ?? this.#config?.producer,
+        consumer: this.#consumer ?? this.#config?.consumer,
+        groupId: this.#groupId ?? this.#config?.groupId,
+        ackMode: this.#ackMode ?? this.#config?.ackMode,
+        drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,
+        fallbackMode: this.#fallbackMode ?? this.#config?.fallbackMode,
+        retry: this.#retry ?? this.#config?.retry,
+        topicProvisioning: this.#topicProvisioning ?? this.#config?.topicProvisioning,
+        deadLetter:
+          this.#deadLetter ?? (typeof this.#config?.deadLetter === 'boolean' ? this.#config.deadLetter : undefined),
+        maxRecoveryFailures: this.#maxRecoveryFailures ?? this.#config?.maxRecoveryFailures,
+        concurrency: this.#concurrency ?? this.#config?.concurrency,
+        maxBuffered: this.#maxBuffered ?? this.#config?.maxBuffered,
+        serializers: this.#serializers,
+        deserializers: this.#deserializers,
+        retryStrategy: this.#retryStrategy,
+        notRetryable: this.#notRetryable,
+        retryable: this.#retryable,
+        classifier: this.#classifier,
+        recoverer: this.#recoverer,
+        onDeserializationError: this.#onDeserializationError,
+        onError: this.#onError,
+        onSendError: this.#onSendError,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )

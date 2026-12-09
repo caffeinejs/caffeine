@@ -1,45 +1,56 @@
 import {
   Admin,
+  type BaseOptions,
   Consumer,
+  type ConsumerOptions,
+  defaultConsumerOptions,
+  findErrorBy,
   jsonDeserializer,
   jsonSerializer,
   type MessagesStreamFallbackModeValue,
   MessagesStreamModes,
   Producer,
+  type ProducerOptions,
   stringDeserializer,
   stringSerializer,
 } from '@platformatic/kafka'
 
-import type {
-  AdminClient,
-  ConsumerClient,
-  ConsumerStream,
-  KafkaClients,
-  KafkaConsumerEvent,
-  KafkaDeserializers,
-  KafkaSerializers,
-  ProducerClient,
-  ResolvedKafkaConfig,
-  TopicSpec,
+import {
+  type AdminClient,
+  type ConsumerClient,
+  type ConsumerStream,
+  REQUEST_MARGIN,
+  type KafkaClients,
+  type KafkaConsumerEvent,
+  type KafkaDeserializers,
+  type KafkaHeaderValue,
+  type KafkaSerializers,
+  type ProducerClient,
+  type ResolvedKafkaConfig,
+  type TopicSpec,
 } from './config.js'
+import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
 
-/**
- * Default producer serializers: string keys, JSON values, and string header keys/values so the retry-journey
- * headers (`x-original-topic`, ...) encode to bytes on the wire.
- */
+/** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
   key: stringSerializer,
   value: jsonSerializer,
-  headerKey: stringSerializer,
-  headerValue: stringSerializer,
 }
 
-/** Default consumer deserializers: string keys, JSON values, string header keys/values (mirrors the serializers). */
+/** Default consumer deserializers: string keys and JSON values (mirrors the serializers). */
 export const defaultDeserializers: KafkaDeserializers = {
   key: stringDeserializer,
   value: jsonDeserializer,
-  headerKey: stringDeserializer,
-  headerValue: stringDeserializer,
+}
+
+/** Writes a header value: text as UTF-8, bytes as they are, and a missing value as a null header. */
+export function headerValueSerializer(value?: KafkaHeaderValue): Buffer | undefined {
+  return typeof value === 'string' ? Buffer.from(value, 'utf8') : value
+}
+
+/** Reads a header value as a copy of its bytes, so a record held or forwarded pins no fetch buffer. */
+export function headerValueDeserializer(data?: Buffer): Buffer | undefined {
+  return data === undefined ? undefined : Buffer.from(data)
 }
 
 // Normalized lifecycle event → the platformatic event name it maps to.
@@ -52,8 +63,107 @@ const EVENT_MAP: Record<KafkaConsumerEvent, string> = {
   lag: 'consumer:lag',
 }
 
+const TOPIC_ALREADY_EXISTS = 36
+
 interface Emitter {
   on(event: string, listener: (payload: unknown) => void): unknown
+}
+
+/** What every client connects with: the client id, the brokers, and the `sasl` and `tls` options. */
+export function connectionOptions(
+  config: ResolvedKafkaConfig,
+): Pick<BaseOptions, 'clientId' | 'bootstrapBrokers' | 'sasl' | 'tls'> {
+  return { clientId: config.clientId, bootstrapBrokers: config.brokers, ...config.connection.options() }
+}
+
+/**
+ * The library's producer options. `retries` is set so an idempotent producer, which the library otherwise retries
+ * without end, rejects a send during an outage. Durations become whole milliseconds, rounded up.
+ */
+export function producerOptions(
+  config: ResolvedKafkaConfig,
+): ProducerOptions<string, unknown, string, KafkaHeaderValue> {
+  const { producer } = config
+  return {
+    ...connectionOptions(config),
+    serializers: { ...config.serializers, headerKey: stringSerializer, headerValue: headerValueSerializer },
+    idempotent: producer.idempotent,
+    compression: producer.compression,
+    retries: 3,
+    ...(producer.linger === undefined ? {} : { linger: Math.ceil(producer.linger) }),
+    ...(producer.maxBatchSize === undefined ? {} : { batchMaxBytes: producer.maxBatchSize }),
+  }
+}
+
+/** The library's consumer options for one group. Durations become whole milliseconds, rounded up. */
+export function consumerOptions(
+  config: ResolvedKafkaConfig,
+  groupId: string,
+): ConsumerOptions<string, unknown, string, Buffer> {
+  const { consumer } = config
+  const tuning: Record<string, number> = {}
+  const set = (name: string, value: number | undefined): void => {
+    if (value !== undefined) {
+      tuning[name] = value
+    }
+  }
+  set('sessionTimeout', consumer.sessionTimeout === undefined ? undefined : Math.ceil(consumer.sessionTimeout))
+  set('rebalanceTimeout', consumer.rebalanceTimeout === undefined ? undefined : Math.ceil(consumer.rebalanceTimeout))
+  set('heartbeatInterval', consumer.heartbeatInterval === undefined ? undefined : Math.ceil(consumer.heartbeatInterval))
+  set('maxWaitTime', consumer.fetchMaxWait === undefined ? undefined : Math.ceil(consumer.fetchMaxWait))
+  // The broker may hold a fetch up to fetchMaxWait and a group join up to rebalanceTimeout, the library's default
+  // included: once either is set, a request outlives both.
+  if (consumer.fetchMaxWait !== undefined || consumer.rebalanceTimeout !== undefined) {
+    const rebalance = consumer.rebalanceTimeout ?? defaultConsumerOptions.rebalanceTimeout
+    const longestWait = Math.max(consumer.fetchMaxWait ?? 0, rebalance)
+    set('requestTimeout', Math.ceil(longestWait + REQUEST_MARGIN))
+  }
+  set('minBytes', consumer.fetchMinSize)
+  set('maxBytes', consumer.fetchMaxSize)
+  set('maxBytesPerPartition', consumer.fetchMaxPartitionSize)
+  return { ...connectionOptions(config), groupId, ...tuning }
+}
+
+/**
+ * The error a start-up failure surfaces as: {@link ErrKafkaAuthentication} when the broker refused the SASL handshake
+ * or the credentials, the error itself otherwise.
+ */
+export function authenticationFailure(error: unknown, config: ResolvedKafkaConfig): unknown {
+  const { mechanism } = config.connection
+  if (mechanism !== undefined && isAuthenticationFailure(error)) {
+    return new ErrKafkaAuthentication(mechanism, { cause: error })
+  }
+  return error
+}
+
+function isAuthenticationFailure(error: unknown): boolean {
+  return findErrorBy(error as Error, 'code', 'PLT_KFK_AUTHENTICATION') !== null
+}
+
+// The error id the broker answered with, when it answered with one.
+function brokerErrorID(error: unknown): string | undefined {
+  const protocol = findErrorBy(error as Error, 'code', 'PLT_KFK_PROTOCOL')
+  return protocol !== null && typeof protocol.apiId === 'string' ? protocol.apiId : undefined
+}
+
+// What went wrong, for a provisioning error's first line: the broker's error id, or the library's message.
+function reason(error: unknown): string {
+  return brokerErrorID(error) ?? String((error as Error | undefined)?.message ?? error).replace(/\.$/, '')
+}
+
+/**
+ * Why a send failed, for an error's first line: the broker's error id, or a fixed description. Never the error's
+ * message, which may quote a record.
+ */
+export function sendFailure(error: unknown): string {
+  const id = brokerErrorID(error)
+  if (id !== undefined) {
+    return id
+  }
+  if (findErrorBy(error as Error, 'code', 'PLT_KFK_NETWORK') !== null) {
+    return 'the broker cannot be reached'
+  }
+  return 'the producer rejected the records'
 }
 
 /**
@@ -63,19 +173,11 @@ interface Emitter {
  */
 export const defaultKafkaClients: KafkaClients = {
   createProducer(config: ResolvedKafkaConfig): ProducerClient {
-    return new Producer({
-      clientId: config.clientId,
-      bootstrapBrokers: config.brokers,
-      serializers: config.serializers as never,
-    }) as unknown as ProducerClient
+    return new Producer(producerOptions(config) as never) as unknown as ProducerClient
   },
 
   createConsumer(config: ResolvedKafkaConfig, groupId: string): ConsumerClient {
-    const consumer = new Consumer({
-      groupId,
-      clientId: config.clientId,
-      bootstrapBrokers: config.brokers,
-    })
+    const consumer = new Consumer(consumerOptions(config, groupId) as never)
 
     return {
       async consume(options): Promise<ConsumerStream> {
@@ -84,14 +186,32 @@ export const defaultKafkaClients: KafkaClients = {
         // `committed` resumes from the group's committed offsets; `fallbackMode` covers partitions without one.
         const consumeOptions: Record<string, unknown> = {
           topics: options.topics,
-          autocommit: options.autocommit,
+          autocommit: typeof options.autocommit === 'number' ? Math.ceil(options.autocommit) : options.autocommit,
           mode: MessagesStreamModes.COMMITTED,
           fallbackMode,
+          // Header keys are text and values bytes, whatever key and value deserializers the listener uses.
+          deserializers: {
+            ...options.deserializers,
+            headerKey: stringDeserializer,
+            headerValue: headerValueDeserializer,
+          },
         }
-        if (options.deserializers !== undefined) {
-          consumeOptions.deserializers = options.deserializers
-        }
-        return (await consumer.consume(consumeOptions as never)) as unknown as ConsumerStream
+        // A consumer closed while it joins its group still hands over a stream, whose first offset lookup then fails
+        // before anyone can listen for its error. Closed in the callback, before that lookup runs, the stream just ends.
+        return new Promise<ConsumerStream>((resolve, reject) => {
+          consumer.consume(consumeOptions as never, (error, created) => {
+            if (error) {
+              reject(error)
+              return
+            }
+            const stream = created as unknown as ConsumerStream
+            if (consumer.closed) {
+              stream.close().then(() => resolve(stream), reject)
+            } else {
+              resolve(stream)
+            }
+          })
+        })
       },
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
@@ -103,31 +223,59 @@ export const defaultKafkaClients: KafkaClients = {
   },
 
   createAdmin(config: ResolvedKafkaConfig): AdminClient {
-    const admin = new Admin({ clientId: config.clientId, bootstrapBrokers: config.brokers })
+    const admin = new Admin(connectionOptions(config))
 
     return {
       async createTopics(topics: TopicSpec[]): Promise<void> {
-        for (const spec of topics) {
-          const request = { topics: [spec.topic], partitions: spec.partitions, replicas: spec.replicas }
-          try {
-            await admin.createTopics(request as never)
-          } catch {
-            // Topic already exists — provisioning is idempotent.
+        // Every request settles before this rejects: a caller that closes the admin client never closes it under a
+        // request in flight.
+        const results = await Promise.allSettled(
+          topics.map(spec =>
+            admin.createTopics({
+              topics: [spec.topic],
+              partitions: spec.partitions,
+              ...(spec.replicas === undefined ? {} : { replicas: spec.replicas }),
+            }),
+          ),
+        )
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'fulfilled') {
+            continue
           }
+          const error: unknown = result.reason
+          // Provisioning is idempotent: a topic that already exists is what it would have created.
+          if (findErrorBy(error as Error, 'apiCode', TOPIC_ALREADY_EXISTS) !== null) {
+            continue
+          }
+          if (isAuthenticationFailure(error)) {
+            throw error
+          }
+          throw new ErrKafkaTopicProvisioning('create', topics[index]!.topic, reason(error), { cause: error })
         }
       },
       async partitionCounts(topics: string[]): Promise<Map<string, number>> {
+        // Every request settles before this rejects: a caller that closes the admin client never closes it under a
+        // request in flight.
+        const results = await Promise.allSettled(topics.map(topic => admin.metadata({ topics: [topic] })))
         const counts = new Map<string, number>()
-        if (topics.length === 0) {
-          return counts
-        }
-        try {
-          const metadata = (await admin.metadata({ topics })) as { topics: Map<string, { partitionsCount: number }> }
-          for (const [topic, info] of metadata.topics) {
-            counts.set(topic, info.partitionsCount)
+        for (const [index, result] of results.entries()) {
+          const topic = topics[index]!
+          if (result.status === 'fulfilled') {
+            const info = result.value.topics.get(topic)
+            if (info !== undefined) {
+              counts.set(topic, info.partitionsCount)
+            }
+            continue
           }
-        } catch {
-          // Metadata unavailable (e.g. a source topic does not exist yet) — inheritance falls back to the default.
+          const error: unknown = result.reason
+          // The library's answer for a topic that does not exist yet carries no other marker than this message.
+          if (isUnknownTopic(error, topic)) {
+            continue
+          }
+          if (isAuthenticationFailure(error)) {
+            throw error
+          }
+          throw new ErrKafkaTopicProvisioning('describe', topic, reason(error), { cause: error })
         }
         return counts
       },
@@ -136,4 +284,9 @@ export const defaultKafkaClients: KafkaClients = {
       },
     }
   },
+}
+
+function isUnknownTopic(error: unknown, topic: string): boolean {
+  const user = error as { code?: unknown; message?: unknown } | undefined
+  return user?.code === 'PLT_KFK_USER' && user.message === `Unknown topic ${topic}.`
 }

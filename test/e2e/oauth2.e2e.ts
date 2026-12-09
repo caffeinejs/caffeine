@@ -1,6 +1,7 @@
 import {
   authentication,
   Claim,
+  type CookieAuthenticationOptionsBuilder,
   type OAuth2AuthenticationOptionsBuilder,
   Authentication,
   Router,
@@ -19,6 +20,12 @@ const ORIGIN = `http://localhost:${PORT}`
 const SESSION_SECRET = 'spring-oauth2-e2e-session-secret-32!'
 
 const SCHEME = 'spring-oauth2'
+const SESSION_COOKIE = 'e2e_oauth2_session'
+
+/** The session the strategy signs in to: the Cookie scheme, which is also the default. */
+function cookieScheme(c: CookieAuthenticationOptionsBuilder): void {
+  c.sessionSecret(SESSION_SECRET).cookieName(SESSION_COOKIE).secure(false)
+}
 
 function spring(o: OAuth2AuthenticationOptionsBuilder): OAuth2AuthenticationOptionsBuilder {
   return o
@@ -55,7 +62,15 @@ async function withApp(
   const running = await startApp(
     app =>
       app
-        .install(Authentication(auth => auth.addOAuth2(SCHEME, o => configure(spring(o)))))
+        .install(
+          Authentication(auth =>
+            auth
+              .addCookie(cookieScheme)
+              .addOAuth2(SCHEME, o => configure(spring(o)))
+              .default('Cookie')
+              .defaultChallenge(SCHEME),
+          ),
+        )
         .use(authentication())
         .mount(routes()),
     { port: PORT },
@@ -111,7 +126,15 @@ describe.skipIf(!up)('OAuth 2.0 sign-in against Spring Authorization Server', ()
     const outcome = await startApp(
       app =>
         app
-          .install(Authentication(auth => auth.addOAuth2(SCHEME, o => spring(o).mapClaims({ roles: 'roles' }))))
+          .install(
+            Authentication(auth =>
+              auth
+                .addCookie(cookieScheme)
+                .addOAuth2(SCHEME, o => spring(o).mapClaims({ roles: 'roles' }))
+                .default('Cookie')
+                .defaultChallenge(SCHEME),
+            ),
+          )
           .use(authentication()),
       { port: PORT },
     ).then(
@@ -199,7 +222,7 @@ describe.skipIf(!up)('OAuth 2.0 sign-in against Spring Authorization Server', ()
         expect(page.url.startsWith(`${ORIGIN}/oauth2/callback`)).toBe(true)
         expect(page.status).toBe(400)
         expect(page.json()).toEqual({ error: 'Authentication failed', statusCode: 400 })
-        expect(await browser.cookieLike(ORIGIN, '_session')).toBeUndefined()
+        expect(await browser.cookieLike(ORIGIN, SESSION_COOKIE)).toBeUndefined()
       },
     )
   })
@@ -216,18 +239,22 @@ describe('OAuth 2.0 sign-in with a provider whose user identifier is a number', 
         app
           .install(
             Authentication(auth =>
-              auth.addOAuth2(SCHEME, o =>
-                o
-                  .clientID('stub-client')
-                  .clientSecret('stub-secret')
-                  .sessionSecret(SESSION_SECRET)
-                  .callbackURL(`${ORIGIN}/oauth2/callback`)
-                  .authorizationEndpoint(`${provider.origin}/authorize`)
-                  .tokenEndpoint(`${provider.origin}/token`)
-                  .userInfoEndpoint(`${provider.origin}/userinfo`)
-                  .subjectClaim('id')
-                  .mapClaims({ login: 'login' }),
-              ),
+              auth
+                .addCookie(cookieScheme)
+                .addOAuth2(SCHEME, o =>
+                  o
+                    .clientID('stub-client')
+                    .clientSecret('stub-secret')
+                    .sessionSecret(SESSION_SECRET)
+                    .callbackURL(`${ORIGIN}/oauth2/callback`)
+                    .authorizationEndpoint(`${provider.origin}/authorize`)
+                    .tokenEndpoint(`${provider.origin}/token`)
+                    .userInfoEndpoint(`${provider.origin}/userinfo`)
+                    .subjectClaim('id')
+                    .mapClaims({ login: 'login' }),
+                )
+                .default('Cookie')
+                .defaultChallenge(SCHEME),
             ),
           )
           .use(authentication())

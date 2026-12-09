@@ -4,22 +4,34 @@ export type {
   DeserializationErrorHandler,
   DeserializationErrorRecord,
   KafkaAckMode,
+  KafkaCompression,
   KafkaConfig,
+  KafkaConsumerConfig,
   KafkaFallbackMode,
   KafkaConsumerEvent,
   KafkaConsumerEventPayload,
   KafkaDeserializers,
+  KafkaHeaderValue,
   KafkaMessage,
   KafkaOutboundMessage,
+  KafkaProducerAcks,
+  KafkaProducerConfig,
   KafkaSerializers,
   ProducerClient,
   TopicProvisioning,
 } from './config.js'
+export type {
+  KafkaSASLConfig,
+  KafkaSASLMechanism,
+  KafkaTLSConfig,
+  KafkaTLSFiles,
+  KafkaTLSOptions,
+} from './connection.js'
 export * from './consumer/index.js'
 export * from './decorators/index.js'
 export * from './errors.js'
 export type { KafkaBuilder } from './kafka_builder.js'
-export { Kafka, type KafkaConfigurer } from './plugin.js'
+export { Kafka, type KafkaConfigurer } from './feature.js'
 export * from './retry/index.js'
 export { kafkaTemplate, RetryHeaders } from './symbols.js'
 export { KafkaTemplate, type SendOptions } from './template.js'

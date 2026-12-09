@@ -1,4 +1,4 @@
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
 import type { LiteralPrefix } from '../routing/paths.js'
 import { ErrCSRFCrossOrigin } from './errors.js'
@@ -157,18 +157,14 @@ export class CSRFBuilder {
  * itself or starts with `~/`.
  */
 export function csrf<C = unknown>(configure?: HTTPPluginConfigurer<CSRFBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new CSRFBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new CSRFBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      const { label, options } = builder[kBuild]()
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    const { label, options } = builder[kBuild]()
 
-      return new CSRFProtection(label === 'default' ? 'caffeine-csrf' : `caffeine-csrf:${label}`, options).register(
-        context,
-      )
-    },
+    return csrfProtection(label === 'default' ? 'caffeine-csrf' : `caffeine-csrf:${label}`, options)(context)
   }
 }
 
@@ -187,19 +183,10 @@ export function csrfCoversOf(route: RouteDefinition): ReadonlyArray<readonly Lit
   return route.options[kCSRFCovers] ?? []
 }
 
-class CSRFProtection implements HTTPPlugin {
-  readonly #name: string
-  readonly #options: CSRFOptions
-
-  constructor(name: string, options: CSRFOptions) {
-    this.#name = name
-    this.#options = options
-  }
-
-  register(context: HTTPSetupContext): void {
-    const options = this.#options
+function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
+  return context => {
     if (!options.enabled) {
-      context.logger.warn({ plugin: this.#name }, 'Cross-origin protection is turned off')
+      context.logger.warn({ plugin: name }, 'Cross-origin protection is turned off')
       return
     }
 

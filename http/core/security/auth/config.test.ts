@@ -64,8 +64,33 @@ describe('applyScheme', () => {
       cookieDomain: 'app.test',
       cookiePartitioned: true,
       cookiePriority: 'high',
-      sessionCookieName: '__Secure-oidc_oidc_session',
+      stateCookieName: '__Secure-oidc_oidc_state',
     })
+  })
+
+  // Which scheme a strategy signs in to is chosen by the deployment, not by the code that registers it.
+  it('carries the sign-in scheme, whether tokens are saved and whether local users sign in, to an OpenID Connect and an OAuth 2.0 scheme', () => {
+    const oidc = new OIDCAuthenticationOptionsBuilder()
+      .clientID('id')
+      .clientSecret('secret')
+      .sessionSecret(SESSION_SECRET)
+      .callbackURL('https://app.test/callback')
+      .discoveryURL('https://idp.test')
+      .issuer('https://idp.test')
+    const oauth = new OAuth2AuthenticationOptionsBuilder()
+      .clientID('id')
+      .clientSecret('secret')
+      .sessionSecret(SESSION_SECRET)
+      .callbackURL('https://app.test/callback')
+      .authorizationEndpoint('https://idp.test/authorize')
+      .tokenEndpoint('https://idp.test/token')
+      .userInfoEndpoint('https://idp.test/me')
+
+    applyScheme(oidc, SCHEME_CONFIG.oidc, { signInScheme: 'Cookie', localUsers: true })
+    applyScheme(oauth, SCHEME_CONFIG.oauth, { signInScheme: 'Cookie', saveTokens: true, localUsers: true })
+
+    expect(oidc.build('oidc')).toMatchObject({ signInScheme: 'Cookie', localUsers: true })
+    expect(oauth.build('oauth')).toMatchObject({ signInScheme: 'Cookie', saveTokens: true, localUsers: true })
   })
 
   // Each span in the tree reaches the option it names as the Duration it was read as, never a count of seconds.
@@ -107,7 +132,6 @@ describe('applyScheme', () => {
         .issuer('https://idp.test')
 
       applyScheme(builder, SCHEME_CONFIG.oidc, {
-        sessionCookieTtl: 2 * Hour,
         clockTolerance: 30 * Second,
         httpTimeout: 5 * Second,
         discoveryCacheTtl: 10 * Minute,
@@ -115,7 +139,6 @@ describe('applyScheme', () => {
       })
 
       expect(builder.build('oidc')).toMatchObject({
-        sessionCookieTTL: 2 * Hour,
         clockTolerance: 30 * Second,
         httpTimeout: 5 * Second,
         discoveryCacheTTL: 10 * Minute,
@@ -133,9 +156,9 @@ describe('applyScheme', () => {
         .tokenEndpoint('https://idp.test/token')
         .userInfoEndpoint('https://idp.test/me')
 
-      applyScheme(builder, SCHEME_CONFIG.oauth, { sessionCookieTtl: 2 * Hour, httpTimeout: 5 * Second })
+      applyScheme(builder, SCHEME_CONFIG.oauth, { httpTimeout: 5 * Second })
 
-      expect(builder.build('oauth')).toMatchObject({ sessionCookieTTL: 2 * Hour, httpTimeout: 5 * Second })
+      expect(builder.build('oauth')).toMatchObject({ httpTimeout: 5 * Second })
     })
 
     it('reach refresh tokens', () => {

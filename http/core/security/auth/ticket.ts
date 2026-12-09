@@ -1,4 +1,18 @@
+import type { Duration } from '@caffeinejs/std/duration'
+
 import type { Principal } from '../identity.js'
+
+/** Raw tokens from an identity provider's token endpoint. */
+export interface RemoteAuthenticationTokens {
+  accessToken?: string
+  refreshToken?: string
+  tokenType?: string
+  /** How long the access token lasts: the token response's `expires_in`, which counts seconds, as a `Duration`. */
+  expiresIn?: Duration
+  scope?: string
+  /** Present only for OpenID Connect providers. */
+  idToken?: string
+}
 
 /**
  * What the caller of a sign-in or a challenge knows and the handler cannot work out for itself: where to send the
@@ -22,6 +36,22 @@ export interface AuthenticationProperties {
    * issues a durable remember-me credential when it has a store for one.
    */
   isPersistent?: boolean
+  /**
+   * The identity provider's tokens, on a session an OAuth strategy signed in with `saveTokens` on. A cookie scheme
+   * keeps them only in its session store, never in the cookie.
+   */
+  tokens?: RemoteAuthenticationTokens
+  /**
+   * The scheme whose sign-in wrote the session. A scheme that keeps sessions records it on `persist` — the ticket's
+   * `scheme` when this is unset — and hands it back on the ticket it authenticates. An OAuth strategy accepts only the
+   * sessions it issued.
+   */
+  issuingScheme?: string
+  /**
+   * The subject the issuing OAuth strategy knows the user by: the provider's identifier, also when `sub` is an
+   * application user's id. A scheme that keeps sessions records it and hands it back.
+   */
+  loginSubject?: string
 }
 
 export class AuthenticationTicket {

@@ -24,7 +24,7 @@ import {
   Authentication,
   type ActionResult,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import type { AuthSchemeDescriptor } from '../descriptor.js'
 import { kAuthSchemeDescriptors } from '../keys.js'
 
@@ -95,7 +95,7 @@ describe('authentication configuration', () => {
     const conf = newConfiguration(rootSchema)
       .source(env({ AUTH__SCHEMES__JWT__SECRET: ENV_SECRET }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a.config(config.auth).addJWTBearer('jwt', b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience()),
@@ -120,7 +120,7 @@ describe('authentication configuration', () => {
   })
 
   it('leaves the code-set secret in place when configuration carries none', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(a => a.addJWTBearer(b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience())))
       .use(authentication())
 
@@ -139,7 +139,7 @@ describe('authentication configuration', () => {
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ auth: { schemes: { Cookie: { sessionSecret: 'too-short' } } } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a.config(config.auth).addCookie(b => b.sessionSecret('a-perfectly-long-session-secret-value!!')),
@@ -165,7 +165,7 @@ describe('authentication configuration', () => {
       .build().config
     // A cookie scheme is registered, so the server's cookies have to be on, or the application refuses to start.
 
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a
@@ -197,7 +197,7 @@ describe('authentication configuration', () => {
     const conf = newConfiguration(rootSchema)
       .source(env({ AUTH__DEFAULT_AUTHENTICATE_SCHEME: 'Bearer' }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a
@@ -222,7 +222,7 @@ describe('authentication configuration', () => {
     const conf = newConfiguration(rootSchema)
       .source(new InlineConfigSource({ auth: { schemes: { Basic: { realm: 'Configured' } } } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a.config(config.auth).addBasic(b =>
@@ -258,7 +258,7 @@ describe('authentication configuration', () => {
     const conf = newConfiguration(schema)
       .source(new InlineConfigSource({ app: { auth: { schemes: { Bearer: { secret: ENV_SECRET } } } } }))
       .build().config
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(
         Authentication((a, { config }) =>
           a.config(config.app.auth).addJWTBearer(b => b.secret(CODE_SECRET).allowAnyIssuer().allowAnyAudience()),
@@ -308,7 +308,7 @@ describe('authentication configuration', () => {
     function appFrom(values: Record<string, string>) {
       const conf = newConfiguration(openSchema).source(env(values)).build().config
 
-      return createWebApplication({ adapter: node(), config: conf })
+      return createWebApplication({ adapter: adapter(), config: conf })
         .install(
           Authentication((a, { config }) =>
             a.config(config.auth).addJWTBearer('jwt', b => b.secret(CODE_SECRET).issuer('local').audience('local')),
@@ -377,7 +377,7 @@ describe('authentication configuration', () => {
         )
         .build().config
 
-      const app = createWebApplication({ adapter: node(), config: conf })
+      const app = createWebApplication({ adapter: adapter(), config: conf })
         .install(
           Authentication((a, { config }) =>
             a.config(config.auth).addCookie('cookie', b => b.sessionSecret('a-code-session-secret-of-32-characters')),
@@ -417,11 +417,12 @@ describe('authentication configuration', () => {
         )
         .build().config
 
-      const app = createWebApplication({ adapter: node(), config: conf })
+      const app = createWebApplication({ adapter: adapter(), config: conf })
         .install(
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret('a-perfectly-long-session-secret-value!!').secure(false))
               .addOAuth2('oauth', o =>
                 o
                   .clientID('code-client')
@@ -431,7 +432,9 @@ describe('authentication configuration', () => {
                   .tokenEndpoint('https://provider.test/token')
                   .userInfoEndpoint('https://provider.test/userinfo')
                   .callbackURL('https://app.test/auth/callback'),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oauth'),
           ),
         )
         .use(authentication())

@@ -78,7 +78,7 @@ export class ErrWaitUntilClosed extends ErrCaffeineWebApplication {
 export interface ContextVariableMap {}
 
 /**
- * The variables a request carries between the middlewares, hooks, guards and handler that serve it: what
+ * The variables a request carries between the hooks, guards and handler that serve it: what
  * {@link ContextVariableMap} declares for every route, and what `V` adds.
  *
  * An entry is read as a property or with `get`, and written with `set`:
@@ -115,7 +115,7 @@ export interface HeaderOptions {
 export type TrailerValue = (payload: string | Uint8Array | null) => string | Promise<string>
 
 /**
- * What a middleware, a guard, an error handler and a route handler see of the request they serve.
+ * What a hook, a guard, an error handler and a route handler see of the request they serve.
  */
 export interface IContext<
   V = Record<never, never>,
@@ -137,7 +137,7 @@ export interface IContext<
   get platform(): ContextPlatform
 
   /**
-   * The variables this request carries between the middlewares, guards and handler serving it. One object for the life
+   * The variables this request carries between the hooks, guards and handler serving it. One object for the life
    * of the request.
    */
   get vars(): ContextVars<V>
@@ -193,7 +193,7 @@ export interface IContext<
   auth?: AuthenticationState
 
   /**
-   * Whether this request has been answered through this context. A middleware checks it before answering itself.
+   * Whether this request has been answered through this context. A hook checks it before answering itself.
    *
    * It turns true when `body`, `redirect` or a status shorthand sends, not when the bytes leave — a hook that
    * holds the response open has not unanswered the request. A reply written past the context, on `ctx.platform`,
@@ -209,7 +209,7 @@ export interface IContext<
 
   /**
    * The options the matched route and its groups set with `config(...)` or `@RouteOptions(...)`, and what plugins wrote
-   * for it in `onRoute`: how a hook or a middleware that covers many routes reads one route's setting,
+   * for it in `onRoute`: how a hook that covers many routes reads one route's setting,
    * `ctx.options.cors`. An empty object when no route matched.
    */
   get options(): Readonly<Partial<RouteOptions>>

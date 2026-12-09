@@ -17,7 +17,7 @@ import {
   Responder,
   Router,
 } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import { expectPatternedBody } from './bodies.js'
 import { patterned } from './patterned.js'
 
@@ -73,7 +73,7 @@ describe('a handler that returns a Blob, a File or an ArrayBuffer sends the byte
   routes.get('/view-of-larger').handler(() => patterned(0, 4000).subarray(1000, 2000))
   routes.get('/float64').handler(() => new Float64Array([1.5, -2, Math.PI]))
 
-  const app = createWebApplication({ adapter: node() }).mount(routes)
+  const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -164,7 +164,7 @@ describe('the edges of a body', () => {
   routes.get('/typed-with-parameters').handler(() => new Blob(['a,b\n'], { type: 'text/csv;charset=utf-8' }))
   routes.get('/untyped').handler(() => new Blob([BYTES]))
 
-  const app = createWebApplication({ adapter: node() }).mount(routes)
+  const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -225,7 +225,7 @@ describe("whose Content-Type a Blob goes out under: the route's or the handler's
     .header('x-route', 'yes')
     .handler(() => pdf())
 
-  const app = createWebApplication({ adapter: node() }).mount(routes)
+  const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -392,7 +392,7 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
   routes.get('/err-http').handler(() => {
     throw new ErrHTTP(409, 'Conflict', { body: pdf() })
   })
-  routes.get('/gated').handler(() => 'never reached: the middleware answers')
+  routes.get('/gated').handler(() => 'never reached: the hook answers')
   routes.get('/shared').handler(() => shared)
   // Timed, so a request that is never answered fails as a 503 rather than as a hung test.
   routes
@@ -405,10 +405,12 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
     throw new ErrGroupBlob()
   })
 
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .errorHandling(e => e.globalHandlers(GlobalCatcher))
-    .use('/sites/gated', (ctx: IContext) => {
-      ctx.body(pdf())
+    .onRequest(ctx => {
+      if (ctx.req.path === '/sites/gated') {
+        ctx.body(pdf())
+      }
     })
     .mount(routes, caught)
 
@@ -430,7 +432,7 @@ describe('every place an answer is sent from sends a Blob the same way', () => {
     ['a Responder an asynchronous handler resolves to', '/sites/responder-async'],
     ['a Responder that resolves to the Blob later', '/sites/responder-stored'],
     ['a Responder whose thenable is not a native promise', '/sites/responder-thenable'],
-    ['a middleware that answers before the handler runs', '/sites/gated'],
+    ['a hook that answers before the handler runs', '/sites/gated'],
   ])('sends it from %s', async (_site, path) => {
     await expectPatterned(await app.request(path), { type: PDF })
   })

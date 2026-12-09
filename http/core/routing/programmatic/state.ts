@@ -1,6 +1,6 @@
 import type { ObjectInjectionSpec } from '@caffeinejs/di'
 
-import type { UseEntry } from '../../middleware/use_list.js'
+import type { PluginTarget } from '../../../plugin_slot.js'
 import type { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteInvoker } from '../spec.js'
 
@@ -30,8 +30,8 @@ export interface RouterState {
   injection?: ObjectInjectionSpec
   readonly routes: RouteState[]
   readonly children: RouterState[]
-  /** Its `use(...)` and `useFn(...)` entries, in the order they were written. */
-  readonly uses: UseEntry[]
+  /** Its `use(...)` entries, in the order they were written. */
+  readonly uses: PluginTarget[]
 }
 
 // Kept off the classes so nothing internal shows up on the public type, and so `flatten` can read a whole tree

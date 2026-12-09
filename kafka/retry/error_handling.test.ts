@@ -1,11 +1,7 @@
-import { Minute, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { KafkaMessage } from '../config.js'
-import { kRaw, type RawRecord } from '../consumer/deser.js'
-import { kSendBytes } from '../symbols.js'
-import type { KafkaTemplate } from '../template.js'
-import { buildClassifier, deadLetterRecoverer, delayFor, sleep } from './error_handling.js'
+import { buildClassifier, delayFor, sleep } from './error_handling.js'
 
 type Outcome = { state: 'pending' } | { state: 'resolved' } | { state: 'rejected'; reason: unknown }
 
@@ -35,23 +31,6 @@ class ErrTransient extends Error {
   override name = 'ErrTransient'
 }
 
-function fakeMessage(): KafkaMessage {
-  return {
-    key: 'k1',
-    value: { id: 1 },
-    topic: 'orders',
-    partition: 3,
-    offset: 7n,
-    timestamp: 0n,
-    headers: new Map(),
-    headerEntries: [],
-    leaderEpoch: 0,
-    metadata: {},
-    commit: () => {},
-    toJSON: () => ({}) as never,
-  }
-}
-
 describe('delayFor', () => {
   it('returns a constant delay for fixed backoff', () => {
     const backoff = { type: 'fixed', delay: 250 } as const
@@ -70,6 +49,14 @@ describe('delayFor', () => {
   it('is zero without a backoff', () => {
     expect(delayFor(undefined, 3)).toBe(0)
   })
+
+  it('caps an exponential delay with no max at the timer limit', () => {
+    expect(delayFor({ type: 'exponential', delay: 1 * Second }, 40)).toBe(MAX_TIMER_DELAY)
+  })
+
+  it('keeps a zero exponential delay at zero however many attempts', () => {
+    expect(delayFor({ type: 'exponential', delay: 0 }, 1025)).toBe(0)
+  })
 })
 
 describe('sleep', () => {
@@ -82,6 +69,17 @@ describe('sleep', () => {
     const slept = track(sleep(1 * Second))
 
     await vi.advanceTimersByTimeAsync(999)
+    expect(slept.outcome).toEqual({ state: 'pending' })
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(slept.outcome).toEqual({ state: 'resolved' })
+  })
+
+  it('waits whole milliseconds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const slept = track(sleep(1.5 * Millisecond))
+
+    await vi.advanceTimersByTimeAsync(1)
     expect(slept.outcome).toEqual({ state: 'pending' })
 
     await vi.advanceTimersByTimeAsync(1)
@@ -134,137 +132,5 @@ describe('buildClassifier', () => {
   it('honours a custom classifier over the lists', () => {
     const classify = buildClassifier({ notRetryable: [ErrTransient], classifier: () => true })
     expect(classify(new ErrTransient(), 1)).toBe(true)
-  })
-})
-
-describe('deadLetterRecoverer', () => {
-  it('publishes to ${sourceTopic}-${groupId}.DLT with exception + provenance headers', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-
-    await recover(fakeMessage(), new ErrBad('boom'), {
-      attempt: 3,
-      sourceTopic: 'orders',
-      groupId: 'g',
-      instance: 'default',
-    })
-
-    expect(sendMessage).toHaveBeenCalledTimes(1)
-    const message = sendMessage.mock.calls[0][0]
-    expect(message.topic).toBe('orders-g.DLT')
-    expect(message.key).toBe('k1')
-    expect(message.value).toEqual({ id: 1 })
-    expect(message.headers['x-exception-class']).toBe('ErrBad')
-    expect(message.headers['x-exception-message']).toBe('boom')
-    expect(message.headers['x-original-topic']).toBe('orders')
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
-    expect(message.headers['x-attempts']).toBe('3')
-  })
-
-  it('stamps the original coordinates a retry-topic record carries', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-    const record: KafkaMessage = {
-      ...fakeMessage(),
-      topic: 'orders-g-retry-0',
-      partition: 1,
-      offset: 2n,
-      headers: new Map([
-        ['x-original-partition', '3'],
-        ['x-original-offset', '7'],
-      ]),
-    }
-
-    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
-
-    const message = sendMessage.mock.calls[0][0]
-    expect(message.topic).toBe('orders-g.DLT')
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
-  })
-
-  it('stamps the record own coordinates on the source topic even when it carries original ones', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-    const record: KafkaMessage = {
-      ...fakeMessage(),
-      headers: new Map([
-        ['x-original-partition', '9'],
-        ['x-original-offset', '99'],
-      ]),
-    }
-
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
-
-    const message = sendMessage.mock.calls[0][0]
-    expect(message.headers['x-original-partition']).toBe('3')
-    expect(message.headers['x-original-offset']).toBe('7')
-  })
-
-  it('sends the raw key and value bytes of a record that carries them', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const sendBytes = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage, [kSendBytes]: sendBytes } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-    const raw: RawRecord = { captured: true, orderKey: 'k1', key: Buffer.from('k1'), value: Buffer.from([0xff, 0x00]) }
-    const record: KafkaMessage = { ...fakeMessage(), metadata: { [kRaw]: raw } }
-
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
-
-    expect(sendMessage).not.toHaveBeenCalled()
-    expect(sendBytes).toHaveBeenCalledTimes(1)
-    const message = sendBytes.mock.calls[0][0]
-    expect(message.topic).toBe('orders-g.DLT')
-    expect(message.key).toEqual(Buffer.from('k1'))
-    expect(message.value).toEqual(Buffer.from([0xff, 0x00]))
-    expect(message.headers['x-exception-class']).toBe('ErrBad')
-    expect(message.headers['x-original-offset']).toBe('7')
-  })
-
-  it('sends a captured null value as null', async () => {
-    const sendBytes = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage: vi.fn(), [kSendBytes]: sendBytes } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-    const raw: RawRecord = { captured: true, key: Buffer.from('k1'), value: null }
-    const record: KafkaMessage = { ...fakeMessage(), value: undefined, metadata: { [kRaw]: raw } }
-
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
-
-    expect(sendBytes.mock.calls[0][0].value).toBe(null)
-  })
-
-  it('sends the deserialized key and value when the record kept no bytes', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const sendBytes = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage, [kSendBytes]: sendBytes } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template)
-    const raw: RawRecord = { captured: false, orderKey: 'k1' }
-    const record: KafkaMessage = { ...fakeMessage(), metadata: { [kRaw]: raw } }
-
-    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
-
-    expect(sendBytes).not.toHaveBeenCalled()
-    expect(sendMessage).toHaveBeenCalledTimes(1)
-    expect(sendMessage.mock.calls[0][0].key).toBe('k1')
-    expect(sendMessage.mock.calls[0][0].value).toEqual({ id: 1 })
-  })
-
-  it('supports a custom topic', async () => {
-    const sendMessage = vi.fn().mockResolvedValue(undefined)
-    const template = { sendMessage } as unknown as KafkaTemplate
-    const recover = deadLetterRecoverer(template, { topic: record => `dead.${record.topic}` })
-
-    await recover(fakeMessage(), new Error('x'), {
-      attempt: 1,
-      sourceTopic: 'orders',
-      groupId: 'g',
-      instance: 'default',
-    })
-
-    expect(sendMessage.mock.calls[0][0].topic).toBe('dead.orders')
   })
 })

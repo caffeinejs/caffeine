@@ -2,8 +2,7 @@ import { Injectable } from '@caffeinejs/di'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { ErrRouteConflict } from '../matcher/matcher.js'
 import type { RouteOptions } from '../routing/options.js'
@@ -303,7 +302,7 @@ describe('route constraints on the engine', () => {
   })
 
   it("reads a strategy's header from a Node request", async () => {
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .server(() => ({ constraints: [strategy('flavor', 'x-flavor')] }))
       .mount(dish())
     app = built
@@ -315,19 +314,14 @@ describe('route constraints on the engine', () => {
   it('varies on the header of a constrained route a plugin mounts', async () => {
     const built = createWebApplication()
       .server(() => ({ constraints: [strategy('flavor', 'x-flavor')] }))
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register(context: HTTPSetupContext): void {
-              context.server.mount(
-                new Router('/late')
-                  .config(constraint('flavor', 'spicy', { header: 'X-Flavor' }))
-                  .get('/')
-                  .handler(() => 'late'),
-              )
-            }
-          })(),
-      )
+      .use(context => {
+        context.server.mount(
+          new Router('/late')
+            .config(constraint('flavor', 'spicy', { header: 'X-Flavor' }))
+            .get('/')
+            .handler(() => 'late'),
+        )
+      })
     app = built
     await built.bootstrap()
 

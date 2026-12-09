@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createWebApplication } from '../../application.js'
 import { SSE, type SSEEvent } from '../../core/sse/index.js'
 import { type IContext, Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
  * That server-sent events leave nothing behind: a stream a client abandons releases its subscription and what it
@@ -71,7 +71,7 @@ routes
   )
 
 // Real sockets for the clients that come and go.
-const served = createWebApplication({ adapter: node() })
+const served = createWebApplication({ adapter: adapter() })
   .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
   .shutdown(s => s.shutdownTimeout(1 * Second))
   .mount(routes)

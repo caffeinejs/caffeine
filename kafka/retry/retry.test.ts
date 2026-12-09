@@ -1,7 +1,9 @@
-import { Minute } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Minute } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
+import { ErrKafkaInvalidDuration } from '../errors.js'
+import type { BackOff } from './error_handling.js'
 import { blockingRetry, type RetryDelivery, retryTopics } from './retry.js'
 
 class ErrBoom extends Error {
@@ -218,6 +220,17 @@ describe('retryTopics', () => {
     expect(delivery.recovered).toHaveLength(0)
   })
 
+  it('rounds a fractional backoff up to a whole millisecond in the not-before header', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(1_000_000)
+    const delivery = new FakeDelivery({ initialAttempt: 1, behavior: throwing('boom') })
+
+    await retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 1.5 * Millisecond } }).dispatch(delivery)
+
+    expect(delivery.forwards).toHaveLength(1)
+    expect(delivery.forwards[0].headers?.['x-retry-not-before']).toBe('1000002')
+  })
+
   it('dead-letters (recovers) when the last retry level fails', async () => {
     const delivery = new FakeDelivery({ initialAttempt: 3, behavior: throwing('boom') })
 
@@ -235,5 +248,73 @@ describe('retryTopics', () => {
 
     expect(delivery.commits).toEqual(['success'])
     expect(delivery.forwards).toHaveLength(0)
+  })
+})
+
+describe('backoff validation', () => {
+  const factories = [
+    ['blockingRetry', blockingRetry],
+    ['retryTopics', retryTopics],
+  ] as const
+
+  const invalid: BackOff[] = [
+    { type: 'fixed', delay: -1 },
+    { type: 'fixed', delay: MAX_TIMER_DELAY + 1 },
+    { type: 'fixed', delay: Number.NaN },
+    { type: 'exponential', delay: 100 * Millisecond, max: -1 },
+  ]
+
+  describe.each(factories)('%s', (_name, factory) => {
+    it.each(invalid)('refuses the backoff %j, which no timer can wait', backoff => {
+      let error: unknown
+      try {
+        factory({ attempts: 2, backoff })
+      } catch (thrown) {
+        error = thrown
+      }
+
+      expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+    })
+
+    it.each<BackOff>([
+      { type: 'fixed', delay: MAX_TIMER_DELAY },
+      { type: 'exponential', delay: 100 * Millisecond, max: MAX_TIMER_DELAY },
+    ])('accepts the backoff %j, the longest a timer can wait', backoff => {
+      expect(() => factory({ attempts: 2, backoff })).not.toThrow()
+    })
+
+    it('refuses an exponential max one millisecond past what a timer can wait', () => {
+      let error: unknown
+      try {
+        factory({ attempts: 2, backoff: { type: 'exponential', delay: 100 * Millisecond, max: MAX_TIMER_DELAY + 1 } })
+      } catch (thrown) {
+        error = thrown
+      }
+
+      expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+    })
+
+    it('accepts a zero delay', () => {
+      expect(() => factory({ attempts: 2, backoff: { type: 'fixed', delay: 0 } })).not.toThrow()
+    })
+  })
+})
+
+describe('retryTopics partitions', () => {
+  it.each([0, 1.5, 2_147_483_648])('refuses %s, which a topic cannot be created with', partitions => {
+    let error: unknown
+    try {
+      retryTopics({ attempts: 2 }, { partitions })
+    } catch (thrown) {
+      error = thrown
+    }
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it('accepts 2147483647, the most the wire carries', () => {
+    expect(() => retryTopics({ attempts: 2 }, { partitions: 2_147_483_647 })).not.toThrow()
   })
 })

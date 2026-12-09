@@ -3,6 +3,7 @@ import { Profile } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
+import type { KafkaHeaderValue } from '../../config.js'
 import type { KafkaContext } from '../../consumer/context.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
@@ -11,6 +12,8 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import { RetryHeaders } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import { retryTopics } from '../retry.js'
+
+type SentHeaders = Map<string, KafkaHeaderValue | undefined>
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -180,8 +183,8 @@ describe('non-blocking retry topics (end to end)', () => {
       'poison-nb-group-retry-0',
       'poison-nb-group.DLT',
     ])
-    expect((broker.sent[1].headers as Record<string, string>)['x-retry-attempt']).toBe('2')
-    const headers = dlt.headers as Record<string, string>
+    expect((broker.sent[1].headers as SentHeaders).get('x-retry-attempt')).toBe('2')
+    const headers = dlt.headers as Record<string, KafkaHeaderValue>
     expect(headers['x-exception-class']).toBe('ErrBoom')
     expect(headers['x-original-topic']).toBe('poison')
     expect(headers['x-attempts']).toBe('2')
@@ -326,10 +329,61 @@ describe('non-blocking retry topics (end to end)', () => {
       broker.produce({ topic: 'rc-rc-g-retry-0', value: { x: 1 }, headers: { [RetryHeaders.ATTEMPT]: '2' } })
 
       const [forwarded] = await broker.sentTo('rc-rc-g-retry-1', 1)
-      const headers = forwarded.headers as Record<string, string>
-      expect(headers['x-original-partition']).toBe('0')
-      expect(headers['x-original-offset']).toBe('0')
-      expect(headers[RetryHeaders.ORIGINAL_TOPIC]).toBe('rc')
+      const headers = forwarded.headers as SentHeaders
+      expect(headers.get('x-original-partition')).toBe('0')
+      expect(headers.get('x-original-offset')).toBe('0')
+      expect(headers.get(RetryHeaders.ORIGINAL_TOPIC)).toBe('rc')
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('forwards binary, empty and null headers byte for byte', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['retry-coords'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+    )
+    await app.run()
+
+    try {
+      const bin = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte))
+      broker.produce({
+        topic: 'rc',
+        value: { x: 1 },
+        headers: new Map<string, KafkaHeaderValue | undefined>([
+          ['bin', bin],
+          ['empty', Buffer.alloc(0)],
+          ['nul', undefined],
+        ]),
+      })
+
+      const [forwarded] = await broker.sentTo('rc-rc-g-retry-0', 1)
+      const headers = forwarded.headers as SentHeaders
+      expect(headers.get('bin')).toEqual(bin)
+      expect((headers.get('empty') as Buffer).length).toBe(0)
+      expect(headers.has('nul')).toBe(true)
+      expect(headers.get('nul')).toBeUndefined()
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('forwards a header named __proto__', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['retry-coords'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId(GROUP)),
+    )
+    await app.run()
+
+    try {
+      broker.produce({
+        topic: 'rc',
+        value: { x: 1 },
+        headers: new Map<string, KafkaHeaderValue | undefined>([['__proto__', 'x']]),
+      })
+
+      const [forwarded] = await broker.sentTo('rc-rc-g-retry-0', 1)
+      expect((forwarded.headers as SentHeaders).has('__proto__')).toBe(true)
     } finally {
       await app.close()
     }

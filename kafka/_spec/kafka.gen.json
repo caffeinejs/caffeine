@@ -19,6 +19,166 @@
     "clientId": {
       "type": "string"
     },
+    "sasl": {
+      "type": "object",
+      "required": [
+        "mechanism",
+        "username",
+        "password"
+      ],
+      "properties": {
+        "mechanism": {
+          "anyOf": [
+            {
+              "const": "PLAIN",
+              "type": "string"
+            },
+            {
+              "const": "SCRAM-SHA-256",
+              "type": "string"
+            },
+            {
+              "const": "SCRAM-SHA-512",
+              "type": "string"
+            }
+          ]
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "writeOnly": true,
+          "type": "string"
+        }
+      }
+    },
+    "tls": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ca": {
+              "type": "string"
+            },
+            "caFile": {
+              "type": "string"
+            },
+            "cert": {
+              "type": "string"
+            },
+            "certFile": {
+              "type": "string"
+            },
+            "key": {
+              "writeOnly": true,
+              "type": "string"
+            },
+            "keyFile": {
+              "type": "string"
+            },
+            "passphrase": {
+              "writeOnly": true,
+              "type": "string"
+            },
+            "servername": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "acks": {
+          "anyOf": [
+            {
+              "const": "all",
+              "type": "string"
+            },
+            {
+              "const": "leader",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "type": "string"
+            }
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "compression": {
+          "anyOf": [
+            {
+              "const": "none",
+              "type": "string"
+            },
+            {
+              "const": "gzip",
+              "type": "string"
+            },
+            {
+              "const": "snappy",
+              "type": "string"
+            },
+            {
+              "const": "lz4",
+              "type": "string"
+            },
+            {
+              "const": "zstd",
+              "type": "string"
+            }
+          ]
+        },
+        "linger": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "maxBatchSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        }
+      }
+    },
+    "consumer": {
+      "type": "object",
+      "properties": {
+        "sessionTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "rebalanceTimeout": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "heartbeatInterval": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "fetchMinSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        },
+        "fetchMaxSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        },
+        "fetchMaxPartitionSize": {
+          "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+          "type": "string"
+        },
+        "fetchMaxWait": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        }
+      }
+    },
     "groupId": {
       "type": "string"
     },
@@ -81,7 +241,8 @@
                   "type": "string"
                 },
                 "delay": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 }
               }
             },
@@ -97,13 +258,15 @@
                   "type": "string"
                 },
                 "delay": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 },
                 "multiplier": {
                   "type": "number"
                 },
                 "max": {
-                  "type": "number"
+                  "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+                  "type": "string"
                 }
               }
             }

@@ -1,5 +1,3 @@
-import type { Server as HTTPServer } from 'node:http'
-
 import { kFeatureConfigure, kFeatureName, type Feature } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { Byte } from '@caffeinejs/std/bytes'
@@ -10,7 +8,7 @@ import { createWebApplication, type WebApplication } from './application.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from './plugin.js'
 import { ServerDefinition } from './server_definition.js'
 import { ServerSet } from './servers.js'
@@ -27,7 +25,7 @@ describe('ServerSet', () => {
 
   // A configurer that leaves a section out, as `undefined`, does not erase what an earlier one set for it.
   it('keeps a section an earlier .server(...) set when a later one leaves it undefined', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ bodyLimit: 8 * Byte }))
       .server(() => ({ bodyLimit: undefined }))
       .mount(new Router('/limited').post('/', () => ({ ok: true })))
@@ -52,14 +50,9 @@ describe('ServerSet', () => {
     const order: string[] = []
     const fetchApp = createWebApplication()
       .onRequest(() => void order.push('first'))
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server: ops }: HTTPSetupContext): void {
-              ops.onRequest(() => void order.push('plugin'))
-            }
-          })(),
-      )
+      .use(({ server: ops }) => {
+        ops.onRequest(() => void order.push('plugin'))
+      })
       // A feature takes no slot: it leaves the order of the hooks around it as written.
       .install(slotless)
       .onRequest(() => void order.push('last'))
@@ -78,7 +71,7 @@ describe('ServerSet', () => {
   // Only an object section merges over the one before it: a list merged by index would keep stale entries. An
   // in-process request comes from 127.0.0.1, which only the first list trusts.
   it('replaces an array section, never merging it', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ trustProxy: ['10.0.0.1', '127.0.0.1'] }))
       .server(() => ({ trustProxy: ['10.0.0.2'] }))
       .mount(new Router('/h').get('/', ctx => ctx.req.host))
@@ -96,7 +89,7 @@ describe('ServerSet', () => {
 
   // Only `undefined` leaves an earlier section in place: `null` is a value like any other, and the setting refuses it.
   it('takes null as a section that replaces the one before it', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ handlerTimeout: 5 * Second }))
       .server(() => ({ handlerTimeout: null }) as never)
 
@@ -107,12 +100,28 @@ describe('ServerSet', () => {
     }
   })
 
-  // close() after a failed bootstrap() tears down what the boot brought up: an engine whose server never got built too.
+  // close() after a failed run() tears down what the boot brought up: an engine whose server never got built too.
+  const ON_CLOSE = 'runs the onClose hooks of a server when %s, once close() is called'
+
+  async function runsOnClose(_what: string, build: (closed: string[], boom: Error) => WebApplication): Promise<void> {
+    const boom = new Error('boom')
+    const closed: string[] = []
+    const app = build(closed, boom)
+
+    try {
+      await expect(app.run()).rejects.toBe(boom)
+    } finally {
+      await app.close()
+    }
+
+    expect(closed).toEqual(['closed'])
+  }
+
   it.each<[string, (closed: string[], boom: Error) => WebApplication]>([
     [
-      'its Node server failed to build',
+      'its server callback failed',
       (closed, boom) =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .onClose(() => void closed.push('closed'))
           .serverCallback(() => {
             throw boom
@@ -127,19 +136,7 @@ describe('ServerSet', () => {
           })
           .onClose(() => void closed.push('closed')),
     ],
-  ])('runs the onClose hooks of a server when %s, once close() is called', async (_what, build) => {
-    const boom = new Error('boom')
-    const closed: string[] = []
-    const app = build(closed, boom)
-
-    try {
-      await expect(app.bootstrap()).rejects.toBe(boom)
-    } finally {
-      await app.close()
-    }
-
-    expect(closed).toEqual(['closed'])
-  })
+  ])(ON_CLOSE, runsOnClose)
 })
 
 /** A feature that binds nothing. */
@@ -155,18 +152,13 @@ describe('ServerSet teardown', () => {
   // leaves no engine to run it, so the server's teardown does.
   it("runs the onClose of the plugins that registered when a router's plugin fails start-up", async () => {
     const closed: string[] = []
-    const app = createWebApplication({ adapter: node() })
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              server.onClose(() => void closed.push('server'))
-            }
-          })(),
-      )
+    const app = createWebApplication({ adapter: adapter() })
+      .use(({ server }) => {
+        server.onClose(() => void closed.push('server'))
+      })
       .mount(
         new Router('/r')
-          .useFn(() => {
+          .use(() => {
             throw new Error('router plugin failed')
           })
           .get('/', () => 'r'),
@@ -181,19 +173,15 @@ describe('ServerSet teardown', () => {
   // A router's place keeps its hooks in the order they run, so a failed start-up closes them as a normal close would.
   it("runs a router plugin's onClose in step order after a failed start-up", async () => {
     const closed: string[] = []
-    const parent: HTTPPlugin = {
-      register({ server }) {
-        server.onClose(() => void closed.push('A'))
-        server.use({
-          register({ server: inner }) {
-            inner.onClose(() => void closed.push('B'))
-            throw new Error('boom')
-          },
-        })
-        server.onClose(() => void closed.push('C'))
-      },
+    const parent: HTTPPlugin = ({ server }) => {
+      server.onClose(() => void closed.push('A'))
+      server.use(({ server: inner }) => {
+        inner.onClose(() => void closed.push('B'))
+        throw new Error('boom')
+      })
+      server.onClose(() => void closed.push('C'))
     }
-    const app = createWebApplication({ adapter: node() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
+    const app = createWebApplication({ adapter: adapter() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
 
     await expect(app.bootstrap()).rejects.toThrow('boom')
     await app.close()
@@ -204,15 +192,10 @@ describe('ServerSet teardown', () => {
   // A plugin that registered its `onClose` before it failed holds what it opened too: its own hook runs, once.
   it('runs the onClose a plugin registered before its own registration failed, once', async () => {
     const closed: string[] = []
-    const app = createWebApplication({ adapter: node() }).useFn(
-      () =>
-        new (class implements HTTPPlugin {
-          register({ server }: HTTPSetupContext): void {
-            server.onClose(() => void closed.push('self'))
-            throw new Error('register failed')
-          }
-        })(),
-    )
+    const app = createWebApplication({ adapter: adapter() }).use(({ server }) => {
+      server.onClose(() => void closed.push('self'))
+      throw new Error('register failed')
+    })
 
     const err = await app.bootstrap().catch((err: unknown) => err)
     await app.close()
@@ -223,23 +206,22 @@ describe('ServerSet teardown', () => {
 
   // Every close that fails is reported, not the first alone: a failed start-up's close logs what its teardown hit.
   it('reports every onClose that failed after start-up failed', async () => {
-    const failing = (message: string) => () =>
-      new (class implements HTTPPlugin {
-        register({ server }: HTTPSetupContext): void {
-          server.onClose(() => {
-            throw new Error(message)
-          })
-        }
-      })()
+    const failing =
+      (message: string): HTTPPlugin =>
+      ({ server }) => {
+        server.onClose(() => {
+          throw new Error(message)
+        })
+      }
     const errors = vi.fn()
     const logger: Logger = { ...newNoopLogger(), error: errors }
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(logger))
-      .useFn(failing('first'))
-      .useFn(failing('second'))
+      .use(failing('first'))
+      .use(failing('second'))
       .mount(
         new Router('/r')
-          .useFn(() => {
+          .use(() => {
             throw new Error('router plugin failed')
           })
           .get('/', () => 'r'),
@@ -256,23 +238,17 @@ describe('ServerSet teardown', () => {
 
 describe('context.server', () => {
   /** A plugin that records what its scoped server says of the server it registers on. */
-  function recorder(seen: unknown[]): () => HTTPPlugin {
-    return () =>
-      new (class implements HTTPPlugin {
-        register({ server }: HTTPSetupContext): void {
-          seen.push({ basePath: server.basePath, matcher: server.matcher })
-        }
-      })()
+  function recorder(seen: unknown[]): HTTPPlugin {
+    return ({ server }) => {
+      seen.push({ basePath: server.basePath, matcher: server.matcher })
+    }
   }
 
   /** A plugin that records the server's name and the scope's prefix. */
-  function placer(seen: unknown[]): () => HTTPPlugin {
-    return () =>
-      new (class implements HTTPPlugin {
-        register({ server }: HTTPSetupContext): void {
-          seen.push({ name: server.name, basePath: server.basePath, prefix: server.prefix })
-        }
-      })()
+  function placer(seen: unknown[]): HTTPPlugin {
+    return ({ server }) => {
+      seen.push({ name: server.name, basePath: server.basePath, prefix: server.prefix })
+    }
   }
 
   async function serverSeen(build: (seen: unknown[]) => { bootstrap(): Promise<unknown>; close(): Promise<void> }) {
@@ -289,7 +265,7 @@ describe('context.server', () => {
   }
 
   it("reports the base path on the application's own slot", async () => {
-    expect(await serverSeen(seen => createWebApplication().basePath('/api').useFn(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().basePath('/api').use(recorder(seen)))).toEqual([
       { basePath: '/api', matcher: findMyWayMatcher },
     ])
   })
@@ -298,28 +274,28 @@ describe('context.server', () => {
     ['/api/', '/api'],
     ['/', ''],
   ])('normalizes the base path %s to %s', async (given, expected) => {
-    expect(await serverSeen(seen => createWebApplication().basePath(given).useFn(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().basePath(given).use(recorder(seen)))).toEqual([
       { basePath: expected, matcher: findMyWayMatcher },
     ])
   })
 
+  // Every adapter refuses a listen section with a host and no port: replaced rather than merged, run() rejects.
   it('merges an object section over the one before it', async () => {
-    const app = createWebApplication({ adapter: node() })
-      .server(() => ({ http: { keepAliveTimeout: 1234 } }))
-      .server(() => ({ http: { headersTimeout: 5678 } }))
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen: { port: 0 } }))
+      .server(() => ({ listen: { host: '127.0.0.1' } }))
 
     try {
-      await app.bootstrap()
+      await app.run()
 
-      const server = app.instance as HTTPServer
-      expect([server.keepAliveTimeout, server.headersTimeout]).toEqual([1234, 5678])
+      expect(app.address!.host).toBe('127.0.0.1')
     } finally {
       await app.close()
     }
   })
 
   it('reports an empty base path when the application set none', async () => {
-    expect(await serverSeen(seen => createWebApplication().useFn(recorder(seen)))).toEqual([
+    expect(await serverSeen(seen => createWebApplication().use(recorder(seen)))).toEqual([
       { basePath: '', matcher: findMyWayMatcher },
     ])
   })
@@ -330,7 +306,7 @@ describe('context.server', () => {
       await serverSeen(seen =>
         createWebApplication().mount(
           new Router('/r')
-            .useFn(recorder(seen))
+            .use(recorder(seen))
             .get('/')
             .handler(() => 'ok'),
         ),
@@ -342,14 +318,14 @@ describe('context.server', () => {
   it('reports the server name and the scope prefix wherever a plugin registers', async () => {
     const seen: unknown[] = []
     const nested = new Router('/n')
-      .useFn(placer(seen))
+      .use(placer(seen))
       .get('/')
       .handler(() => 'ok')
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .basePath('/api')
-      .useFn(placer(seen))
-      .mount(new Router('/r').useFn(placer(seen)).mount(nested))
-      .listener('admin', l => l.useFn(placer(seen)).mount(new Router('/ops').useFn(placer(seen)).mount(nested)))
+      .use(placer(seen))
+      .mount(new Router('/r').use(placer(seen)).mount(nested))
+      .listener('admin', l => l.use(placer(seen)).mount(new Router('/ops').use(placer(seen)).mount(nested)))
 
     try {
       await app.bootstrap()
@@ -387,9 +363,9 @@ describe('context.server', () => {
   it("reports the listener's server on a listener's slot", async () => {
     expect(
       await serverSeen(seen =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .basePath('/api')
-          .listener('admin', l => l.useFn(recorder(seen))),
+          .listener('admin', l => l.use(recorder(seen))),
       ),
     ).toEqual([{ basePath: '', matcher: findMyWayMatcher }])
   })
@@ -403,7 +379,7 @@ describe('context.server', () => {
       await serverSeen(seen =>
         createWebApplication()
           .server(() => ({ matcher }))
-          .useFn(recorder(seen)),
+          .use(recorder(seen)),
       ),
     ).toEqual([{ basePath: '', matcher }])
   })
@@ -411,16 +387,11 @@ describe('context.server', () => {
   // Read on each access: a plugin holding its server sees where it listens once it does, and nothing before.
   it('reports where the server listens once it does', async () => {
     let held: HTTPSetupContext['server'] | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              held = server
-            }
-          })(),
-      )
+      .use(({ server }) => {
+        held = server
+      })
       .mount(new Router('/ping').get('/', () => 'pong'))
 
     try {

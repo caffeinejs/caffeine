@@ -3,25 +3,16 @@ import {
   type InjectedOf,
   type InjectionHelpers,
   type InjectionToken,
+  type NamedToken,
   type ObjectInjectionSpec,
 } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { HTTPPlugin, HTTPPluginFactory } from '../../../plugin.js'
+import type { HTTPPlugin } from '../../../plugin.js'
 import type { ErrorHandlerRef } from '../../error/handler.js'
 import type { Guard } from '../../guards/guard.js'
 import { kAddHook, RequestHookAdder, type RequestHookName, type RequestHooks } from '../../lifecycle/lifecycle.js'
-import {
-  parseUse,
-  type MiddlewareFactory,
-  type MiddlewareOptions,
-  type MiddlewarePath,
-  type MiddlewareResolvable,
-  type MiddlewareTarget,
-  type UsedMiddlewareFn,
-} from '../../middleware/middleware.js'
-import { useEntry } from '../../middleware/use_list.js'
 import { RouteBuilder, RouteGroupBuilder } from '../builder.js'
 import type { RouteGroupExtension } from '../extension.js'
 import type { RouteOptionsInput } from '../options.js'
@@ -67,8 +58,8 @@ type AllMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS
  * descriptor per route, which is what a generated client reads. See {@link RoutesOf}.
  *
  * Its `on…` methods cover every route of this router and the routers nested under it, after the hooks of the routers it
- * is nested in and before each route's own. Unlike a middleware, a hook has no path and no `next`: it runs at its point,
- * answers with `ctx.body(...)`, and fails by throwing.
+ * is nested in and before each route's own. A hook runs at its point, answers with `ctx.body(...)`, and fails by
+ * throwing.
  *
  * ```ts
  * new Router('/pets').onRequest(ctx => { ctx.header('x-served-by', 'pets') })
@@ -127,7 +118,7 @@ export class Router<
    * ```
    *
    * Added to what `ContextVariableMap` declares for every route. An entry reads with the type given here, so write
-   * `tenant?: Tenant` when the middleware that sets it does not cover every route.
+   * `tenant?: Tenant` when the hook that sets it does not cover every route.
    *
    * Written as a call rather than `new Router<Vars>(path)` because naming one type argument stops the compiler
    * inferring the rest, which would drop the group's path from the routes the router declares.
@@ -484,61 +475,21 @@ export class Router<
   }
 
   /**
-   * Adds a middleware or a plugin in front of this group's routes and the groups nested under it, and nowhere else, in
-   * the order written with every other `use`. A function is always a middleware, `(ctx, next)`; an object is read by
-   * its members, `handle` for a middleware and `register` for a plugin; a class or a container key is resolved and read
-   * the same way, and carries no arguments. A path or `{ hook }` applies to a middleware's `handle`: a plugin takes
-   * neither, and an object with both takes them for its `handle` while its `register` covers the whole place. A path
-   * is relative to the router.
+   * Adds a plugin, or the plugin a container key is bound to, in front of this group's routes and the groups nested
+   * under it, and nowhere else, in the order written with every other `use`. It runs on each server the router is
+   * mounted on, once per place, with `context.server` scoped to this router there: what it mounts nests under the
+   * router, and the hooks it adds run in front of the router's routes.
    *
-   * Runs before the hooks the router's own `on…` methods add, whatever order the calls are written in: a router's hooks
-   * run after the guards. A plugin registers on each server the router is mounted on, once per place, with
-   * `context.server` scoped to this router there. A router is written without knowing which application it will be
-   * mounted into, so the configuration there is typed `unknown`.
+   * Those hooks run before the hooks the router's own `on…` methods add, whatever order the calls are written in: a
+   * router's hooks run after the guards. A router is written without knowing which application it will be mounted
+   * into, so the configuration there is typed `unknown`.
    *
    * ```ts
    * const pets = new Router('/pets').use(authentication(g => g.name('pets')))
    * ```
-   *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is a feature or no target at all.
    */
-  use(target: HTTPPlugin): this
-  use<MV = V, MC = C, Ret = void>(target: UsedMiddlewareFn<MV, MC, Ret>, options?: MiddlewareOptions): this
-  use(target: InjectionToken<HTTPPlugin>): this
-  use(target: MiddlewareResolvable, options?: MiddlewareOptions): this
-  use<MV = V, MC = C, Ret = void>(
-    path: MiddlewarePath,
-    target: UsedMiddlewareFn<MV, MC, Ret>,
-    options?: MiddlewareOptions,
-  ): this
-  use(path: MiddlewarePath, target: MiddlewareResolvable, options?: MiddlewareOptions): this
-  use(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget,
-    targetOrOptions?: MiddlewareTarget | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#state.uses.push(useEntry(parsed.path, parsed.target, parsed.hook, false))
-    return this
-  }
-
-  /**
-   * Adds a factory run once per place at start-up with the setup context, at its position among this router's `use`
-   * calls. It may mount and add with `context.server`, and returns a plugin, a middleware or nothing; with a path or
-   * `{ hook }` it returns a middleware. A factory that returns nothing installs no middleware.
-   *
-   * @throws ErrConfiguration when a path is not a literal prefix, or the target is not a function.
-   */
-  useFn(target: HTTPPluginFactory): this
-  useFn(target: MiddlewareFactory, options?: MiddlewareOptions): this
-  useFn(path: MiddlewarePath, target: MiddlewareFactory, options?: MiddlewareOptions): this
-  useFn(
-    pathOrTarget: MiddlewarePath | MiddlewareTarget,
-    targetOrOptions?: MiddlewareTarget | MiddlewareOptions,
-    options?: MiddlewareOptions,
-  ): this {
-    const parsed = parseUse(pathOrTarget, targetOrOptions, options)
-    this.#state.uses.push(useEntry(parsed.path, parsed.target, parsed.hook, true))
+  use(plugin: HTTPPlugin | NamedToken<HTTPPlugin>): this {
+    this.#state.uses.push(plugin)
     return this
   }
 

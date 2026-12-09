@@ -22,14 +22,19 @@ export {
   CookieAuthenticationHandler,
   type CookieAuthenticationOptions,
   CookieAuthenticationOptionsBuilder,
+  type CookieSession,
+  type CookieSessionIdentity,
+  type CookieSessionStore,
   REMEMBERED_CLAIM,
   RememberMeTokenStore,
+  type StoredCookieSession,
 } from './cookie/index.js'
 export {
   buildCredentialPrincipal,
   CredentialsService,
   type CredentialsServiceOptions,
   type CredentialUser,
+  hasCurrentStamp,
   PasswordHasher,
   type ScryptParams,
   ScryptPasswordHasher,
@@ -42,12 +47,11 @@ export {
   ErrAuthenticationGateRequired,
   ErrAuthenticationRequired,
   ErrAuthSchemeNotFound,
+  ErrAuthSessionStoreUnavailable,
 } from './errors.js'
-export { type AuthenticationHandler, BaseAuthenticationHandler } from './handler.js'
+export { type AuthenticationHandler, BaseAuthenticationHandler, type SignInAuthenticationHandler } from './handler.js'
 export { isSafeReturnPath } from './internal/remote/config.js'
 export type { RemoteChallengeMode } from './internal/remote/remote.js'
-export type { RemoteAuthenticationSession } from './internal/remote/session_store.js'
-export type { RemoteAuthenticationTicket, RemoteAuthenticationTicketStore } from './internal/remote/ticket_store.js'
 export {
   JWTAuthenticationHandler,
   type JWTAuthenticationOptions,
@@ -93,4 +97,9 @@ export {
 export { AuthenticationSchemeProvider } from './scheme_provider.js'
 export { type SeriesTokenRecord, type SeriesTokenRotation, SeriesTokenStore } from './internal/series_token.js'
 export { AuthenticationService } from './service.js'
-export { AuthenticateResult, AuthenticationTicket } from './ticket.js'
+export {
+  AuthenticateResult,
+  type AuthenticationProperties,
+  AuthenticationTicket,
+  type RemoteAuthenticationTokens,
+} from './ticket.js'

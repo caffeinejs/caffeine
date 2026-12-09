@@ -2,15 +2,17 @@ import { gzipSync } from 'node:zlib'
 
 import { newConfiguration } from '@caffeinejs/application'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
+import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { $t } from '@caffeinejs/application/schema'
+import { Profile } from '@caffeinejs/di'
 import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { $p, Args, Controller, Post } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { $p, Args, Controller, Get, Post } from '../../index.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -18,6 +20,7 @@ import type { MultipartPart } from './body.js'
 import { ErrMultipartNotEnabled } from './errors.js'
 import { multipart, multipartBody, type MultipartBuilder, type MultipartConfig } from './multipart.js'
 import { encode, field, file, type RawPart } from './multipart.testkit.js'
+import { $multipart } from './pickers.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
 type AnyRouter = Router<any, any, any, any, any>
@@ -64,7 +67,7 @@ async function serve(app: App): Promise<App> {
 
 function served(configure: ((m: MultipartBuilder) => MultipartBuilder) | undefined, ...routers: AnyRouter[]) {
   return serve(
-    createWebApplication({ adapter: node() })
+    createWebApplication({ adapter: adapter() })
       .use(multipart(configure))
       .mount(...routers),
   )
@@ -94,10 +97,10 @@ function streamed(bytes: Uint8Array): RequestInit {
 const formRoute = (path = '/form') =>
   new Router(path).post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
 
-const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'text/plain')]
+const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'application/octet-stream')]
 const FORM_READ = [
   ['title', 'Hello'],
-  ['doc', { filename: 'a.txt', type: 'text/plain', size: 9, text: 'file text' }],
+  ['doc', { filename: 'a.txt', type: 'application/octet-stream', size: 9, text: 'file text' }],
 ]
 
 /** A body of `length` bytes: one file, padded to that length. */
@@ -207,7 +210,7 @@ describe('multipart()', () => {
   it('covers the routes of its scope only', async () => {
     const inside = new Router('/inside').use(multipart())
     inside.post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
-    const app = await serve(createWebApplication({ adapter: node() }).mount(inside, formRoute('/outside')))
+    const app = await serve(createWebApplication({ adapter: adapter() }).mount(inside, formRoute('/outside')))
 
     expect((await app.request('/outside', upload(FORM))).status).toBe(415)
     const res = await app.request('/inside', upload(FORM))
@@ -233,7 +236,7 @@ describe('multipart()', () => {
 
   it('refuses multipartBody(ctx) on a route nothing covers, naming the route', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() }).mount(
+      createWebApplication({ adapter: adapter() }).mount(
         new Router('/caught').post('/').handler(ctx => {
           try {
             multipartBody(ctx)
@@ -257,7 +260,7 @@ describe('multipart()', () => {
   it('refuses multipartBody(ctx) where no route matched, naming the request', async () => {
     let line: string | undefined
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(multipart())
         .onRequest(ctx => {
           try {
@@ -499,7 +502,7 @@ describe('multipart() and bodyLimit', () => {
 
   it("reads a body under the route's limit above the server's", async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .server(() => ({ bodyLimit: 1 * KiB }))
         .use(multipart())
         .mount(formRoute().bodyLimit(64 * KiB)),
@@ -528,7 +531,7 @@ describe('multipart() and bodyLimit', () => {
 
   it('holds the decoded bytes of a gzip body to the limit', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(decompression())
         .use(multipart())
         .mount(formRoute().bodyLimit(1 * KiB)),
@@ -548,7 +551,7 @@ describe('multipart() and bodyLimit', () => {
   // The body is built after every onRequest hook, so the decoder decompression() sets is in place whatever the order.
   it('decodes a gzip upload when decompression() is registered after multipart()', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(multipart())
         .use(decompression())
         .mount(formRoute().bodyLimit(1 * KiB)),
@@ -620,7 +623,7 @@ describe('multipart() settings', () => {
       .source(new InlineConfigSource({ app: { multipart: { maxFiles: 1 } } }))
       .build().config
     const app = await serve(
-      createWebApplication({ adapter: node(), config })
+      createWebApplication({ adapter: adapter(), config })
         .use(multipart((m, { config: c }) => m.config(c.app.multipart)))
         .mount(formRoute()),
     )
@@ -646,7 +649,7 @@ describe('multipart() settings', () => {
 
   /** What booting `router` under a default `multipart()` fails with. */
   async function startupFailure(router: AnyRouter): Promise<unknown> {
-    const app = createWebApplication({ adapter: node() }).use(multipart()).mount(router)
+    const app = createWebApplication({ adapter: adapter() }).use(multipart()).mount(router)
     apps.push(app)
 
     return app.bootstrap().then(
@@ -746,7 +749,7 @@ describe('multipart() settings', () => {
 
   it('ignores the multipart settings of a route outside every multipart()', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() }).mount(
+      createWebApplication({ adapter: adapter() }).mount(
         new Router('/raw')
           .post('/')
           .body('stream')
@@ -781,7 +784,7 @@ describe('multipart() settings', () => {
     [{ maxFiles: 1.5 }, 'Cannot build multipart(): "maxFiles" is not a whole number of 0 or more'],
     [{ maxFields: -1 }, 'Cannot build multipart(): "maxFields" is not a whole number of 0 or more'],
   ])('refuses %o at start-up', async (config, line) => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(multipart(m => m.config(config as MultipartConfig)))
       .mount(formRoute())
     apps.push(app)
@@ -792,5 +795,66 @@ describe('multipart() settings', () => {
     )
     expect(failure).toBeInstanceOf(ErrConfiguration)
     expect((failure as Error).message.split('\n')[0]).toBe(line)
+  })
+})
+
+describe('multipart() and the stream picks', () => {
+  async function boot(profile: string): Promise<unknown> {
+    const app = createWebApplication({ adapter: adapter(), profiles: [profile] }).use(multipart())
+    apps.push(app)
+    return app.bootstrap().then(
+      () => undefined,
+      (err: unknown) => err,
+    )
+  }
+
+  // A controller of its own profile, so a refused one stays out of every other start-up.
+  async function bootWith(profile: string, picks: ParameterPickOptions<unknown>[]): Promise<unknown> {
+    @Controller(`/${profile}`)
+    @Profile(profile)
+    class Uploads {
+      @Post('/')
+      @Args(picks)
+      post(..._args: unknown[]): string {
+        return 'ok'
+      }
+    }
+    void Uploads
+
+    return boot(profile)
+  }
+
+  it.each<[string, string, () => ParameterPickOptions<unknown>[]]>([
+    ['stream() beside file()', 'mp-stream-file', () => [$multipart.stream('doc'), $multipart.file('other')]],
+    ['two stream() picks', 'mp-stream-two', () => [$multipart.stream('a'), $multipart.stream('b')]],
+    ['streams() beside formData()', 'mp-streams-form', () => [$multipart.streams(), $multipart.formData()]],
+    ['streams() beside files()', 'mp-streams-files', () => [$multipart.streams(), $multipart.files()]],
+  ])('refuses at start-up a handler that takes %s', async (_, profile, picks) => {
+    expect(await bootWith(profile, picks())).toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('starts a handler that takes stream() beside parts() and a query pick', async () => {
+    expect(await bootWith('mp-stream-parts', [$multipart.stream('doc'), $multipart.parts(), $p.query('q')])).toBe(
+      undefined,
+    )
+  })
+
+  it('starts a handler that takes parts() beside streams()', async () => {
+    expect(await bootWith('mp-parts-streams', [$multipart.parts(), $multipart.streams()])).toBe(undefined)
+  })
+
+  it('leaves the picks of a route it does not cover alone', async () => {
+    @Controller('/mp-stream-get')
+    @Profile('mp-stream-get')
+    class Uncovered {
+      @Get('/')
+      @Args([$multipart.stream('doc'), $multipart.file('other')])
+      get(..._args: unknown[]): string {
+        return 'ok'
+      }
+    }
+    void Uncovered
+
+    expect(await boot('mp-stream-get')).toBe(undefined)
   })
 })

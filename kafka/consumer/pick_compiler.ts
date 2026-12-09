@@ -1,6 +1,7 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
 import type { KafkaMessage } from '../config.js'
+import { ErrKafkaInvalidParameter } from '../errors.js'
 import type { KafkaContext } from './context.js'
 
 type Extractor = (message: KafkaMessage, context: KafkaContext) => unknown
@@ -27,6 +28,8 @@ function buildPicker(p: ParameterPickOptions<KafkaMessage>): Extractor {
     case 'kafka:headers':
       return message => message.headers
     case 'kafka:header':
+      return message => message.headers.get(name as string)?.toString('utf8')
+    case 'kafka:header-bytes':
       return message => message.headers.get(name as string)
     case 'kafka:topic':
       return message => message.topic
@@ -37,7 +40,7 @@ function buildPicker(p: ParameterPickOptions<KafkaMessage>): Extractor {
     case 'kafka:timestamp':
       return message => message.timestamp
     default:
-      throw new Error(`Invalid Kafka parameter type: ${p.type}`)
+      throw new ErrKafkaInvalidParameter(p.type)
   }
 }
 

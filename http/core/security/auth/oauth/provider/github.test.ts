@@ -2,11 +2,10 @@ import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 import type { IContext } from '../../../../../context.js'
-import { Claim } from '../../../index.js'
 import { AuthenticationBuilder } from '../../builder.js'
-import { encodeSession, claimsToSession } from '../../internal/remote/session_store.js'
+import type { CookieAuthenticationOptionsBuilder } from '../../cookie/cookie_options.js'
 import { encodeState } from '../../internal/remote/state_store.js'
-import { nowSeconds } from '../../internal/series_token.js'
+import { wireSignIn } from '../../sign_in.testkit.js'
 import { OAuth2AuthenticationHandler } from '../oauth.js'
 import type { OAuth2AuthenticationOptions } from '../options.js'
 import { GITHUB_ENDPOINTS, githubOAuth2Preset } from './github.js'
@@ -130,15 +129,21 @@ async function stateCookie(issuer = 'https://github.com') {
   )
 }
 
-async function signIn(handler: OAuth2AuthenticationHandler, signal?: AbortSignal) {
+async function signIn(
+  handler: OAuth2AuthenticationHandler,
+  signal?: AbortSignal,
+  cookieOptions?: (b: CookieAuthenticationOptionsBuilder) => void,
+) {
+  const { cookie: signInCookie } = wireSignIn(handler, { cookie: cookieOptions })
+  const cookieName = signInCookie.options.cookieName!
   const { ctx, cookie, redirect } = makeCtx({
     signal,
     cookies: { [`${handler.stateCookieName}.st`]: await stateCookie() },
     query: { code: 'auth-code', state: 'st' },
   })
   await handler.processCallback(ctx)
-  const call = cookie.mock.calls.find(c => c[0] === handler.sessionCookieName)
-  return { cookieValue: call?.[1] as string, redirect }
+  const call = cookie.mock.calls.find(c => c[0] === cookieName)
+  return { cookieValue: call?.[1] as string, cookieName, redirect }
 }
 
 describe('GitHub OAuth2 sign-in', () => {
@@ -148,10 +153,10 @@ describe('GitHub OAuth2 sign-in', () => {
     stubGithub()
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
 
-    const { cookieValue, redirect } = await signIn(handler)
+    const { cookieValue, cookieName, redirect } = await signIn(handler)
     expect(redirect).toHaveBeenCalledWith('/dashboard', 302)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
 
     expect(result.succeeded).toBe(true)
     // GitHub numbers its users. A number in the claim fails every reader of `sub` that takes a string: a refresh
@@ -168,8 +173,8 @@ describe('GitHub OAuth2 sign-in', () => {
     stubGithub({ user: { id: 4242, login: 'octocat', roles: 'admin' } })
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
 
-    const { cookieValue } = await signIn(handler)
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const { cookieValue, cookieName } = await signIn(handler)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
 
     expect(result.succeeded).toBe(true)
     expect(result.ticket!.principal.isInRole('admin')).toBe(false)
@@ -180,8 +185,8 @@ describe('GitHub OAuth2 sign-in', () => {
     stubGithub({ user: { id: 4242, login: 'octocat', name: 'Mona', gravatar_id: 'abc', company: '@github' } })
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
 
-    const { cookieValue } = await signIn(handler)
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const { cookieValue, cookieName } = await signIn(handler)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
 
     const types = result
       .ticket!.principal.claims()
@@ -232,19 +237,16 @@ describe('GitHub OAuth2 sign-in', () => {
   it('uses the immutable numeric id as the subject, not the renameable login', async () => {
     stubGithub()
     const captured: Array<{ subject: string }> = []
-    const handler = new OAuth2AuthenticationHandler(
-      SCHEME,
-      baseOptions({
-        ticketStore: {
-          store: async (_k: string, t: { subject: string }) => void captured.push(t),
-          retrieve: async () => undefined,
-          remove: async () => {},
-          removeBySubject: async () => {},
-        },
+    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
+
+    await signIn(handler, undefined, cookie =>
+      cookie.sessionStore({
+        store: async (_k, session) => void captured.push(session),
+        retrieve: async () => undefined,
+        remove: async () => {},
+        removeBySubject: async () => {},
       }),
     )
-
-    await signIn(handler)
     expect(captured[0].subject).toBe('4242')
   })
 
@@ -298,9 +300,9 @@ describe('GitHub email enrichment', () => {
     })
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.ticket!.principal.findFirst('email')?.value).toBe('octocat@example.com')
   })
 
@@ -312,9 +314,9 @@ describe('GitHub email enrichment', () => {
     })
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
   })
 
@@ -339,9 +341,9 @@ describe('GitHub email enrichment', () => {
       baseOptions({ includeEmail: true, httpTimeout: 5 * Second + 0.5 * Millisecond }),
     )
 
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.ticket!.principal.findFirst('email')?.value).toBe('a@b.com')
   })
 
@@ -368,6 +370,7 @@ describe('GitHub email enrichment', () => {
     )
     const request = new AbortController()
     const left = new Error('client left')
+    const { cookie: signInCookie } = wireSignIn(handler)
     const { ctx, cookie } = makeCtx({
       signal: request.signal,
       cookies: { [`${handler.stateCookieName}.st`]: await stateCookie() },
@@ -379,7 +382,7 @@ describe('GitHub email enrichment', () => {
     request.abort(left)
 
     await outcome
-    expect(cookie.mock.calls.some(c => c[0] === handler.sessionCookieName)).toBe(false)
+    expect(cookie.mock.calls.some(c => c[0] === signInCookie.options.cookieName)).toBe(false)
   })
 
   it('signs the user in without an email when the emails endpoint outlasts its deadline while the client waits', async () => {
@@ -389,9 +392,9 @@ describe('GitHub email enrichment', () => {
       baseOptions({ includeEmail: true, httpTimeout: 50 * Millisecond }),
     )
 
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.succeeded).toBe(true)
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
   })
@@ -430,9 +433,9 @@ describe('GitHub email enrichment', () => {
     )
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     // Identity comes from /user; a missing optional email is not a reason to deny the login.
     expect(result.succeeded).toBe(true)
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
@@ -457,9 +460,9 @@ describe('GitHub email enrichment', () => {
     )
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.succeeded).toBe(true)
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
   })
@@ -482,13 +485,13 @@ describe('GitHub email enrichment', () => {
     }))
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true, enrichUserInfo }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
     expect(enrichUserInfo).toHaveBeenCalledOnce()
     expect(enrichUserInfo.mock.calls[0][0]).toMatchObject({ id: 4242, email: 'octocat@example.com' })
     expect(enrichUserInfo.mock.calls[0][1]).toMatchObject({ accessToken: 'gho_test' })
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.ticket!.principal.findFirst('email')?.value).toBe('octocat@example.com')
     expect(result.ticket!.principal.findFirst('name')?.value).toBe('octocat@example.com looked up')
   })
@@ -498,11 +501,11 @@ describe('GitHub email enrichment', () => {
     const enrichUserInfo = vi.fn((userInfo: Record<string, unknown>) => ({ ...userInfo, name: 'Enriched' }))
 
     const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ enrichUserInfo }))
-    const { cookieValue } = await signIn(handler)
+    const { cookieValue, cookieName } = await signIn(handler)
 
     expect(seen.some(s => s.url === GITHUB_ENDPOINTS.emailsEndpoint)).toBe(false)
 
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    const result = await handler.authenticate(makeCtx({ cookies: { [cookieName]: cookieValue } }).ctx)
     expect(result.ticket!.principal.findFirst('name')?.value).toBe('Enriched')
   })
 
@@ -524,43 +527,6 @@ describe('GitHub email enrichment', () => {
 
     const userCall = seen.find(s => s.url === GITHUB_ENDPOINTS.userInfoEndpoint)
     expect(userCall!.headers.Authorization).toBe('Bearer gho_test')
-  })
-})
-
-/**
- * The sealed cookies derive their keys from the strategy name, so this holds across protocols
- * as well as within one. It matters because an OIDC session is a complete credential: an
- * OAuth2 handler accepting one would bypass every id_token check that produced it.
- */
-describe('cross-protocol isolation', () => {
-  afterEach(() => vi.unstubAllGlobals())
-
-  it('does not accept an OIDC session cookie sealed for another strategy', async () => {
-    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
-    const oidcCookie = await encodeSession(
-      claimsToSession([new Claim('sub', 'u1', 'https://accounts.google.com')], 'Google'),
-      SESSION_SECRET,
-      'Google',
-      nowSeconds() + 3600,
-    )
-
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: oidcCookie } }).ctx)
-    expect(result.succeeded).toBe(false)
-  })
-
-  it('does not accept a session sealed for this strategy under another protocol name', async () => {
-    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions())
-    // Same strategy name, so the key matches — the payload's scheme is what must still agree.
-    const cookie = await encodeSession(
-      claimsToSession([new Claim('sub', 'u1', 'https://github.com')], 'SomeOtherStrategy'),
-      SESSION_SECRET,
-      SCHEME,
-      nowSeconds() + 3600,
-    )
-
-    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookie } }).ctx)
-    expect(result.succeeded).toBe(false)
-    expect(result.error).toBeUndefined()
   })
 })
 

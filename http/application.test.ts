@@ -2,8 +2,8 @@ import { ErrApplicationNotReady, ErrApplicationStarted } from '@caffeinejs/appli
 import { afterEach, describe, expect, it, expectTypeOf } from 'vitest'
 
 import { type WebApplication, type WebRunInfo, createWebApplication } from './application.js'
-import { ErrConfiguration, type HTTPPlugin, type HTTPSetupContext, Router } from './index.js'
-import { node, type NodeAdapter } from './platform/node.testkit.js'
+import { ErrConfiguration, Router } from './index.js'
+import { adapter, type NodeAdapter } from './platform/adapter.testkit.js'
 
 let app: WebApplication | undefined
 
@@ -17,7 +17,7 @@ describe('WebApplication', () => {
   it('answers through request handed on as a bare function', async () => {
     const router = new Router('/detached')
     router.get('/').handler(() => ({ ok: true }))
-    app = createWebApplication({ adapter: node() }).mount(router) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).mount(router) as WebApplication
     await app.bootstrap()
 
     const { request } = app
@@ -26,7 +26,7 @@ describe('WebApplication', () => {
   })
 
   it('has no server to reach before bootstrap()', async () => {
-    const built = createWebApplication({ adapter: node() }).mount(new Router('/hi').get('/').handler(() => 'hi'))
+    const built = createWebApplication({ adapter: adapter() }).mount(new Router('/hi').get('/').handler(() => 'hi'))
 
     expect(() => built.instance).toThrow(ErrApplicationNotReady)
     await expect(built.request('/hi')).rejects.toThrow(ErrApplicationNotReady)
@@ -38,7 +38,7 @@ describe('WebApplication', () => {
 
   // Like the server, the route table exists only once start-up has built it.
   it('has no route table to read before bootstrap()', async () => {
-    const built = createWebApplication({ adapter: node() }).mount(new Router('/hi').get('/').handler(() => 'hi'))
+    const built = createWebApplication({ adapter: adapter() }).mount(new Router('/hi').get('/').handler(() => 'hi'))
     app = built as WebApplication
 
     expect(() => built.routeGroups).toThrow(ErrApplicationNotReady)
@@ -51,26 +51,16 @@ describe('WebApplication', () => {
   it("runs the plugins of a router a listener router's plugin mounts", async () => {
     let registered = 0
     const late = new Router('/late')
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register(): void {
-              registered++
-            }
-          })(),
-      )
+      .use(() => {
+        registered++
+      })
       .get('/', () => 'late')
     const first = new Router('/first')
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              server.mount(late)
-            }
-          })(),
-      )
+      .use(({ server }) => {
+        server.mount(late)
+      })
       .get('/', () => 'first')
-    app = createWebApplication({ adapter: node() }).listener('admin', l => l.mount(first)) as WebApplication
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l => l.mount(first)) as WebApplication
 
     await app.bootstrap()
 
@@ -202,7 +192,7 @@ describe('WebApplication on… methods', () => {
       // Never ends: the caller cancels it.
       return new ReadableStream<Uint8Array>({ start: c => c.enqueue(new Uint8Array(1)) })
     })
-    const fetchApp = createWebApplication({ adapter: node() })
+    const fetchApp = createWebApplication({ adapter: adapter() })
       .onClose(() => void trace.push('onClose'))
       .onReady(() => void trace.push('onReady'))
       .onRoute(() => void trace.push('onRoute'))
@@ -252,13 +242,12 @@ describe('WebApplication on… methods', () => {
 
 describe('WebApplication.use()', () => {
   // Refused from the moment bootstrap begins, as the `on…` methods are, not only once the server is built.
-  it('refuses use() and useFn() once bootstrap has started', async () => {
+  it('refuses use() once bootstrap has started', async () => {
     const fetchApp = createWebApplication()
     const booting = fetchApp.bootstrap()
 
     try {
-      expect(() => fetchApp.use((_ctx, next) => next())).toThrow(ErrApplicationStarted)
-      expect(() => fetchApp.useFn(() => undefined)).toThrow(ErrApplicationStarted)
+      expect(() => fetchApp.use(() => undefined)).toThrow(ErrApplicationStarted)
     } finally {
       await booting
       await fetchApp.close()

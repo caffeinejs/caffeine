@@ -3,7 +3,8 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { JWTPayload } from 'jose'
 
 import { ErrHTTPUnauthorized } from '../../../error/http.js'
-import type { Principal } from '../../identity.js'
+import { Identity, Principal } from '../../identity.js'
+import { securityStampOf } from '../credentials/security_stamp.js'
 import { ErrAuthConfiguration } from '../errors.js'
 import { lifetimeViolation } from '../internal/lifetime.js'
 import {
@@ -83,10 +84,11 @@ export class RefreshTokenService {
   /** Mint a fresh access + refresh pair for an authenticated principal (login / guest issuance). */
   async issue(principal: Principal): Promise<RefreshTokenPair> {
     const subject = subjectOf(principal)
-    const accessToken = await this.#jwt.sign(this.#claims(principal), { subject, expiresIn: this.#accessTTL })
+    const accessToken = await this.#jwt.sign(this.#payload(principal), { subject, expiresIn: this.#accessTTL })
 
     const { record, token } = newSeriesToken(subject, this.#policy)
-    await this.#store.create(record)
+    const stamp = securityStampOf(principal)
+    await this.#store.create(stamp === undefined ? record : { ...record, securityStamp: stamp })
 
     return { accessToken, refreshToken: token, expiresIn: this.#accessTTL }
   }
@@ -98,8 +100,9 @@ export class RefreshTokenService {
    * A refresh token is good once. Presented a second time — by a thief, or by the client it was stolen from —
    * it revokes the whole family, the pair handed out in between included, so both have to sign in again.
    *
-   * @throws ErrRefreshTokenRejected for a malformed, unknown, expired or replayed token, and when the resolver no
-   * longer knows the subject. The message never says which.
+   * @throws ErrRefreshTokenRejected for a malformed, unknown, expired or replayed token, when the resolver no
+   * longer knows the subject, and when the resolved principal does not carry the stamp the token was issued with.
+   * The message never says which.
    */
   async refresh(refreshToken: string): Promise<RefreshTokenPair> {
     const reading = await readSeriesToken(this.#store, refreshToken, this.#policy)
@@ -115,9 +118,20 @@ export class RefreshTokenService {
       throw new ErrRefreshTokenRejected()
     }
 
+    // A token issued for a user's record refreshes only to that user's current record, and one issued for any other
+    // principal only to a principal without a stamp: never to whichever local user happens to share its subject.
+    const stamp = securityStampOf(principal)
+    if (
+      stamp !== record.securityStamp ||
+      (stamp !== undefined && principal.findFirst('sub')?.value !== record.subject)
+    ) {
+      await this.#store.remove(record.series)
+      throw new ErrRefreshTokenRejected()
+    }
+
     // Signed before the token is spent: a failure here must not leave the client holding a token that was rotated
     // away and nothing to replace it with.
-    const accessToken = await this.#jwt.sign(this.#claims(principal), {
+    const accessToken = await this.#jwt.sign(this.#payload(principal), {
       subject: record.subject,
       expiresIn: this.#accessTTL,
     })
@@ -128,6 +142,14 @@ export class RefreshTokenService {
     }
 
     return { accessToken, refreshToken: rotated.token, expiresIn: this.#accessTTL }
+  }
+
+  /** The access-token payload, mapped from the principal without its stamp: the stamp stays on the server. */
+  #payload(principal: Principal): JWTPayload {
+    const unstamped = principal.identities.map(
+      i => new Identity(i.authenticationType, i.authenticated, [...i.claims], i.roleClaimType),
+    )
+    return this.#claims(new Principal(principal.authenticated, unstamped))
   }
 
   /** Revoke a single refresh credential (sign-out of one device). */

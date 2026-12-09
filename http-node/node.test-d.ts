@@ -5,7 +5,6 @@ import type { ConfigDefinition, ConfigSnapshot } from '@caffeinejs/application/c
 import {
   type ContextPlatform,
   createWebApplication,
-  type HTTPSetupContext,
   listenersOf,
   type NodeContextPlatform,
   Router,
@@ -51,12 +50,6 @@ createWebApplication({ adapter: node(), config }).serverCallback((context, serve
 app.serverCallback((_, server) => {
   server.setTimeout(1)
 })
-
-// @ts-expect-error A function given to use() takes (ctx, next)
-app.use((_context: HTTPSetupContext) => undefined)
-
-// @ts-expect-error A middleware runs at a request hook point.
-app.use((_ctx, next) => next(), { hook: 'before' })
 
 app.server(() => ({ listen: { port: 0 }, trustProxy: 'loopback', http2: true }))
 

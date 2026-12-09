@@ -13,8 +13,7 @@ import {
   Principal,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
-import { type HTTPPlugin } from '../../../plugin.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { authentication } from '../security.js'
 
 /**
@@ -24,11 +23,6 @@ import { authentication } from '../security.js'
  * Programmatic routers only: a `@Controller` registers into the process-global registry and would leak into
  * every application this file builds after it.
  */
-
-/** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin implements HTTPPlugin {
-  register(): void {}
-}
 
 /** Authenticates any request carrying `header`, and counts what the gate asked of it. */
 class HeaderSchemeHandler extends BaseAuthenticationHandler<object> {
@@ -64,7 +58,7 @@ function schemes() {
 
 describe('gate registration', () => {
   it('refuses a gate whose feature was never installed, at bootstrap', async () => {
-    const app = createWebApplication({ adapter: node() }).use(authentication())
+    const app = createWebApplication({ adapter: adapter() }).use(authentication())
 
     await expect(app.bootstrap()).rejects.toMatchObject({
       code: 'ERR_FEATURE_NOT_INSTALLED',
@@ -74,7 +68,7 @@ describe('gate registration', () => {
 
   it('refuses a gate default scheme nothing registered, at bootstrap', async () => {
     const { a } = schemes()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication(g => g.defaultScheme('Missing')))
 
@@ -84,7 +78,7 @@ describe('gate registration', () => {
   // Both register, as any plugin does twice; a route both would authenticate is what is refused.
   it('refuses two root gates under the default label over a route', async () => {
     const { a } = schemes()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication())
       .use(authentication())
@@ -99,7 +93,7 @@ describe('gate registration', () => {
     const { a } = schemes()
     const guarded = new Router('/dup-scoped').use(authentication()).get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication())
       .mount(guarded)
@@ -117,7 +111,7 @@ describe('gate registration', () => {
       .use(authentication(g => g.name('admin').defaultScheme('B')))
       .get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).addStrategy('B', b).default('A')))
       .install(Authorization(z => z.requireAuthenticatedByDefault()))
       .use(authentication())
@@ -157,7 +151,7 @@ describe('gate registration', () => {
       .authorize()
       .get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .mount(open, gated)
 
@@ -178,11 +172,10 @@ describe('gate registration', () => {
     const open = new Router('/feature-no-gate').get('/', () => ({ ok: true }))
 
     let has: boolean | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
-      .useFn(context => {
+      .use(context => {
         has = context.hasFeature('auth')
-        return new NoopPlugin()
       })
       .mount(open)
 

@@ -4,12 +4,12 @@ import { $t } from '@caffeinejs/application/schema'
 import type { KafkaConfig } from '../config.js'
 
 const backoffSchema = $t.Union([
-  $t.Object({ type: $t.Literal('fixed'), delay: $t.Number() }),
+  $t.Object({ type: $t.Literal('fixed'), delay: $t.Duration() }),
   $t.Object({
     type: $t.Literal('exponential'),
-    delay: $t.Number(),
+    delay: $t.Duration(),
     multiplier: $t.Optional($t.Number()),
-    max: $t.Optional($t.Number()),
+    max: $t.Optional($t.Duration()),
   }),
 ])
 
@@ -17,8 +17,9 @@ const backoffSchema = $t.Union([
  * The schema of one kafka instance's configuration block, satisfying {@link KafkaConfig}. Hand the node to
  * `Kafka((k, { config }) => k.config(...))`.
  *
- * Everything left out (serializers, the retry strategy, the classifier, the recoverer, the error hooks, and
- * the object form of `deadLetter`) is a function or a class, and stays in code.
+ * It covers every member of {@link KafkaConfig}. Durations are written as text, such as `500ms` or `2s`, and sizes
+ * as text such as `16kb` or `1mb`. The SASL `password`, the TLS `key` and its `passphrase` are secrets: anything that
+ * shows the configuration, such as the devtools, masks them.
  *
  * Nothing is defaulted here: the feature owns its defaults. `brokers` is a `$t.List` so
  * `KAFKA__DEFAULT__BROKERS=a:9092,b:9092` works as well as a JSON array, and it stays optional so a missing broker
@@ -28,6 +29,48 @@ const backoffSchema = $t.Union([
 export const KafkaConfigSchema = $t.Object({
   brokers: $t.Optional($t.List($t.String())),
   clientId: $t.Optional($t.String()),
+  sasl: $t.Optional(
+    $t.Object({
+      mechanism: $t.UnionEnum(['PLAIN', 'SCRAM-SHA-256', 'SCRAM-SHA-512']),
+      username: $t.String(),
+      password: $t.Secret($t.String()),
+    }),
+  ),
+  tls: $t.Optional(
+    $t.Union([
+      $t.Boolean(),
+      $t.Object({
+        ca: $t.Optional($t.String()),
+        caFile: $t.Optional($t.String()),
+        cert: $t.Optional($t.String()),
+        certFile: $t.Optional($t.String()),
+        key: $t.Optional($t.Secret($t.String())),
+        keyFile: $t.Optional($t.String()),
+        passphrase: $t.Optional($t.Secret($t.String())),
+        servername: $t.Optional($t.String()),
+      }),
+    ]),
+  ),
+  producer: $t.Optional(
+    $t.Object({
+      acks: $t.Optional($t.UnionEnum(['all', 'leader', 'none'])),
+      idempotent: $t.Optional($t.Boolean()),
+      compression: $t.Optional($t.UnionEnum(['none', 'gzip', 'snappy', 'lz4', 'zstd'])),
+      linger: $t.Optional($t.Duration()),
+      maxBatchSize: $t.Optional($t.Bytes()),
+    }),
+  ),
+  consumer: $t.Optional(
+    $t.Object({
+      sessionTimeout: $t.Optional($t.Duration()),
+      rebalanceTimeout: $t.Optional($t.Duration()),
+      heartbeatInterval: $t.Optional($t.Duration()),
+      fetchMinSize: $t.Optional($t.Bytes()),
+      fetchMaxSize: $t.Optional($t.Bytes()),
+      fetchMaxPartitionSize: $t.Optional($t.Bytes()),
+      fetchMaxWait: $t.Optional($t.Duration()),
+    }),
+  ),
   groupId: $t.Optional($t.String()),
   ackMode: $t.Optional($t.UnionEnum(['auto', 'record', 'manual'])),
   drainTimeout: $t.Optional($t.Duration()),

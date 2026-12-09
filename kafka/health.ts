@@ -1,8 +1,6 @@
-import { HealthIndicator, type HealthReport } from '@caffeinejs/application/health'
-import type { Container } from '@caffeinejs/di'
+import { down, HealthIndicator, type HealthReport, up } from '@caffeinejs/application/health'
 
 import type { KafkaContainerStatus, KafkaListenerContainer } from './consumer/consumer.js'
-import { Keys } from './symbols.js'
 
 /** The states in which an instance is considered able to consume. */
 const HEALTHY: ReadonlySet<KafkaContainerStatus> = new Set<KafkaContainerStatus>([
@@ -13,49 +11,29 @@ const HEALTHY: ReadonlySet<KafkaContainerStatus> = new Set<KafkaContainerStatus>
 ])
 
 /**
- * Reports the listener container state of each Kafka instance that enabled `health()` to the readiness probe, so
- * "ready" means the process's consumers are actually running — not just that it started, or that its port is open.
+ * Reports the listener container state of one Kafka instance that enabled `health()` to the readiness probe, so
+ * "ready" means the instance's consumers are actually running — not just that it started, or that its port is open.
+ * Named `kafka` for the default instance and `kafka:<name>` for a named one.
  *
  * On the readiness group only. A broker outage must never reach liveness: restarting the pod does not fix Kafka,
  * it just removes a consumer that would otherwise resume the moment the group recovers.
  */
 export class KafkaHealthIndicator extends HealthIndicator {
-  get name(): string {
-    return 'kafka'
+  readonly #engine: Pick<KafkaListenerContainer, 'name' | 'status'>
+  readonly #name: string
+
+  constructor(engine: Pick<KafkaListenerContainer, 'name' | 'status'>, name: string) {
+    super()
+    this.#engine = engine
+    this.#name = name
   }
 
-  readonly #container: Container
-
-  constructor(container: Container) {
-    super()
-    this.#container = container
+  get name(): string {
+    return this.#name
   }
 
   check(): HealthReport {
-    const engines = this.#container
-      .getBindingsByLabel(Keys.KAFKA_HEALTH)
-      .map(({ binding }) => this.#container.wrapBinding<KafkaListenerContainer>(binding).get())
-
-    if (engines.length === 0) {
-      return { status: 'up' }
-    }
-
-    const data: Record<string, unknown> = {}
-    const stopped: string[] = []
-
-    for (const engine of engines) {
-      const status = engine.status()
-      data[engine.name] = status
-
-      if (!HEALTHY.has(status)) {
-        stopped.push(`${engine.name} is ${status}`)
-      }
-    }
-
-    if (stopped.length > 0) {
-      return { status: 'down', detail: stopped.join(', '), data }
-    }
-
-    return { status: 'up', data }
+    const status = this.#engine.status()
+    return HEALTHY.has(status) ? up({ status }) : down(`${this.#engine.name} is ${status}`, { status })
   }
 }

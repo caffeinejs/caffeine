@@ -46,7 +46,12 @@ export function extendedName(disposition: string): string | undefined {
  */
 export type RangeAnswer =
   | { status: 206; start: number; end: number }
-  | { status: 206; parts: ReadonlyArray<readonly [start: number, end: number]> }
+  | {
+      status: 206
+      parts: ReadonlyArray<readonly [start: number, end: number]>
+      /** Sent chunked, with no `Content-Length`: a multipart body is a stream, which Bun sends chunked over a socket. */
+      chunked?: boolean
+    }
   | { status: 416 }
   | { status: 200 }
 
@@ -139,7 +144,7 @@ export async function expectRangeAnswer(
     const body = new Uint8Array(await res.arrayBuffer())
     // RFC 9110 §14.6: each part names its own range, and the whole answer none.
     expect(res.headers.get('content-range')).toBeNull()
-    expect(res.headers.get('content-length')).toBe(String(body.length))
+    expect(res.headers.get('content-length')).toBe(expected.chunked === true ? null : String(body.length))
 
     const parts = parseByteRanges(res.headers.get('content-type'), body)
     expect(parts.map(part => [part.start, part.end])).toEqual(expected.parts.map(([start, end]) => [start, end]))

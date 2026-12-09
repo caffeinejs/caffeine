@@ -51,6 +51,31 @@ export class ErrBrewPathValue extends ErrBrew {
   }
 }
 
+/** A query value is a `Date` that holds no time, such as `new Date('soon')`, which has no ISO 8601 text to send. */
+export class ErrBrewQueryValue extends ErrBrew {
+  override readonly code = 'ERR_BREW_QUERY_VALUE'
+
+  constructor(key: string) {
+    // Quoted and escaped, so a key holding a line break cannot forge a line of the message. JSON leaves the Unicode
+    // line breaks as they are, so those are escaped too.
+    const name = JSON.stringify(key).replaceAll(
+      /[\u0085\u2028\u2029]/g,
+      c => String.raw`\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    )
+
+    super(
+      errMessage(`Cannot build the query: ${name} is an invalid Date`)
+        .solutions(
+          `Pass ${name} a valid Date, or its ISO 8601 text`,
+          'Check the Date before the call, such as with Number.isNaN(date.getTime())',
+        )
+        .reference('@caffeinejs/brewer', ErrBrewQueryValue)
+        .build(),
+    )
+    this.name = 'ErrBrewQueryValue'
+  }
+}
+
 /** A request as an error names it: the method and the URL without its query, which can carry a credential. */
 function labelOf(request: Request): string {
   const { origin, pathname } = new URL(request.url)

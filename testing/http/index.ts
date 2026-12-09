@@ -1,12 +1,12 @@
 export { controllerClient, type ControllerTestClient } from './controller_client.js'
 export { controllerTypedClient, type ControllerTypedTestClient } from './controller_typed_client.js'
+export { TestCookieSessionStore, type TestCookieSessionStoreOptions } from './cookie_session_store.js'
 export {
   ErrFetchFailed,
   ErrNoRouter as ErrNoRoutesForController,
   ErrTestClientAlreadyReady,
   ErrTestClientTarget,
 } from './error.js'
-export { TestOIDCTicketStore, type TestOIDCTicketStoreOptions } from './oidc_ticket_store.js'
 export { newReq, RequestInitBuilder } from './request_builder.js'
 export {
   testClient,

@@ -9,10 +9,8 @@ import {
   ErrAuthenticationGateRequired,
   ErrConfiguration,
   Guards,
-  type HTTPPlugin,
   Router,
   type Guard,
-  type HTTPSetupContext,
 } from '../../index.js'
 import { accessControlExempt } from '../security/exempt.js'
 
@@ -116,16 +114,11 @@ describe('the access-control mark', () => {
   it('lets an exempt route under an authorized group through', async () => {
     const seen: unknown[] = []
     const app = createWebApplication()
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              server.onRoute(route => {
-                seen.push(route.route.authorization)
-              })
-            }
-          })(),
-      )
+      .use(({ server }) => {
+        server.onRoute(route => {
+          seen.push(route.route.authorization)
+        })
+      })
       .mount(
         new Router('/outer').authorize({ roles: ['admin'] }).mount(
           new Router('/inner')

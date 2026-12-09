@@ -1,0 +1,54 @@
+name: Setup
+description: Installs Node and Bun, and the workspace dependencies, restored from the cache while package-lock.json is unchanged
+
+inputs:
+  node-version:
+    description: The Node version to install
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
+
+    - name: Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: package.json
+
+    # Every workspace's node_modules: top-level packages and the nested parents the root Makefile lists.
+    - name: Restore node_modules
+      id: modules
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          node_modules
+          */node_modules
+          integrations/*/node_modules
+          fetchy/*/node_modules
+          examples/*/node_modules
+          plugins/*/node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', '.npmrc') }}
+
+    - name: Install
+      if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --ignore-scripts
+
+    # Saved straight after the install, before a build or a test writes into node_modules.
+    - name: Save node_modules
+      if: steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          node_modules
+          */node_modules
+          integrations/*/node_modules
+          fetchy/*/node_modules
+          examples/*/node_modules
+          plugins/*/node_modules
+        key: ${{ steps.modules.outputs.cache-primary-key }}

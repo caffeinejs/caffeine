@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import type { Guard, GuardInput } from '../guards/guard.js'
 import { Guards } from '../guards/guards.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -146,12 +146,10 @@ describe('authentication() on the engine', () => {
     const { app } = gated()
     app
       .use(authentication())
-      .use({
-        register(context) {
-          context.server.onRoute(route => {
-            route.route.authorization.authorizer = undefined
-          })
-        },
+      .use(context => {
+        context.server.onRoute(route => {
+          route.route.authorization.authorizer = undefined
+        })
       })
       .mount(guarded('/p'))
     await app.bootstrap()
@@ -286,17 +284,21 @@ describe('OIDC routes on the engine', () => {
 
   function oidc() {
     return Authentication(auth =>
-      auth.addOIDC('Google', opts => {
-        opts
-          .clientID('oidc-test-client-id')
-          .clientSecret('oidc-client-secret')
-          .sessionSecret('oidc-integration-test-secret-32ch!!')
-          .callbackURL('https://oidc-app.example.com/oidc/callback')
-          .authorizationEndpoint(`${ISSUER}/auth`)
-          .tokenEndpoint(`${ISSUER}/token`)
-          .jwksURI(`${ISSUER}/jwks`)
-          .issuer(ISSUER)
-      }),
+      auth
+        .addCookie(c => c.sessionSecret('oidc-integration-test-secret-32ch!!').secure(false))
+        .addOIDC('Google', opts => {
+          opts
+            .clientID('oidc-test-client-id')
+            .clientSecret('oidc-client-secret')
+            .sessionSecret('oidc-integration-test-secret-32ch!!')
+            .callbackURL('https://oidc-app.example.com/oidc/callback')
+            .authorizationEndpoint(`${ISSUER}/auth`)
+            .tokenEndpoint(`${ISSUER}/token`)
+            .jwksURI(`${ISSUER}/jwks`)
+            .issuer(ISSUER)
+        })
+        .default('Cookie')
+        .defaultChallenge('Google'),
     )
   }
 
@@ -376,7 +378,7 @@ describe('OIDC routes on the engine', () => {
   })
 
   it('serves them from a listener whose gate is the only one', async () => {
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .install(oidc())
       .listener('admin', l => l.use(authentication()))
     app = built

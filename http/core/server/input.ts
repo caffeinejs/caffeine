@@ -11,7 +11,7 @@ import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import { kMultipartBody, type Context } from './context.js'
+import { kDecodeBody, kMultipartBody, type Context } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -144,7 +144,21 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
       return
     }
     if (input.body === 'parse') {
-      throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
+      // A Content-Length or a Transfer-Encoding says the request has a body (RFC 9112 §6.3), and a coding says it carries
+      // bytes. With neither, as over HTTP/2, which may end an empty stream with a DATA frame, it is told from none by
+      // reading it.
+      if (
+        req.header('content-length') !== undefined ||
+        req.header('transfer-encoding') !== undefined ||
+        req[kDecodeBody] !== undefined
+      ) {
+        throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
+      }
+      return req.readBodyBytes().then(bytes => {
+        if (bytes.byteLength > 0) {
+          throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
+        }
+      })
     }
   }
 

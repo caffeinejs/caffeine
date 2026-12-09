@@ -43,27 +43,25 @@ export type HTTPCachingConfigurer<C = unknown> = HTTPPluginConfigurer<HTTPCachin
  * never served from the store. A payload an earlier `onSend` hook turned into a stream is neither hashed nor stored.
  */
 export function HTTPCaching<C = unknown>(options?: HTTPCachingOptions | HTTPCachingConfigurer<C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const { container, logger } = context
-      const resolved = typeof options === 'function' ? build(options, context) : (options ?? {})
+  return context => {
+    const { container, logger } = context
+    const resolved = typeof options === 'function' ? build(options, context) : (options ?? {})
 
-      const store = resolveCache(resolved.store, container)
-      const observer = resolveObserver(resolved.observer, container)
+    const store = resolveCache(resolved.store, container)
+    const observer = resolveObserver(resolved.observer, container)
 
-      return cachePlugin({
-        store,
-        etagGenerator: resolveETagGenerator(resolved.etagGenerator, container),
-        statusHeader: resolved.statusHeader ?? DEFAULT_STATUS_HEADER,
-        observer: guardObserver(withStoreErrorLogger(observer, logger), logger),
-        storeTimeout: resolveTimeout('storeTimeout', resolved.storeTimeout, DEFAULT_STORE_TIMEOUT),
-        // One table per install: a root install and a group install have stores of their own, and flights too.
-        flights: new Map() as FlightTable,
-        lockTimeout: resolveTimeout('lockTimeout', resolved.lockTimeout, DEFAULT_LOCK_TIMEOUT),
-        varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
-        maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
-      }).register(context)
-    },
+    return cachePlugin({
+      store,
+      etagGenerator: resolveETagGenerator(resolved.etagGenerator, container),
+      statusHeader: resolved.statusHeader ?? DEFAULT_STATUS_HEADER,
+      observer: guardObserver(withStoreErrorLogger(observer, logger), logger),
+      storeTimeout: resolveTimeout('storeTimeout', resolved.storeTimeout, DEFAULT_STORE_TIMEOUT),
+      // One table per install: a root install and a group install have stores of their own, and flights too.
+      flights: new Map() as FlightTable,
+      lockTimeout: resolveTimeout('lockTimeout', resolved.lockTimeout, DEFAULT_LOCK_TIMEOUT),
+      varyByQuery: resolved.varyByQuery === undefined ? undefined : Object.freeze([...resolved.varyByQuery]),
+      maxEntrySize: resolveMaxEntrySize(resolved.maxEntrySize),
+    })(context)
   }
 }
 
@@ -211,30 +209,6 @@ function resolveETagGenerator(
   return value as ETagGenerator
 }
 
-class CachingPlugin implements HTTPPlugin {
-  readonly #deps: CacheDeps
-
-  constructor(deps: CacheDeps) {
-    this.#deps = deps
-  }
-
-  register(context: HTTPSetupContext): void {
-    const deps = this.#deps
-
-    context.server.onRoute(route => {
-      const cacheOpts = route.options.cache
-      if (cacheOpts !== undefined) {
-        attachCacheHooks(route, cacheOpts, deps)
-      }
-
-      const invalidateOpts = route.options.cacheInvalidate
-      if (invalidateOpts !== undefined && invalidateOpts !== false) {
-        attachCacheInvalidateHook(route, invalidateOpts, deps)
-      }
-    })
-  }
-}
-
 /**
  * Attaches the cache read/store and eviction hooks to the routes that declared `@CacheControl` /
  * `@CacheInvalidate`.
@@ -248,5 +222,17 @@ class CachingPlugin implements HTTPPlugin {
  * Register it once where it covers the routes that declare caching: two over one route both run.
  */
 export function cachePlugin(deps: CacheDeps): HTTPPlugin {
-  return new CachingPlugin(deps)
+  return context => {
+    context.server.onRoute(route => {
+      const cacheOpts = route.options.cache
+      if (cacheOpts !== undefined) {
+        attachCacheHooks(route, cacheOpts, deps)
+      }
+
+      const invalidateOpts = route.options.cacheInvalidate
+      if (invalidateOpts !== undefined && invalidateOpts !== false) {
+        attachCacheInvalidateHook(route, invalidateOpts, deps)
+      }
+    })
+  }
 }

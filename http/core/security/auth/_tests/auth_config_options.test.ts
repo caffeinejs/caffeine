@@ -11,6 +11,7 @@ import { authentication } from '../../../../core/security/security.js'
 import {
   AuthenticationService,
   AuthenticationTicket,
+  buildCredentialPrincipal,
   Claim,
   type CredentialUser,
   CredentialsService,
@@ -28,7 +29,7 @@ import {
   Authentication,
   Router,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import type { AuthConfig } from '../config.js'
 
 /**
@@ -48,6 +49,7 @@ const configured = (auth: Record<string, unknown>) =>
   newConfiguration(schema).source(new InlineConfigSource({ auth })).build().config
 
 const ada = () => new Principal(true, new Identity('test', true, [new Claim('sub', 'ada', '')]))
+const ADA: CredentialUser = { id: 'ada', securityStamp: 'stamp-ada' }
 
 class SeriesStore {
   readonly records = new Map<string, SeriesTokenRecord>()
@@ -102,11 +104,16 @@ describe('authentication options set from the tree', () => {
     const store = new SeriesStore()
     const container = new CaffeineIoC()
     container.bind(RememberMeTokenStore, t => t.toValue(store as unknown as RememberMeTokenStore))
-    // Reloads the user when a session is restored. Nothing is restored here, but the scheme wants one bound.
-    container.bind(UserProvider, t => t.toValue({ findByIdentifier: () => null } as unknown as UserProvider))
+    // Reloads the user when a session is restored, and proves the one a persistent sign-in remembers.
+    container.bind(UserProvider, t =>
+      t.toValue({
+        findByIdentifier: () => null,
+        findById: (id: string) => (id === 'ada' ? ADA : null),
+      } as unknown as UserProvider),
+    )
 
     const app = createWebApplication({
-      adapter: node(),
+      adapter: adapter(),
       container,
       config: configured({ schemes: { Cookie: { rememberMeAbsoluteMaxAge: 1 * Hour } } }),
     })
@@ -121,7 +128,11 @@ describe('authentication options set from the tree', () => {
           .authorize({ allowAnonymous: true })
           .inject({ auth: AuthenticationService })
           .post('/', async (ctx, { auth }) => {
-            await auth.persist(ctx, 'Cookie', new AuthenticationTicket(ada(), 'Cookie', { isPersistent: true }))
+            await auth.persist(
+              ctx,
+              'Cookie',
+              new AuthenticationTicket(buildCredentialPrincipal(ADA), 'Cookie', { isPersistent: true }),
+            )
             return { ok: true }
           }),
       )
@@ -149,13 +160,14 @@ describe('authentication options set from the tree', () => {
     // URL that was never registered.
     it('is where an OAuth 2.0 scheme sends a script, and where it starts the sign-in', async () => {
       const app = createWebApplication({
-        adapter: node(),
+        adapter: adapter(),
         config: configured({ schemes: { oauth: { loginPath: '/start' } } }),
       })
         .install(
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOAuth2('oauth', o =>
                 o
                   .clientID(provider.clientID)
@@ -165,7 +177,9 @@ describe('authentication options set from the tree', () => {
                   .tokenEndpoint(provider.tokenEndpoint)
                   .userInfoEndpoint(provider.userInfoEndpoint)
                   .callbackURL(provider.callbackURL),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oauth'),
           ),
         )
         .use(authentication())
@@ -190,13 +204,14 @@ describe('authentication options set from the tree', () => {
 
     it('is where an OpenID Connect scheme sends a script', async () => {
       const app = createWebApplication({
-        adapter: node(),
+        adapter: adapter(),
         config: configured({ schemes: { oidc: { loginPath: '/oidc/start' } } }),
       })
         .install(
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOIDC('oidc', o =>
                 o
                   .clientID(provider.clientID)
@@ -205,7 +220,9 @@ describe('authentication options set from the tree', () => {
                   .issuer('https://provider.test')
                   .discoveryURL('https://provider.test/.well-known/openid-configuration')
                   .callbackURL(provider.callbackURL),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -258,12 +275,15 @@ describe('authentication options set from the tree', () => {
     }
 
     const appWith = (oidc: Record<string, unknown>) =>
-      createWebApplication({ adapter: node(), config: configured({ schemes: { oidc } }) })
+      createWebApplication({ adapter: adapter(), config: configured({ schemes: { oidc } }) })
         .install(
           Authentication((a, { config }) =>
             a
               .config(config.auth)
-              .addOIDC('oidc', o => o.clientSecret(provider.clientSecret).sessionSecret(SESSION_SECRET).issuer(ISSUER)),
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
+              .addOIDC('oidc', o => o.clientSecret(provider.clientSecret).sessionSecret(SESSION_SECRET).issuer(ISSUER))
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -329,11 +349,12 @@ describe('authentication options set from the tree', () => {
     // and the options refuse to resolve without it rather than leave a scheme that cannot verify anything.
     it('completes a hand-assembled provider that has no discovery document', async () => {
       const manual = (oidc: Record<string, unknown>) =>
-        createWebApplication({ adapter: node(), config: configured({ schemes: { oidc } }) })
+        createWebApplication({ adapter: adapter(), config: configured({ schemes: { oidc } }) })
           .install(
             Authentication((a, { config }) =>
               a
                 .config(config.auth)
+                .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
                 .addOIDC('oidc', o =>
                   o
                     .clientID('code-client')
@@ -343,7 +364,9 @@ describe('authentication options set from the tree', () => {
                     .authorizationEndpoint(`${ISSUER}/authorize`)
                     .tokenEndpoint(`${ISSUER}/token`)
                     .callbackURL('https://app.test/signin/back'),
-                ),
+                )
+                .default('Cookie')
+                .defaultChallenge('oidc'),
             ),
           )
           .use(authentication())
@@ -367,13 +390,14 @@ describe('authentication options set from the tree', () => {
     // application whose configured value never arrives strands every sign-out on the provider's own page.
     it('asks the provider to return the user to `postLogoutRedirectUri` after a sign-out', async () => {
       const app = createWebApplication({
-        adapter: node(),
+        adapter: adapter(),
         config: configured({ schemes: { oidc: { postLogoutRedirectUri: 'https://app.test/signed-out' } } }),
       })
         .install(
           Authentication((a, { config }) =>
             a
               .config(config.auth)
+              .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
               .addOIDC('oidc', o =>
                 o
                   .clientID('code-client')
@@ -385,7 +409,9 @@ describe('authentication options set from the tree', () => {
                   .jwksURI(`${ISSUER}/jwks`)
                   .endSessionEndpoint(`${ISSUER}/logout`)
                   .callbackURL('https://app.test/signin/back'),
-              ),
+              )
+              .default('Cookie')
+              .defaultChallenge('oidc'),
           ),
         )
         .use(authentication())
@@ -415,7 +441,7 @@ describe('authentication options set from the tree', () => {
     container.bind(UserProvider, t => t.toValue({ findByIdentifier: () => null } as unknown as UserProvider))
 
     const app = createWebApplication({
-      adapter: node(),
+      adapter: adapter(),
       container,
       config: configured({ schemes: { Cookie: { returnUrlParameter: 'next' } } }),
     })
@@ -456,13 +482,14 @@ describe('authentication options set from the tree', () => {
     )
 
     const app = createWebApplication({
-      adapter: node(),
+      adapter: adapter(),
       config: configured({ schemes: { oauth: { tokenEndpointAuthMethod: 'client_secret_basic' } } }),
     })
       .install(
         Authentication((a, { config }) =>
           a
             .config(config.auth)
+            .addCookie(c => c.sessionSecret(SESSION_SECRET).secure(false))
             .addOAuth2('oauth', o =>
               o
                 .clientID(provider.clientID)
@@ -473,7 +500,9 @@ describe('authentication options set from the tree', () => {
                 .userInfoEndpoint(provider.userInfoEndpoint)
                 .subjectClaim('id')
                 .callbackURL(provider.callbackURL),
-            ),
+            )
+            .default('Cookie')
+            .defaultChallenge('oauth'),
         ),
       )
       .use(authentication())
@@ -507,7 +536,7 @@ describe('authentication options set from the tree', () => {
     container.bind(RefreshTokenStore, t => t.toValue(store as unknown as RefreshTokenStore))
 
     const app = createWebApplication({
-      adapter: node(),
+      adapter: adapter(),
       container,
       config: configured({ refresh: { absoluteTtl: 1 * Minute, refreshTtl: 30 * Day } }),
     })
@@ -546,7 +575,7 @@ describe('authentication options set from the tree', () => {
     container.bind(RefreshTokenStore, t => t.toValue(new SeriesStore() as unknown as RefreshTokenStore))
 
     const app = createWebApplication({
-      adapter: node(),
+      adapter: adapter(),
       container,
       config: configured({ refresh: { accessTtl: 1 * Minute } }),
     })
@@ -583,7 +612,12 @@ describe('authentication options set from the tree', () => {
       }
 
       findByIdentifier(): CredentialUser {
-        return { id: 'ada', passwordHash: this.passwordHash, claims: [new Claim('groups', 'admin', '')] }
+        return {
+          id: 'ada',
+          securityStamp: 'stamp-ada',
+          passwordHash: this.passwordHash,
+          claims: [new Claim('groups', 'admin', '')],
+        }
       }
     }
 
@@ -594,7 +628,7 @@ describe('authentication options set from the tree', () => {
       container.bind(UserProvider, t => t.toValue(new Users(passwordHash)))
       container.bind(PasswordHasher, t => t.toValue(hasher))
 
-      return createWebApplication({ adapter: node(), container, config: configured({ credentials }) })
+      return createWebApplication({ adapter: adapter(), container, config: configured({ credentials }) })
         .install(
           Authentication((a, { config }) =>
             a

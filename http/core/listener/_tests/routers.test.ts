@@ -14,15 +14,14 @@ import {
   type GuardInput,
   Guards,
   type HTTPPlugin,
-  type HTTPSetupContext,
   type ListenerConfigurer,
   type WebApplication,
   Router,
 } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 
 /**
- * Scenario: routers on a listener with middleware, guards and plugins.
+ * Scenario: routers on a listener with guards and plugins.
  *
  * What a router asks for itself — `router.use(...)` and `router.guards(...)`, the counterparts of `@Use(...)` and
  * `@UseGuards(...)` — follows the router to whichever server serves it, nested routers included. What a server
@@ -32,26 +31,13 @@ import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
 const listener = { host: '127.0.0.1', port: 0 }
 
 /** A plugin marking every response it covers with `header`: a value already there is kept, this one appended. */
-class Marking implements HTTPPlugin {
-  readonly #header: string
-  readonly #value: string
-
-  constructor(header: string, value = 'yes') {
-    this.#header = header
-    this.#value = value
-  }
-
-  register({ server }: HTTPSetupContext): void {
+function marking(header: string, value = 'yes'): HTTPPlugin {
+  return ({ server }) => {
     server.onRequest(ctx => {
-      const previous = ctx.getHeader(this.#header)
-      ctx.header(this.#header, previous === undefined ? this.#value : `${String(previous)},${this.#value}`)
+      const previous = ctx.getHeader(header)
+      ctx.header(header, previous === undefined ? value : `${String(previous)},${value}`)
     })
   }
-}
-
-/** A plugin marking every response it covers with `header`. */
-function marking(header: string, value = 'yes') {
-  return () => new Marking(header, value)
 }
 
 @Injectable()
@@ -79,7 +65,7 @@ class TeapotHandler implements ErrorHandler<Teapot> {
 
 void [DenyGuard, TokenGuard, TeapotHandler]
 
-describe('routers on a listener with middleware, guards and plugins', () => {
+describe('routers on a listener with guards and plugins', () => {
   let app: WebApplication | undefined
 
   afterEach(async () => {
@@ -99,8 +85,8 @@ describe('routers on a listener with middleware, guards and plugins', () => {
   }
 
   it("runs a router's own plugin on what it serves on the listener, and nowhere else", async () => {
-    app = createWebApplication({ adapter: node() })
-      .listener('admin', admin(new Router('/jobs').useFn(marking('x-router-plugin')).get('/', () => ({ jobs: true }))))
+    app = createWebApplication({ adapter: adapter() })
+      .listener('admin', admin(new Router('/jobs').use(marking('x-router-plugin')).get('/', () => ({ jobs: true }))))
       .server(() => ({ listen: listener }))
       .mount(new Router('/api').get('/', () => ({ api: true }))) as WebApplication
 
@@ -111,7 +97,7 @@ describe('routers on a listener with middleware, guards and plugins', () => {
   })
 
   it("denies with the router's own guards on the listener, and runs the global guards there too", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(
@@ -129,12 +115,12 @@ describe('routers on a listener with middleware, guards and plugins', () => {
   })
 
   it('carries the listener, the plugin and the guards of a router down to the routers nested in it', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(
           new Router('/ops')
-            .useFn(marking('x-parent-plugin'))
+            .use(marking('x-parent-plugin'))
             .guards([TokenGuard])
             .group('/child', child => child.get('/', () => ({ child: true }))),
         ),
@@ -153,7 +139,7 @@ describe('routers on a listener with middleware, guards and plugins', () => {
   })
 
   it("answers on the listener with the application's error handlers and its not-found problem", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(

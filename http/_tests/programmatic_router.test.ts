@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, Router, blend } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 class Greeter {
   greet(name: string) {
@@ -20,7 +20,7 @@ class Counter {
 function newApp(configure?: (container: CaffeineIoC) => void) {
   const container = new CaffeineIoC()
   configure?.(container)
-  return createWebApplication({ adapter: node(), container })
+  return createWebApplication({ adapter: adapter(), container })
 }
 
 describe('programmatic router', () => {

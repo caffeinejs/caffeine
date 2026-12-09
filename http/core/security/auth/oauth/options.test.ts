@@ -1,4 +1,4 @@
-import { MAX_TIMER_DELAY, Millisecond } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { ErrOAuthConfiguration } from '../internal/remote/errors.js'
@@ -32,7 +32,7 @@ describe('OAuth2AuthenticationOptionsBuilder.build(SCHEME)', () => {
     })
   })
 
-  // Below the floor, the keys the session and state cookies are sealed with can be brute-forced.
+  // Below the floor, the key the state cookie is sealed with can be brute-forced.
   describe('sessionSecret', () => {
     it('takes a list, the first sealing', () => {
       const secrets = ['oauth2-test-secret-at-least-32-chars!!', 'an-older-oauth2-secret-of-32-chars!!']
@@ -78,38 +78,41 @@ describe('OAuth2AuthenticationOptionsBuilder.build(SCHEME)', () => {
     })
 
     // `__Host-` refuses a Domain, so a cookie given one keeps the Secure guarantee under `__Secure-` instead.
-    it('names them "__Secure-" rather than "__Host-" when they are given a domain', () => {
-      expect(minimal().build(SCHEME).sessionCookieName).toBe('__Host-oauth2_Provider_session')
-
-      const opts = minimal().cookieDomain('example.com').build(SCHEME)
-      expect(opts.sessionCookieName).toBe('__Secure-oauth2_Provider_session')
-      expect(opts.stateCookieName).toBe('__Secure-oauth2_Provider_state')
+    it('names the state cookie "__Secure-" rather than "__Host-" when it is given a domain', () => {
+      expect(minimal().build(SCHEME).stateCookieName).toBe('__Host-oauth2_Provider_state')
+      expect(minimal().cookieDomain('example.com').build(SCHEME).stateCookieName).toBe('__Secure-oauth2_Provider_state')
     })
 
     // A cookie a browser would drop fails as the application starts, not as a sign-in that never sticks.
-    it.each<[string, (o: OAuth2AuthenticationOptionsBuilder) => OAuth2AuthenticationOptionsBuilder, string]>([
-      [
-        'an explicit "__Host-" name with a domain',
-        o => o.sessionCookieName('__Host-sess').cookieDomain('example.com'),
-        'sessionCookieName "__Host-sess": a "__Host-" cookie needs',
-      ],
-      [
-        'partitioned cookies without Secure',
-        o => o.secureCookie(false).cookiePartitioned(),
-        'sessionCookieName "__oauth2_Provider_session": Partitioned needs Secure',
-      ],
-      [
-        'a domain a header cannot carry',
-        o => o.cookieDomain('bad domain'),
-        'sessionCookieName "__Secure-oauth2_Provider_session": its Domain is not a valid domain name',
-      ],
-      [
-        'a session under one second',
-        o => o.sessionCookieTTL(500 * Millisecond),
-        'sessionCookieTTL must be a finite Duration of at least 1s, got "500ms"',
-      ],
-    ])('refuses %s', (_what, configure, message) => {
-      expect(() => configure(minimal()).build(SCHEME)).toThrow(`Cannot configure OAuth2: ${message}`)
+    it.each<[string, (o: OAuth2AuthenticationOptionsBuilder) => OAuth2AuthenticationOptionsBuilder]>([
+      ['an explicit "__Host-" name with a domain', o => o.stateCookieName('__Host-state').cookieDomain('example.com')],
+      ['partitioned cookies without Secure', o => o.secureCookie(false).cookiePartitioned()],
+      ['a domain a header cannot carry', o => o.cookieDomain('bad domain')],
+    ])('refuses %s', (_what, configure) => {
+      expect(() => configure(minimal()).build(SCHEME)).toThrow(ErrOAuthConfiguration)
+    })
+  })
+
+  describe('signing in', () => {
+    it('defaults saveTokens to false and leaves signInScheme unset', () => {
+      const opts = minimal().build(SCHEME)
+
+      expect(opts.saveTokens).toBe(false)
+      expect(opts.signInScheme).toBeUndefined()
+    })
+
+    it('takes the sign-in scheme and saveTokens as configured', () => {
+      const opts = minimal().signInScheme('Cookie').saveTokens().build(SCHEME)
+
+      expect(opts.saveTokens).toBe(true)
+      expect(opts.signInScheme).toBe('Cookie')
+    })
+
+    // Signing in the application's own user needs a user provider that can find them: never on by default.
+    it("signs in the provider's user unless localUsers is turned on", () => {
+      expect(minimal().build(SCHEME).localUsers).toBe(false)
+      expect(minimal().localUsers().build(SCHEME).localUsers).toBe(true)
+      expect(minimal().localUsers(false).build(SCHEME).localUsers).toBe(false)
     })
   })
 })

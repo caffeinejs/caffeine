@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createWebApplication } from '../application.js'
 import { $p } from '../core/routing/picker.js'
 import { Args, Body, Controller, Post, Router, type RouteExtension } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 // A third party annotating a route it does not own: the namespace is declared here, exactly as
 // `@caffeinejs/openapi` declares its own.
@@ -44,7 +44,7 @@ describe('route extensions', () => {
       }
       void [DecoratedStreamController]
 
-      const app = createWebApplication({ adapter: node() }).mount(router)
+      const app = createWebApplication({ adapter: adapter() }).mount(router)
       await app.bootstrap()
 
       const payload = Buffer.from('hello stream world')
@@ -72,7 +72,7 @@ describe('route extensions', () => {
           }
         })
 
-      const app = createWebApplication({ adapter: node() }).mount(router)
+      const app = createWebApplication({ adapter: adapter() }).mount(router)
       await app.bootstrap()
 
       const res = await app.request('/ext-buffer/upload', {
@@ -119,7 +119,7 @@ describe('route extensions', () => {
       )
       router.get('/').handler(() => ({ ok: true }))
 
-      const app = createWebApplication({ adapter: node() }).mount(router)
+      const app = createWebApplication({ adapter: adapter() }).mount(router)
       await app.bootstrap()
 
       const res = await app.request('/group-ext')
@@ -144,7 +144,7 @@ describe('route extensions', () => {
         nested.get('/').handler(() => null)
       })
 
-      const app = createWebApplication({ adapter: node() }).mount(router)
+      const app = createWebApplication({ adapter: adapter() }).mount(router)
       await app.bootstrap()
 
       const outer = app.routeGroups.find(group => group.path === '/detailed')!

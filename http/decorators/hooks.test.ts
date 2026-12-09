@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createWebApplication, type WebApplication } from '../application.js'
 import type { IContext } from '../context.js'
 import { $p } from '../core/routing/picker.js'
-import { node, type NodeAdapter } from '../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 import { Keys } from '../symbols.js'
 import { Args } from './args.js'
 import { Controller } from './controller.js'
@@ -23,7 +23,7 @@ afterEach(async () => {
 async function serve(controller: Ctor): Promise<App> {
   const container = new CaffeineIoC({ decorators: false })
   container.bind(controller, t => t.toSelf().labels(Keys.CONTROLLER))
-  app = createWebApplication({ adapter: node(), container })
+  app = createWebApplication({ adapter: adapter(), container })
   await app.bootstrap()
   return app
 }

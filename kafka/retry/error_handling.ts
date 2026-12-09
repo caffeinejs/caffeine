@@ -1,14 +1,16 @@
 import type { Ctor } from '@caffeinejs/di'
+import { type Duration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 
-import type { KafkaMessage } from '../config.js'
+import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
 import { rawOf } from '../consumer/deser.js'
-import { kSendBytes } from '../symbols.js'
+import { ErrKafkaInvalidDuration } from '../errors.js'
+import { kSend, kSendBytes } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 
 /** Backoff strategy between retry attempts. */
 export type BackOff =
-  | { type: 'fixed'; delay: number }
-  | { type: 'exponential'; delay: number; multiplier?: number; max?: number }
+  | { type: 'fixed'; delay: Duration }
+  | { type: 'exponential'; delay: Duration; multiplier?: number; max?: Duration }
 
 /** A retry policy: `attempts` is the total number of tries (at least 1); `backoff` spaces them out. */
 export interface RetryPolicy {
@@ -16,28 +18,65 @@ export interface RetryPolicy {
   backoff?: BackOff
 }
 
-/** The delay (ms) to wait before the attempt following `attempt` (1-based). */
-export function delayFor(backoff: BackOff | undefined, attempt: number): number {
+const isTimerDuration = (value: Duration): boolean => Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_DELAY
+
+const TIMER_RANGE = 'is not a duration from 0ms to 2147483647ms'
+
+/**
+ * Checks the durations of a backoff. `option` is the path the reader set it under, such as `retry.backoff`.
+ *
+ * @throws ErrKafkaInvalidDuration when `delay` or `max` is not a duration from 0ms to 2147483647ms.
+ */
+export function assertBackOff(backoff: BackOff | undefined, option: string): void {
+  if (backoff === undefined) {
+    return
+  }
+  if (!isTimerDuration(backoff.delay)) {
+    throw new ErrKafkaInvalidDuration(
+      `${option}.delay`,
+      backoff.delay,
+      TIMER_RANGE,
+      `Set ${option}.delay to a duration such as 500 * Millisecond`,
+    )
+  }
+  if (backoff.type === 'exponential' && backoff.max !== undefined && !isTimerDuration(backoff.max)) {
+    throw new ErrKafkaInvalidDuration(
+      `${option}.max`,
+      backoff.max,
+      TIMER_RANGE,
+      `Set ${option}.max to a duration such as 500 * Millisecond`,
+    )
+  }
+}
+
+/**
+ * The delay to wait before the attempt following `attempt` (1-based). An exponential delay never exceeds `max`, nor
+ * 2147483647ms when `max` is unset.
+ */
+export function delayFor(backoff: BackOff | undefined, attempt: number): Duration {
   if (backoff === undefined) {
     return 0
   }
   if (backoff.type === 'fixed') {
     return backoff.delay
   }
+  if (backoff.delay === 0) {
+    return 0
+  }
   const multiplier = backoff.multiplier ?? 2
   const raw = backoff.delay * multiplier ** (attempt - 1)
-  return backoff.max !== undefined ? Math.min(raw, backoff.max) : raw
+  return Math.min(raw, backoff.max ?? MAX_TIMER_DELAY)
 }
 
 /**
- * Resolves after `ms` (immediately for non-positive values). Rejects with `signal.reason` once `signal` aborts, at once
- * when it already has.
+ * Resolves after `delay` (immediately for non-positive values). Rejects with `signal.reason` once `signal` aborts, at
+ * once when it already has.
  */
-export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(delay: Duration, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(signal.reason)
   }
-  if (ms <= 0) {
+  if (delay <= 0) {
     return Promise.resolve()
   }
   return new Promise((resolve, reject) => {
@@ -48,7 +87,7 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
       resolve()
-    }, ms)
+    }, Math.ceil(delay))
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
@@ -100,7 +139,12 @@ export interface DeadLetterOptions {
   /** Target topic; defaults to `${sourceTopic}-${groupId}.DLT`. */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
-  headers?: (record: KafkaMessage, error: unknown) => Record<string, string>
+  headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>
+  /**
+   * Adds the error's stack trace as the `x-exception-stacktrace` header. Off by default: a stack trace shows the
+   * service's file paths and code to anyone who can read the dead-letter topic.
+   */
+  stackTrace?: boolean
 }
 
 /**
@@ -113,17 +157,17 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     // the source topic, not the last retry tier, and the coordinates are those the first forward stamped.
     const topic = options.topic?.(record) ?? `${ctx.sourceTopic}-${ctx.groupId}.DLT`
     const original = (name: string, own: string): string =>
-      (record.topic !== ctx.sourceTopic ? record.headers.get(name) : undefined) ?? own
+      (record.topic !== ctx.sourceTopic ? record.headers.get(name)?.toString() : undefined) ?? own
     const err = error instanceof Error ? error : new Error(String(error))
 
-    const headers: Record<string, string> = {
+    const headers: Record<string, KafkaHeaderValue> = {
       'x-exception-class': err.name,
       'x-exception-message': err.message,
       'x-original-topic': ctx.sourceTopic,
       'x-original-partition': original('x-original-partition', String(record.partition)),
       'x-original-offset': original('x-original-offset', String(record.offset)),
       'x-attempts': String(ctx.attempt),
-      ...(err.stack !== undefined ? { 'x-exception-stacktrace': err.stack } : {}),
+      ...(options.stackTrace === true && err.stack !== undefined ? { 'x-exception-stacktrace': err.stack } : {}),
       ...(options.headers?.(record, error) ?? {}),
     }
 
@@ -132,7 +176,7 @@ export function deadLetterRecoverer(template: KafkaTemplate, options: DeadLetter
     if (raw?.captured) {
       await template[kSendBytes]({ topic, key: raw.key, value: raw.value, headers })
     } else {
-      await template.sendMessage({ topic, key: record.key, value: record.value, headers })
+      await template[kSend]({ topic, key: record.key, value: record.value, headers })
     }
   }
 }

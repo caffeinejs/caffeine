@@ -7,14 +7,12 @@ import {
   Catch,
   type ErrorHandler,
   type Guard,
-  type HTTPPlugin,
-  type HTTPSetupContext,
   type IContext,
   Responder,
   type RouteDefinition,
   Router,
 } from '../index.js'
-import { node, type NodeAdapter } from '../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 
 // The lifecycle as every application runs it: this file is in the Node and fetch projects alike.
 
@@ -95,16 +93,6 @@ function heldObserver(): { hook: () => Promise<void>; started: Promise<void>; re
 
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
-/** An `HTTPPlugin` whose `register` is `fn`. */
-function plugin(fn: (context: HTTPSetupContext) => void): () => HTTPPlugin {
-  return () =>
-    new (class implements HTTPPlugin {
-      register(context: HTTPSetupContext): void {
-        fn(context)
-      }
-    })()
-}
-
 type App = WebApplication<never, never, unknown, NodeAdapter>
 let app: App | undefined
 
@@ -115,7 +103,7 @@ afterEach(async () => {
 })
 
 async function boot(build: (app: App) => unknown): Promise<App> {
-  app = createWebApplication({ adapter: node() })
+  app = createWebApplication({ adapter: adapter() })
   build(app)
   await app.bootstrap()
   return app
@@ -132,7 +120,9 @@ describe('lifecycle hooks', () => {
   // then the route's, then what onRoute added.
   it('runs onRequest hooks in the fixed order', async () => {
     const pets = new Router('/pets')
-      .useFn(plugin(({ server: ops }) => ops.onRequest(() => void trace.push('router plugin'))))
+      .use(({ server: ops }) => {
+        ops.onRequest(() => void trace.push('router plugin'))
+      })
       .guards([TracingGuard])
       .onRequest(() => void trace.push('router'))
       .get('/')
@@ -142,7 +132,9 @@ describe('lifecycle hooks', () => {
     const a = await boot(a =>
       a
         .onRequest(() => void trace.push('app'))
-        .useFn(plugin(({ server: ops }) => ops.onRoute(route => route.onRequest(() => void trace.push('onRoute')))))
+        .use(({ server: ops }) => {
+          ops.onRoute(route => route.onRequest(() => void trace.push('onRoute')))
+        })
         .mount(pets),
     )
 
@@ -150,25 +142,6 @@ describe('lifecycle hooks', () => {
 
     expect(await res.text()).toBe('ok')
     expect(trace).toEqual(['app', 'router plugin', 'guard', 'router', 'route', 'onRoute'])
-  })
-
-  it('runs a middleware at onBeforeHandler after every onRequest hook', async () => {
-    const a = await boot(a =>
-      a
-        .use(
-          (_ctx, next) => {
-            trace.push('middleware')
-            next()
-          },
-          { hook: 'onBeforeHandler' },
-        )
-        .onRequest(() => void trace.push('onRequest'))
-        .mount(new Router('/x').get('/').handler(() => 'x')),
-    )
-
-    await a.request('/x')
-
-    expect(trace).toEqual(['onRequest', 'middleware'])
   })
 
   // What a CORS or cache header needs: the answer is shaped, and the head can still change.
@@ -320,9 +293,8 @@ describe('lifecycle hooks', () => {
           await gate.promise
         })
         .onRequest(reached('onRequest'))
-        .use((_ctx, next) => {
-          trace.push('middleware')
-          next()
+        .onRequest(() => {
+          trace.push('second onRequest')
         })
         .onBeforeHandler(reached('onBeforeHandler'))
         .mount(new Router('/x').get('/').handler(reached('handler'))),
@@ -370,38 +342,6 @@ describe('lifecycle hooks', () => {
       expect(trace).toEqual(['handler:send'])
     },
   )
-
-  it('never runs the middleware after one that answered, though it calls next once its onSend failed', async () => {
-    const send = failsOnce()
-    const observer = heldObserver()
-    const gate = Promise.withResolvers<void>()
-    const a = await boot(a =>
-      a
-        .errorHandling(e => e.globalHandlers(RecordingHandler))
-        .onSend(send.hook)
-        .onError(observer.hook)
-        .use(async (ctx, next) => {
-          ctx.status(401).body('no')
-          await gate.promise
-          next()
-        })
-        .use((_ctx, next) => {
-          trace.push('middleware')
-          next()
-        })
-        .mount(new Router('/x').get('/').handler(() => void trace.push('handler'))),
-    )
-
-    const answering = a.request('/x')
-    await observer.started
-    gate.resolve()
-    await tick()
-    observer.release()
-    const res = await answering
-
-    expect(res.status).toBe(418)
-    expect(trace).toEqual(['handler:send'])
-  })
 
   it.each<{ name: string; asyncHook?: boolean; handler: (ctx: IContext) => unknown }>([
     { name: 'an async handler that answered', handler: async ctx => void ctx.body('late') },
@@ -584,14 +524,14 @@ describe('lifecycle hooks', () => {
   it('skips every later onSend hook once one threw', async () => {
     const a = await boot(a =>
       a
-        .useFn(
-          plugin(({ server: ops }) =>
-            ops.onSend(() => {
-              throw new Error('send')
-            }),
-          ),
-        )
-        .useFn(plugin(({ server: ops }) => ops.onSend(ctx => void ctx.header('x-later', 'ran'))))
+        .use(({ server: ops }) => {
+          ops.onSend(() => {
+            throw new Error('send')
+          })
+        })
+        .use(({ server: ops }) => {
+          ops.onSend(ctx => void ctx.header('x-later', 'ran'))
+        })
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
 
@@ -601,49 +541,23 @@ describe('lifecycle hooks', () => {
     expect(res.headers.get('x-later')).toBe(null)
   })
 
-  it('skips a middleware at onSend once an onSend hook threw', async () => {
-    const a = await boot(a =>
-      a
-        .onSend(() => {
-          throw new Error('send')
-        })
-        .use(
-          (ctx, next) => {
-            ctx.header('x-middleware', 'ran')
-            next()
-          },
-          { hook: 'onSend' },
-        )
-        .mount(new Router('/x').get('/').handler(() => 'x')),
-    )
-
-    const res = await a.request('/x')
-
-    expect(res.status).toBe(500)
-    expect(res.headers.get('x-middleware')).toBe(null)
-  })
-
   it('runs onResponse once the answer has left, the next one even after one threw', async () => {
     let answered!: () => void
     const done = new Promise<void>(resolve => (answered = resolve))
 
     const a = await boot(a =>
       a
-        .useFn(
-          plugin(({ server: ops }) =>
-            ops.onResponse(() => {
-              throw new Error('observer')
-            }),
-          ),
-        )
-        .useFn(
-          plugin(({ server: ops }) =>
-            ops.onResponse(ctx => {
-              trace.push(`onResponse:${ctx.statusCode}`)
-              answered()
-            }),
-          ),
-        )
+        .use(({ server: ops }) => {
+          ops.onResponse(() => {
+            throw new Error('observer')
+          })
+        })
+        .use(({ server: ops }) => {
+          ops.onResponse(ctx => {
+            trace.push(`onResponse:${ctx.statusCode}`)
+            answered()
+          })
+        })
         .mount(new Router('/x').get('/').handler(() => 'x')),
     )
 

@@ -145,9 +145,8 @@ describe('resolveOIDCOptions (property)', () => {
     }
   })
 
-  it.prop([optionsArb])('prefixes cookie names with __Host- exactly when secure', input => {
-    const { secureCookie, sessionCookieName, stateCookieName } = resolveOIDCOptions(input, SCHEME)
-    expect(sessionCookieName.startsWith('__Host-')).toBe(secureCookie)
+  it.prop([optionsArb])('prefixes the state cookie name with __Host- exactly when secure', input => {
+    const { secureCookie, stateCookieName } = resolveOIDCOptions(input, SCHEME)
     expect(stateCookieName.startsWith('__Host-')).toBe(secureCookie)
   })
 
@@ -158,24 +157,14 @@ describe('resolveOIDCOptions (property)', () => {
   // The isolation guarantee, stated over every valid input rather than one example: two
   // strategies sharing a configuration still never share a cookie.
   it.prop([optionsArb, fc.string({ minLength: 1 }), fc.string({ minLength: 1 })])(
-    'gives distinct default cookie names to distinct strategies',
+    'gives distinct default state cookie names to distinct strategies',
     (input, a, b) => {
       const [sa, sb] = [trySanitize(a), trySanitize(b)]
       fc.pre(sa !== undefined && sb !== undefined && sa !== sb)
       const first = resolveOIDCOptions(input, a)
       const second = resolveOIDCOptions(input, b)
 
-      expect(first.sessionCookieName).not.toBe(second.sessionCookieName)
       expect(first.stateCookieName).not.toBe(second.stateCookieName)
-    },
-  )
-
-  it.prop([optionsArb, fc.string({ minLength: 1 })])(
-    'never derives a session cookie name equal to the state cookie name',
-    (input, scheme) => {
-      fc.pre(trySanitize(scheme) !== undefined)
-      const { sessionCookieName, stateCookieName } = resolveOIDCOptions(input, scheme)
-      expect(sessionCookieName).not.toBe(stateCookieName)
     },
   )
 })

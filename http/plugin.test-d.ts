@@ -1,56 +1,58 @@
-import type { ContextKey } from '@caffeinejs/di'
+import { token, type ContextKey } from '@caffeinejs/di'
 import { expectTypeOf } from 'vitest'
 
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext, IContext, Next, ScopedServer } from './index.js'
+import { cors } from './core/cors/cors.js'
+import {
+  Authentication,
+  type HTTPPlugin,
+  type HTTPPluginConfigurer,
+  type HTTPSetupContext,
+  type IContext,
+  type ScopedServer,
+} from './index.js'
 
-declare const server: ScopedServer<{ app: { x: number } }>
+type AppConfig = { app: { x: number } }
+
+declare const server: ScopedServer<AppConfig>
 declare function probe<C = unknown>(configure: HTTPPluginConfigurer<object, C>): HTTPPlugin<C>
 // Hoisted so a refused call fits on the line its @ts-expect-error covers.
 const probed = probe(() => undefined)
+const feature = Authentication(a => a.default('Bearer'))
 
 class Stamp {
   register(_context: HTTPSetupContext): void {
     return undefined
   }
 }
-class Audit {
-  register(_context: HTTPSetupContext<{ audit: { on: boolean } }>): void {
-    return undefined
-  }
-  handle(_ctx: IContext, next: Next): void {
-    next()
-  }
-}
-class TypedBoth {
-  register(_context: HTTPSetupContext<{ app: { x: number } }>): void {
-    return undefined
-  }
-  handle(_ctx: IContext, next: Next): void {
-    next()
-  }
-}
+
+const kTyped = token<HTTPPlugin<AppConfig>>('plugin-test-d.typed')
 
 // A plugin's context.server.use() takes what the application's takes, typed against the place's configuration.
-server.use({
-  register() {
-    return undefined
-  },
-  handle(_ctx, next) {
-    next()
-  },
-})
 server.use(probed)
-server.use(TypedBoth, { hook: 'onSend' })
-server.useFn('/a', () => new TypedBoth())
+server.use(() => undefined)
+server.use(async () => undefined)
+server.use(({ server: inner }) => {
+  inner.onRequest(() => undefined)
+})
+server.use((_context: HTTPSetupContext<AppConfig>) => undefined)
+server.use(kTyped)
 
+// @ts-expect-error A plugin requiring another configuration
+server.use((_context: HTTPSetupContext<{ audit: { on: boolean } }>) => undefined)
+// @ts-expect-error A class is not a plugin
+server.use(Stamp)
+// @ts-expect-error An object with register is not a plugin
+server.use({ register: () => undefined })
+// @ts-expect-error A function taking the next function is not a plugin
+server.use((_context: HTTPSetupContext<AppConfig>, _next: () => void) => undefined)
+// @ts-expect-error A feature is installed with .install(...)
+server.use(feature)
+// @ts-expect-error A plain string is not a key
+server.use('stamp')
+// @ts-expect-error A plugin factory not called is not a plugin
+server.use(() => cors())
 // @ts-expect-error A plugin takes no path
 server.use('/a', probed)
-// @ts-expect-error A plugin takes no hook point
-server.use(probed, { hook: 'onBeforeHandler' })
-// @ts-expect-error A function given to use() is a middleware: it may not return a plugin
-server.use(() => new Stamp())
-// @ts-expect-error A register typed for another configuration
-server.use(new Audit())
 
 // The slot of the request frame, typed on what hooks receive.
 expectTypeOf(server.contextKey).toEqualTypeOf<ContextKey<IContext>>()

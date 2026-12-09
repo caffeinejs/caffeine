@@ -82,23 +82,21 @@ export function openapi<C = unknown>(
 
   assertDocumentName(name)
 
-  const plugin: HTTPPlugin<C> = {
-    register(context) {
-      // A plugin registers at start-up: one with nowhere to register its document is a boot failure naming the fix.
-      if (!context.hasFeature('openapi')) {
-        throw new ErrFeatureNotInstalled('openapi', 'Install it with .install(OpenAPI()) on the application')
-      }
+  const plugin: HTTPPlugin<C> = context => {
+    // A plugin registers at start-up: one with nowhere to register its document is a boot failure naming the fix.
+    if (!context.hasFeature('openapi')) {
+      throw new ErrFeatureNotInstalled('openapi', 'Install it with .install(OpenAPI()) on the application')
+    }
 
-      const builder = new OpenAPIOptionsBuilder(name)
-      configure?.(builder, context)
-      const options = builder[kBuild]()
-      assertUIHasDocument(name, options)
+    const builder = new OpenAPIOptionsBuilder(name)
+    configure?.(builder, context)
+    const options = builder[kBuild]()
+    assertUIHasDocument(name, options)
 
-      const provider = context.container.get(OpenAPIProvider)
-      provider[kReserve](name, plugin)
+    const provider = context.container.get(OpenAPIProvider)
+    provider[kReserve](name, plugin)
 
-      return new OpenAPIPlugin(name, options, provider).register(context)
-    },
+    return openapiPlugin(name, options, provider)(context)
   }
 
   return plugin
@@ -113,23 +111,10 @@ export function openapi<C = unknown>(
  * time, and one that silently omits routes is worse than one that never shipped; the framework already
  * refuses to start on an unconvertible route schema, and this matches it.
  */
-class OpenAPIPlugin implements HTTPPlugin {
-  readonly #name: string
-  readonly #document: string
-  readonly #options: OpenAPIOptions
-  readonly #provider: OpenAPIProvider
+function openapiPlugin(name: string, options: OpenAPIOptions, provider: OpenAPIProvider): HTTPPlugin {
+  const label = name === DEFAULT_DOCUMENT_NAME ? 'openapi' : `openapi:${name}`
 
-  constructor(name: string, options: OpenAPIOptions, provider: OpenAPIProvider) {
-    this.#name = name === DEFAULT_DOCUMENT_NAME ? 'openapi' : `openapi:${name}`
-    this.#document = name
-    this.#options = options
-    this.#provider = provider
-  }
-
-  register(context: HTTPSetupContext): void {
-    const name = this.#document
-    const options = this.#options
-    const provider = this.#provider
+  return context => {
     const { server } = context
 
     const { container } = context
@@ -209,7 +194,7 @@ class OpenAPIPlugin implements HTTPPlugin {
     const asset = paths.docs === undefined ? undefined : readScalarBundle()
     const authz = options.secure === undefined ? undefined : toRouteAuthz(options.secure)
     const router = new Router(options.routes.base === '/' ? '' : options.routes.base)
-      .name(this.#name)
+      .name(label)
       .detail('openapi', { hidden: true })
 
     if (paths.json !== undefined) {

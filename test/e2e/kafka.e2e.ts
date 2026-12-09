@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto'
+import { connect } from 'node:net'
 
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
 import {
   type DeserializationErrorRecord,
+  ErrKafkaAuthentication,
+  ErrKafkaSend,
+  ErrKafkaTopicProvisioning,
   Kafka,
+  type KafkaCompression,
   type KafkaBuilder,
   type KafkaContext,
   KafkaHandler,
@@ -14,11 +19,15 @@ import {
   KafkaParams,
   KafkaRetry,
   KafkaTemplate,
+  kafkaTemplate,
   retryTopics,
 } from '@caffeinejs/kafka'
+import { Millisecond } from '@caffeinejs/std/duration'
+import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
 import {
   Admin,
   Consumer,
+  findErrorBy,
   jsonDeserializer,
   ListOffsetTimestamps,
   type Message,
@@ -33,10 +42,17 @@ import {
   deleteTopics,
   groupAssignment,
   KAFKA_BROKER,
+  KAFKA_MTLS_BROKER,
+  KAFKA_PROXIED_BROKER,
+  KAFKA_SECURE_BROKER,
+  latestOffset,
   produceRaw,
   reachable,
   readRecords,
+  recordBatches,
   restartBroker,
+  SASL_USERS,
+  startLossyProxy,
   upBroker,
 } from './internal/kafka/index.js'
 import { required } from './internal/strict.js'
@@ -59,6 +75,17 @@ const TIERS = `caffeine-e2e-retry-tiers-${RUN}`
 const BYTES = `caffeine-e2e-retry-bytes-${RUN}`
 const FATAL = `caffeine-e2e-retry-fatal-${RUN}`
 const RECOVER = `caffeine-e2e-resilience-recover-${RUN}`
+const ISOLATION = `caffeine-e2e-isolation-${RUN}`
+const SECURE = `caffeine-e2e-secure-${RUN}`
+const HEADERS = `caffeine-e2e-headers-${RUN}`
+const RESTRICTED = `caffeine-e2e-restricted-${RUN}`
+const IDEMPOTENT = `caffeine-e2e-idempotent-${RUN}`
+const LOST_ACK = `caffeine-e2e-lost-ack-${RUN}`
+const LOST_ACK_CONTROL = `caffeine-e2e-lost-ack-control-${RUN}`
+const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
+const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
+// The codec id a record batch carries in the low three bits of its attributes.
+const CODEC_BITS: Record<KafkaCompression, number> = { none: 0, gzip: 1, snappy: 2, lz4: 3, zstd: 4 }
 
 // Profiles keep each application to its own handlers: the suite app runs `SourceConsumer`, the delivery apps
 // `DeliveryConsumer`, and the start-position app that must fail `StartFailConsumer` alone.
@@ -120,6 +147,22 @@ class Recorder {
         return false
       }
       resolve(values)
+      return true
+    }
+    if (!check()) {
+      this.#waits.push(check)
+    }
+    return promise
+  }
+
+  /** Resolves once `handler` handled `value` on `topic`, whatever else it handled there. */
+  includes(handler: object, topic: string, value: string): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const check = (): boolean => {
+      if (!this.values(handler, topic).includes(value)) {
+        return false
+      }
+      resolve()
       return true
     }
     if (!check()) {
@@ -293,6 +336,68 @@ class RecoverConsumer {
   }
 }
 
+// Two named instances on one topic, each in its own group; only the audit one dead-letters what it fails on. Each
+// records the key with the value, and the audit producer writes its keys with a prefix, so a send through the wrong
+// instance's producer shows.
+@KafkaHandler({ instance: 'orders' })
+@Profile('kafka-isolation')
+class OrdersConsumer {
+  @KafkaListener({ topic: ISOLATION })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
+  }
+}
+
+@KafkaHandler({ instance: 'audit' })
+@Profile('kafka-isolation')
+class AuditConsumer {
+  @KafkaListener({ topic: ISOLATION })
+  @KafkaParams(k => [k.context()])
+  async onRecord(ctx: KafkaContext): Promise<void> {
+    await recorder.record(this, ctx.topic, `${ctx.key}/${ctx.value as string}`)
+    if (ctx.value === 'poison') {
+      throw new Error('poison')
+    }
+  }
+}
+
+// Connects over SASL or mutual TLS; each test sets the listener and credentials.
+@KafkaHandler()
+@Profile('kafka-secure')
+class SecureConsumer {
+  @KafkaListener({ topic: SECURE })
+  @KafkaParams(k => [k.value()])
+  onRecord(value: unknown): Promise<void> {
+    return recorder.record(this, SECURE, String(value))
+  }
+}
+
+// Fails the first attempt, so the headers are read again from the retry topic the record was forwarded to.
+@KafkaHandler()
+@Profile('kafka-headers')
+class HeaderConsumer {
+  @KafkaListener({ topic: HEADERS })
+  @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
+  @KafkaParams(k => [k.headerBytes('x-bin'), k.header('x-text'), k.context()])
+  async onRecord(bytes: Buffer | undefined, text: string | undefined, ctx: KafkaContext): Promise<void> {
+    if (ctx.attempt === 1) {
+      throw new Error('read the headers again from the retry topic')
+    }
+    // The record arrives on the retry topic: it is recorded under its source topic.
+    await recorder.record(this, HEADERS, `${bytes?.toString('hex')}|${text}`)
+  }
+}
+
+// Its retry topics need a Create the restricted user does not have.
+@KafkaHandler()
+@Profile('kafka-restricted')
+class RestrictedConsumer {
+  @KafkaListener({ topic: RESTRICTED })
+  @KafkaRetry(retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }))
+  onRecord(): void {}
+}
+
 const up = required('kafka', await reachable(KAFKA_BROKER))
 
 describe.skipIf(!up)('kafka', () => {
@@ -306,7 +411,11 @@ describe.skipIf(!up)('kafka', () => {
     await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, DESER], 1)
     await createTopics([PARTS], 2)
     await createTopics([SPLIT], 4)
-    await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER], 1)
+    await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
+    await createTopics(
+      [SECURE, HEADERS, RESTRICTED, IDEMPOTENT, LOST_ACK, LOST_ACK_CONTROL, ...CODECS.map(codecTopic)],
+      1,
+    )
     await app.run()
   })
 
@@ -705,6 +814,297 @@ describe.skipIf(!up)('kafka', () => {
       expect(Buffer.compare(record.rawValue!, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)
+    })
+  })
+
+  describe('named instances', () => {
+    it('keeps two named instances isolated', async context => {
+      const a = `caffeine-e2e-isolation-a-${RUN}`
+      const b = `caffeine-e2e-isolation-b-${RUN}`
+      // `retryTopics({ attempts: 1 })` has no retry tier and names the group's dead-letter topic, so the engine creates
+      // it at start: the client never auto-creates the topic a send names.
+      const isolated = createApplication({ profiles: ['kafka-isolation'] })
+        .install(Kafka('orders', k => k.brokers(KAFKA_BROKER).clientId('caffeine-e2e').groupId(a)))
+        .install(
+          Kafka('audit', k =>
+            k
+              .brokers(KAFKA_BROKER)
+              .clientId('caffeine-e2e')
+              .groupId(b)
+              .serializers({ key: key => (key === undefined ? undefined : Buffer.from(`audit:${key}`)) })
+              .retryTopics({ attempts: 1 })
+              .deadLetter(),
+          ),
+        )
+      context.onTestFinished(() => isolated.close())
+      await isolated.run()
+
+      const orders = isolated.container.get(OrdersConsumer)
+      const audit = isolated.container.get(AuditConsumer)
+      const ordersTemplate = isolated.container.get(kafkaTemplate('orders'))
+      const auditTemplate = isolated.container.get(kafkaTemplate('audit'))
+      expect(ordersTemplate).not.toBe(auditTemplate)
+
+      await ordersTemplate.send(ISOLATION, 'ok', { key: 'k' })
+      await auditTemplate.send(ISOLATION, 'poison', { key: 'k' })
+
+      expect(await recorder.received(orders, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
+      expect(await recorder.received(audit, ISOLATION, 2)).toEqual(['k/ok', 'audit:k/poison'])
+
+      const [dead] = await readRecords(`${ISOLATION}-${b}.DLT`, 1, context)
+      expect(Buffer.compare(dead!.value, Buffer.from(JSON.stringify('poison')))).toBe(0)
+
+      await isolated.close()
+
+      expect(await committedOffset(a, ISOLATION)).toBe(2n)
+      expect(await committedOffset(b, ISOLATION)).toBe(2n)
+
+      const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
+      try {
+        expect(await admin.listTopics()).not.toContain(`${ISOLATION}-${a}.DLT`)
+      } finally {
+        await admin.close()
+      }
+    })
+  })
+
+  // An application in its own group, closed when the test finishes. It sets no broker: each test names its own.
+  function secureApp(
+    { onTestFinished }: TestContext,
+    profile: string,
+    group: string,
+    configure: (k: KafkaBuilder) => KafkaBuilder,
+  ) {
+    const secured = createApplication({ profiles: [profile] }).install(
+      Kafka(k => configure(k.clientId('caffeine-e2e').groupId(group))),
+    )
+    onTestFinished(() => secured.close())
+    return secured
+  }
+
+  describe('producer and headers', () => {
+    it('writes each record once through the idempotent producer', async context => {
+      const seen: ErrKafkaSend[] = []
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-idempotent-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).onSendError(error => seen.push(error)),
+      )
+      await producing.run()
+      const template = producing.container.get<KafkaTemplate>(KafkaTemplate)
+      const values = Array.from({ length: 50 }, (_, i) => `v${i}`)
+
+      await Promise.all(values.map(value => template.send(IDEMPOTENT, value)))
+
+      expect(await latestOffset(IDEMPOTENT)).toBe(50n)
+      const records = await readRecords(IDEMPOTENT, 50, context)
+      const read = records.map(record => JSON.parse(record.value.toString()) as string)
+      expect(read.sort()).toEqual([...values].sort())
+      const batches = await recordBatches(IDEMPOTENT)
+      expect(batches.length).toBeGreaterThan(0)
+      expect(batches.reduce((sum, batch) => sum + batch.records.length, 0)).toBe(50)
+      for (const batch of batches) {
+        expect(batch.producerId).toBeGreaterThanOrEqual(0n)
+      }
+      expect(seen).toEqual([])
+    })
+
+    it.for(CODECS)('round-trips %s compression', async (compression, context) => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-codec-${compression}-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).producer({ compression }),
+      )
+      await producing.run()
+      const topic = codecTopic(compression)
+      const values = [`${compression}-1`, `${compression}-2`, `${compression}-3`]
+
+      await producing.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+
+      const records = await readRecords(topic, 3, context)
+      expect(records.map(record => JSON.parse(record.value.toString()) as string)).toEqual(values)
+      const batches = await recordBatches(topic)
+      expect(batches.length).toBeGreaterThan(0)
+      expect(batches.reduce((sum, batch) => sum + batch.records.length, 0)).toBe(3)
+      for (const batch of batches) {
+        expect(batch.attributes & 0x07).toBe(CODEC_BITS[compression])
+      }
+    })
+
+    it('round-trips binary headers, also through a retry topic', async context => {
+      const reading = secureApp(context, 'kafka-headers', `caffeine-e2e-headers-${RUN}`, k => k.brokers(KAFKA_BROKER))
+      await reading.run()
+      const handler = reading.container.get(HeaderConsumer)
+      const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i))
+
+      await reading.container
+        .get<KafkaTemplate>(KafkaTemplate)
+        .send(HEADERS, 'headers', { headers: { 'x-bin': bytes, 'x-text': 'héllo' } })
+
+      expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
+    })
+  })
+
+  // Each needs the compose broker's SASL and mutual-TLS listeners, which a custom KAFKA_BROKER may not have.
+  describe.skipIf(process.env.KAFKA_BROKER !== undefined)('connection', () => {
+    async function roundTrip(secured: ReturnType<typeof secureApp>, value: string): Promise<void> {
+      await secured.run()
+      const handler = secured.container.get(SecureConsumer)
+      const received = recorder.includes(handler, SECURE, value)
+      await secured.container.get<KafkaTemplate>(KafkaTemplate).send(SECURE, value)
+      await received
+    }
+
+    it('connects with SASL PLAIN over TLS from the configuration block', async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-plain-${RUN}`, k =>
+        k.config({
+          brokers: KAFKA_SECURE_BROKER,
+          sasl: { mechanism: 'PLAIN', ...SASL_USERS.plain },
+          tls: { ca: testTLSCertificate() },
+        }),
+      )
+
+      await roundTrip(secured, `plain-${RUN}`)
+    })
+
+    it.for(['SCRAM-SHA-256', 'SCRAM-SHA-512'] as const)('connects with SASL %s', async (mechanism, context) => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-${mechanism.toLowerCase()}-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism, ...SASL_USERS.scram })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      await roundTrip(secured, `${mechanism}-${RUN}`)
+    })
+
+    it('connects with mutual TLS', async context => {
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-mtls-${RUN}`, k =>
+        k.brokers(KAFKA_MTLS_BROKER).tls({ ca: testTLSCertificate(), ...testTLS() }),
+      )
+
+      await roundTrip(secured, `mtls-${RUN}`)
+    })
+
+    // The library retries the refused connection before it gives up, so this takes a while: a send, the shortest path
+    // to the broker, keeps it inside the budget.
+    it('refuses a mutual-TLS connection without a client certificate', { timeout: 60_000 }, async context => {
+      const seen: ErrKafkaSend[] = []
+      const anonymous = secureApp(context, 'kafka-producer', `caffeine-e2e-mtls-anon-${RUN}`, k =>
+        k
+          .brokers(KAFKA_MTLS_BROKER)
+          .tls({ ca: testTLSCertificate() })
+          .onSendError(error => seen.push(error)),
+      )
+      await anonymous.run()
+
+      const error = await anonymous.container
+        .get<KafkaTemplate>(KafkaTemplate)
+        .send(SECURE, `mtls-anon-${RUN}`)
+        .catch((reason: unknown) => reason)
+
+      if (!(error instanceof ErrKafkaSend)) {
+        throw new Error(`expected ErrKafkaSend, got ${String(error)}`)
+      }
+      if (!(error.cause instanceof Error)) {
+        throw new Error('expected an Error cause')
+      }
+      expect(findErrorBy(error.cause, 'code', 'PLT_KFK_NETWORK')).not.toBeNull()
+      expect(error.cause).not.toBeInstanceOf(ErrKafkaAuthentication)
+      expect(error.records).toEqual([
+        { topic: SECURE, value: `mtls-anon-${RUN}`, key: undefined, headers: undefined, partition: undefined },
+      ])
+      expect(seen).toHaveLength(1)
+      expect(seen[0]).toBe(error)
+    })
+
+    it('fails start-up with ErrKafkaAuthentication on a wrong password', async context => {
+      const password = `wrong-${RUN}`
+      const secured = secureApp(context, 'kafka-secure', `caffeine-e2e-wrong-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'SCRAM-SHA-256', username: SASL_USERS.scram.username, password })
+          .tls({ ca: testTLSCertificate() }),
+      )
+
+      const error = await secured.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaAuthentication)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_AUTHENTICATION' })
+      expect((error as Error).message).not.toContain(password)
+    })
+
+    // A frame no Kafka request fits is a broken stream: the proxy cuts its connection and serves the next one.
+    it('cuts a connection whose frame size no Kafka request fits, and keeps accepting others', async context => {
+      await startLossyProxy(context)
+      const sizeOf = (size: number): Buffer => {
+        const prefix = Buffer.alloc(4)
+        prefix.writeInt32BE(size)
+        return prefix
+      }
+      const cutAfter = (frame: Buffer): Promise<void> =>
+        new Promise(resolve => {
+          const socket = connect({ host: '127.0.0.1', port: 9097 })
+          socket.once('connect', () => socket.write(frame))
+          socket.on('error', () => undefined)
+          socket.once('close', () => resolve())
+        })
+
+      // Shorter than a request header, then larger than any frame the specs send.
+      await cutAfter(Buffer.concat([sizeOf(2), Buffer.alloc(2)]))
+      await cutAfter(sizeOf(32 * 1024 * 1024))
+
+      expect(await reachable(KAFKA_PROXIED_BROKER)).toBe(true)
+    })
+
+    // The proxy loses the broker's answer to the first send, after the broker wrote it: the producer retries it.
+    it('writes a record once when the acknowledgement of its send is lost', async context => {
+      const proxy = await startLossyProxy(context)
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-lost-ack-${RUN}`, k =>
+        k.brokers(KAFKA_PROXIED_BROKER),
+      )
+      await producing.run()
+
+      await producing.container.get<KafkaTemplate>(KafkaTemplate).send(LOST_ACK, `once-${RUN}`)
+      await proxy.dropped
+
+      // The send resolved after a second Produce request reached the broker: the retry, which wrote nothing new.
+      expect(proxy.produces()).toBe(2)
+      expect(await latestOffset(LOST_ACK)).toBe(1n)
+      const [record] = await readRecords(LOST_ACK, 1, context)
+      expect(JSON.parse(record!.value.toString())).toBe(`once-${RUN}`)
+    })
+
+    it('writes a record twice without idempotence when its acknowledgement is lost', async context => {
+      const proxy = await startLossyProxy(context)
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-lost-ack-control-${RUN}`, k =>
+        k.brokers(KAFKA_PROXIED_BROKER).producer({ idempotent: false }),
+      )
+      await producing.run()
+
+      await producing.container.get<KafkaTemplate>(KafkaTemplate).send(LOST_ACK_CONTROL, `twice-${RUN}`)
+      await proxy.dropped
+
+      expect(proxy.produces()).toBe(2)
+      expect(await latestOffset(LOST_ACK_CONTROL)).toBe(2n)
+    })
+
+    it('reports a topic-creation authorisation error at start-up', async context => {
+      const restricted = secureApp(context, 'kafka-restricted', `caffeine-e2e-restricted-${RUN}`, k =>
+        k
+          .brokers(KAFKA_SECURE_BROKER)
+          .sasl({ mechanism: 'PLAIN', ...SASL_USERS.restricted })
+          .tls({ ca: testTLSCertificate() })
+          // No partition count is read, so the failure is the create.
+          .topicProvisioning({ partitions: 1 }),
+      )
+
+      const error = await restricted.run().catch((reason: unknown) => reason)
+
+      expect(error).toBeInstanceOf(ErrKafkaTopicProvisioning)
+      expect(findErrorBy((error as Error).cause as Error, 'apiId', 'TOPIC_AUTHORIZATION_FAILED')).not.toBeNull()
+      const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
+      try {
+        expect((await admin.listTopics()).filter(topic => topic.startsWith(`${RESTRICTED}-`))).toEqual([])
+      } finally {
+        await admin.close()
+      }
     })
   })
 

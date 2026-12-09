@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { type IContext, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * The request scope has to live as long as the response, not as long as the handler's promise. Everything here
@@ -37,7 +37,7 @@ describe('request scope lifetime', () => {
             notify()
           }),
       )
-      return createWebApplication({ adapter: node(), container })
+      return createWebApplication({ adapter: adapter(), container })
     }
 
     /** Resolves on the next teardown. Call it before the request that should trigger one. */
@@ -239,7 +239,7 @@ describe('request scope lifetime', () => {
       .inject(i => ({ session: i.provide(Session) }))
       .handler((_ctx, deps) => ({ id: deps.session.get().id }))
 
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
       .logger(b => b.use({ ...newNoopLogger(), error }))
       .mount(router)
     await app.bootstrap()
@@ -310,13 +310,11 @@ describe('request scope lifetime', () => {
           return { id: deps.session.get().id }
         })
 
-      const app = createWebApplication({ adapter: node(), container })
+      const app = createWebApplication({ adapter: adapter(), container })
         .logger(b => b.use({ ...newNoopLogger(), error }))
-        .use({
-          register({ server, container: kit }) {
-            slot.key = server.contextKey
-            slot.store = kit.get(ContextStorage)
-          },
+        .use(({ server, container: kit }) => {
+          slot.key = server.contextKey
+          slot.store = kit.get(ContextStorage)
         })
         .mount(router)
       await app.bootstrap()

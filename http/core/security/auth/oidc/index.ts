@@ -1,5 +1,5 @@
 export { fetchDiscovery, type OIDCDiscoveryDocument } from './discovery.js'
-export { ErrOIDCCallback, ErrOIDCConfiguration, ErrOIDCDiscovery, ErrOIDCSession } from './errors.js'
+export { ErrOIDCCallback, ErrOIDCConfiguration, ErrOIDCDiscovery } from './errors.js'
 export { OIDCAuthenticationHandler, type OAuthCallbackHandler, type OIDCHandlerEntry, type OIDCMeta } from './oidc.js'
 export {
   type OIDCAuthenticationOptions,

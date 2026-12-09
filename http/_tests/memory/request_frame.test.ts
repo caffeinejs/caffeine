@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 
 /**
  * That a request is let go once it is over, while its connection stays open. Node arms the socket's keep-alive timer,
@@ -42,9 +42,9 @@ async function collected(ref: WeakRef<object>): Promise<boolean> {
   return false
 }
 
-/** Serves `routes` with `node()` on a free port: its origin. */
+/** Serves `routes` with `adapter()` on a free port: its origin. */
 async function serve(routes: Router<any, any, any, any, any>): Promise<string> {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
     .mount(routes)
   apps.push(app)
@@ -78,7 +78,7 @@ function post(agent: Agent, origin: string, path: string, type: string): Promise
   })
 }
 
-describe('a request served by node()', { timeout: 60_000 }, () => {
+describe('a request served by adapter()', { timeout: 60_000 }, () => {
   it('lets a parsed body go once its answer has left, while its connection stays open', async () => {
     const refs: WeakRef<object>[] = []
     const routes = new Router('/x')

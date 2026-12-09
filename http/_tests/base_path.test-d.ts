@@ -4,7 +4,7 @@ import { expectTypeOf } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { type IContext } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * What `.basePath(...)` accepts, and what a handler reads back. Nothing at run time fails when a callback stops
@@ -16,7 +16,7 @@ const schema = $t.Object({
   app: $t.Object({ basePath: $t.String({ default: '/api' }), port: $t.Number({ default: 0 }) }, { default: {} }),
 })
 
-const app = createWebApplication({ adapter: node(), config: newConfiguration(schema).build().config })
+const app = createWebApplication({ adapter: adapter(), config: newConfiguration(schema).build().config })
 
 // The callback reads the application's own configuration, typed, and may take its time.
 app.basePath(({ config }) => config.app.basePath)

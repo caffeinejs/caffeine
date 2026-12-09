@@ -14,13 +14,12 @@ import {
   Identity,
   Principal,
   type HTTPPlugin,
-  type HTTPPluginFactory,
-  type HTTPSetupContext,
   Router,
 } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 import { healthProbes } from '../../health/index.js'
 import { authentication } from '../../security/security.js'
+import { accepts } from './accepts.js'
 
 /**
  * Scenario: several listeners with different settings.
@@ -53,13 +52,11 @@ class OpsScheme extends BaseAuthenticationHandler<object> {
 }
 
 /** Collects the server each route group is mounted on, as every route registers. */
-class Recording implements HTTPPlugin {
-  constructor(private readonly seen: Array<string | undefined>) {}
-
-  register({ server }: HTTPSetupContext): void {
+function recording(seen: Array<string | undefined>): HTTPPlugin {
+  return ({ server }) => {
     server.onRoute(route => {
       if (route.group.boundTo !== undefined) {
-        this.seen.push(route.group.boundTo)
+        seen.push(route.group.boundTo)
       }
     })
   }
@@ -71,14 +68,14 @@ const operator = { 'x-ops': 'alice:operator' }
  * Two listeners: `admin`, its router authorized behind a gate of its own and with a small body limit, and `metrics`, open and
  * serving the probes. `adminPlugin` is one more plugin on `admin`.
  */
-function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPluginFactory } = {}) {
-  return createWebApplication({ adapter: node() })
+function twoServers({ metricsPort = 0, adminPlugin }: { metricsPort?: number; adminPlugin?: HTTPPlugin } = {}) {
+  return createWebApplication({ adapter: adapter() })
     .install(Authentication(a => a.addStrategy('Ops', new OpsScheme()).default('Ops')))
     .listener('admin', l => {
       l.server(() => ({ bodyLimit: 64 * Byte, listen: listener })).use(authentication())
 
       if (adminPlugin !== undefined) {
-        l.useFn(adminPlugin)
+        l.use(adminPlugin)
       }
 
       l.mount(
@@ -171,7 +168,7 @@ describe('several listeners with different settings', () => {
   it('names on every compiled group the server serving it, for whoever reads the route table', async () => {
     const seen: Array<string | undefined> = []
     app = twoServers({
-      adminPlugin: () => new Recording(seen),
+      adminPlugin: recording(seen),
     })
 
     await app.bootstrap()
@@ -188,11 +185,11 @@ describe('several listeners with different settings', () => {
   it('stops every server on close', async () => {
     app = twoServers()
     await app.run()
-    const servers = [app.instance, ...[...app.listeners.values()].map(server => server.instance)]
+    const { main, admin, metrics } = origins()
 
     await app.close()
 
-    expect(servers.map(instance => instance.listening)).toEqual([false, false, false])
+    expect(await Promise.all([main, admin, metrics].map(accepts))).toEqual([false, false, false])
     app = undefined
   })
 
@@ -207,11 +204,12 @@ describe('several listeners with different settings', () => {
       app = twoServers({ metricsPort: port })
 
       await expect(app.run()).rejects.toMatchObject({ code: 'EADDRINUSE' })
-      const servers = [app.instance, ...[...app.listeners.values()].map(server => server.instance)]
+      expect(app.listeners.get('metrics')!.address).toBeUndefined()
+      const bound = [app.address!.origin, app.listeners.get('admin')!.address!.origin]
 
       await app.close()
 
-      expect(servers.map(instance => instance.listening)).toEqual([false, false, false])
+      expect(await Promise.all(bound.map(accepts))).toEqual([false, false])
       app = undefined
     } finally {
       await new Promise(resolve => taken.close(resolve))
@@ -219,7 +217,7 @@ describe('several listeners with different settings', () => {
   })
 
   it('refuses two listeners of one name', () => {
-    const twice = () => createWebApplication({ adapter: node() }).listener('admin').listener('admin')
+    const twice = () => createWebApplication({ adapter: adapter() }).listener('admin').listener('admin')
 
     expect(twice).toThrow(expect.objectContaining({ name: 'ErrConfiguration', code: 'ERR_CONFIGURATION' }))
     expect(twice).toThrow(/^Cannot add listener "admin": a listener named "admin" is already added/)

@@ -1,5 +1,5 @@
 import { encodeParam } from './_path.js'
-import { ErrBrewPathParam, ErrBrewPathValue } from './errors.js'
+import { ErrBrewPathParam, ErrBrewPathValue, ErrBrewQueryValue } from './errors.js'
 
 /**
  * Substitutes a path's parameters, for a path addressed by `$request`.
@@ -178,7 +178,9 @@ function afterConstraint(segment: string, open: number): number {
  * Renders the query string.
  *
  * An array becomes repeated keys, which is what the server's parser reads back as an array; `undefined` and `null`
- * are left out entirely rather than sent as the strings "undefined" and "null".
+ * are left out entirely rather than sent as the strings "undefined" and "null". A `Date` goes as its ISO 8601 text.
+ *
+ * @throws ErrBrewQueryValue - for a `Date` that holds no time.
  */
 export function buildQuery(query: unknown): string {
   if (query === undefined || query === null) {
@@ -195,18 +197,48 @@ export function buildQuery(query: unknown): string {
     if (Array.isArray(value)) {
       for (const item of value) {
         if (item !== undefined && item !== null) {
-          search.append(key, String(item))
+          search.append(key, queryText(key, item))
         }
       }
       continue
     }
 
-    search.append(key, String(value))
+    search.append(key, queryText(key, value))
   }
 
   const rendered = search.toString()
 
   return rendered === '' ? '' : `?${rendered}`
+}
+
+// A query value as it is sent: a Date as its ISO 8601 text, which String() would write in the local time zone's long
+// form.
+function queryText(key: string, value: unknown): string {
+  const time = timeOf(value)
+
+  if (time === undefined) {
+    return String(value)
+  }
+
+  if (Number.isNaN(time)) {
+    throw new ErrBrewQueryValue(key)
+  }
+
+  return new Date(time).toISOString()
+}
+
+// The time a Date holds, read through this realm's getter so a Date another realm made is read too; undefined for
+// anything else, an object that only calls itself a Date included.
+function timeOf(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined
+  }
+
+  try {
+    return Date.prototype.getTime.call(value as Date)
+  } catch {
+    return undefined
+  }
 }
 
 /** Joins the client's base URL with a request path, tolerating a slash on either side of the seam or neither. */

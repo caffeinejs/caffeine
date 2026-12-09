@@ -6,9 +6,7 @@ import {
   type HTTPPlugin,
   Router,
   type ActionResult,
-  type HTTPPluginFactory,
   type ErrorHandler,
-  type HTTPSetupContext,
   type IContext,
   type AnyRouter,
   createWebApplication,
@@ -30,13 +28,10 @@ const pages = () =>
     .get('/index.html', shellOf(dist))
     .get('/*', clientRouteOf(dist))
 
-function mounting(router: AnyRouter): HTTPPluginFactory {
-  return () =>
-    new (class implements HTTPPlugin {
-      register({ server }: HTTPSetupContext) {
-        server.mount(router)
-      }
-    })()
+function mounting(router: AnyRouter): HTTPPlugin {
+  return ({ server }) => {
+    server.mount(router)
+  }
 }
 
 @Catch(ErrHTTPNotFound)
@@ -122,7 +117,7 @@ describe('a single-page application next to the plugins an application runs in p
   // Installed before the static plugin on purpose: a raw route needs to declare nothing to be respected.
   it('respects a route a plugin mounted before it', async () => {
     app = isolated()
-      .useFn(mounting(new Router().get('/metrics').handler(() => 'up 1')))
+      .use(mounting(new Router().get('/metrics').handler(() => 'up 1')))
       .use(files())
       .mount(api(), pages()) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()

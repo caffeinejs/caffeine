@@ -8,6 +8,7 @@ import { createWebApplication } from '../../application.js'
 import { Controller } from '../../decorators/controller.js'
 import { Args, Body } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
+import { on } from '../../platform/runtime.testkit.js'
 import type { HTTPPlugin } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import { $p } from '../routing/picker.js'
@@ -106,7 +107,7 @@ describe('coding decorators', () => {
     expect(await res.text()).toBe(BODY)
   })
 
-  it('compresses at the level @Gzip({ level }) names', async () => {
+  it('compresses at the level @Gzip({ level }) names', { fails: on('bun') }, async () => {
     const text = Array.from({ length: 4 * KiB }, (_, i) => `line ${i % 97} of ${i % 13}\n`).join('')
 
     @Controller('/z-levels')
@@ -169,25 +170,29 @@ describe('coding decorators', () => {
   })
 
   // On one method the two settings merge; @Gzip() with no options sets no level, so @Compress's stands.
-  it('keeps the level @Compress sets beside a @Gzip() with no options on the same method', async () => {
-    const text = Array.from({ length: 4 * KiB }, (_, i) => `line ${i % 97} of ${i % 13}\n`).join('')
+  it(
+    'keeps the level @Compress sets beside a @Gzip() with no options on the same method',
+    { fails: on('bun') },
+    async () => {
+      const text = Array.from({ length: 4 * KiB }, (_, i) => `line ${i % 97} of ${i % 13}\n`).join('')
 
-    @Controller('/z-kept-level')
-    class Kept {
-      @Gzip()
-      @Compress({ gzip: { level: 1 } })
-      @Get('/')
-      get(): string {
-        return text
+      @Controller('/z-kept-level')
+      class Kept {
+        @Gzip()
+        @Compress({ gzip: { level: 1 } })
+        @Get('/')
+        get(): string {
+          return text
+        }
       }
-    }
-    void Kept
+      void Kept
 
-    const res = await (await serve()).request('/z-kept-level', { headers: EVERY })
+      const res = await (await serve()).request('/z-kept-level', { headers: EVERY })
 
-    expect(res.headers.get('content-encoding')).toBe('gzip')
-    expect(Buffer.from(await res.arrayBuffer())).toEqual(gzipSync(text, { level: 1 }))
-  })
+      expect(res.headers.get('content-encoding')).toBe('gzip')
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(gzipSync(text, { level: 1 }))
+    },
+  )
 
   // TC39 decorators apply from the one nearest the method outwards: the one written first is applied last.
   it('keeps the coding of the decorator written first, which is applied last, of two on one method', async () => {

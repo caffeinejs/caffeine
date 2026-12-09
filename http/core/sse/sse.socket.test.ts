@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { type IContext, Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { SSE, type SSEOptions } from './sse.js'
 
 // A producer waits on `wait()` before it writes what follows what the client has read, and the client calls `open()`
@@ -82,7 +82,7 @@ function gate(): Gate {
 async function serve(configure: (router: Router) => unknown, budget = 28 * Second) {
   const router = new Router('/sse')
   configure(router)
-  const started = createWebApplication({ adapter: node() })
+  const started = createWebApplication({ adapter: adapter() })
     .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
     .shutdown(s => s.drainDelay(0).shutdownTimeout(budget))
     .mount(router)

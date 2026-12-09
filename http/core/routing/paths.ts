@@ -133,7 +133,7 @@ export function normalizeRoutePath(path: string): string {
 }
 
 /**
- * A path compared as plain text, such as a base path, a CSRF exclusion or a middleware prefix: rooted, without a
+ * A path compared as plain text, such as a base path or a CSRF exclusion: rooted, without a
  * trailing `/`. The root is `''`.
  */
 export function normalizeLiteralPath(path: string): string {

@@ -28,6 +28,23 @@ export interface AuthenticationHandler {
   signOut(ctx: IContext, properties?: AuthenticationProperties): Promise<void>
 }
 
+/**
+ * A scheme that keeps a session, and so can be signed in to: an OAuth strategy's callback persists what it signed in
+ * through one.
+ *
+ * `persist` keeps the session for the ticket it is given, and `authenticate` returns it with the ticket's
+ * `properties.issuingScheme` and `properties.tokens` as they were persisted. Tokens are never kept where the client
+ * can read them. `revoke` ends the session.
+ */
+export interface SignInAuthenticationHandler extends AuthenticationHandler {
+  readonly signsIn: true
+}
+
+/** Whether `handler` keeps a session it can be signed in to. */
+export function isSignInHandler(handler: unknown): handler is SignInAuthenticationHandler {
+  return (handler as { signsIn?: unknown } | null | undefined)?.signsIn === true
+}
+
 export abstract class BaseAuthenticationHandler<TOptions> implements AuthenticationHandler {
   readonly #options: TOptions
 

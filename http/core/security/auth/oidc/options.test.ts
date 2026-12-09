@@ -1,4 +1,4 @@
-import { Hour, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { describe, it, expect } from 'vitest'
 
 import { ErrOIDCConfiguration } from './errors.js'
@@ -113,9 +113,7 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
 
   it('applies defaults for optional fields', () => {
     const opts = minimal().build(SCHEME)
-    // https callback -> secure -> __Host- prefixed names
-    expect(opts.sessionCookieName).toBe('__Host-oidc_OIDC_session')
-    expect(opts.sessionCookieTTL).toBe(1 * Hour)
+    // https callback -> secure -> __Host- prefixed name
     expect(opts.stateCookieName).toBe('__Host-oidc_OIDC_state')
     expect(opts.defaultRedirectPath).toBe('/')
     expect(opts.roleClaimType).toBe('roles')
@@ -128,6 +126,19 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
     expect(opts.showPii).toBe(false)
     // Secure by default: the callbackURL above is https.
     expect(opts.secureCookie).toBe(true)
+  })
+
+  it('defaults saveTokens to false and leaves signInScheme unset', () => {
+    const opts = minimal().build(SCHEME)
+    expect(opts.saveTokens).toBe(false)
+    expect(opts.signInScheme).toBeUndefined()
+  })
+
+  // Signing in the application's own user needs a user provider that can find them: never on by default.
+  it("signs in the provider's user unless localUsers is turned on", () => {
+    expect(minimal().build(SCHEME).localUsers).toBe(false)
+    expect(minimal().localUsers().build(SCHEME).localUsers).toBe(true)
+    expect(minimal().localUsers(false).build(SCHEME).localUsers).toBe(false)
   })
 
   describe('sessionSecret strength', () => {
@@ -179,28 +190,24 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
   })
 
   describe('__Host- cookie prefix', () => {
-    it('uses __Host- names when the cookie is secure', () => {
+    it('uses a __Host- name when the cookie is secure', () => {
       const opts = minimal().build(SCHEME)
-      expect(opts.sessionCookieName).toBe('__Host-oidc_OIDC_session')
       expect(opts.stateCookieName).toBe('__Host-oidc_OIDC_state')
     })
 
-    it('falls back to unprefixed names over http, where __Host- is illegal', () => {
+    it('falls back to an unprefixed name over http, where __Host- is illegal', () => {
       const opts = minimal().callbackURL('http://localhost:3000/cb').build(SCHEME)
-      expect(opts.sessionCookieName).toBe('__oidc_OIDC_session')
       expect(opts.stateCookieName).toBe('__oidc_OIDC_state')
     })
 
-    it('honours explicit cookie names', () => {
-      const opts = minimal().sessionCookieName('sess').stateCookieName('st').build(SCHEME)
-      expect(opts.sessionCookieName).toBe('sess')
+    it('honours an explicit cookie name', () => {
+      const opts = minimal().stateCookieName('st').build(SCHEME)
       expect(opts.stateCookieName).toBe('st')
     })
 
     // `__Host-` refuses a Domain, so a cookie given one keeps the Secure guarantee under `__Secure-` instead.
-    it('uses __Secure- names when the cookies are given a domain', () => {
+    it('uses a __Secure- name when the cookie is given a domain', () => {
       const opts = minimal().cookieDomain('example.com').build(SCHEME)
-      expect(opts.sessionCookieName).toBe('__Secure-oidc_OIDC_session')
       expect(opts.stateCookieName).toBe('__Secure-oidc_OIDC_state')
     })
   })
@@ -210,13 +217,13 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
     it.each<[string, (o: OIDCAuthenticationOptionsBuilder) => OIDCAuthenticationOptionsBuilder, string]>([
       [
         'an explicit "__Host-" name without Secure',
-        o => o.secureCookie(false).sessionCookieName('__Host-sess'),
-        'sessionCookieName "__Host-sess": a "__Host-" cookie needs Secure',
+        o => o.secureCookie(false).stateCookieName('__Host-st'),
+        'stateCookieName "__Host-st": a "__Host-" cookie needs Secure',
       ],
       [
         'an explicit "__Host-" name with a domain',
-        o => o.sessionCookieName('__Host-sess').cookieDomain('example.com'),
-        'sessionCookieName "__Host-sess": a "__Host-" cookie needs',
+        o => o.stateCookieName('__Host-st').cookieDomain('example.com'),
+        'stateCookieName "__Host-st": a "__Host-" cookie needs',
       ],
       [
         'a state name a header cannot carry',
@@ -226,17 +233,12 @@ describe('OIDCAuthenticationOptionsBuilder.build(SCHEME)', () => {
       [
         'partitioned cookies without Secure',
         o => o.secureCookie(false).cookiePartitioned(),
-        'sessionCookieName "__oidc_OIDC_session": Partitioned needs Secure',
+        'stateCookieName "__oidc_OIDC_state": Partitioned needs Secure',
       ],
       [
         'a domain a header cannot carry',
         o => o.cookieDomain('bad domain'),
-        'sessionCookieName "__Secure-oidc_OIDC_session": its Domain is not a valid domain name',
-      ],
-      [
-        'a session under one second',
-        o => o.sessionCookieTTL(500 * Millisecond),
-        'sessionCookieTTL must be a finite Duration of at least 1s, got "500ms"',
+        'stateCookieName "__Secure-oidc_OIDC_state": its Domain is not a valid domain name',
       ],
     ])('%s', (_what, configure, message) => {
       expect(() => configure(minimal()).build(SCHEME)).toThrow(`Cannot configure OIDC: ${message}`)

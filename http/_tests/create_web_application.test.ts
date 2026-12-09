@@ -12,12 +12,10 @@ import { describe, it, expect } from 'vitest'
 import { createWebApplication } from '../application.js'
 import { authentication } from '../core/security/security.js'
 import { Controller, Get, Authentication, Authorization, Guards, type HTTPPlugin } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
-/** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin implements HTTPPlugin {
-  register(): void {}
-}
+/** A plugin that does nothing. */
+const noopPlugin: HTTPPlugin = () => {}
 
 describe('createWebApplication default form', () => {
   it('builds a working app with no adapter factory', async () => {
@@ -30,7 +28,7 @@ describe('createWebApplication default form', () => {
     }
     void [DefaultAppController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/default-app/data')
@@ -49,7 +47,7 @@ describe('createWebApplication default form', () => {
     void [DefaultContainerController]
 
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
     await app.bootstrap()
 
     expect(app.container).toBe(container)
@@ -75,7 +73,7 @@ describe('createWebApplication default form', () => {
       },
     }
 
-    const app = createWebApplication({ adapter: node() }).install(probe)
+    const app = createWebApplication({ adapter: adapter() }).install(probe)
     await app.bootstrap()
 
     expect(app.container.getOptional(kProbe)).toEqual({ value: 'hello' })
@@ -86,7 +84,7 @@ describe('configuring a started web application', () => {
   // The HTTP-only methods are refused the same way the shared ones are: once `bootstrap()` has read the feature
   // list, a server port or an authentication scheme written afterwards would never take effect.
   it('refuses server, authentication, guards and plugin configuration once bootstrap() has run', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     expect(() => app.server(() => ({}))).toThrow(ErrApplicationStarted)
@@ -95,6 +93,6 @@ describe('configuring a started web application', () => {
     )
     expect(() => app.install(Authorization(a => a.requireAuthenticatedByDefault()))).toThrow(ErrApplicationStarted)
     expect(() => app.install(Guards(() => undefined))).toThrow(ErrApplicationStarted)
-    expect(() => app.use(new NoopPlugin())).toThrow(ErrApplicationStarted)
+    expect(() => app.use(noopPlugin)).toThrow(ErrApplicationStarted)
   })
 })

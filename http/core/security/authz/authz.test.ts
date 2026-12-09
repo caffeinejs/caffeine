@@ -13,7 +13,7 @@ import {
   Authentication,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * What the authorization builder refuses. No controller is declared here, routers only: a controller registers
@@ -82,7 +82,7 @@ describe('AuthorizationBuilder — two handlers for one requirement kind', () =>
     const container = new CaffeineIoC()
     container.bind(AdmitsEveryRole, t => t.toSelf().lifetime(Scopes.SINGLETON).extends(AuthzRequirementHandler))
 
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
       .install(Authentication(auth => auth.addStrategy('Never', new NeverAuthenticates())))
       .use(authentication())
       .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true })))

@@ -14,11 +14,11 @@ function isStrategy(value: RetryPolicy | RetryStrategy): value is RetryStrategy 
  *
  * ```ts
  * @KafkaListener({ topic: 'orders' })
- * @KafkaRetry({ attempts: 3, backoff: { type: 'exponential', delay: 500 } })   // blocking
+ * @KafkaRetry({ attempts: 3, backoff: { type: 'exponential', delay: 500 * Millisecond } })   // blocking
  * onOrder(order: Order) { ... }
  *
  * @KafkaListener({ topic: 'emails' })
- * @KafkaRetry(retryTopics({ attempts: 4, backoff: { type: 'fixed', delay: 1000 } }))   // non-blocking
+ * @KafkaRetry(retryTopics({ attempts: 4, backoff: { type: 'fixed', delay: 1 * Second } }))   // non-blocking
  * onEmail(email: Email) { ... }
  * ```
  */

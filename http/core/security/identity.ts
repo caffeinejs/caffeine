@@ -11,12 +11,18 @@ export class Identity {
   readonly #authenticated: boolean
   readonly #roleClaimType: string
   readonly #claims: readonly Claim[]
+  readonly #securityStamp: string | undefined
 
+  /**
+   * @param securityStamp - The `securityStamp` of the user record the identity was built from, as
+   * `buildCredentialPrincipal` sets it. Kept apart from the claims, so enumerating them never discloses it.
+   */
   constructor(
     authenticationType: string,
     authenticated: boolean,
     claims: Claim[] = [],
     roleClaimType: string = 'roles',
+    securityStamp?: string,
   ) {
     this.#authenticationType = authenticationType
     this.#authenticated = authenticated
@@ -24,6 +30,7 @@ export class Identity {
     // handed to authorization.
     this.#claims = Object.freeze([...claims])
     this.#roleClaimType = roleClaimType
+    this.#securityStamp = securityStamp
   }
 
   get authenticationType(): string {
@@ -42,6 +49,11 @@ export class Identity {
     return this.#roleClaimType
   }
 
+  /** The `securityStamp` of the user record the identity was built from; none for one a scheme built from a credential. */
+  get securityStamp(): string | undefined {
+    return this.#securityStamp
+  }
+
   /** This identity with `claims` added after the ones it holds. */
   withClaims(...claims: Claim[]): Identity {
     return this.#with([...this.#claims, ...claims])
@@ -53,7 +65,7 @@ export class Identity {
   }
 
   #with(claims: Claim[]): Identity {
-    return new Identity(this.#authenticationType, this.#authenticated, claims, this.#roleClaimType)
+    return new Identity(this.#authenticationType, this.#authenticated, claims, this.#roleClaimType, this.#securityStamp)
   }
 }
 

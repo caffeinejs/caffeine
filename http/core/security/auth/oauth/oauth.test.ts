@@ -2,10 +2,16 @@ import { Hour, Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
-import type { RemoteAuthenticationTokens } from '../internal/remote/remote.js'
+import { Claim, Identity, Principal } from '../../identity.js'
+import { securityStampOf } from '../credentials/security_stamp.js'
+import { type CredentialUser, UserProvider } from '../credentials/user_provider.js'
+import { ErrAuthConfiguration } from '../errors.js'
+import { ErrOAuthCallback } from '../internal/remote/errors.js'
 import { decodeState, encodeState, type RemoteAuthenticationState } from '../internal/remote/state_store.js'
+import { MemoryRememberMeTokenStore, wireSignIn } from '../sign_in.testkit.js'
+import { AuthenticationTicket, type RemoteAuthenticationTokens } from '../ticket.js'
 import { OAuth2AuthenticationHandler } from './oauth.js'
-import type { OAuth2AuthenticationOptions } from './options.js'
+import { OAuth2AuthenticationOptionsBuilder, type OAuth2AuthenticationOptions } from './options.js'
 
 const SESSION_SECRET = 'oauth2-test-secret-at-least-32-chars!!'
 const SCHEME = 'Provider'
@@ -209,6 +215,7 @@ describe('OAuth2AuthenticationHandler', () => {
       )
 
       const handler = new OAuth2AuthenticationHandler(SCHEME, options({ defaultRedirectPath: '/home' }))
+      wireSignIn(handler)
       const started = makeCtx({ headers: NAVIGATION })
       await handler.challenge(started.ctx, { redirectURI: 42 as unknown as string })
 
@@ -316,6 +323,7 @@ describe('OAuth2AuthenticationHandler', () => {
       )
 
       const handler = new OAuth2AuthenticationHandler(SCHEME, options())
+      wireSignIn(handler)
       const started = makeCtx({ query: { returnTo: '/api/me' } })
       await handler.startSignIn(started.ctx)
 
@@ -422,6 +430,7 @@ describe('OAuth2AuthenticationHandler', () => {
     }
 
     async function signIn(handler: OAuth2AuthenticationHandler): Promise<void> {
+      wireSignIn(handler)
       const { ctx } = makeCtx({
         cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
         query: { code: 'c', state: 'st' },
@@ -484,6 +493,7 @@ describe('OAuth2AuthenticationHandler', () => {
     async function tokensOf(overrides: Partial<OAuth2AuthenticationOptions> = {}) {
       const onTokenValidated = vi.fn()
       const handler = new OAuth2AuthenticationHandler(SCHEME, options({ ...overrides, onTokenValidated }))
+      wireSignIn(handler)
       const { ctx } = makeCtx({
         cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
         query: { code: 'c', state: 'st' },
@@ -515,7 +525,88 @@ describe('OAuth2AuthenticationHandler', () => {
     })
   })
 
+  describe('onTicketReceived of the public builder', () => {
+    it('signs in the replacement ticket an asynchronous hook returns, and hands the hook the provider tokens', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(url.endsWith('/token') ? { access_token: 'the-access-token' } : { id: 'u1' }),
+        })),
+      )
+      const replacement = new AuthenticationTicket(
+        new Principal(true, new Identity('App', true, [new Claim('sub', 'app-user-1', 'app')])),
+        'Cookie',
+      )
+      const received: RemoteAuthenticationTokens[] = []
+      const built = new OAuth2AuthenticationOptionsBuilder()
+        .clientID('client id')
+        .clientSecret('secret')
+        .sessionSecret(SESSION_SECRET)
+        .callbackURL('https://app.example.com/auth/provider')
+        .authorizationEndpoint(`${PROVIDER}/authorize`)
+        .tokenEndpoint(`${PROVIDER}/token`)
+        .userInfoEndpoint(`${PROVIDER}/me`)
+        .subjectClaim('id')
+        .stateCookieName(STATE_COOKIE)
+        .onTicketReceived(async (_ctx, _ticket, tokens) => {
+          received.push(tokens)
+          return replacement
+        })
+        .build(SCHEME)
+      const handler = new OAuth2AuthenticationHandler(SCHEME, built)
+      const { service, cookie } = wireSignIn(handler)
+      const callback = makeCtx({
+        cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
+        query: { code: 'c', state: 'st' },
+      })
+
+      await handler.processCallback(callback.ctx)
+
+      expect(received.map(tokens => tokens.accessToken)).toEqual(['the-access-token'])
+      const session = (callback.cookie.mock.calls as Array<[string, string]>).find(
+        ([name]) => name === cookie.options.cookieName,
+      )!
+      const result = await service.authenticate(makeCtx({ cookies: { [session[0]]: session[1] } }).ctx, 'Cookie')
+      expect(result.ticket!.principal.findFirst('sub')?.value).toBe('app-user-1')
+    })
+  })
+
   describe('the subject claim', () => {
+    // The subject is the key a user is recognized by: in a session, a remember-me series, a provider-login link. One
+    // that cannot be written down exactly would let two provider accounts share it.
+    it.each([
+      ['a structured value', { id: { tenant: 't', user: 'u' } }],
+      ['a number past the range JSON keeps exact', { id: Number.MAX_SAFE_INTEGER + 1 }],
+      ['a fractional number', { id: 1.5 }],
+    ])('refuses %s as the identifier, and signs nobody in', async (_name, userInfo) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(url.endsWith('/token') ? { access_token: 'at' } : userInfo),
+        })),
+      )
+      const handler = new OAuth2AuthenticationHandler(SCHEME, options())
+      const { cookie } = wireSignIn(handler)
+      const callback = makeCtx({
+        cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
+        query: { code: 'c', state: 'st' },
+      })
+
+      const failure = await handler.processCallback(callback.ctx).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+
+      expect(failure).toBeInstanceOf(ErrOAuthCallback)
+      expect((callback.cookie.mock.calls as Array<[string]>).map(([name]) => name)).not.toContain(
+        cookie.options.cookieName,
+      )
+    })
+
     // A provider that numbers its users. Every reader of `sub` takes a string: a refresh token's subject, a
     // remember-me series, `hasClaim('sub', '583231')`.
     it('is a string, as the ticket subject is, when the provider sends a number', async () => {
@@ -532,6 +623,7 @@ describe('OAuth2AuthenticationHandler', () => {
         SCHEME,
         options({ claimActions: { map: { followers: 'followers' } } }),
       )
+      const { service, cookie } = wireSignIn(handler)
       const callback = makeCtx({
         cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
         query: { code: 'c', state: 'st' },
@@ -539,14 +631,166 @@ describe('OAuth2AuthenticationHandler', () => {
       await handler.processCallback(callback.ctx)
 
       const session = (callback.cookie.mock.calls as Array<[string, string]>).find(
-        ([name]) => name === handler.sessionCookieName,
+        ([name]) => name === cookie.options.cookieName,
       )!
-      const result = await handler.authenticate(makeCtx({ cookies: { [session[0]]: session[1] } }).ctx)
+      const result = await service.authenticate(makeCtx({ cookies: { [session[0]]: session[1] } }).ctx, 'Cookie')
 
       expect(result.ticket!.principal.findFirst('sub')?.value).toBe('583231')
       expect(result.ticket!.principal.hasClaim('sub', '583231')).toBe(true)
       // Only the identifier: a number that is a number stays one.
       expect(result.ticket!.principal.findFirst('followers')?.value).toBe(12)
+    })
+  })
+
+  describe('localUsers', () => {
+    const linked: CredentialUser = { id: 'app-7', securityStamp: 'stamp-7', claims: [new Claim('roles', 'admin', '')] }
+
+    class Users extends UserProvider {
+      linkedTo: string | null = 'u1'
+      findByIdentifier = vi.fn(() => null)
+      override findById = vi.fn((id: string) => (id === 'app-7' ? linked : null))
+      override findByLogin = vi.fn((scheme: string, subject: string) =>
+        scheme === SCHEME && subject === this.linkedTo ? linked : null,
+      )
+    }
+
+    function stubProvider(): void {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => ({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve(
+              url.endsWith('/token') ? { access_token: 'at' } : { id: 'u1', login: 'octo', security_stamp: 'forged' },
+            ),
+        })),
+      )
+    }
+
+    async function callback(
+      overrides: Partial<OAuth2AuthenticationOptions>,
+      wire: Parameters<typeof wireSignIn>[1] = {},
+    ) {
+      stubProvider()
+      const onTicketReceived = vi.fn(overrides.onTicketReceived)
+      const onFail = vi.fn()
+      const handler = new OAuth2AuthenticationHandler(
+        SCHEME,
+        options({
+          claimActions: { map: { login: 'login', security_stamp: 'security_stamp' } },
+          roleClaimType: 'groups',
+          ...overrides,
+          onTicketReceived,
+          onFail,
+        }),
+      )
+      const { service, cookie } = wireSignIn(handler, wire)
+      const sent = makeCtx({
+        cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
+        query: { code: 'c', state: 'st' },
+      })
+      const failure = await handler.processCallback(sent.ctx).then(
+        () => undefined,
+        (e: unknown) => e,
+      )
+      const set = Object.fromEntries(sent.cookie.mock.calls as Array<[string, string]>)
+      const session = async () => {
+        const name = cookie.options.cookieName!
+        return service.authenticate(makeCtx({ cookies: { [name]: set[name]! } }).ctx, 'Cookie')
+      }
+
+      return { failure, onFail, onTicketReceived, set, cookie, service, session }
+    }
+
+    // The application's own user, as password sign-in would give it: nothing the provider said about them.
+    it('signs in the linked application user', async () => {
+      const users = new Users()
+      const { failure, onTicketReceived, session } = await callback({ localUsers: true }, { users })
+
+      expect(failure).toBeUndefined()
+      const { principal, properties } = (await session()).ticket!
+      expect(principal.findFirst('sub')?.value).toBe('app-7')
+      expect(principal.identities.map(i => i.authenticationType)).toEqual([SCHEME])
+      expect(securityStampOf(principal)).toBe('stamp-7')
+      // Its roles are read as password sign-in reads them, not with the strategy's `groups`.
+      expect(principal.isInRole('admin')).toBe(true)
+      expect(principal.findFirst('login')).toBeUndefined()
+      expect(users.findByLogin).toHaveBeenCalledWith(SCHEME, 'u1')
+      expect(onTicketReceived.mock.calls[0]![3]).toBe(linked)
+      // Revocable by what the provider calls the user, though it signs in under the application's id.
+      expect(properties?.loginSubject).toBe('u1')
+    })
+
+    // A provider cannot claim to have come from a user record: a field named like a stamp stays a claim.
+    it("signs in the provider's user when none is linked, with no stamp whatever it sent", async () => {
+      const users = new Users()
+      users.linkedTo = null
+      const { failure, onTicketReceived, session } = await callback({ localUsers: true }, { users })
+
+      expect(failure).toBeUndefined()
+      const { principal, properties } = (await session()).ticket!
+      expect(principal.findFirst('sub')?.value).toBe('u1')
+      expect(principal.findFirst('login')?.value).toBe('octo')
+      expect(securityStampOf(principal)).toBeUndefined()
+      expect(onTicketReceived.mock.calls[0]![3]).toBeNull()
+      expect(properties?.loginSubject).toBe('u1')
+    })
+
+    it('looks no user up when off, and takes no stamp from the provider', async () => {
+      const users = new Users()
+      const { failure, onTicketReceived, session } = await callback({}, { users })
+
+      expect(failure).toBeUndefined()
+      expect(users.findByLogin).not.toHaveBeenCalled()
+      expect(onTicketReceived.mock.calls[0]![3]).toBeUndefined()
+      expect(securityStampOf((await session()).ticket!.principal)).toBeUndefined()
+    })
+
+    it('fails the callback when no user provider was given to the strategy', async () => {
+      const { failure, onFail } = await callback({ localUsers: true })
+
+      expect(failure).toBeInstanceOf(ErrAuthConfiguration)
+      expect((failure as ErrAuthConfiguration).code).toBe('ERR_AUTH_CONFIGURATION')
+      expect(onFail.mock.calls[0]![1]).toBe(failure)
+    })
+
+    describe('with durable remember-me', () => {
+      const persistent = (_ctx: IContext, t: AuthenticationTicket) =>
+        new AuthenticationTicket(t.principal, t.scheme, { isPersistent: true })
+
+      it('remembers the linked user, and restores them from the remember-me cookie alone', async () => {
+        const store = new MemoryRememberMeTokenStore()
+        const { failure, set, cookie, service } = await callback(
+          { localUsers: true, onTicketReceived: persistent },
+          { users: new Users(), remember: store },
+        )
+
+        expect(failure).toBeUndefined()
+        expect([...store.records.values()].map(r => [r.subject, r.securityStamp])).toEqual([['app-7', 'stamp-7']])
+        const remember = cookie.options.rememberMeCookieName!
+        const restored = await service.authenticate(makeCtx({ cookies: { [remember]: set[remember]! } }).ctx, 'Cookie')
+        expect(restored.ticket!.principal.findFirst('sub')?.value).toBe('app-7')
+      })
+
+      // The provider's subject is no user id of the application: remembered by it, the browser could come back as
+      // whichever local user shares it.
+      it("refuses to remember the provider's user, and signs nobody in", async () => {
+        const store = new MemoryRememberMeTokenStore()
+        const users = new Users()
+        users.linkedTo = null
+        const { failure, onFail, set, cookie } = await callback(
+          { localUsers: true, onTicketReceived: persistent },
+          { users, remember: store },
+        )
+
+        expect(failure).toBeInstanceOf(ErrAuthConfiguration)
+        expect((failure as ErrAuthConfiguration).code).toBe('ERR_AUTH_CONFIGURATION')
+        expect(onFail.mock.calls[0]![1]).toBe(failure)
+        expect(store.records.size).toBe(0)
+        expect(set[cookie.options.cookieName!]).toBeUndefined()
+        expect(set[cookie.options.rememberMeCookieName!]).toBeUndefined()
+      })
     })
   })
 
@@ -581,12 +825,16 @@ describe('OAuth2AuthenticationHandler', () => {
       return requested
     }
 
-    async function callbackOf(request: AbortController) {
+    async function callbackMocks(request: AbortController) {
       return makeCtx({
         signal: request.signal,
         cookies: { [`${STATE_COOKIE}.st`]: await sealed({}) },
         query: { code: 'c', state: 'st' },
-      }).ctx
+      })
+    }
+
+    async function callbackOf(request: AbortController) {
+      return (await callbackMocks(request)).ctx
     }
 
     it.each(['token', 'userinfo'] as const)(
@@ -673,9 +921,11 @@ describe('OAuth2AuthenticationHandler', () => {
           reached()
         })
       const handler = new OAuth2AuthenticationHandler(SCHEME, options({ enrichUserInfo }))
+      const { cookie } = wireSignIn(handler)
       const request = new AbortController()
 
-      const outcome = handler.processCallback(await callbackOf(request))
+      const callback = await callbackMocks(request)
+      const outcome = expect(handler.processCallback(callback.ctx)).rejects.toBe(LEFT)
       await hookRan
       expect(received).toBeInstanceOf(AbortSignal)
       expect(received!.aborted).toBe(false)
@@ -685,6 +935,10 @@ describe('OAuth2AuthenticationHandler', () => {
       expect(received!.aborted).toBe(true)
       expect(received!.reason).toBe(LEFT)
       await outcome
+
+      expect((callback.cookie.mock.calls as Array<[string]>).map(([name]) => name)).not.toContain(
+        cookie.options.cookieName,
+      )
     })
   })
 })

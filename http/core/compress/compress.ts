@@ -1,7 +1,7 @@
 import { KiB, type ByteSize } from '@caffeinejs/std/bytes'
 
 import type { IContext } from '../../context.js'
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { appendVary } from '../../vary.js'
 import type { ErrConfiguration } from '../error/common.js'
 import type { SendPayload } from '../lifecycle/lifecycle.js'
@@ -155,14 +155,12 @@ export class CompressionBuilder {
  * neither an object nor a boolean.
  */
 export function compression<C = unknown>(configure?: HTTPPluginConfigurer<CompressionBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new CompressionBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new CompressionBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      return new CompressionPlugin(builder[kBuild]()).register(context)
-    },
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    return compressionPlugin(builder[kBuild]())(context)
   }
 }
 
@@ -196,20 +194,12 @@ interface ResolvedCompression {
   readonly compressible: (type: string) => boolean
 }
 
-class CompressionPlugin implements HTTPPlugin {
+function compressionPlugin(config: CompressionConfig): HTTPPlugin {
+  const own = resolve(config, 'build compression()', false)
   // What a route's `compression` option is written over.
-  readonly #options: CompressionConfig
-  readonly #own: ResolvedCompression
+  const options = settingsOf(own)
 
-  constructor(config: CompressionConfig) {
-    this.#own = resolve(config, 'build compression()', false)
-    this.#options = settingsOf(this.#own)
-  }
-
-  register(context: HTTPSetupContext): void {
-    const own = this.#own
-    const options = this.#options
-
+  return context => {
     context.server.onRoute(route => {
       const where = `serve "${route.methods.join('|')} ${route.url}"`
 

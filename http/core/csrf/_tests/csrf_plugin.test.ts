@@ -27,8 +27,8 @@ import {
   type WebApplication,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../../security/security.js'
 import { csrf } from '../csrf.js'
 
@@ -135,7 +135,7 @@ describe('csrf()', () => {
 
   describe('at start-up', () => {
     it('refuses a trusted origin that is not one, naming it', async () => {
-      const app = createWebApplication({ adapter: node() }).use(
+      const app = createWebApplication({ adapter: adapter() }).use(
         csrf(c => c.trustedOrigins('https://admin.example/app')),
       )
       close = () => app.close().catch(() => undefined)
@@ -149,7 +149,7 @@ describe('csrf()', () => {
     // Every declared path gets a missing leading "/": the exclusion covers the route it names.
     it('adds a missing leading slash to an excluded path', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('webhooks')))
           .mount(new Router('/webhooks').post('/x', ok)),
       )
@@ -159,7 +159,7 @@ describe('csrf()', () => {
 
     // A path is matched after the base path is taken off, so one written from the base path would match nothing.
     it('refuses an excluded path written from the base path, naming the path to write instead', async () => {
-      const app = createWebApplication({ adapter: node() }).use(csrf(c => c.exclude('~/webhooks')))
+      const app = createWebApplication({ adapter: adapter() }).use(csrf(c => c.exclude('~/webhooks')))
       close = () => app.close().catch(() => undefined)
 
       await expect(app.bootstrap()).rejects.toMatchObject({
@@ -170,7 +170,7 @@ describe('csrf()', () => {
 
     // Without its "~", "~/" is the root, which is refused too: the advice is the root's own, not to write "/".
     it('refuses "~/" with what to do instead of excluding every route', async () => {
-      const app = createWebApplication({ adapter: node() }).use(csrf(c => c.exclude('~/')))
+      const app = createWebApplication({ adapter: adapter() }).use(csrf(c => c.exclude('~/')))
       close = () => app.close().catch(() => undefined)
 
       const err = (await app.bootstrap().catch((failure: unknown) => failure)) as Error
@@ -188,7 +188,7 @@ describe('csrf()', () => {
       ['written in code', (c: CSRFBuilder) => c.exclude('/')],
       ['read from the configuration', (c: CSRFBuilder) => c.config({ exclude: ['/'] })],
     ])('refuses to exclude "/", %s, which would leave every route unprotected', async (_label, configure) => {
-      const app = createWebApplication({ adapter: node() }).use(csrf(configure))
+      const app = createWebApplication({ adapter: adapter() }).use(csrf(configure))
       close = () => app.close().catch(() => undefined)
 
       await expect(app.bootstrap()).rejects.toMatchObject({
@@ -202,7 +202,7 @@ describe('csrf()', () => {
       const logged: Array<Record<string, unknown>> = []
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .logger(b => b.use(warnTo(logged)))
           .use(csrf(c => c.enabled(false).name('api')))
           .mount(echo()),
@@ -219,7 +219,7 @@ describe('csrf()', () => {
     // what the other's exclusion lets through.
     it('registers a second plugin under the same name, and both check a request', async () => {
       const twice = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/a')))
           .use(csrf(c => c.exclude('/b')))
           .mount(new Router('/a').post('/', ok), new Router('/b').post('/', ok), new Router('/c').post('/', ok)),
@@ -235,7 +235,7 @@ describe('csrf()', () => {
 
   describe('on the application server', () => {
     it('lets a same-origin request through, and sets no cookie doing so', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
       const res = await post(app, '/echo', SAME_ORIGIN)
 
       expect(res.status).toBe(200)
@@ -243,28 +243,28 @@ describe('csrf()', () => {
     })
 
     it('refuses a cross-site request with a 403 that names no origin', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       await expectRefused(await post(app, '/echo', CROSS_SITE))
     })
 
     // A sibling subdomain is where a cookie-tossing or a compromised blog lives.
     it('refuses a same-site request', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', SAME_SITE)).status).toBe(403)
     })
 
     // Neither header is a client that is no browser, carrying no cookies of a victim: let through, as Go does.
     it('lets a request through that carries neither Sec-Fetch-Site nor Origin', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', CURL)).status).toBe(200)
       expect((await post(app, '/echo')).status).toBe(200)
     })
 
     it('judges a browser without Fetch Metadata by its Origin against the host', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await post(app, '/echo', oldBrowser('http://localhost'))).status).toBe(200)
       expect((await post(app, '/echo', oldBrowser('https://evil.example'))).status).toBe(403)
@@ -274,7 +274,7 @@ describe('csrf()', () => {
     // A safe method changes nothing, so a cross-site GET is a link, and HEAD and OPTIONS are what a browser sends
     // before a request, not the request.
     it('never refuses a safe method', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
 
       expect((await app.request('/echo', { headers: CROSS_SITE })).status).toBe(200)
       expect((await app.request('/echo', { method: 'HEAD', headers: CROSS_SITE })).status).toBe(200)
@@ -283,7 +283,7 @@ describe('csrf()', () => {
 
     // A URL nothing matched is not a route: there is nothing to protect, and it answers as it always did.
     it('leaves a URL no route matched to the not-found handler', async () => {
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
       const res = await post(app, '/nothing-here', CROSS_SITE)
 
       expect(res.status).toBe(404)
@@ -292,7 +292,7 @@ describe('csrf()', () => {
 
     it('lets a cross-site request through from a trusted origin, on an exact match', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustedOrigins('https://admin.example')))
           .mount(echo()),
       )
@@ -304,7 +304,7 @@ describe('csrf()', () => {
 
     it('registers nothing when turned off', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.enabled(false)))
           .mount(echo()),
       )
@@ -327,7 +327,7 @@ describe('csrf()', () => {
         .build().config
 
       const configured = await ready(
-        createWebApplication({ adapter: node(), config: conf })
+        createWebApplication({ adapter: adapter(), config: conf })
           .use(csrf((c, { config }) => c.config(config.app.csrf)))
           .mount(echo()),
       )
@@ -335,7 +335,7 @@ describe('csrf()', () => {
       await close?.()
 
       const overridden = await ready(
-        createWebApplication({ adapter: node(), config: conf })
+        createWebApplication({ adapter: adapter(), config: conf })
           .use(csrf((c, { config }) => c.config(config.app.csrf).trustedOrigins('https://other.example')))
           .mount(echo()),
       )
@@ -345,7 +345,7 @@ describe('csrf()', () => {
 
       // A check is code, never configuration: the block's list and the check both stand.
       const checked = await ready(
-        createWebApplication({ adapter: node(), config: conf })
+        createWebApplication({ adapter: adapter(), config: conf })
           .use(
             csrf((c, { config }) =>
               c.config(config.app.csrf).trustOrigin((_ctx, { hostname }) => hostname === 'partner.example'),
@@ -364,12 +364,12 @@ describe('csrf()', () => {
     // The host an Origin is compared with is the one the server trusts: a forwarding header counts only under
     // `trustProxy`, or a client could name the host it would like to be compared with.
     it('compares the Origin with the forwarded host only under trustProxy', async () => {
-      const bare = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const bare = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
       expect((await post(bare, '/echo', forwarded('https://proxied.example', 'proxied.example'))).status).toBe(403)
       await close?.()
 
       const trusting = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: true }))
           .use(csrf())
           .mount(echo()),
@@ -381,12 +381,12 @@ describe('csrf()', () => {
     it('refuses an http: Origin on a request a trusted proxy says came over HTTPS', async () => {
       const downgrade = { origin: 'http://localhost', 'x-forwarded-proto': 'https' }
 
-      const bare = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(echo()))
+      const bare = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(echo()))
       expect((await post(bare, '/echo', downgrade)).status).toBe(200)
       await close?.()
 
       const trusting = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: true }))
           .use(csrf())
           .mount(echo()),
@@ -398,7 +398,7 @@ describe('csrf()', () => {
     it('reads the scheme a trusted proxy wrote, in any case', async () => {
       const proxied = (origin: string, host: string) => ({ origin, host, 'x-forwarded-proto': 'HTTPS' })
       const trusting = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: true }))
           .use(csrf())
           .mount(echo()),
@@ -426,7 +426,7 @@ describe('csrf()', () => {
       }
       void [HooksController]
 
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()))
 
       expect((await post(app, '/csrf-exempt-method/hook', CROSS_SITE)).status).toBe(200)
       expect((await post(app, '/csrf-exempt-method/guarded', CROSS_SITE)).status).toBe(403)
@@ -448,7 +448,7 @@ describe('csrf()', () => {
       }
       void [WebhooksController]
 
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()))
 
       expect((await post(app, '/csrf-exempt-class/stripe', CROSS_SITE)).status).toBe(200)
       expect((await post(app, '/csrf-exempt-class/github', CROSS_SITE)).status).toBe(200)
@@ -473,7 +473,7 @@ describe('csrf()', () => {
       }
       void [ReceiverController]
 
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()))
 
       expect((await post(app, '/csrf-exempt-but-one/deliveries', CROSS_SITE)).status).toBe(200)
       expect((await post(app, '/csrf-exempt-but-one/secret', CROSS_SITE)).status).toBe(403)
@@ -496,7 +496,7 @@ describe('csrf()', () => {
       void [SettingsController]
 
       const app = await ready(
-        createWebApplication({ adapter: node() }).use(csrf(c => c.exclude('/csrf-excluded-but-one'))),
+        createWebApplication({ adapter: adapter() }).use(csrf(c => c.exclude('/csrf-excluded-but-one'))),
       )
 
       expect((await post(app, '/csrf-excluded-but-one/provider', CROSS_SITE)).status).toBe(200)
@@ -513,7 +513,7 @@ describe('csrf()', () => {
         .handler(ok)
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/hooks')))
           .mount(hooks),
       )
@@ -530,7 +530,7 @@ describe('csrf()', () => {
         .config({ csrf: { exempt: false } })
         .handler(ok)
 
-      const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(hooks, echo()))
+      const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(hooks, echo()))
 
       expect((await post(app, '/hooks/open', CROSS_SITE)).status).toBe(200)
       expect((await post(app, '/hooks/closed', CROSS_SITE)).status).toBe(403)
@@ -545,7 +545,7 @@ describe('csrf()', () => {
       const wild = new Router('/catch').post('/*', ok)
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/webhooks', '/catch/webhooks')))
           .mount(hooks, near, wild),
       )
@@ -568,7 +568,7 @@ describe('csrf()', () => {
 
     it('lets through what a check trusts, from a browser with or without Fetch Metadata', async () => {
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustedOrigins('https://admin.example').trustOrigin(subdomains)))
           .mount(echo()),
       )
@@ -583,7 +583,7 @@ describe('csrf()', () => {
     it('asks nothing about a request the rules let through', async () => {
       const asked: unknown[] = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(
             csrf(c =>
               c
@@ -615,7 +615,7 @@ describe('csrf()', () => {
     it('never lets through Origin: null, a malformed origin or a downgrade, whatever a check answers', async () => {
       const asked: unknown[] = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .server(() => ({ trustProxy: true }))
           .use(
             csrf(c =>
@@ -642,7 +642,7 @@ describe('csrf()', () => {
     it('asks the Sec-Fetch-Site check about same-site and cross-site, and nothing else', async () => {
       const sites: string[] = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.allowSecFetchSite((_ctx, site) => sites.push(site) > 0 && site === 'same-site')))
           .mount(echo()),
       )
@@ -664,7 +664,7 @@ describe('csrf()', () => {
         return false
       }
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustOrigin(look).trustOrigin(look)))
           .mount(echo()),
       )
@@ -686,7 +686,7 @@ describe('csrf()', () => {
         'b.localhost': 'https://b-app.example',
       }
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustOrigin((ctx, origin) => frontEnds[ctx.req.host] === origin.origin)))
           .mount(echo()),
       )
@@ -709,7 +709,7 @@ describe('csrf()', () => {
         'promise of text': () => Promise.resolve('true'),
       }
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustOrigin(ctx => answers[ctx.req.header('x-answer')!]!() as boolean)))
           .mount(echo()),
       )
@@ -738,19 +738,16 @@ describe('csrf()', () => {
       }
       let later = 0
       let handled = 0
-      const afterwards = () =>
-        new (class implements HTTPPlugin {
-          register({ server }: HTTPSetupContext): void {
-            server.onRequest(() => {
-              later++
-            })
-          }
-        })()
+      const afterwards: HTTPPlugin = ({ server }) => {
+        server.onRequest(() => {
+          later++
+        })
+      }
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustOrigin(ctx => failures[ctx.req.header('x-failure')!]!() as boolean)))
-          .useFn(afterwards)
+          .use(afterwards)
           .mount(new Router('/echo').post('/', () => (handled++, ok()))),
       )
 
@@ -767,7 +764,7 @@ describe('csrf()', () => {
       const asked: string[] = []
       const answer = (name: string, yes: boolean) => () => asked.push(name) > 0 && yes
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(
             csrf(c =>
               c
@@ -792,7 +789,7 @@ describe('csrf()', () => {
     it('answers concurrent requests each by its own check', async () => {
       const pending = new Map<string, () => void>()
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(
             csrf(c =>
               c.trustOrigin(
@@ -820,7 +817,7 @@ describe('csrf()', () => {
     it('logs a refusal once, after the last check has declined', async () => {
       const logged: Array<Record<string, unknown>> = []
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .logger(b => b.use(warnTo(logged)))
           .use(csrf(c => c.trustOrigin(() => false).trustOrigin(async () => false)))
           .mount(echo()),
@@ -836,7 +833,7 @@ describe('csrf()', () => {
       const admin = new Router('/admin').use(csrf(c => c.name('admin'))).post('/', ok)
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.trustOrigin(() => true)))
           .mount(admin, echo()),
       )
@@ -856,7 +853,7 @@ describe('csrf()', () => {
       }
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .errorHandling(e => e.globalHandlers(CrossOriginHandler))
           .use(csrf())
           .mount(echo()),
@@ -872,7 +869,7 @@ describe('csrf()', () => {
       const logged: Array<Record<string, unknown>> = []
 
       const app = await ready(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .logger(b => b.use(warnTo(logged)))
           .use(csrf())
           .mount(echo()),
@@ -912,7 +909,7 @@ describe('csrf()', () => {
     }
 
     const gated = () =>
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .install(Authentication(a => a.addStrategy('Header', new HeaderScheme()).default('Header')))
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
 
@@ -959,7 +956,7 @@ describe('csrf()', () => {
       const admin = new Router('/admin').use(csrf(c => c.name('admin'))).post('/', ok)
       const open = new Router('/open').post('/', ok)
 
-      const app = await ready(createWebApplication({ adapter: node() }).mount(admin, open))
+      const app = await ready(createWebApplication({ adapter: adapter() }).mount(admin, open))
 
       expect((await post(app, '/admin', CROSS_SITE)).status).toBe(403)
       expect((await post(app, '/open', CROSS_SITE)).status).toBe(200)
@@ -971,7 +968,7 @@ describe('csrf()', () => {
       const api = new Router('/api').post('/', ok)
 
       const app = (await running(
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .listener('admin', l =>
             l
               .server(() => ({ listen: listener }))

@@ -2,7 +2,6 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import { stripBasePath } from '../../../../base_path.js'
 import type { HTTPSetupContext } from '../../../../plugin.js'
-import { isServerScope } from '../../../../plugin_slot.js'
 import { Router } from '../../../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../../exempt.js'
 import { ErrAuthConfiguration } from '../errors.js'
@@ -21,28 +20,6 @@ export function routedPath(path: string, basePath: string): string {
 /** What a route at an OIDC route's path is refused with. */
 export function oidcConflict(url: string): string {
   return `Cannot start application: the OIDC callback or login path "${url}" conflicts with a registered controller route`
-}
-
-/**
- * The strategies that can never authenticate a request: neither the default, nor selectable through a Forward
- * default, nor named by any route in `named`.
- */
-export function unreachableStrategies(oidc: OIDCMeta, named: ReadonlySet<string>): string[] {
-  return oidc.unreachableCandidates.filter(name => !named.has(name))
-}
-
-/** The warning for strategies {@link unreachableStrategies} found: a warning, not a start-up failure. */
-export function unreachableText(names: readonly string[]): { readonly message: string; readonly detail: string } {
-  // A warning, not a failure: two OAuth strategies are reachable when each route names its own scheme, as
-  // `/login/google` and `/login/github` do, and only the registered routes carry those names.
-  return {
-    message:
-      `OAuth strategies ${names.map(n => `"${n}"`).join(', ')} can never authenticate a request: ` +
-      'they are not the default authenticate scheme and no route names them',
-    detail:
-      'Name the scheme on a route with @Authorize({ schemes: [...] }), make it the default, ' +
-      'or use a Forward default to select per request.',
-  }
 }
 
 /**
@@ -99,8 +76,6 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
     callback: local(callbackPath),
     login: local(handler.loginPath),
   }))
-  const named = new Set<string>()
-
   context.server.onRoute(route => {
     if (route.options.oidcRoute === OIDC_ROUTE) {
       return
@@ -117,24 +92,6 @@ export function mountOIDCRoutes(context: HTTPSetupContext, oidc: OIDCMeta): void
           .reference('@caffeinejs/http', ErrAuthConfiguration)
           .build(),
       )
-    }
-
-    for (const scheme of route.route.authorization.options?.schemes ?? []) {
-      named.add(scheme)
-    }
-  })
-
-  context.server.onReady(() => {
-    // A gate on a router or a controller sees that one's routes alone: a route elsewhere may name a scheme it cannot
-    // see, so only a gate that sees every route of its server warns.
-    if (!isServerScope(context.server)) {
-      return
-    }
-
-    const unreachable = unreachableStrategies(oidc, named)
-    if (unreachable.length > 0) {
-      const { message, detail } = unreachableText(unreachable)
-      context.logger.warn({ detail }, message)
     }
   })
 

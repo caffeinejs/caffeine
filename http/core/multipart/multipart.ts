@@ -1,3 +1,4 @@
+import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import { hasFileSchema } from '@caffeinejs/application/schema'
 import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
 
@@ -108,57 +109,57 @@ export class MultipartBuilder {
  * @throws ErrConfiguration at start-up for a setting that is not one, a size that is not a whole number of bytes above
  *   0, and a count that is not a whole number of 0 or more, on the builder or in a route's `multipart` option. Also for
  *   a route's `multipart` option that is not an object, and for one set on a route in its scope that carries a body
- *   and that it does not cover.
+ *   and that it does not cover. Also for the handler of a route it covers that takes `$multipart.stream()` or
+ *   `$multipart.streams()` beside `$multipart.file()`, `files()` or `formData()`, or that takes two
+ *   `$multipart.stream()` picks.
  */
 export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<MultipartBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new MultipartBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new MultipartBuilder()
+    configure?.(builder, context)
 
-      // Resolved as the plugin registers: a bad setting fails start-up where it was written.
-      const config = builder[kBuild]()
-      const limits = resolveLimits(config, 'build multipart()')
+    // Resolved as the plugin registers: a bad setting fails start-up where it was written.
+    const config = builder[kBuild]()
+    const limits = resolveLimits(config, 'build multipart()')
 
-      context.server.onRoute(route => {
-        const where = `serve "${route.methods.join('|')} ${route.url}"`
-        const value = route.options.multipart
-        // Checked wherever it is set, so a bad setting is reported as one on any route.
-        const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
+    context.server.onRoute(route => {
+      const where = `serve "${route.methods.join('|')} ${route.url}"`
+      const value = route.options.multipart
+      // Checked wherever it is set, so a bad setting is reported as one on any route.
+      const own = value === undefined ? limits : resolveLimits(routeConfig(config, value, where), where)
 
-        const schema = route.route.schema?.body
-        const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
-        const covered =
-          carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
+      const schema = route.route.schema?.body
+      const carriesBody = route.methods.some(method => BODY_METHODS.has(method))
+      const covered = carriesBody && route.route.bodyAs === undefined && (schema === undefined || hasFileSchema(schema))
 
-        if (!covered) {
-          // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
-          if (value !== undefined && carriesBody) {
-            throw refusal(
-              where,
-              'multipart() does not cover the route, so its multipart settings never apply',
-              'Remove the multipart setting from the route, or from the router or controller over it',
-              'Drop @Body(...) or .body(...), and declare no body schema or one that holds $t.File() or $t.Files()',
-            )
+      if (!covered) {
+        // A route that carries no body, such as a GET under its controller's @Multipart(...), has nothing to cover.
+        if (value !== undefined && carriesBody) {
+          throw refusal(
+            where,
+            'multipart() does not cover the route, so its multipart settings never apply',
+            'Remove the multipart setting from the route, or from the router or controller over it',
+            'Drop @Body(...) or .body(...), and declare no body schema or one that holds $t.File() or $t.Files()',
+          )
+        }
+        return
+      }
+      checkStreamPicks(route.route.parameters, where)
+
+      // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
+      const hooked = route.options[kMultipart] !== undefined
+      route.options[kMultipart] = own
+      if (!hooked) {
+        // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
+        // a declared length over the limit is refused here.
+        route.onBeforeHandler(ctx => {
+          const req = (ctx as unknown as Context).req
+          if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
+            multipartBody(ctx)
           }
-          return
-        }
-
-        // One hook per route: the innermost multipart() writes the limits last, and the hook reads them per request.
-        const hooked = route.options[kMultipart] !== undefined
-        route.options[kMultipart] = own
-        if (!hooked) {
-          // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
-          // a declared length over the limit is refused here.
-          route.onBeforeHandler(ctx => {
-            const req = (ctx as unknown as Context).req
-            if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
-              multipartBody(ctx)
-            }
-          })
-        }
-      })
-    },
+        })
+      }
+    })
   }
 }
 
@@ -249,6 +250,22 @@ function count(config: MultipartConfig, key: 'maxFiles' | 'maxFields', where: st
     throw refusal(where, `"${key}" is not a whole number of 0 or more`, 'Write a count, such as 10')
   }
   return value
+}
+
+// Picks that buffer the body before the handler runs, and the stream picks they would leave nothing to stream.
+const BUFFERING_PICKS: ReadonlySet<string> = new Set(['multipart:file', 'multipart:files', 'multipart:formdata'])
+
+function checkStreamPicks(picks: readonly ParameterPickOptions<unknown>[], where: string): void {
+  const streamPicks = picks.filter(pick => pick.type === 'multipart:stream').length
+  const streaming = streamPicks > 0 || picks.some(pick => pick.type === 'multipart:streams')
+  if (streaming && (streamPicks > 1 || picks.some(pick => BUFFERING_PICKS.has(pick.type)))) {
+    throw refusal(
+      where,
+      'a $multipart.stream() or streams() pick sits beside a pick that reads the body before the handler runs, so it would have no file left to stream',
+      'Take the files with one $multipart.stream() or with $multipart.streams(), and drop $multipart.file(), files() and formData()',
+      'Read the whole body with $multipart.formData(), file() or files() alone',
+    )
+  }
 }
 
 function refusal(where: string, reason: string, ...solutions: string[]) {

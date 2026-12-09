@@ -5,7 +5,7 @@ import { describe, expectTypeOf, it } from 'vitest'
 import { createWebApplication } from '../application.js'
 import type { DepsOf, PathParams, ResponsesOf, RoutesOf } from '../core/routing/programmatic/types.js'
 import { Router, blend } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 class Greeter {}
 class Audit {}
@@ -387,7 +387,7 @@ describe('route accumulation', () => {
     const pets = new Router('/pets').get('/').handler(() => [])
     const orders = new Router('/orders').post('/').handler(() => ({ id: 1 }))
 
-    const app = createWebApplication({ adapter: node() }).mount(pets, orders)
+    const app = createWebApplication({ adapter: adapter() }).mount(pets, orders)
 
     type Routes = RoutesOf<typeof app>
 
@@ -531,7 +531,7 @@ describe('blend', () => {
     const list = pets.get('/').handler(() => [])
     const add = pets.post('/').handler(() => ({ id: 1 }))
 
-    const app = createWebApplication({ adapter: node() }).mount(blend(list, add))
+    const app = createWebApplication({ adapter: adapter() }).mount(blend(list, add))
 
     expectTypeOf<RoutesOf<typeof app>['method']>().toEqualTypeOf<'GET' | 'POST'>()
   })
@@ -552,7 +552,7 @@ describe('mount', () => {
     const list = pets.get('/').handler(() => [])
     const add = pets.post('/').handler(() => ({ id: 1 }))
 
-    const app = createWebApplication({ adapter: node() }).mount(list, add)
+    const app = createWebApplication({ adapter: adapter() }).mount(list, add)
 
     expectTypeOf<RoutesOf<typeof app>['method']>().toEqualTypeOf<'GET' | 'POST'>()
   })
@@ -703,7 +703,7 @@ describe('declared dependencies', () => {
   it('is accumulated by what an application mounted', () => {
     const greet = new Router('/greet').inject({ greeter: Greeter })
     const ticks = new Router('/ticks').inject({ clock: Clock })
-    const app = createWebApplication({ adapter: node() }).mount(greet, ticks)
+    const app = createWebApplication({ adapter: adapter() }).mount(greet, ticks)
 
     expectTypeOf<DepsOf<typeof app>>().toEqualTypeOf<{ greeter: Greeter; clock: Clock }>()
   })

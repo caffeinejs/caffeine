@@ -35,6 +35,26 @@ export class ErrAuthSchemeNotFound extends ErrCaffeineWebApplication {
 }
 
 /**
+ * ErrAuthSessionStoreUnavailable is reported when a cookie scheme cannot read a session from its session store.
+ *
+ * Whether the session still stands is unknown, so the request is neither let in nor signed out: its authentication
+ * fails, and an OAuth strategy's `revoke` or `signOut` throws it rather than reporting a sign-out that did not happen.
+ * `cause` is the store's own error.
+ */
+export class ErrAuthSessionStoreUnavailable extends ErrCaffeineWebApplication {
+  constructor(scheme: string, cause: unknown) {
+    super(
+      errMessage(`Cannot read the session of cookie scheme "${scheme}": the session store is unavailable`)
+        .reference('@caffeinejs/http', ErrAuthSessionStoreUnavailable)
+        .build(),
+      'ERR_AUTH_SESSION_STORE_UNAVAILABLE',
+    )
+    this.name = 'ErrAuthSessionStoreUnavailable'
+    this.cause = cause
+  }
+}
+
+/**
  * ErrAuthConfiguration is thrown when the authentication builder cannot produce a usable configuration.
  *
  * Start-up only: missing defaults, contradictory registrations, a feature whose prerequisite was never
