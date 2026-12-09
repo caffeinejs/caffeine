@@ -46,6 +46,10 @@ declare module '@caffeinejs/http' {
     /** Written by `o11y()`: what is recorded for this route, and by which registration. */
     [kPolicy]?: RoutePolicy
   }
+  interface ContextVariableMap {
+    /** Written by `o11y()`: what the registration recording this request measures it with. */
+    [kRequestState]?: RequestState
+  }
 }
 
 /** What `o11y()` records, and what a route's `telemetry` option overrides, member by member. */
@@ -57,6 +61,7 @@ export interface TelemetryRouteConfig {
 }
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
+const kRequestState: unique symbol = Symbol('caffeine.o11y.http.request')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
@@ -90,11 +95,13 @@ interface HTTPSettings {
 interface RoutePolicy extends OwnSettings {
   /** The route template without the base path; `undefined` for a request no route matched. */
   readonly route: string | undefined
-  /** The registration that records this route: its own state map. */
+  /** The registration that records this route, compared by identity. */
   readonly owner: object
 }
 
 interface RequestState {
+  /** The registration that began it. */
+  readonly owner: object
   readonly start: number
   readonly method: string
   /** The route template with the base path; `undefined` for a request no route matched. */
@@ -238,13 +245,19 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   if (own.metrics) {
     duration()
   }
-  const states = new WeakMap<IContext, RequestState>()
+  // This registration: what route policies, the server's owners and request states name it by.
+  const owner = {}
+  // This registration's state of a request; another registration's is not its own.
+  const stateIn = (ctx: IContext): RequestState | undefined => {
+    const state = ctx.vars[kRequestState]
+    return state?.owner === owner ? state : undefined
+  }
   const recordsOwn = own.tracing || own.metrics
 
   // The server span is the active context of every continuation its request's frame carries.
   manager[kAddAmbient](frame => {
     const ctx = frame.get(key)
-    return ctx === undefined ? undefined : states.get(ctx)?.context
+    return ctx === undefined ? undefined : stateIn(ctx)?.context
   })
 
   // A registered manager that carries the probe while the feature's does not see it is another manager. With none
@@ -288,7 +301,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     if (setting.tracing) {
       requireManager()
     }
-    route.options[kPolicy] = { ...setting, route: route.url, owner: states }
+    route.options[kPolicy] = { ...setting, route: route.url, owner }
 
     // With its own settings recording nothing, only a route that records needs the hooks that end a request: other
     // routes, and requests no route matched, run none, and the server watches no client for them.
@@ -302,7 +315,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   })
 
   // A request no route matched has the plugin's own.
-  const ownPolicy: RoutePolicy = { ...own, route: undefined, owner: states }
+  const ownPolicy: RoutePolicy = { ...own, route: undefined, owner }
   const policyOf = (ctx: IContext): RoutePolicy => ctx.options[kPolicy] ?? ownPolicy
 
   const begin = (ctx: IContext, policy: RoutePolicy): RequestState => {
@@ -312,6 +325,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     const route = policy.route === undefined ? undefined : ctx.req.basePath + policy.route
     // Stored before any span work, so a failing tracer costs the span and nothing else.
     const state: RequestState = {
+      owner,
       start: performance.now(),
       method,
       route,
@@ -319,7 +333,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       context: undefined,
       error: undefined,
     }
-    states.set(ctx, state)
+    ctx.vars.set(kRequestState, state)
 
     if (policy.tracing) {
       const parent = propagation.extract(ROOT_CONTEXT, ctx.req, HEADERS)
@@ -344,32 +358,32 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       state.context = trace.setSpan(parent, state.span)
     }
 
-    // Entries are never deleted: the map is weak, and work of the request reads its trace until the request is released.
+    // The state lives as long as the request: work of the request reads its trace until the request is released.
     return state
   }
 
   // A request refused before its hooks ran skips `onRequest` and reaches `onError` first, which begins it.
   const stateOf = (ctx: IContext): RequestState | undefined => {
     const policy = policyOf(ctx)
-    if (policy.owner !== states) {
+    if (policy.owner !== owner) {
       return undefined
     }
     // A request no route matched has no route to elect its owner: the first registration on the server owns it, as it
     // would a route, even when it records nothing.
-    if (policy === ownPolicy && !owners.claim(serverName, states)) {
+    if (policy === ownPolicy && !owners.claim(serverName, owner)) {
       return undefined
     }
     if (!policy.tracing && !policy.metrics) {
       return undefined
     }
-    return states.get(ctx) ?? begin(ctx, policy)
+    return stateIn(ctx) ?? begin(ctx, policy)
   }
 
   // Both signals cover the same interval, taken before either is recorded, and neither one's failure costs the other.
   // An aborted request may end before its `onRequest` began it. Its state comes first: the SDK discards a negative
   // duration.
   const finish = (ctx: IContext, aborted: boolean): void => {
-    const state = aborted ? stateOf(ctx) : states.get(ctx)
+    const state = aborted ? stateOf(ctx) : stateIn(ctx)
     if (state === undefined) {
       return
     }
@@ -425,7 +439,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   }
 
   const sent = guarded('onSend', (ctx: IContext) => {
-    const span = states.get(ctx)?.span
+    const span = stateIn(ctx)?.span
     if (span === undefined) {
       return
     }
