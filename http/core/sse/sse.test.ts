@@ -5,7 +5,8 @@ import { $t } from '@caffeinejs/application/schema'
 import { formatDuration, Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createWebApplication } from '../../application.js'
+import { createWebApplication, type WebApplication } from '../../application.js'
+import { kHTTPContext } from '../../context.js'
 import { compression } from '../compress/compress.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -1014,14 +1015,15 @@ describe('SSE() release', () => {
 })
 
 describe('SSE() and a client that leaves without cancelling the body', () => {
-  it('ends after the preamble, its source told at once, when the client left before the stream opened', async () => {
+  it('cuts the body and never calls its source function when the client left before the stream opened', async () => {
     const client = new AbortController()
     const res = await get('/release/left-before-open', { signal: client.signal })
+    const reason = new Error('client left')
 
-    client.abort()
+    client.abort(reason)
 
-    expect(await res.text()).toBe(PREAMBLE)
-    expect(flags['leftBeforeOpen']).toBe(true)
+    await expect(res.text()).rejects.toBe(reason)
+    expect(flags['leftBeforeOpen']).toBe(undefined)
   })
 
   it("aborts the stream's signal when a fetch request's client aborts", async () => {
@@ -1034,7 +1036,7 @@ describe('SSE() and a client that leaves without cancelling the body', () => {
     client.abort()
 
     await fetchLeft.promise
-    await stream.cancel()
+    await expect(stream.next()).rejects.toBe(client.signal.reason)
   })
 
   it.each([
@@ -1051,6 +1053,165 @@ describe('SSE() and a client that leaves without cancelling the body', () => {
 
     await released.promise
     await pending
+  })
+
+  describe('on an application of its own', () => {
+    let own: WebApplication<any, any, any> | undefined
+
+    afterEach(async () => {
+      await own?.close()
+      own = undefined
+    })
+
+    async function serveOwn(build: (application: WebApplication<any, any, any>) => WebApplication<any, any, any>) {
+      own = build(createWebApplication())
+      await own.bootstrap()
+      return own
+    }
+
+    // Handed over as they are, with nothing read past the preamble when the client aborts: no pull is pending.
+    it.each([
+      [
+        'web stream',
+        (released: () => void) =>
+          new ReadableStream<string>({
+            start(controller) {
+              controller.enqueue('a')
+            },
+            cancel: released,
+          }),
+      ],
+      [
+        'Node stream',
+        (released: () => void) => {
+          const stream = new Readable({ objectMode: true, read: () => undefined })
+          stream.push('a')
+          stream.once('close', released)
+          return stream
+        },
+      ],
+    ] as const)('releases a %s when the client aborts before reading anything', async (_, source) => {
+      const released = latch()
+      const served = await serveOwn(a => a.mount(new Router('/n').get('/', () => SSE(source(released.resolve)))))
+      const client = new AbortController()
+      const res = await served.fetch(new Request('http://localhost/n', { signal: client.signal }))
+
+      client.abort()
+
+      await released.promise
+      await expect(res.text()).rejects.toBe(client.signal.reason)
+    })
+
+    it("releases a source in its request's frame when the client aborts before reading anything", async () => {
+      const inFrame = Promise.withResolvers<boolean>()
+      const served = await serveOwn(a =>
+        a.mount(
+          new Router('/n').get('/', ctx => {
+            const source: AsyncIterableIterator<string> = {
+              [Symbol.asyncIterator]() {
+                return this
+              },
+              next: () => new Promise<IteratorResult<string>>(() => undefined),
+              return() {
+                inFrame.resolve(served.container.get(kHTTPContext) === (ctx as unknown))
+                return Promise.resolve({ done: true, value: undefined })
+              },
+            }
+            return SSE(source)
+          }),
+        ),
+      )
+      const client = new AbortController()
+      const res = await served.fetch(new Request('http://localhost/n', { signal: client.signal }))
+
+      client.abort()
+
+      expect(await inFrame.promise).toBe(true)
+      await expect(res.text()).rejects.toBe(client.signal.reason)
+    })
+
+    // An onSend hook reads the body before the platform is handed it: nothing but the stream itself can end that read.
+    it('releases the source an onSend hook is waiting on when the client aborts', async () => {
+      const waiting = latch()
+      const left = latch()
+      const read = Promise.withResolvers<{ readonly done: boolean; readonly value?: Uint8Array }>()
+      const served = await serveOwn(a =>
+        a
+          .onSend(async (_ctx, payload) => {
+            const reader = (payload as ReadableStream<Uint8Array>).getReader()
+            // The preamble, then the first event, which the source holds until its signal aborts.
+            await reader.read()
+            const next = reader.read()
+            waiting.resolve()
+            read.resolve(await next)
+            reader.releaseLock()
+          })
+          .mount(
+            new Router('/n').get('/', () =>
+              SSE(async function* (signal) {
+                signal.addEventListener('abort', () => left.resolve(), { once: true })
+                await aborted(signal)
+                yield* emit([])
+              }),
+            ),
+          ),
+      )
+      const client = new AbortController()
+      const answered = Promise.resolve(
+        served.fetch(new Request('http://localhost/n', { signal: client.signal })),
+      ).catch(() => undefined)
+      await waiting.promise
+
+      client.abort()
+
+      await left.promise
+      expect(await read.promise).toEqual({ done: true, value: undefined })
+      await answered
+    })
+
+    // A source that waits on something else than its signal would hold the hook's read for as long as it waits.
+    it('never calls its source function when the client left before an onSend hook asks for the first event', async () => {
+      const paused = latch()
+      const resume = latch()
+      let called = false
+      const read = Promise.withResolvers<{ readonly done: boolean; readonly value?: Uint8Array }>()
+      const served = await serveOwn(a =>
+        a
+          .onSend(async (_ctx, payload) => {
+            const reader = (payload as ReadableStream<Uint8Array>).getReader()
+            // The preamble; the first event is asked for once the client has left.
+            await reader.read()
+            paused.resolve()
+            await resume.promise
+            read.resolve(await reader.read())
+            reader.releaseLock()
+          })
+          .mount(
+            new Router('/n').get('/', () =>
+              SSE(() => {
+                called = true
+                return (async function* () {
+                  // Waits on nothing its signal can end.
+                  await new Promise<never>(() => undefined)
+                  yield* emit([])
+                })()
+              }),
+            ),
+          ),
+      )
+      const client = new AbortController()
+      const answered = Promise.resolve(
+        served.fetch(new Request('http://localhost/n', { signal: client.signal })),
+      ).catch(() => undefined)
+      await paused.promise
+
+      client.abort()
+      resume.resolve()
+
+      expect(await read.promise).toEqual({ done: true, value: undefined })
+      expect(called).toBe(false)
+      await answered
+    })
   })
 })
 

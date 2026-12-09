@@ -239,9 +239,19 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
       return { done: false, value: PREAMBLE }
     }
 
+    if (this.#opened === undefined) {
+      this.#start()
+      if (this.#left) {
+        // Gone before the source was opened: a function is never called, and what was handed over is let go here, in
+        // the frame of the request this pull serves.
+        this.#release()
+        return DONE
+      }
+    }
+
     try {
       // Opened and read before any await, so both run in the request frame this call was made in.
-      this.#opened ??= this.#start()
+      this.#opened ??= this.#open()
       if (!this.#reading && this.#settled === undefined) {
         this.#read(this.#opened.iterator)
       }
@@ -304,14 +314,13 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
   }
 
   // The body is being sent: it listens for the server closing and the client leaving, and keeps the stream alive.
-  #start(): OpenSource {
+  #start(): void {
     this.#listen(this.#closing, this.#onClosing)
     // Called at once for a client already gone.
     this.#unwatchClient = this.#onClientLeave(this.#onClientLeft)
     if (!this.#left) {
       this.#arm()
     }
-    return this.#open()
   }
 
   #listen(signal: AbortSignal, onAbort: () => void): void {
