@@ -41,7 +41,7 @@ export interface SSESubscription extends AsyncIterableIterator<SSEFrame, undefin
 
 const DEFAULT_MAX_BUFFERED = 256
 const DEFAULT_MAX_BUFFERED_SIZE: ByteSize = 256 * KiB
-const OPTION_KEYS: readonly PropertyKey[] = ['maxBuffered', 'maxBufferedSize', 'onDrop']
+const OPTION_KEYS: ReadonlySet<PropertyKey> = new Set(['maxBuffered', 'maxBufferedSize', 'onDrop'])
 
 /**
  * Sends each published event to every subscriber, in this process. An event is encoded once, whatever the number of
@@ -100,7 +100,7 @@ export class SSEChannel {
           'Pass options such as { maxBuffered: 256 }',
         )
       }
-      const unknown = Reflect.ownKeys(options).find(key => !OPTION_KEYS.includes(key))
+      const unknown = Reflect.ownKeys(options).find(key => !OPTION_KEYS.has(key))
       if (unknown !== undefined) {
         throw configurationError(
           `Cannot build SSEChannel: its options have a member "${String(unknown)}" that is not "maxBuffered", "maxBufferedSize" or "onDrop"`,
@@ -142,41 +142,22 @@ export class SSEChannel {
       return 0
     }
 
+    const onDrop = this.#onDrop
     let taken = 0
     let drops: SSEChannelDrop[] | undefined
     for (const subscription of this.#subscriptions) {
       const pushed = subscription.push(frame)
       if (pushed === 'taken') {
         taken++
-      } else if (pushed !== 'ended' && this.#onDrop !== undefined) {
+      } else if (onDrop !== undefined) {
         drops ??= []
         drops.push({ limit: pushed, subscription: subscription as unknown as SSESubscription })
       }
     }
-    if (drops !== undefined) {
-      this.#report(drops)
+    if (onDrop !== undefined && drops !== undefined) {
+      report(onDrop, drops)
     }
     return taken
-  }
-
-  // After the delivery loop, so a report sees every subscriber served, and one that publishes, subscribes or closes
-  // does not change the set being walked.
-  #report(drops: readonly SSEChannelDrop[]): void {
-    const onDrop = this.#onDrop
-    if (onDrop === undefined) {
-      return
-    }
-    for (const drop of drops) {
-      try {
-        const result: unknown = onDrop(drop)
-        if (isThenable(result)) {
-          // Observed, so a report that rejects is not an unhandled rejection.
-          Promise.resolve(result).catch(() => undefined)
-        }
-      } catch {
-        // The application's report failed: publish() has delivered and still returns, and the next drop is reported.
-      }
-    }
   }
 
   /**
@@ -214,9 +195,25 @@ export class SSEChannel {
   }
 }
 
+// After the delivery loop, so a report sees every subscriber served, and one that publishes, subscribes or closes does
+// not change the set being walked.
+function report(onDrop: (drop: SSEChannelDrop) => void, drops: readonly SSEChannelDrop[]): void {
+  for (const drop of drops) {
+    try {
+      const result: unknown = onDrop(drop)
+      if (isThenable(result)) {
+        // Observed, so a report that rejects is not an unhandled rejection.
+        Promise.resolve(result).catch(() => undefined)
+      }
+    } catch {
+      // The application's report failed: publish() has delivered and still returns, and the next drop is reported.
+    }
+  }
+}
+
 const DONE: IteratorReturnResult<undefined> = { done: true, value: undefined }
 
-type Pushed = 'taken' | 'ended' | SSEChannelDrop['limit']
+type Pushed = 'taken' | SSEChannelDrop['limit']
 
 class Subscription {
   readonly #queue: Frame[] = []
@@ -242,11 +239,11 @@ class Subscription {
     signal.addEventListener('abort', this.#onAbort, { once: true })
   }
 
-  /** What became of the frame: taken, refused because the subscription had ended, or the limit that dropped it. */
+  /**
+   * What became of the frame: taken, or the limit that dropped the subscription. Only an open subscription is pushed
+   * to: one that ends leaves the channel's set at once.
+   */
   push(frame: Frame): Pushed {
-    if (this.#ended) {
-      return 'ended'
-    }
     const reader = this.#waiting.shift()
     if (reader !== undefined) {
       reader({ done: false, value: frame })
