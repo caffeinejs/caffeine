@@ -218,7 +218,7 @@ describe('fetchPlatform', () => {
   })
 
   // Nothing removes a listener there: a caller that keeps its Request would keep one for each request it made.
-  it("adds no listener to the request's signal when a cancelled body ends the request", async () => {
+  it("leaves no listener on the request's signal once a cancelled body ends the request", async () => {
     const trace: string[] = []
     const { served, ended } = await ending(trace, twoChunks, false)
     const request = new Request('http://x/s')
@@ -249,7 +249,7 @@ describe('fetchPlatform', () => {
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })
 
-  it("runs onRequestAborted for an aborted request whose body is then read whole, under the caller's reason", async () => {
+  it("runs onRequestAborted for an aborted request and fails its body with the caller's reason", async () => {
     const trace: string[] = []
     const { served, ended } = await ending(trace, twoChunks)
     const caller = new AbortController()
@@ -257,15 +257,15 @@ describe('fetchPlatform', () => {
 
     const res = await served.fetch(new Request('http://x/s', { signal: caller.signal }))
     caller.abort(reason)
-    expect(await res.text()).toBe('ab')
+    await expect(res.text()).rejects.toBe(reason)
     const ctx = await ended
 
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
     expect(ctx.signal.reason).toBe(reason)
   })
 
-  // With no onRequestAborted hook nothing watches the caller: the answer reads the abort as it ends.
-  it("skips onResponse for an aborted request read whole with no onRequestAborted hook, under the caller's reason", async () => {
+  // With no onRequestAborted hook only the body watches the caller: it fails as the request aborts.
+  it('fails the body of an aborted request with no onRequestAborted hook, and skips onResponse', async () => {
     const trace: string[] = []
     const { served, ended } = await ending(trace, twoChunks, false)
     const caller = new AbortController()
@@ -273,11 +273,49 @@ describe('fetchPlatform', () => {
 
     const res = await served.fetch(new Request('http://x/s', { signal: caller.signal }))
     caller.abort(reason)
-    expect(await res.text()).toBe('ab')
+    await expect(res.text()).rejects.toBe(reason)
     const ctx = await ended
 
     expect(trace).toEqual(['onRequestEnd'])
     expect(ctx.signal.reason).toBe(reason)
+  })
+
+  it('cancels a streamed body nobody reads when the client aborts, and ends the request', async () => {
+    const trace: string[] = []
+    const cancelled = Promise.withResolvers<void>()
+    const { served, ended } = await ending(
+      trace,
+      () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('a'))
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        }),
+    )
+    const caller = new AbortController()
+
+    await served.fetch(new Request('http://x/s', { signal: caller.signal }))
+    caller.abort(new Error('client left'))
+    await cancelled.promise
+    await ended
+
+    expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
+  })
+
+  // The listener that cuts the body on abort goes once the body is read: a caller that keeps its Request would keep one
+  // for each request it made.
+  it("removes its listener from the request's signal once a streamed body is read whole", async () => {
+    const trace: string[] = []
+    const { served, ended } = await ending(trace, twoChunks, false)
+    const request = new Request('http://x/s')
+
+    expect(await (await served.fetch(request)).text()).toBe('ab')
+    await ended
+
+    expect(getEventListeners(request.signal, 'abort')).toEqual([])
   })
 })
 

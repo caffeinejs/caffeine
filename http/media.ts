@@ -14,4 +14,5 @@ export const MediaType = {
   APPLICATION_XLSX: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   APPLICATION_DOC: 'application/msword',
   APPLICATION_DOCX: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  TEXT_EVENT_STREAM: 'text/event-stream',
 } as const

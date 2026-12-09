@@ -144,6 +144,7 @@ export class HTTPServer {
   #count = 0
   #pendingWork = 0
   #closing = false
+  readonly #closingStarted = new AbortController()
   #closed = false
   #cutting = false
   #closedOnce: Promise<void> | undefined
@@ -173,7 +174,7 @@ export class HTTPServer {
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
-      responderKit: Object.freeze({ container }),
+      responderKit: Object.freeze({ container, closing: this.#closingStarted.signal }),
     }
     this.#basePath = input.basePath
     this.#container = container
@@ -344,6 +345,7 @@ export class HTTPServer {
       this.#resolveDrained = resolve
     })
     this.#closedOnce = drained.then(() => this.#runOnClose())
+    this.#closingStarted.abort()
     this.#settleDrain()
     return this.#closedOnce
   }
@@ -374,6 +376,7 @@ export class HTTPServer {
   forceClose(): void {
     this.#closing = true
     this.#closed = true
+    this.#closingStarted.abort()
 
     const reason = new ErrHTTPServiceUnavailable('The server was closed')
     for (const flight of [...this.#inFlight]) {
@@ -1275,12 +1278,14 @@ class Pipeline<N, R> {
   #answerAgain(failure: unknown): R | Promise<R> {
     const ctx = this.#ctx
 
+    // The answer is let go whatever follows: its body will not go out, and a stream it holds would stay open.
+    dropped(ctx.payload ?? null)
+
     // A forced close cut the request meanwhile.
     if (ctx.responded) {
       return undefined as R
     }
 
-    dropped(ctx.payload ?? null)
     ctx.reopen(this.#freshStatus)
 
     if (this.#answeringError) {

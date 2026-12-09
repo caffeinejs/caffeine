@@ -104,6 +104,10 @@
       "types": "./dist/core/security/index.d.ts",
       "default": "./dist/core/security/index.js"
     },
+    "./sse": {
+      "types": "./dist/core/sse/index.d.ts",
+      "default": "./dist/core/sse/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
