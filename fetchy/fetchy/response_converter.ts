@@ -14,11 +14,25 @@ export interface ResponseConverter<T = unknown> {
   convert(response: FetchyResponse): Promise<T>
 }
 
+/** What `JSON.parse` calls for each key and value it reads, innermost first, the whole body last under `''`. */
+export type JSONReviver = (this: unknown, key: string, value: unknown) => unknown
+
+export interface JSONResponseConverterOptions {
+  /** Handed to `JSON.parse`, such as one that turns ISO 8601 strings into `Date`s. Unset, the body parses as it is. */
+  reviver?: JSONReviver
+}
+
 /**
  * Default response converter: parses the body as JSON. An empty body, as on a 204, a `HEAD`
- * response or a 2xx with no content, converts to `undefined`.
+ * response or a 2xx with no content, converts to `undefined` without calling the reviver.
  */
-export const JSONResponseConverter: ResponseConverter = {
+export class JSONResponseConverter implements ResponseConverter {
+  readonly #reviver: JSONReviver | undefined
+
+  constructor(options: JSONResponseConverterOptions = {}) {
+    this.#reviver = options.reviver
+  }
+
   async convert(response: FetchyResponse): Promise<unknown> {
     if (response.status === 204) {
       return undefined
@@ -26,8 +40,8 @@ export const JSONResponseConverter: ResponseConverter = {
 
     const text = await readText(response)
 
-    return text === '' ? undefined : JSON.parse(text)
-  },
+    return text === '' ? undefined : JSON.parse(text, this.#reviver)
+  }
 }
 
 /**

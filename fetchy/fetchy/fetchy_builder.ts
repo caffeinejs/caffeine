@@ -6,7 +6,7 @@ import { FetchTransportFactory } from './fetch/index.js'
 import { Fetchy } from './fetchy.js'
 import type { Interceptor, InterceptorFunction } from './interceptor.js'
 import { toInterceptor } from './interceptor.js'
-import type { ResponseConverter } from './response_converter.js'
+import { JSONResponseConverter, type JSONReviver, type ResponseConverter } from './response_converter.js'
 import type { TransportFactory } from './transport.js'
 
 /**
@@ -19,6 +19,7 @@ export class FetchyBuilder {
   readonly #interceptors: Interceptor[] = []
   readonly #callAdapterFactories: CallAdapterFactory[] = []
   #responseConverter: ResponseConverter | undefined
+  #reviver: JSONReviver | undefined
   #authenticator: Authenticator | undefined
   #timeout: Duration | undefined
 
@@ -53,8 +54,27 @@ export class FetchyBuilder {
     return this
   }
 
+  /**
+   * Sets the converter every operation uses unless it or its class names its own. It replaces the default JSON
+   * converter, and with it a reviver set with `.reviver()`.
+   */
   responseConverter(converter: ResponseConverter): this {
     this.#responseConverter = converter
+    return this
+  }
+
+  /**
+   * Sets the reviver the default JSON converter hands to `JSON.parse`, such as one that turns ISO 8601 strings into
+   * `Date`s. Error bodies read into `ErrFetchyHTTP.body` go through it too, unless the operation or its class names its
+   * own response handler.
+   *
+   * It runs only where the default converter does: a converter set with `.responseConverter()` replaces it for every
+   * operation, in whichever order the two are called; `@UseResponseConverter()` on a class or an operation replaces
+   * it for the operations it covers, and `@RawResponse()` for its own. To combine a converter with a reviver, pass
+   * `new JSONResponseConverter({ reviver })`.
+   */
+  reviver(reviver: JSONReviver): this {
+    this.#reviver = reviver
     return this
   }
 
@@ -91,7 +111,9 @@ export class FetchyBuilder {
       transportFactory: this.#transportFactory ?? new FetchTransportFactory(),
       interceptors: this.#interceptors,
       callAdapterFactories: this.#callAdapterFactories,
-      responseConverter: this.#responseConverter,
+      responseConverter:
+        this.#responseConverter ??
+        (this.#reviver === undefined ? undefined : new JSONResponseConverter({ reviver: this.#reviver })),
       authenticator: this.#authenticator,
       timeout: this.#timeout,
     })

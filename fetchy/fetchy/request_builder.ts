@@ -3,6 +3,7 @@ import type { MethodSpec } from './decorators/registrar/index.js'
 import {
   ErrFetchyInvalidPathArgument,
   ErrFetchyMissingPathArgument,
+  invalidDateArgument,
   invalidQueryArgument,
   malformedArgument,
 } from './errors.js'
@@ -36,6 +37,20 @@ const RESERVED_IN_QUERY = /[!'()*]/g
 // sends the same header, undici included.
 const TEXT_PLAIN_UTF8 = 'text/plain;charset=UTF-8'
 const FORM_URL_ENCODED_UTF8 = 'application/x-www-form-urlencoded;charset=UTF-8'
+
+// The time a Date holds, read through this realm's getter so a Date another realm made is read too; undefined for
+// anything else, an object that only calls itself a Date included.
+function timeOf(value: unknown): number | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined
+  }
+
+  try {
+    return Date.prototype.getTime.call(value as Date)
+  } catch {
+    return undefined
+  }
+}
 
 // A parameter the compiled path does not already place. `key` is ready to use as is: a query key is encoded and
 // carries its `=`, a header name is lowercased. `declared` is the parameter as an error names it.
@@ -140,8 +155,8 @@ export class RequestBuilder {
    * @throws {@link ErrFetchyMissingPathArgument} when a path parameter's argument is `undefined` or `null`.
    * @throws {@link ErrFetchyInvalidPathArgument} when a path parameter's argument makes its segment empty, `"."` or
    * `".."`, alone or with the text around its placeholder.
-   * @throws `ErrFetchyInvalidArgument` when a keyless Query() argument cannot be sent as a query, or a path or query
-   * argument holds a lone surrogate.
+   * @throws `ErrFetchyInvalidArgument` when a keyless Query() argument cannot be sent as a query, a path or query
+   * argument holds a lone surrogate, or a query argument holds an invalid Date.
    */
   toRequest(args: readonly unknown[]): FetchyRequest {
     let path = this.segments[0]
@@ -156,7 +171,11 @@ export class RequestBuilder {
         throw new ErrFetchyMissingPathArgument(this.meta.httpMethod, this.meta.path, slot.key, value)
       }
 
-      const encoded = this.encode(value, this.slotInQuery[i] ? encodeQuery : encodeURIComponent, slot)
+      const encoded = this.encode(
+        this.slotValue(i, value, slot),
+        this.slotInQuery[i] ? encodeQuery : encodeURIComponent,
+        slot,
+      )
 
       // `encodeURIComponent` leaves a dot alone and encodes `%`, so only these arguments can make such a segment.
       if (encoded.length < 3 && (encoded === '' || encoded === '.' || encoded === '..')) {
@@ -194,7 +213,7 @@ export class RequestBuilder {
           break
         case 'query-name':
           if (value !== undefined && value !== null) {
-            query += `&${this.encode(value, encodeQuery, param.declared)}`
+            query += `&${this.encode(this.queryValue(value, param.declared), encodeQuery, param.declared)}`
           }
           break
         case 'header':
@@ -266,6 +285,31 @@ export class RequestBuilder {
     return new FetchyRequest(this.meta.httpMethod, this.origin, path, headers, body, signal)
   }
 
+  // A query value as it is sent: a Date as its ISO 8601 text, which String() would write in the local time zone's long
+  // form, and a list element by element, which String() then joins as it always has.
+  private queryValue(value: unknown, parameter: ParamDescriptor): unknown {
+    if (Array.isArray(value)) {
+      return value.map(element => this.queryValue(element, parameter))
+    }
+
+    const time = timeOf(value)
+
+    if (time === undefined) {
+      return value
+    }
+
+    if (Number.isNaN(time)) {
+      throw invalidDateArgument(this.meta.httpMethod, this.meta.path, parameter as URLParamDescriptor)
+    }
+
+    return new Date(time).toISOString()
+  }
+
+  // A path argument as it is sent: one in the query the path writes goes as a query value does.
+  private slotValue(i: number, value: unknown, slot: PathParamDescriptor): unknown {
+    return this.slotInQuery[i] ? this.queryValue(value, slot) : value
+  }
+
   // `encode(text)` for an argument. encodeURIComponent throws a URIError for a lone surrogate, and only then. `parameter`
   // is the one the argument is bound to, which goes into the URL: only the error names it.
   private encode(value: unknown, encode: (text: string) => string, parameter: ParamDescriptor): string {
@@ -292,14 +336,14 @@ export class RequestBuilder {
 
       for (const element of value) {
         if (element !== undefined && element !== null) {
-          entries += `&${key}${this.encode(element, encodeQuery, param.declared)}`
+          entries += `&${key}${this.encode(this.queryValue(element, param.declared), encodeQuery, param.declared)}`
         }
       }
 
       return entries
     }
 
-    return `&${key}${this.encode(value, encodeQuery, param.declared)}`
+    return `&${key}${this.encode(this.queryValue(value, param.declared), encodeQuery, param.declared)}`
   }
 
   // What a keyless Query() argument, a whole query, adds to the query, led by `&`.

@@ -11,12 +11,12 @@ type IsUnknown<T> = [unknown] extends [T] ? ([T] extends [unknown] ? true : fals
  * What a query may hold when the route declares no schema for one.
  *
  * The open record `InferQuery` falls back to says `string`, which is narrower than what actually goes over the
- * wire: the client renders numbers and booleans, repeats a key per array item, and drops `undefined` entirely.
- * A declared schema is used as declared — this is only the shape of "anything".
+ * wire: the client renders numbers, booleans and `Date`s, a `Date` as its ISO 8601 text, repeats a key per array
+ * item, and drops `undefined` entirely. A declared schema is used as declared — this is only the shape of "anything".
  */
 export type OpenQuery = Record<
   string,
-  string | number | boolean | null | undefined | ReadonlyArray<string | number | boolean>
+  string | number | boolean | Date | null | undefined | ReadonlyArray<string | number | boolean | Date>
 >
 
 /** What headers may hold when the route declares no schema for them. A name given `undefined` is left out. */

@@ -211,11 +211,13 @@ export class Fetchy {
   // What every operation sends through: the transport, behind the authenticator when the client has one.
   private readonly sender: Transport
   private readonly timeout: Duration
+  private readonly responseConverter: ResponseConverter
   private closing: Promise<void> | undefined
 
   constructor(private readonly options: FetchyOptions) {
     this.timeout =
       options.timeout === undefined ? DEFAULT_TIMEOUT : checkTimeout('FetchyBuilder.timeout', options.timeout)
+    this.responseConverter = options.responseConverter ?? new JSONResponseConverter()
     this.transport = options.transportFactory.provide(options.baseURL)
     const sender = checkedTransport(this.transport)
     this.sender =
@@ -267,7 +269,7 @@ export class Fetchy {
   create<T extends AnyCtor>(TargetAPI: T, ...args: ConstructorParameters<T>): InstanceType<T> {
     const operations = operationsOf(TargetAPI)
     const invokers = operations.map(({ label, spec }) => {
-      const responseConverter = spec.responseConverter ?? this.options.responseConverter ?? JSONResponseConverter
+      const responseConverter = spec.responseConverter ?? this.responseConverter
       // The timeout the client's calls run under, so an interceptor reads it through `chain.meta()`.
       const meta = { ...spec, timeout: spec.timeout ?? this.timeout }
 

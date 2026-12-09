@@ -970,3 +970,109 @@ describe('a body a function opens', () => {
     })
   })
 })
+
+class Money {
+  toJSON(): string {
+    return '1.00'
+  }
+}
+
+type UserID = string & { readonly __brand: 'UserID' }
+type Count = number & { readonly __brand: 'Count' }
+
+const dated = new Router('/dated')
+  .get('/stamp')
+  .handler(() => ({
+    at: new Date(),
+    maybe: null as Date | null,
+    list: [new Date()],
+    nested: { at: new Date() },
+    name: 'x',
+    price: new Money(),
+    wrapped: { toJSON: () => new Date() },
+    serialized: { toJSON: () => ({ at: new Date() }) },
+    id: 'x' as UserID,
+    count: 1 as Count,
+  }))
+  .get('/now')
+  .handler(() => new Date())
+  .get('/declared')
+  .schema({ response: { 200: $t.Object({ at: $t.String({ format: 'date-time' }) }) } })
+  .handler(() => ({ at: '2026-10-01T12:34:56.789Z' }))
+  .get('/search')
+  .schema({
+    querystring: $t.Object({
+      since: $t.String(),
+      days: $t.Optional($t.Array($t.String())),
+    }),
+  })
+  .handler(() => null)
+  .get('/open')
+  .handler(() => null)
+
+const datedApp = createWebApplication({ adapter: node() }).mount(dated)
+const datedClient = brewer<typeof datedApp>('http://localhost')
+
+describe('Dates', () => {
+  it('reads a Date a handler returns as a string, once per toJSON()', () => {
+    typeOnly(async () => {
+      expectTypeOf(await (await datedClient.dated.stamp.get()).json()).toEqualTypeOf<{
+        at: string
+        maybe: string | null
+        list: string[]
+        nested: { at: string }
+        name: string
+        price: string
+        wrapped: Record<string, never>
+        serialized: { at: string }
+        id: UserID
+        count: Count
+      }>()
+    })
+  })
+
+  it('reads a Date a toJSON() returns as an object with no members', () => {
+    typeOnly(async () => {
+      const body = await (await datedClient.dated.stamp.get()).json()
+      // @ts-expect-error JSON.stringify writes that Date as {}, which has no getTime()
+      void body.wrapped.getTime()
+    })
+  })
+
+  it('keeps a branded string or number assignable to its primitive', () => {
+    typeOnly(async () => {
+      const body = await (await datedClient.dated.stamp.get()).json()
+      const id: string = body.id
+      const count: number = body.count
+      void [id, count]
+    })
+  })
+
+  it('reads a Date returned alone as a string', () => {
+    typeOnly(async () => {
+      expectTypeOf(await (await datedClient.dated.now.get()).json()).toEqualTypeOf<string>()
+    })
+  })
+
+  it('a declared date-time stays a string', () => {
+    typeOnly(async () => {
+      expectTypeOf(await (await datedClient.dated.declared.get()).json()).toEqualTypeOf<{ at: string }>()
+    })
+  })
+
+  it('a declared string query field takes the text its schema declares, not a Date', () => {
+    typeOnly(() => {
+      void datedClient.dated.search.get({ query: { since: new Date().toISOString(), days: ['x'] } })
+      // @ts-expect-error -- a field declared a string takes a string
+      void datedClient.dated.search.get({ query: { since: new Date() } })
+      // @ts-expect-error -- a field declared a list of strings takes strings
+      void datedClient.dated.search.get({ query: { since: 'x', days: [new Date()] } })
+    })
+  })
+
+  it('an open query takes a Date and a list of them', () => {
+    typeOnly(() => {
+      void datedClient.dated.open.get({ query: { since: new Date(), days: [new Date()] } })
+    })
+  })
+})

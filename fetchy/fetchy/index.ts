@@ -51,7 +51,7 @@ export {
   RawRequestBodyConverter,
 } from './request_body_converter.js'
 export type { FetchyResponse } from './response.js'
-export type { ResponseConverter } from './response_converter.js'
+export type { JSONResponseConverterOptions, JSONReviver, ResponseConverter } from './response_converter.js'
 export { JSONResponseConverter, RawResponseConverter, TextResponseConverter } from './response_converter.js'
 export type { ResponseHandler } from './response_handler.js'
 export { DefaultResponseHandler, NoopResponseHandler } from './response_handler.js'
