@@ -15,10 +15,8 @@ const order: string[] = []
 
 /** A plugin that does nothing but record that it registered. */
 function recording(name: string): HTTPPlugin {
-  return {
-    register(): void {
-      order.push(name)
-    },
+  return () => {
+    order.push(name)
   }
 }
 

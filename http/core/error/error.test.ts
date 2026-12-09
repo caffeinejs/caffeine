@@ -15,7 +15,6 @@ import {
   ErrorHandlerProvider,
   Get,
   Args,
-  type MiddlewareFn,
   Post,
   Schema,
   $p,
@@ -279,13 +278,12 @@ describe('per-controller error handler', () => {
     expect(await res.json()).toEqual({ scoped: true, error: 'item 9' })
   })
 
-  // An application middleware runs before the controller is resolved: there is no instance for its @Catch method to
+  // An application hook runs before the controller is resolved: there is no instance for its @Catch method to
   // run on, so the error goes to the application-wide handlers, as on a route without one.
   it('leaves an error raised before the controller resolves to the global handler', async () => {
-    const closed: MiddlewareFn = () => {
+    const app = buildApp().onRequest(() => {
       throw new ErrHTTPNotFound('closed for stocktaking')
-    }
-    const app = buildApp().use('/shop', closed)
+    })
     await app.bootstrap()
 
     const res = await app.request('/shop/9')

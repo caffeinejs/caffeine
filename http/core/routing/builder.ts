@@ -1,9 +1,10 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
-import type { Ctor, InjectionToken } from '@caffeinejs/di'
+import type { Ctor, InjectionToken, NamedToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { HTTPPlugin } from '../../plugin.js'
+import type { PluginTarget } from '../../plugin_slot.js'
 import type { ErrorHandlerRef } from '../error/handler.js'
 import type { Guard } from '../guards/guard.js'
 import {
@@ -15,8 +16,6 @@ import {
   type RequestHooks,
 } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
-import type { MiddlewareResolvable, MiddlewareTarget, UsedMiddlewareFn } from '../middleware/middleware.js'
-import { useEntry, type UseEntry } from '../middleware/use_list.js'
 import { mergeValue } from './_merge.js'
 import { foldAuthz } from './inherit.js'
 import type { RouteOptionsInput, RouteOptionsLevel } from './options.js'
@@ -53,7 +52,7 @@ export class RouteGroupBuilder extends RequestHookAdder {
   #errorHandlers?: Array<[Ctor<Error>, string | symbol]>
   #catchBy?: ErrorHandlerRef[]
   #guards?: InjectionToken<Guard>[]
-  #uses?: UseEntry[]
+  #uses?: PluginTarget[]
   #labels?: Map<symbol, unknown>
   #hooks?: Hooks
   #methodHooks?: Array<[RequestHookName, string | symbol]>
@@ -125,20 +124,14 @@ export class RouteGroupBuilder extends RequestHookAdder {
   }
 
   /**
-   * Puts a middleware or a plugin ahead of those already added. Only a controller's group reads it; a router takes
-   * them with `router.use(...)`.
-   *
-   * @throws ErrConfiguration when the target is a feature or no target at all.
+   * Puts a plugin, or a container key bound to one, ahead of those already added. Only a controller's group reads it;
+   * a router takes them with `router.use(...)`.
    */
-  use(target: HTTPPlugin): this
-  use<V = Record<never, never>, Conf = Record<never, never>, R = void>(target: UsedMiddlewareFn<V, Conf, R>): this
-  use(target: InjectionToken<HTTPPlugin> | MiddlewareResolvable): this
-  use(target: MiddlewareTarget): this {
-    const entry = useEntry(undefined, target, undefined, false)
+  use(plugin: HTTPPlugin | NamedToken<HTTPPlugin>): this {
     // Decorators apply bottom-up, so the list comes out in the order a reader sees the decorators only if it
     // is reversed. Prepending keeps the written order.
     this.#uses ??= []
-    this.#uses.unshift(entry)
+    this.#uses.unshift(plugin)
     return this
   }
 

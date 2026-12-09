@@ -146,12 +146,10 @@ describe('authentication() on the engine', () => {
     const { app } = gated()
     app
       .use(authentication())
-      .use({
-        register(context) {
-          context.server.onRoute(route => {
-            route.route.authorization.authorizer = undefined
-          })
-        },
+      .use(context => {
+        context.server.onRoute(route => {
+          route.route.authorization.authorizer = undefined
+        })
       })
       .mount(guarded('/p'))
     await app.bootstrap()

@@ -14,10 +14,8 @@ import { authentication } from '../core/security/security.js'
 import { Controller, Get, Authentication, Authorization, Guards, type HTTPPlugin } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
-/** A plugin that does nothing, where a factory must return one. */
-class NoopPlugin implements HTTPPlugin {
-  register(): void {}
-}
+/** A plugin that does nothing. */
+const noopPlugin: HTTPPlugin = () => {}
 
 describe('createWebApplication default form', () => {
   it('builds a working app with no adapter factory', async () => {
@@ -95,6 +93,6 @@ describe('configuring a started web application', () => {
     )
     expect(() => app.install(Authorization(a => a.requireAuthenticatedByDefault()))).toThrow(ErrApplicationStarted)
     expect(() => app.install(Guards(() => undefined))).toThrow(ErrApplicationStarted)
-    expect(() => app.use(new NoopPlugin())).toThrow(ErrApplicationStarted)
+    expect(() => app.use(noopPlugin)).toThrow(ErrApplicationStarted)
   })
 })

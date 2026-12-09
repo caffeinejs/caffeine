@@ -166,9 +166,8 @@ describe('authentication gate — requests', () => {
     void [AnonController]
 
     const { app } = newApp()
-    app.use((ctx, next) => {
+    app.onRequest(ctx => {
       seen = ctx.user
-      return next()
     })
     await app.bootstrap()
 
@@ -193,9 +192,8 @@ describe('authentication gate — requests', () => {
     void [OpenController]
 
     const { app } = newApp()
-    app.use((ctx, next) => {
+    app.onRequest(ctx => {
       seen = ctx.user
-      return next()
     })
     await app.bootstrap()
 

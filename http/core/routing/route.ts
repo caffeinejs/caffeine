@@ -73,11 +73,10 @@ export interface IRouteGroup<R = unknown> {
 
 /** One scope a group's routes are installed under: what registered plugins for them, and where it starts. */
 export interface RouteGroupScope {
-  /** The router (its state) or the controller class whose plugins and middleware install in front of the routes. */
+  /** The router (its state) or the controller class whose plugins install in front of the routes. */
   readonly key: object
   /**
-   * The scope's full path in this group, which a relative middleware path it added starts from. A router nested
-   * under two parents is one key with two paths.
+   * The scope's full path in this group. A router nested under two parents is one key with two paths.
    */
   readonly path: string
 }

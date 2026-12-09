@@ -12,7 +12,6 @@ import {
   Produces,
   Router,
   Schema,
-  type HTTPSetupContext,
   type AnyRouter,
   createWebApplication,
   type WebApplication,
@@ -363,7 +362,7 @@ describe('openapi without authentication', () => {
       app = createWebApplication({ adapter: node() })
         .install(OpenAPI())
         .use(openapi(o => o.docs(false)))
-        .useFn(
+        .use(
           mounting(
             new Router('/search')
               .name('search')
@@ -379,11 +378,8 @@ describe('openapi without authentication', () => {
 })
 
 /** A plugin that mounts `router`: the way a plugin adds routes of its own. */
-function mounting(router: AnyRouter): () => HTTPPlugin {
-  return () =>
-    new (class implements HTTPPlugin {
-      register({ server }: HTTPSetupContext): void {
-        server.mount(router)
-      }
-    })()
+function mounting(router: AnyRouter): HTTPPlugin {
+  return ({ server }) => {
+    server.mount(router)
+  }
 }

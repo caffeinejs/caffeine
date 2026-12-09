@@ -16,7 +16,7 @@ import {
   ErrAuthenticationCookies,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { healthProbes } from '../../health/index.js'
 import { Router } from '../../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../exempt.js'
@@ -58,13 +58,11 @@ class BrokenScheme extends BaseAuthenticationHandler<object> {
 const ok = () => ({ ok: true })
 
 /** Routes a plugin mounts from its own slot, one of them exempt from access control. */
-class PlainRoutes implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.mount(
-      new Router().get('/admin-ui/users', ok).get('/assets/app.js', ok).get('/assets-but-not-really', ok),
-      new Router('/metrics').config(accessControlExempt()).get('/', ctx => ({ user: ctx.user })),
-    )
-  }
+const plainRoutes: HTTPPlugin = ({ server }) => {
+  server.mount(
+    new Router().get('/admin-ui/users', ok).get('/assets/app.js', ok).get('/assets-but-not-really', ok),
+    new Router('/metrics').config(accessControlExempt()).get('/', ctx => ({ user: ctx.user })),
+  )
 }
 
 describe('the authentication gate and routes a plugin mounted', () => {
@@ -90,7 +88,7 @@ describe('the authentication gate and routes a plugin mounted', () => {
       createWebApplication({ adapter: node() })
         .install(Authentication(auth => auth.addStrategy('Header', new HeaderScheme())))
         .use(authentication())
-        .useFn(() => new PlainRoutes()),
+        .use(plainRoutes),
     )
 
     expect((await app.request('/admin-ui/users')).status).toBe(200)
@@ -104,7 +102,7 @@ describe('the authentication gate and routes a plugin mounted', () => {
           .use(authentication())
           .install(Authorization(authz => authz.requireAuthenticatedByDefault()))
           .use(healthProbes())
-          .useFn(() => new PlainRoutes())
+          .use(plainRoutes)
           .mount(new Router('/compiled').get('/', ok)),
       )
     }
@@ -258,14 +256,9 @@ describe('an application whose scheme reads cookies', () => {
 
   it('parses the cookies of a request reaching a route registered before authentication', async () => {
     const app = createWebApplication({ adapter: node() })
-      .useFn(
-        () =>
-          new (class implements HTTPPlugin {
-            register({ server }: HTTPSetupContext): void {
-              server.mount(new Router().get('/seen', ctx => ({ seen: ctx.req.cookie('probe') ?? null })))
-            }
-          })(),
-      )
+      .use(({ server }) => {
+        server.mount(new Router().get('/seen', ctx => ({ seen: ctx.req.cookie('probe') ?? null })))
+      })
       .install(Authentication(auth => auth.addCookie(c => c.sessionSecret(secret))))
       .use(authentication())
 

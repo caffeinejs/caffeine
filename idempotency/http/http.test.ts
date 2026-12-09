@@ -119,16 +119,14 @@ class SettlingStore extends CountingStore {
 
 /** A plugin whose `onSend` throws while `broken.on` is true, so the hooks after it never run. */
 function brokenSend(broken: { on: boolean }): HTTPPlugin {
-  return {
-    register({ server }) {
-      server.onSend(async (_ctx, payload) => {
-        if (broken.on) {
-          throw new Error('cannot sign the response')
-        }
+  return ({ server }) => {
+    server.onSend(async (_ctx, payload) => {
+      if (broken.on) {
+        throw new Error('cannot sign the response')
+      }
 
-        return payload
-      })
-    },
+      return payload
+    })
   }
 }
 
@@ -475,17 +473,15 @@ describe('idempotency()', () => {
     const counter = { runs: 0 }
     const broken = { on: true }
     const store = new SettlingStore()
-    const failsOnce: HTTPPlugin = {
-      register({ server }) {
-        server.onSend(async (_ctx, payload) => {
-          if (broken.on) {
-            broken.on = false
-            throw new Error('cannot sign the response')
-          }
+    const failsOnce: HTTPPlugin = ({ server }) => {
+      server.onSend(async (_ctx, payload) => {
+        if (broken.on) {
+          broken.on = false
+          throw new Error('cannot sign the response')
+        }
 
-          return payload
-        })
-      },
+        return payload
+      })
     }
     const { app } = await start([payments(counter)], { store, before: a => a.use(failsOnce) })
 
@@ -505,22 +501,20 @@ describe('idempotency()', () => {
     const counter = { runs: 0 }
     const broken = { on: true }
     const store = new SettlingStore()
-    const failsOnceFirst: HTTPPlugin = {
-      register({ server }) {
-        server.onRoute(route => {
-          route.onSend(
-            async (_ctx, payload) => {
-              if (broken.on) {
-                broken.on = false
-                throw new Error('cannot sign the response')
-              }
+    const failsOnceFirst: HTTPPlugin = ({ server }) => {
+      server.onRoute(route => {
+        route.onSend(
+          async (_ctx, payload) => {
+            if (broken.on) {
+              broken.on = false
+              throw new Error('cannot sign the response')
+            }
 
-              return payload
-            },
-            { position: 'first' },
-          )
-        })
-      },
+            return payload
+          },
+          { position: 'first' },
+        )
+      })
     }
     const { app } = await start([payments(counter)], { store, before: a => a.use(failsOnceFirst) })
 
@@ -1413,13 +1407,11 @@ describe('idempotency()', () => {
         counter.runs++
         return { ok: true }
       })
-    const slowOnError: HTTPPlugin = {
-      register({ server }) {
-        server.onError(async () => {
-          erring.open()
-          await answered.promise
-        })
-      },
+    const slowOnError: HTTPPlugin = ({ server }) => {
+      server.onError(async () => {
+        erring.open()
+        await answered.promise
+      })
     }
     const { app } = await start([router], { store, before: a => a.use(slowOnError) })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
@@ -1489,13 +1481,11 @@ describe('idempotency()', () => {
     const store = new SettlingStore()
     const sending = latch()
     const counter = { runs: 0 }
-    const pendingSend: HTTPPlugin = {
-      register({ server }) {
-        server.onSend(async () => {
-          sending.open()
-          await new Promise<never>(() => {})
-        })
-      },
+    const pendingSend: HTTPPlugin = ({ server }) => {
+      server.onSend(async () => {
+        sending.open()
+        await new Promise<never>(() => {})
+      })
     }
     const first = await start([payments(counter)], {
       store,
@@ -1540,13 +1530,11 @@ describe('idempotency()', () => {
       }
     }
     let asks = 0
-    const heldSend: HTTPPlugin = {
-      register({ server }) {
-        server.onSend(async () => {
-          sending.open()
-          await sendHeld.promise
-        })
-      },
+    const heldSend: HTTPPlugin = ({ server }) => {
+      server.onSend(async () => {
+        sending.open()
+        await sendHeld.promise
+      })
     }
     const storeIf = () => {
       asks++
@@ -1829,17 +1817,15 @@ describe('idempotency()', () => {
         ctx.header('content-type', 'application/octet-stream')
         return new Uint8Array([1, 2, 3])
       })
-    const bump: HTTPPlugin = {
-      register({ server }) {
-        server.onRoute(route => {
-          route.onSend((_ctx, payload) => {
-            if (payload instanceof Uint8Array) {
-              payload[0] = payload[0]! + 10
-            }
-            return payload
-          })
+    const bump: HTTPPlugin = ({ server }) => {
+      server.onRoute(route => {
+        route.onSend((_ctx, payload) => {
+          if (payload instanceof Uint8Array) {
+            payload[0] = payload[0]! + 10
+          }
+          return payload
         })
-      },
+      })
     }
     const { app } = await start([router], { after: a => a.use(bump) })
 
@@ -1877,16 +1863,14 @@ describe('idempotency()', () => {
   it('claims and replays only after the access checks of plugins registered after it', async () => {
     const counter = { runs: 0 }
     const denied = { on: false }
-    const access: HTTPPlugin = {
-      register({ server }) {
-        server.onRoute(route => {
-          route.onBeforeHandler(() => {
-            if (denied.on) {
-              throw new ErrHTTPForbidden('Access revoked')
-            }
-          })
+    const access: HTTPPlugin = ({ server }) => {
+      server.onRoute(route => {
+        route.onBeforeHandler(() => {
+          if (denied.on) {
+            throw new ErrHTTPForbidden('Access revoked')
+          }
         })
-      },
+      })
     }
     const { app } = await start([payments(counter)], { after: a => a.use(access) })
 
@@ -1930,18 +1914,16 @@ describe('idempotency()', () => {
     const counter = { runs: 0 }
     const broken = { on: true }
     const store = new SettlingStore()
-    const failing: HTTPPlugin = {
-      register({ server }) {
-        server.onRoute(route => {
-          route.onSend((_ctx, payload) => {
-            if (broken.on) {
-              throw new Error('cannot sign the response')
-            }
+    const failing: HTTPPlugin = ({ server }) => {
+      server.onRoute(route => {
+        route.onSend((_ctx, payload) => {
+          if (broken.on) {
+            throw new Error('cannot sign the response')
+          }
 
-            return payload
-          })
+          return payload
         })
-      },
+      })
     }
     const { app } = await start([payments(counter)], { store, after: a => a.use(failing) })
 

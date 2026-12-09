@@ -1,4 +1,4 @@
-import { type HTTPPlugin, Router, createWebApplication, type WebApplication } from '@caffeinejs/http'
+import { Router, createWebApplication, type WebApplication } from '@caffeinejs/http'
 import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -105,15 +105,12 @@ describe('OpenAPIProvider', () => {
     app = createWebApplication({ adapter: node() })
       .install(OpenAPI())
       .use(openapi(o => o.docs(false)))
-      .useFn(context => {
+      .use(context => {
         try {
           context.container.get(OpenAPIProvider).docs()
         } catch (error) {
           early = error
         }
-        return new (class implements HTTPPlugin {
-          register(): void {}
-        })()
       }) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
 

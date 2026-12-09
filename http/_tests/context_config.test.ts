@@ -6,7 +6,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { type MiddlewareFn, Router } from '../index.js'
+import { type RequestHook, Router } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 const schema = $t.Object({
@@ -48,11 +48,10 @@ describe('ctx.config', () => {
 
     // Reads the config, then re-points the source and refreshes before the handler runs. Whatever the handler
     // sees afterwards is what "the config does not move under a request" means.
-    const churn: MiddlewareFn<Record<never, never>, AppConfig> = async (ctx, next) => {
+    const churn: RequestHook<Record<never, never>, AppConfig> = async ctx => {
       seen.push(ctx.config)
       current = { catalog: { pageSize: 100 } }
       await app.container.refresher.refresh(CONFIG_REFRESH_LABEL as symbol)
-      return next()
     }
 
     const routes = new Router('/catalog').configType<AppConfig>().get('/page-size', ctx => {
@@ -65,12 +64,12 @@ describe('ctx.config', () => {
       .build().config
     const app = createWebApplication({ adapter: node(), container: new CaffeineIoC(), config: conf }).mount(routes)
 
-    app.use(churn, { hook: 'onRequest' })
+    app.onRequest(churn)
 
     await app.bootstrap()
 
     expect(await (await app.request('/catalog/page-size')).json()).toEqual({ pageSize: 25 })
-    // The handler was served the very object the middleware took, not a second snapshot of the same values.
+    // The handler was served the very object the hook took, not a second snapshot of the same values.
     expect(seen[0]).toBe(seen[1])
 
     // The refresh was real: the next request is configured by what it resolved.

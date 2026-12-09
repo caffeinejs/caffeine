@@ -49,7 +49,7 @@ import {
 } from './answer.js'
 import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
-import { compileLevel, composeRouteHooks, type LevelInput, type StoreHooks } from './hooks.js'
+import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readInput, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
 import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
@@ -86,14 +86,14 @@ export interface HTTPServerInput {
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
   /**
-   * What sits in front of the routes: the server's root level, and each scope's at one place, the mount chain
-   * `scopes[0..at]`. `scoped` is every scope's hooks, in the order they registered: their server hooks run whatever
-   * routes the scope holds.
+   * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place,
+   * the mount chain `scopes[0..at]`. `scoped` is every scope's hooks, in the order they registered: their server hooks
+   * run whatever routes the scope holds.
    */
   readonly levels: {
-    readonly root: LevelInput
+    readonly root: readonly HookBatch[]
     readonly scoped: Iterable<HookBatch>
-    of(scopes: readonly RouteGroupScope[], at: number): LevelInput
+    of(scopes: readonly RouteGroupScope[], at: number): readonly HookBatch[]
   }
 }
 
@@ -121,7 +121,6 @@ export class HTTPServer {
   readonly #container: Container
   readonly #contextKey: ContextKey<Context>
   readonly #storage: ContextStorage | undefined
-  readonly #settings: ResolvedServerSettings
   readonly #input: HTTPServerInput
   readonly #root: StoreHooks
   // How many entries at the head of `#root.onSend` are the server's own: a hook placed first runs after them.
@@ -180,15 +179,14 @@ export class HTTPServer {
     this.#container = container
     this.#contextKey = input.contextKey
     this.#storage = storage
-    this.#settings = settings
     this.#input = input
     this.#constraints = compileConstraints(input.routeGroups, settings.constraints)
     this.#matcher = settings.matcher<RouteStore>(settings.constraints)
-    const root = compileLevel(input.levels.root, settings)
+    const root = compileLevel(input.levels.root)
     const vary = this.#constraints.vary
     this.#root = vary === undefined ? root : { ...root, onSend: [vary, ...root.onSend] }
     this.#leading = vary === undefined ? 0 : 1
-    for (const batch of [...input.levels.root.batches, ...input.levels.scoped]) {
+    for (const batch of [...input.levels.root, ...input.levels.scoped]) {
       this.#batches.add(batch)
     }
     this.#notFound = {
@@ -571,7 +569,7 @@ export class HTTPServer {
     const scopes = group.scopes ?? []
     const levels = scopes.map((_scope, at) => this.#level(scopes, at))
 
-    const batches = [this.#input.levels.root.batches, ...levels.map(level => level.batches)]
+    const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
 
     // A copy: the automatic HEAD route is added to `methods` later, and is not one the route declared.
     const open = openDefinition(route, group, Object.freeze([...methods]), url)
@@ -609,8 +607,8 @@ export class HTTPServer {
     return this.#scoped.at(
       scopes,
       () => {
-        const input = this.#input.levels.of(scopes, at)
-        return { hooks: compileLevel(input, this.#settings), batches: input.batches }
+        const batches = this.#input.levels.of(scopes, at)
+        return { hooks: compileLevel(batches), batches }
       },
       at,
     )

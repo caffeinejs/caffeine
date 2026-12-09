@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWebApplication } from '../../../../application.js'
 import { type IContext, Authentication, Router } from '../../../../index.js'
 import { node } from '../../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../../plugin.js'
+import { type HTTPPlugin } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
 import { ErrOAuthCallback } from '../internal/remote/errors.js'
 import { ErrOIDCDiscovery } from './errors.js'
@@ -60,12 +60,10 @@ const ALREADY_ANSWERED = [
 ]
 
 /** An `onSend` hook that awaits, counting its runs. */
-class SlowSend implements HTTPPlugin {
-  constructor(private readonly runs: { n: number }) {}
-
-  register({ server }: HTTPSetupContext): void {
+function slowSend(runs: { n: number }): HTTPPlugin {
+  return ({ server }) => {
     server.onSend(async (_ctx, payload) => {
-      this.runs.n++
+      runs.n++
       await sleep(20)
       return payload
     })
@@ -228,7 +226,7 @@ describe('a callback that fails', () => {
     const runs = { n: 0 }
     const app = application(ctx => {
       ctx.redirect('/sign-in?failed=1', 303)
-    }).useFn(() => new SlowSend(runs))
+    }).use(slowSend(runs))
     await app.bootstrap()
 
     const res = await app.request('/oidc/callback?error=access_denied&state=abc')

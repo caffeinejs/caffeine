@@ -28,7 +28,7 @@ import {
   Router,
 } from '../../../index.js'
 import { node } from '../../../platform/node.testkit.js'
-import { type HTTPPlugin, type HTTPSetupContext } from '../../../plugin.js'
+import { type HTTPPlugin } from '../../../plugin.js'
 import { authentication } from '../../security/security.js'
 import { csrf } from '../csrf.js'
 
@@ -738,19 +738,16 @@ describe('csrf()', () => {
       }
       let later = 0
       let handled = 0
-      const afterwards = () =>
-        new (class implements HTTPPlugin {
-          register({ server }: HTTPSetupContext): void {
-            server.onRequest(() => {
-              later++
-            })
-          }
-        })()
+      const afterwards: HTTPPlugin = ({ server }) => {
+        server.onRequest(() => {
+          later++
+        })
+      }
 
       const app = await ready(
         createWebApplication({ adapter: node() })
           .use(csrf(c => c.trustOrigin(ctx => failures[ctx.req.header('x-failure')!]!() as boolean)))
-          .useFn(afterwards)
+          .use(afterwards)
           .mount(new Router('/echo').post('/', () => (handled++, ok()))),
       )
 

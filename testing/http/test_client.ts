@@ -109,7 +109,9 @@ export type TestClient<T> = BrewClient<T> & TestClientControls
  *
  * ```ts
  * const client = testClient(pets)
- * client.$app.use(RequestLogger)
+ * client.$app.onRequest(ctx => {
+ *   console.log(ctx.req.method, ctx.req.path)
+ * })
  * await client.pets.get()
  * ```
  *

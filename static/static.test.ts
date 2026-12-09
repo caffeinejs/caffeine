@@ -18,13 +18,12 @@ import {
   ErrHTTPNotFound,
   findMyWayMatcher,
   Guards,
-  type HTTPPlugin,
   Router,
   RouteInventory,
   type ActionResult,
   type ErrorHandler,
   type IContext,
-  type HTTPPluginFactory,
+  type HTTPPlugin,
   type RouteMatcher,
   type RouteMatcherFactory,
   type Guard,
@@ -84,22 +83,19 @@ describe('staticFiles', () => {
     return root
   }
 
-  /** A plugin whose `register` runs `setup` on the application's own registrar. */
-  function plugin(setup: (server: HTTPSetupContext['server']) => void): HTTPPluginFactory {
-    return () =>
-      new (class implements HTTPPlugin {
-        register({ server }: HTTPSetupContext) {
-          setup(server)
-        }
-      })()
+  /** A plugin that runs `setup` on the application's own registrar. */
+  function plugin(setup: (server: HTTPSetupContext['server']) => void): HTTPPlugin {
+    return ({ server }) => {
+      setup(server)
+    }
   }
 
   /** An application that routes nothing but what it is given, so a `@Controller` elsewhere stays out. */
-  function start(configure: StaticConfigurer, before: Array<HTTPPluginFactory> = []) {
+  function start(configure: StaticConfigurer, before: Array<HTTPPlugin> = []) {
     let builder = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
 
     for (const plugin of before) {
-      builder = builder.useFn(plugin)
+      builder = builder.use(plugin)
     }
 
     app = builder.use(staticFiles(configure)) as WebApplication<never, never, unknown, NodeAdapter>
@@ -107,7 +103,7 @@ describe('staticFiles', () => {
     return app
   }
 
-  async function refusal(configure: StaticConfigurer, before: Array<HTTPPluginFactory> = []): Promise<Error> {
+  async function refusal(configure: StaticConfigurer, before: Array<HTTPPlugin> = []): Promise<Error> {
     const err = await start(configure, before)
       .bootstrap()
       .catch((err: unknown) => err)
@@ -287,7 +283,7 @@ describe('staticFiles', () => {
     })
     app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
       .server(() => ({ handlerTimeout: 30 * Millisecond }))
-      .useFn(holder)
+      .use(holder)
       .use(staticFiles(s => s.serve(root, { anonymous: true }))) as WebApplication<never, never, unknown, NodeAdapter>
     await app.bootstrap()
     const file = join(await realpath(root), 'slow.txt')

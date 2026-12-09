@@ -3,20 +3,15 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Catch, Controller, Get, type HTTPPlugin, type HTTPSetupContext, type IContext } from '../index.js'
+import { Catch, Controller, Get, type HTTPPlugin, type IContext } from '../index.js'
 import { node } from '../platform/node.testkit.js'
 
 /** An asynchronous `onSend` hook, counting each run through `onRun` and holding the send for `ms`. */
-class SlowSend implements HTTPPlugin {
-  constructor(
-    private readonly onRun: () => void,
-    private readonly ms: number,
-  ) {}
-
-  register({ server }: HTTPSetupContext): void {
+function slowSend(onRun: () => void, ms: number): HTTPPlugin {
+  return ({ server }) => {
     server.onSend(async (_ctx, payload) => {
-      this.onRun()
-      await sleep(this.ms)
+      onRun()
+      await sleep(ms)
       return payload
     })
   }
@@ -59,7 +54,7 @@ describe('the global error handler under an asynchronous onSend hook', () => {
     let runs = 0
 
     try {
-      const app = createWebApplication({ adapter: node() }).useFn(() => new SlowSend(() => runs++, 1))
+      const app = createWebApplication({ adapter: node() }).use(slowSend(() => runs++, 1))
       close = () => app.close()
       await app.bootstrap()
 
@@ -111,7 +106,7 @@ describe('the global error handler under an asynchronous onSend hook', () => {
     let runs = 0
 
     try {
-      const app = createWebApplication({ adapter: node() }).useFn(() => new SlowSend(() => runs++, 20))
+      const app = createWebApplication({ adapter: node() }).use(slowSend(() => runs++, 20))
       close = () => app.close()
       await app.bootstrap()
 

@@ -122,8 +122,7 @@ function walk<R>(
   const name = state.name ?? defaultGroupName(scopePath)
 
   // A nested group is a scope of its own, so what a parent router registered reaches it only through this chain.
-  // Carrying the chain is what makes `router.use(...)` inherit the way `router.config(...)` does,
-  // and the path is where a relative middleware path of that router starts in this group.
+  // Carrying the chain is what makes `router.use(...)` inherit the way `router.config(...)` does.
   const scopes = [...parentScopes, { key: state, path: scopePath }]
 
   // This router's own options: a failure in them names it, not a router nested under it. Kept per place, so a second

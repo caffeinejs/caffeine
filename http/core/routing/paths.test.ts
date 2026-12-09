@@ -88,11 +88,9 @@ describe('normalizeGroupPath', () => {
     )
   })
 
-  // A middleware under a router compares its path with the request's as text: a router path the matcher reads as a
-  // pattern would let a request reach a route that middleware never sees.
   it('refuses at start-up a router whose path holds a pattern only once rooted', async () => {
     const path: string = '::summary?'
-    const app = createWebApplication().mount(new Router(path).use('/', (_ctx, next) => next()).get('/', () => 'ok'))
+    const app = createWebApplication().mount(new Router(path).get('/', () => 'ok'))
 
     try {
       await expect(app.bootstrap()).rejects.toThrow(

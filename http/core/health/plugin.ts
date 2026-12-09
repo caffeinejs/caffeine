@@ -2,7 +2,7 @@ import { ApplicationHealth, type ProbeOptions, type ProbeResult } from '@caffein
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
-import type { HTTPPlugin, HTTPPluginConfigurer, HTTPSetupContext } from '../../plugin.js'
+import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { routeURL } from '../routing/paths.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../security/exempt.js'
@@ -34,34 +34,25 @@ interface ProbeRequestQuery {
  * probes answer under are the health feature's — `.install(Health(...))` — or the defaults when it was never installed.
  *
  * The probes are routes of their own that the authentication gate, the application's global guards and its
- * authorization leave alone, so the kubelet never sees a 401 or 403. Root hooks and middleware run for them. They are
+ * authorization leave alone, so the kubelet never sees a 401 or 403. Root hooks run for them. They are
  * kept out of a generated API document.
  *
  * @throws ErrHealthConfiguration at start-up when another route is registered at a probe path.
  */
 export function healthProbes<C = unknown>(configure?: HTTPPluginConfigurer<HealthProbesBuilder, C>): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new HealthProbesBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new HealthProbesBuilder()
+    configure?.(builder, context)
 
-      return new HealthProbes(builder.resolve()).register(context)
-    },
+    return probesPlugin(builder.resolve())(context)
   }
 }
 
-class HealthProbes implements HTTPPlugin {
-  readonly #options: HealthOptions
-
-  constructor(options: HealthOptions) {
-    this.#options = options
-  }
-
-  register(context: HTTPSetupContext): void {
+function probesPlugin(options: HealthOptions): HTTPPlugin {
+  return context => {
     // Resolved before the `enabled` check: building the service is what rejects a non-singleton indicator, and that
     // belongs to start-up whether or not the probes are mounted.
     const health = context.container.get(ApplicationHealth)
-    const options = this.#options
 
     if (!options.enabled) {
       return

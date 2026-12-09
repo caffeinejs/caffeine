@@ -19,7 +19,6 @@ import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, kHTTPContext, type IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
-import { HTTPPlugin, type HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTP, ErrHTTPServiceUnavailable } from '../error/http.js'
@@ -580,53 +579,41 @@ describe('HTTPServer', () => {
   })
 
   // Within one hook point too: an entry still waiting when the timeout fired must not hand on to the next one.
-  for (const kind of ['hook', 'middleware'] as const) {
-    it(`runs no later onRequest ${kind} after the timeout while a catch handler still answers it`, async () => {
-      const firstHeld = latch()
-      const catching = latch()
-      const catchHeld = latch()
-      const later = vi.fn()
-      @Catch(ErrHTTPServiceUnavailable)
-      class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
-        async handle(ctx: IContext): Promise<unknown> {
-          catching.release()
-          await catchHeld.promise
-          return ctx.status(503).body({ caught: true })
-        }
+  it('runs no later onRequest hook after the timeout while a catch handler still answers it', async () => {
+    const firstHeld = latch()
+    const catching = latch()
+    const catchHeld = latch()
+    const later = vi.fn()
+    @Catch(ErrHTTPServiceUnavailable)
+    class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle(ctx: IContext): Promise<unknown> {
+        catching.release()
+        await catchHeld.promise
+        return ctx.status(503).body({ caught: true })
       }
-      const router = new Router('/s').get('/slow').timeout(50 * Millisecond)
-      const route = kind === 'hook' ? router.onRequest(() => firstHeld.promise).onRequest(later) : router
-      const served = await serve(
-        route.handler(() => 'late'),
-        a => {
-          const handled = a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler))
-          return kind === 'hook'
-            ? handled
-            : handled
-                .use(async (_ctx, next) => {
-                  await firstHeld.promise
-                  next()
-                })
-                .use((_ctx, next) => {
-                  later()
-                  next()
-                })
-        },
-      )
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    }
+    const route = new Router('/s')
+      .get('/slow')
+      .timeout(50 * Millisecond)
+      .onRequest(() => firstHeld.promise)
+      .onRequest(later)
+    const served = await serve(
+      route.handler(() => 'late'),
+      a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-      const pending = fetchOn(served, '/s/slow')
-      await vi.advanceTimersByTimeAsync(50)
-      await catching.promise
-      firstHeld.release()
-      await vi.advanceTimersByTimeAsync(0)
-      catchHeld.release()
-      const res = await pending
+    const pending = fetchOn(served, '/s/slow')
+    await vi.advanceTimersByTimeAsync(50)
+    await catching.promise
+    firstHeld.release()
+    await vi.advanceTimersByTimeAsync(0)
+    catchHeld.release()
+    const res = await pending
 
-      expect(res.status).toBe(503)
-      expect(later).toHaveBeenCalledTimes(0)
-    })
-  }
+    expect(res.status).toBe(503)
+    expect(later).toHaveBeenCalledTimes(0)
+  })
 
   // The timeout is being answered, not answered yet: what it cut off must not let the request through meanwhile.
   it.each(['the handler', 'a later onRequest hook', 'the request validation'] as const)(
@@ -1706,11 +1693,9 @@ describe('HTTPServer', () => {
       a =>
         a
           .logger(b => b.use(logger))
-          .use({
-            register({ server, container }) {
-              slot.key = server.contextKey
-              slot.store = container.get(ContextStorage)
-            },
+          .use(({ server, container }) => {
+            slot.key = server.contextKey
+            slot.store = container.get(ContextStorage)
           })
           .onRequestEnd(async () => {
             trace.push('first')
@@ -1747,11 +1732,9 @@ describe('HTTPServer', () => {
         return 'ok'
       }),
       a =>
-        a.use({
-          register({ server, container }) {
-            slot.key = server.contextKey
-            slot.store = container.get(ContextStorage)
-          },
+        a.use(({ server, container }) => {
+          slot.key = server.contextKey
+          slot.store = container.get(ContextStorage)
         }),
     )
 

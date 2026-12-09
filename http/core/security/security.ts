@@ -140,25 +140,17 @@ export class AuthenticationGateBuilder {
 export function authentication<C = unknown>(
   configure?: HTTPPluginConfigurer<AuthenticationGateBuilder, C>,
 ): HTTPPlugin<C> {
-  return {
-    register(context) {
-      const builder = new AuthenticationGateBuilder()
-      configure?.(builder, context)
+  return context => {
+    const builder = new AuthenticationGateBuilder()
+    configure?.(builder, context)
 
-      return new AuthenticationGate(resolveGate(context, builder[kGateOptions]())).register(context)
-    },
+    return authenticationGate(resolveGate(context, builder[kGateOptions]()))(context)
   }
 }
 
-class AuthenticationGate implements HTTPPlugin {
-  readonly #gate: ResolvedGate
-
-  constructor(gate: ResolvedGate) {
-    this.#gate = gate
-  }
-
-  register(context: HTTPSetupContext): void {
-    const { label, override, defaultScheme, oidcRoutes, service, cookieScheme } = this.#gate
+function authenticationGate(resolved: ResolvedGate): HTTPPlugin {
+  return context => {
+    const { label, override, defaultScheme, oidcRoutes, service, cookieScheme } = resolved
 
     // Refused as the server starts, rather than as every request carrying the cookie failing to read it.
     if (cookieScheme !== undefined && !context.container.get(kCookieSettings).enabled) {

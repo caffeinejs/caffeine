@@ -7,7 +7,6 @@ import {
   Controller,
   Get,
   type HTTPPlugin,
-  type HTTPSetupContext,
   type IContext,
   OnRequest,
   Prefix,
@@ -25,10 +24,8 @@ import { node } from '../platform/node.testkit.js'
  * classes.
  */
 
-class Mounting implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    server.mount(new Router('/x').get('/', () => ({ mounted: true })))
-  }
+const mounting: HTTPPlugin = ({ server }) => {
+  server.mount(new Router('/x').get('/', () => ({ mounted: true })))
 }
 
 @Injectable()
@@ -38,7 +35,7 @@ class Refusing implements Guard {
   }
 }
 
-@Use(new Mounting())
+@Use(mounting)
 @Controller('/mounting')
 class MountingController {
   @Get('/')
@@ -48,7 +45,7 @@ class MountingController {
 }
 
 @UseGuards(Refusing)
-@Use(new Mounting())
+@Use(mounting)
 @Controller('/guarded')
 class GuardedController {
   @Get('/')
@@ -66,7 +63,7 @@ class CORSController {
   }
 }
 
-@Use(new Mounting())
+@Use(mounting)
 @Controller('/hooked')
 class HookedController {
   @OnRequest()
@@ -82,15 +79,13 @@ class HookedController {
 
 const prefixes: string[] = []
 
-class Recording implements HTTPPlugin {
-  register({ server }: HTTPSetupContext): void {
-    prefixes.push(server.prefix)
-    server.mount(new Router('/x').get('/', () => ({ mounted: true })))
-  }
+const recording: HTTPPlugin = ({ server }) => {
+  prefixes.push(server.prefix)
+  server.mount(new Router('/x').get('/', () => ({ mounted: true })))
 }
 
 @Prefix('/v1/')
-@Use(new Recording())
+@Use(recording)
 @Controller('/prefixed')
 class PrefixedController {
   @Get('/')
@@ -104,7 +99,7 @@ let configured = 0
 @RouteOptions(() => {
   configured++
 })
-@Use(new Mounting())
+@Use(mounting)
 @Controller('/configured')
 class ConfiguredController {
   @Get('/')
