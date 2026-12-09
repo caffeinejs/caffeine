@@ -280,6 +280,41 @@ describe('BunHostedServer', () => {
       }
     })
 
+    // Only a body the server refused closes the connection: one the client cut short is a failed read, not a refusal.
+    it('answers 400 to a body that fails part-way, and leaves the connection open', async () => {
+      const app = await serving()
+      let sent = false
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain' },
+            body: new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  if (sent) {
+                    controller.error(new Error('the client went away'))
+                  } else {
+                    sent = true
+                    controller.enqueue(new Uint8Array(3))
+                  }
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            duplex: 'half',
+          } as RequestInit & { duplex: 'half' }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(400)
+        expect(res.headers.get('connection')).toBe(null)
+      } finally {
+        await app.close()
+      }
+    })
+
     // The route's cancel has not travelled through the body's streams when it answers: the body is refused by then.
     it('closes the connection after a route cancels its body and answers at once', async () => {
       const app = createWebApplication({ adapter: bun() })
