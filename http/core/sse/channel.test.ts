@@ -154,6 +154,35 @@ describe('SSEChannel', () => {
     expect(await idOf(subscription)).toBe('1')
   })
 
+  it('refuses an event whose Proxy throws on its prototype as it refuses a throwing getter, without quoting its error', () => {
+    const secret = 'secret-value'
+    const getter = thrown(() =>
+      new SSEChannel().publish({
+        get data(): string {
+          throw new Error(secret)
+        },
+      }),
+    )
+    const error = thrown(() =>
+      new SSEChannel().publish(
+        new Proxy(
+          {},
+          {
+            getPrototypeOf: () => {
+              throw new Error(secret)
+            },
+          },
+        ),
+      ),
+    )
+
+    expect(error).toBeInstanceOf(ErrInvalidPayloadType)
+    expect((error as ErrInvalidPayloadType).code).toBe('ERR_INVALID_PAYLOAD_TYPE')
+    expect((error as Error).message).not.toContain(secret)
+    // One message for both, so a client cannot tell them apart.
+    expect((error as Error).message).toBe((getter as Error).message)
+  })
+
   it('drops a subscriber that falls maxBuffered events behind', async () => {
     const channel = new SSEChannel({ maxBuffered: 2 })
     const subscription = channel.subscribe(live())

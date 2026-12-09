@@ -280,14 +280,20 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
       return DONE
     }
 
+    const value = settled.result.value
     try {
-      const value = settled.result.value
       // A frame's bytes are shared by every subscriber: each delivery gets its own copy.
-      const chunk = value instanceof Frame ? value.bytes() : encodeEvent(value)
+      const chunk = Frame.is(value) ? value.bytes() : encodeEvent(value)
       this.#wrote = true
       return { done: false, value: chunk }
     } catch (err) {
       this.#release(err)
+      try {
+        // The refused item may hold a stream of its own.
+        discardChunk(value)
+      } catch {
+        // An item that cannot be read holds nothing to let go of.
+      }
       throw err
     }
   }

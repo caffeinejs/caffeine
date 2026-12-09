@@ -2097,6 +2097,48 @@ describe('a client that stops reading', () => {
       vi.useRealTimers()
     }
   })
+
+  it('does not count a pipelined answer that has written nothing when it gets the socket', async () => {
+    const routes = new Router('/s')
+    const gate = Promise.withResolvers<void>()
+    const quiet = quietRoute(routes, gate)
+    let piping = false
+    const later = new Readable({
+      read: () => {
+        piping = true
+      },
+    })
+    let outgoing: NodeResponse | undefined
+    routes.get('/later').handler(ctx => {
+      assert(ctx.platform.name === 'node')
+      outgoing = ctx.platform.outgoing
+      return later
+    })
+    const { port } = await serve(routes)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const c = await client(port)
+    try {
+      c.socket.write(
+        'GET /s/quiet HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /s/later HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n',
+      )
+      await until(() => piping && c.text().includes('\r\nhi\r\n'))
+
+      // The answer before it ends: this one owns the socket with nothing written, and its source stays quiet.
+      gate.resolve()
+      await until(() => quiet.released && (outgoing as ServerResponse).socket !== null)
+      await advance(30 * Second)
+      expect(c.closed()).toBe(false)
+
+      later.push('done')
+      later.push(null)
+      await until(c.closed)
+      expect(c.text().endsWith('\r\n4\r\ndone\r\n0\r\n\r\n')).toBe(true)
+    } finally {
+      gate.resolve()
+      c.socket.destroy()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('hooks on Node', () => {

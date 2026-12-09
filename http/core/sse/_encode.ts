@@ -13,6 +13,11 @@ export class Frame {
     this.#bytes = bytes
   }
 
+  /** Whether `value` is a frame, told by its brand: none of its traps or getters run. */
+  static is(value: unknown): value is Frame {
+    return typeof value === 'object' && value !== null && #bytes in value
+  }
+
   /** A copy of the event's bytes: each delivery gets its own, so no reader changes what another receives. */
   bytes(): Uint8Array {
     return this.#bytes.slice()
@@ -43,6 +48,20 @@ function refusal(first: string, solution: string): ErrInvalidPayloadType {
   )
 }
 
+function unreadable(): ErrInvalidPayloadType {
+  return refusal('reading it failed', 'Yield a plain object whose members are values')
+}
+
+/** Whether `message` is a plain event object; refused when finding out throws. */
+function isPlainEvent(message: unknown): message is Record<PropertyKey, unknown> {
+  try {
+    return isPlainObject(message)
+  } catch {
+    // The error is dropped: it may quote a value.
+    throw unreadable()
+  }
+}
+
 function dataLines(text: string): string {
   if (text.indexOf('\r') === -1 && text.indexOf('\n') === -1) {
     return `data: ${text}\n`
@@ -70,7 +89,7 @@ function encode(message: unknown): { readonly text: string; readonly id: string 
     return { text: `${dataLines(message)}\n`, id: undefined }
   }
 
-  if (!isPlainObject(message)) {
+  if (!isPlainEvent(message)) {
     const kind = message === undefined ? 'undefined' : kindOf(message)
     throw refusal(
       `it is ${kind}, not text or a plain event object`,
@@ -93,7 +112,7 @@ function encode(message: unknown): { readonly text: string; readonly id: string 
     data = keys.includes('data') ? Reflect.get(message, 'data') : undefined
   } catch {
     // The error is dropped: it may quote a value.
-    throw refusal('reading it failed', 'Yield a plain object whose members are values')
+    throw unreadable()
   }
 
   for (const key of keys) {

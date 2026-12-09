@@ -114,6 +114,17 @@ const refusals: readonly (readonly [string, unknown])[] = [
       },
     },
   ],
+  [
+    'an event whose Proxy throws on its prototype',
+    new Proxy(
+      {},
+      {
+        getPrototypeOf: () => {
+          throw new Error('prototype trap')
+        },
+      },
+    ),
+  ],
   ['a Uint8Array item', new Uint8Array(1)],
   ['a number item', 5],
   ['an undefined item', undefined],
@@ -241,6 +252,42 @@ routes.get('/own-bytes').handler(() =>
 for (const [index, [, bad]] of refusals.entries()) {
   routes.get(`/refuse/${index}`).handler(() => SSE(emit(['ok', bad])))
 }
+const refusedItems = { webStream: latch(), nodeStream: latch(), response: latch() }
+let refusedGenerator: AsyncGenerator<number> | undefined
+
+routes
+  .get('/refuse-held/web-stream')
+  .handler(() => SSE(emit(['ok', new ReadableStream({ cancel: () => refusedItems.webStream.resolve() })])))
+routes.get('/refuse-held/node-stream').handler(() => {
+  const stream = new Readable({ objectMode: true, read: () => undefined })
+  stream.once('close', () => refusedItems.nodeStream.resolve())
+  return SSE(emit(['ok', stream]))
+})
+routes
+  .get('/refuse-held/response')
+  .handler(() => SSE(emit(['ok', new Response(new ReadableStream({ cancel: () => refusedItems.response.resolve() }))])))
+routes.get('/refuse-held/generator').handler(() => {
+  refusedGenerator = (async function* () {
+    yield 1
+  })()
+  return SSE(emit(['ok', refusedGenerator]))
+})
+// A sync generator hands its value over as it is: an async one would read the Proxy's `then` itself.
+routes.get('/refuse-held/get-trap').handler(() =>
+  SSE(
+    (function* () {
+      yield 'ok'
+      yield new Proxy(
+        { data: 'x' },
+        {
+          get: () => {
+            throw new Error('get trap')
+          },
+        },
+      ) as never
+    })(),
+  ),
+)
 routes.get('/no-source').handler(() => SSE(() => 5 as never))
 routes.get('/forge-data').handler(() => SSE(emit(['x\n\nevent: admin\ndata: y'])))
 routes.get('/forge-comment').handler(() => SSE(emit([{ comment: 'x\rdata: evil', data: 'ok' }])))
@@ -354,6 +401,22 @@ routes.get('/end/fails').handler(() =>
     })(),
   ),
 )
+// A sync generator throws from `next()` itself, before any promise exists.
+const syncFailure = new Error('sync source failed')
+routes.get('/end/sync-fails').handler(() =>
+  SSE(
+    (function* () {
+      yield 'a'
+      throw syncFailure
+    })(),
+  ),
+)
+routes.get('/release/left-before-open').handler(() =>
+  SSE(signal => {
+    flags['leftBeforeOpen'] = signal.aborted
+    return emit(['a'])
+  }),
+)
 
 routes.get('/last-event-id/absent').handler(ctx => ({ absent: lastEventID(ctx) === undefined }))
 routes.get('/last-event-id').handler(ctx => ({ id: lastEventID(ctx) ?? null }))
@@ -369,6 +432,17 @@ async function* silent(signal: AbortSignal): AsyncGenerator<never, void> {
 
 const kaGate = latch()
 const kaLeft = latch()
+const kaWaiting = latch()
+routes.get('/ka/waiting').handler(() =>
+  SSE(
+    async function* (signal) {
+      await kaWaiting.promise
+      yield 'e'
+      await aborted(signal)
+    },
+    { keepAlive: 10 * Second },
+  ),
+)
 
 // A fetch request whose client aborts: what the source's signal sees, and the first event once it is read.
 const fetchLeft = latch()
@@ -554,6 +628,34 @@ describe('SSE() opening', () => {
     await new Promise(resolve => setImmediate(resolve))
     expect(flags['headSourceStarted']).toBe(false)
   })
+
+  it('opens with an aborted signal when the server began closing first, and still sends what the source yields', async () => {
+    let abortedOnOpen: boolean | undefined
+    const closing = createWebApplication()
+      .shutdown(s => s.drainDelay(0))
+      .mount(
+        new Router('/c')
+          .get('/probe', () => 'ok')
+          .get('/events', () =>
+            SSE(signal => {
+              abortedOnOpen = signal.aborted
+              return emit(['x'])
+            }),
+          ),
+      )
+    await closing.bootstrap()
+    const res = await closing.fetch(new Request('http://localhost/c/events'))
+
+    const closed = closing.close()
+    // A request after the close began is refused: the stream opens only after that.
+    await vi.waitFor(async () => {
+      expect((await closing.fetch(new Request('http://localhost/c/probe'))).status).toBe(503)
+    })
+
+    expect(await res.text()).toBe(`${PREAMBLE}data: x\n\n`)
+    expect(abortedOnOpen).toBe(true)
+    await closed
+  })
 })
 
 describe('SSE() encoding', () => {
@@ -634,6 +736,39 @@ describe('SSE() refusals', () => {
       await next.body?.cancel()
     },
   )
+
+  it.each([
+    ['web-stream', refusedItems.webStream],
+    ['node-stream', refusedItems.nodeStream],
+    ['response', refusedItems.response],
+  ] as const)('releases a %s it refuses', async (name, released) => {
+    const stream = await started(`/refuse-held/${name}`)
+
+    expect(await stream.next()).toStrictEqual(item('ok'))
+    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
+
+    await released.promise
+  })
+
+  it('returns an async generator it refuses', async () => {
+    const stream = await started('/refuse-held/generator')
+
+    expect(await stream.next()).toStrictEqual(item('ok'))
+    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
+
+    expect(await refusedGenerator!.next()).toStrictEqual({ done: true, value: undefined })
+  })
+
+  it('refuses an event whose Proxy throws on every read, and keeps serving', async () => {
+    const stream = await started('/refuse-held/get-trap')
+
+    expect(await stream.next()).toStrictEqual(item('ok'))
+    await expect(stream.next()).rejects.toBeInstanceOf(ErrInvalidPayloadType)
+
+    const next = await get('/plain')
+    expect(next.status).toBe(200)
+    await next.body?.cancel()
+  })
 
   it('cuts the stream after the preamble when a function source returns no source', async () => {
     const stream = await started('/no-source')
@@ -731,6 +866,25 @@ describe('SSE() keep-alive', () => {
     expect(await stream.next()).toBe(undefined)
 
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sends an event that came while the client read nothing at its next read, without waiting for a period', async () => {
+    const stream = await started('/ka/waiting')
+    // Silent periods while the client reads nothing: comments wait for it, until the connection takes no more.
+    await vi.advanceTimersByTimeAsync(30_000)
+    kaWaiting.resolve()
+    // Runs what the event's arrival queued, and moves the clock no further.
+    await vi.advanceTimersByTimeAsync(0)
+
+    const items: (StreamItem | undefined)[] = []
+    let next: StreamItem | undefined
+    do {
+      next = await stream.next()
+      items.push(next)
+    } while (next?.kind === 'comment')
+
+    expect(items).toStrictEqual([...Array.from({ length: items.length - 1 }, () => COMMENT), item('e')])
+    await stream.cancel()
   })
 
   it('leaves no timer behind when the client leaves', async () => {
@@ -860,6 +1014,16 @@ describe('SSE() release', () => {
 })
 
 describe('SSE() and a client that leaves without cancelling the body', () => {
+  it('ends after the preamble, its source told at once, when the client left before the stream opened', async () => {
+    const client = new AbortController()
+    const res = await get('/release/left-before-open', { signal: client.signal })
+
+    client.abort()
+
+    expect(await res.text()).toBe(PREAMBLE)
+    expect(flags['leftBeforeOpen']).toBe(true)
+  })
+
   it("aborts the stream's signal when a fetch request's client aborts", async () => {
     const client = new AbortController()
     const res = await get('/release/fetch-abort', { signal: client.signal })
@@ -944,6 +1108,17 @@ describe('SSE() end and failure', () => {
     expect(await stream.next()).toBe(undefined)
 
     expect(signals['ends']?.aborted).toBe(true)
+  })
+
+  it('cuts the stream with the failure of a sync generator that throws, and keeps serving', async () => {
+    const stream = await started('/end/sync-fails')
+
+    expect(await stream.next()).toStrictEqual(item('a'))
+    await expect(stream.next()).rejects.toBe(syncFailure)
+
+    const next = await get('/plain')
+    expect(next.status).toBe(200)
+    await next.body?.cancel()
   })
 
   it('cuts the stream when the source fails, and keeps serving', async () => {

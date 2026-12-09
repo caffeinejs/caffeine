@@ -713,15 +713,28 @@ export function openNested(value: unknown): OpenSource | undefined {
   return undefined
 }
 
-/** A web stream read through its own reader: cancelling it settles the read it has pending and releases the source. */
+/**
+ * A web stream read through its own reader: cancelling it settles the read it has pending and releases the source. The
+ * lock is given back once the stream ends or is cancelled.
+ */
 function readerOf(stream: ReadableStream<unknown>): OpenSource {
   const reader = stream.getReader()
+  let cancelling: Promise<void> | undefined
+  // One cancel serves `close` and `return`: the lock is given back once the stream's own cancel settles.
+  const cancel = (reason: unknown): Promise<void> =>
+    (cancelling ??= reader.cancel(reason).finally(() => reader.releaseLock()))
   return {
     iterator: {
-      next: () => reader.read(),
-      return: reason => reader.cancel(reason).then(() => DONE),
+      next: () =>
+        reader.read().then(step => {
+          if (step.done && cancelling === undefined) {
+            reader.releaseLock()
+          }
+          return step
+        }),
+      return: reason => cancel(reason).then(() => DONE),
     },
-    close: reason => void reader.cancel(reason).catch(noop),
+    close: reason => void cancel(reason).catch(noop),
   }
 }
 
@@ -1111,7 +1124,8 @@ async function primeChunks(ctx: Context, source: ChunkSource): Promise<void> {
     return
   }
 
-  ctx.body(ChunkBody.primed(cursor, first, cursor.text ? undefined : pick().write))
+  // A source that ended has no row left to write: no serializer is looked up for it.
+  ctx.body(ChunkBody.primed(cursor, first, cursor.text || first === undefined ? undefined : pick().write))
 }
 
 /** Calls `fn` with `signal`'s reason once it aborts, at once if it has. Returns what stops listening. */
