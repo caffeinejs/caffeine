@@ -4,7 +4,6 @@ import sjson from 'secure-json-parse'
 
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { ErrHTTP, ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
-import { mediaTypeEssence } from '../error/serializer.js'
 import { parseQuery } from './query.js'
 
 /** The methods whose request body is read: never a GET, HEAD or TRACE body. */
@@ -86,13 +85,11 @@ export function isBodyLimit(value: unknown): value is ByteSize {
 }
 
 /**
- * The media type a body of `contentType` is parsed as.
+ * The media type a body whose `Content-Type` has `essence`, as `mediaTypeEssence` reads it, is parsed as.
  *
- * @throws ErrHTTPUnsupportedMediaType for a header that is not a media type, or one no parser reads.
+ * @throws ErrHTTPUnsupportedMediaType for an essence that is not a media type, or one no parser reads.
  */
-export function parsedMediaType(contentType: string): ParsedMediaType {
-  const essence = mediaTypeEssence(contentType)
-
+export function parsedMediaType(essence: string): ParsedMediaType {
   if (!PARSED.has(essence)) {
     throw new ErrHTTPUnsupportedMediaType(`Unsupported media type "${essence}"`)
   }
@@ -122,6 +119,12 @@ export function parseBody(type: ParsedMediaType, bytes: Uint8Array): unknown {
   }
 
   try {
+    // Both forbidden keys, `__proto__` and `prototype`, hold `proto`, and JSON spells a letter or `_` either as itself
+    // or as a `\u` escape: a text with neither holds no forbidden key, and `JSON.parse` returns what the secure parser
+    // would. A leading BOM, which the secure parser strips and `JSON.parse` refuses, goes to the secure parser too.
+    if (text.charCodeAt(0) !== 0xfeff && !text.includes('proto') && !text.includes(String.raw`\u`)) {
+      return JSON.parse(text) as unknown
+    }
     return sjson.parse(text, undefined, PARSE_OPTIONS) as unknown
   } catch {
     // The parser's message quotes the body, which a response never echoes.

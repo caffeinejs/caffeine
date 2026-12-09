@@ -55,6 +55,7 @@ export default defineConfig({
       '_tests/router_query_method.test.ts',
       '_tests/health_collision.test.ts',
       'core/health/health.test.ts',
+      'core/health/builder.test.ts',
       '_tests/health.test.ts',
       '_tests/register_router.test.ts',
       'core/security/_tests/authentication_gate.test.ts',

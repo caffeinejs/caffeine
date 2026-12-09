@@ -8,6 +8,7 @@ import { encodeSession, claimsToSession } from '../../internal/remote/session_st
 import { encodeState } from '../../internal/remote/state_store.js'
 import { nowSeconds } from '../../internal/series_token.js'
 import { OAuth2AuthenticationHandler } from '../oauth.js'
+import type { OAuth2AuthenticationOptions } from '../options.js'
 import { GITHUB_ENDPOINTS, githubOAuth2Preset } from './github.js'
 
 const SESSION_SECRET = 'github-test-secret-at-least-32-chars!!'
@@ -30,6 +31,7 @@ function makeCtx(
     query: Record<string, string>
     url: string
     headers: Record<string, string>
+    signal: AbortSignal
   }> = {},
 ) {
   const cookies = overrides.cookies ?? {}
@@ -49,6 +51,7 @@ function makeCtx(
       query: (key?: string) => (key === undefined ? query : query[key]),
       header: (name?: string) => (name === undefined ? headers : headers[name]),
     },
+    signal: overrides.signal ?? new AbortController().signal,
     cookie,
     deleteCookie,
     redirect,
@@ -66,6 +69,10 @@ interface StubOptions {
   tokenStatus?: number
   user?: Record<string, unknown>
   emails?: unknown
+  /** Answers the emails endpoint with this status and this unread body instead of the emails. */
+  emailsRefusal?: { status: number; body: ReadableStream }
+  /** The emails endpoint answers only when its call is aborted; this runs when the call reaches it. */
+  emailsSilent?: () => void
 }
 
 function stubGithub(opts: StubOptions = {}) {
@@ -88,6 +95,16 @@ function stubGithub(opts: StubOptions = {}) {
         return { ok: true, status: 200, json: () => Promise.resolve(opts.user ?? USER) }
       }
       if (url === GITHUB_ENDPOINTS.emailsEndpoint) {
+        if (opts.emailsSilent !== undefined) {
+          const { signal } = init!
+          return new Promise<never>((_, reject) => {
+            signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+            opts.emailsSilent!()
+          })
+        }
+        if (opts.emailsRefusal !== undefined) {
+          return new Response(opts.emailsRefusal.body, { status: opts.emailsRefusal.status })
+        }
         return { ok: true, status: 200, json: () => Promise.resolve(opts.emails ?? []) }
       }
       return { ok: false, status: 404, json: () => Promise.resolve({}) }
@@ -113,8 +130,9 @@ async function stateCookie(issuer = 'https://github.com') {
   )
 }
 
-async function signIn(handler: OAuth2AuthenticationHandler) {
+async function signIn(handler: OAuth2AuthenticationHandler, signal?: AbortSignal) {
   const { ctx, cookie, redirect } = makeCtx({
+    signal,
     cookies: { [`${handler.stateCookieName}.st`]: await stateCookie() },
     query: { code: 'auth-code', state: 'st' },
   })
@@ -327,6 +345,73 @@ describe('GitHub email enrichment', () => {
     expect(result.ticket!.principal.findFirst('email')?.value).toBe('a@b.com')
   })
 
+  it('cancels the body of a refused emails request, so its connection is freed', async () => {
+    let cancelled = false
+    stubGithub({
+      emailsRefusal: { status: 403, body: new ReadableStream({ cancel: () => void (cancelled = true) }) },
+    })
+
+    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
+    const { cookieValue } = await signIn(handler)
+
+    expect(cookieValue).toBeDefined()
+    expect(cancelled).toBe(true)
+  })
+
+  it('stops waiting for the emails endpoint once the client has left, and fails the callback without issuing a session', async () => {
+    let reached!: () => void
+    const requested = new Promise<void>(resolve => (reached = resolve))
+    stubGithub({ emailsSilent: () => reached() })
+    const handler = new OAuth2AuthenticationHandler(
+      SCHEME,
+      baseOptions({ includeEmail: true, httpTimeout: 60 * Second }),
+    )
+    const request = new AbortController()
+    const left = new Error('client left')
+    const { ctx, cookie } = makeCtx({
+      signal: request.signal,
+      cookies: { [`${handler.stateCookieName}.st`]: await stateCookie() },
+      query: { code: 'auth-code', state: 'st' },
+    })
+
+    const outcome = expect(handler.processCallback(ctx)).rejects.toBe(left)
+    await requested
+    request.abort(left)
+
+    await outcome
+    expect(cookie.mock.calls.some(c => c[0] === handler.sessionCookieName)).toBe(false)
+  })
+
+  it('signs the user in without an email when the emails endpoint outlasts its deadline while the client waits', async () => {
+    stubGithub({ emailsSilent: () => undefined })
+    const handler = new OAuth2AuthenticationHandler(
+      SCHEME,
+      baseOptions({ includeEmail: true, httpTimeout: 50 * Millisecond }),
+    )
+
+    const { cookieValue } = await signIn(handler)
+
+    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
+    expect(result.succeeded).toBe(true)
+    expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
+  })
+
+  it("hands the request's signal on to the application's own enrichment", async () => {
+    stubGithub({ emails: [{ email: 'octocat@example.com', primary: true, verified: true }] })
+    const enrichUserInfo = vi.fn<NonNullable<OAuth2AuthenticationOptions['enrichUserInfo']>>(userInfo => userInfo)
+    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true, enrichUserInfo }))
+    const request = new AbortController()
+
+    await signIn(handler, request.signal)
+    const received = enrichUserInfo.mock.calls[0]![2]
+    expect(received).toBeInstanceOf(AbortSignal)
+    expect(received.aborted).toBe(false)
+
+    request.abort()
+
+    expect(received.aborted).toBe(true)
+  })
+
   it('signs the user in anyway when the emails endpoint fails', async () => {
     vi.stubGlobal(
       'fetch',
@@ -349,6 +434,32 @@ describe('GitHub email enrichment', () => {
 
     const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
     // Identity comes from /user; a missing optional email is not a reason to deny the login.
+    expect(result.succeeded).toBe(true)
+    expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
+  })
+
+  // A refusal may carry no body: there is nothing to cancel, and the sign-in goes on without an email.
+  it('signs the user in without an email when the emails endpoint refuses with no body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === GITHUB_ENDPOINTS.emailsEndpoint) {
+          return new Response(null, { status: 403 })
+        }
+        if (url === GITHUB_ENDPOINTS.tokenEndpoint) {
+          return { ok: true, status: 200, json: () => Promise.resolve({ access_token: 'gho_test' }) }
+        }
+        if (url === GITHUB_ENDPOINTS.userInfoEndpoint) {
+          return { ok: true, status: 200, json: () => Promise.resolve(USER) }
+        }
+        return { ok: false, status: 404, json: () => Promise.resolve({}) }
+      }),
+    )
+
+    const handler = new OAuth2AuthenticationHandler(SCHEME, baseOptions({ includeEmail: true }))
+    const { cookieValue } = await signIn(handler)
+
+    const result = await handler.authenticate(makeCtx({ cookies: { [handler.sessionCookieName]: cookieValue } }).ctx)
     expect(result.succeeded).toBe(true)
     expect(result.ticket!.principal.findFirst('email')).toBeUndefined()
   })

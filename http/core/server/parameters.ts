@@ -1,6 +1,6 @@
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 
-import { compileArgsWith, compileHandlerWith } from '../routing/parameters.js'
+import { buildPicker, compileArgsWith, compileHandlerWith } from '../routing/parameters.js'
 import type { IRouteCompilers } from '../routing/route.js'
 import type { Context } from './context.js'
 import { configurationError } from './error.js'
@@ -19,6 +19,13 @@ export const engineCompilers: IRouteCompilers<Context> = {
 
     // An argument read asynchronously can settle after the route timeout expired the request, while its 503 is still
     // on its way: the handler does not start then.
+    if (parameters.length === 1) {
+      // One asynchronous argument settles alone: no list to gather.
+      const pick = buildPicker<Context, unknown>(parameters[0], basePicker)
+      return (req: Context, res: unknown) =>
+        Promise.resolve(pick(req, res)).then(value => (req.expired ? undefined : fn(value)))
+    }
+
     const args = compileArgsWith<Context, unknown>(parameters, basePicker)
     return (req: Context, res: unknown) =>
       Promise.resolve(args(req, res)).then(list => (req.expired ? undefined : fn(...list)))

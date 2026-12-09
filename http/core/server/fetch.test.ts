@@ -286,16 +286,23 @@ describe('the body on fetchPlatform', () => {
   })
 
   it('reads a body whole', async () => {
-    expect(new TextDecoder().decode(await fetchPlatform.readBody(post('ping'), 10 * Byte))).toBe('ping')
+    expect(new TextDecoder().decode(await fetchPlatform.readBody(post('ping'), 10 * Byte, undefined))).toBe('ping')
   })
 
   it('refuses a body bringing more than the limit', async () => {
-    await expect(fetchPlatform.readBody(post('x'.repeat(11)), 10 * Byte)).rejects.toMatchObject({ statusCode: 413 })
+    await expect(fetchPlatform.readBody(post('x'.repeat(11)), 10 * Byte, undefined)).rejects.toMatchObject({
+      statusCode: 413,
+    })
   })
 
-  it("hands the runtime's own Request as ctx.req.raw, whatever the limit", () => {
+  it("hands the runtime's own Request as ctx.req.raw, whatever the limit, and never reads ctx.signal", () => {
     const request = post('x')
+    const ctx = {
+      get signal(): AbortSignal {
+        throw new Error('ctx.signal was read')
+      },
+    }
 
-    expect(fetchPlatform.request(request, 10 * Byte)).toBe(request)
+    expect(fetchPlatform.request(request, 10 * Byte, ctx)).toBe(request)
   })
 })

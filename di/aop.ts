@@ -414,27 +414,35 @@ function executeChain(
   aspects: MethodAspect[],
   cls: AnyClass,
 ): unknown {
-  // Each aspect gets its own join point, whose proceed resumes at the step after that aspect however often it is
-  // called: an aspect that proceeds again, as a retry does, runs every aspect inside it again.
-  function runStep(i: number, a: unknown[]): unknown {
-    if (i >= aspects.length) {
-      return method.apply(target, a)
-    }
+  return runStep(target, method, methodName, aspects, cls, 0, args)
+}
 
-    const jp: JoinPoint<any> = {
-      methodName,
-      target,
-      ctor: cls,
-      args: a,
-      proceed(...n: unknown[]) {
-        return runStep(i + 1, n.length ? n : jp.args)
-      },
-    }
-
-    return runAspect(aspects[i], jp)
+// Each aspect gets its own join point, whose proceed resumes at the step after that aspect however often it is
+// called: an aspect that proceeds again, as a retry does, runs every aspect inside it again.
+function runStep(
+  target: any,
+  method: Function,
+  methodName: string | symbol,
+  aspects: MethodAspect[],
+  cls: AnyClass,
+  i: number,
+  a: unknown[],
+): unknown {
+  if (i >= aspects.length) {
+    return method.apply(target, a)
   }
 
-  return runStep(0, args)
+  const jp: JoinPoint<any> = {
+    methodName,
+    target,
+    ctor: cls,
+    args: a,
+    proceed(...n: unknown[]) {
+      return runStep(target, method, methodName, aspects, cls, i + 1, n.length ? n : jp.args)
+    },
+  }
+
+  return runAspect(aspects[i], jp)
 }
 
 function handleReturn(aspect: MethodAspect, joinPoint: JoinPoint, result: unknown): unknown {
@@ -499,44 +507,44 @@ function runAspect(aspect: MethodAspect, joinPoint: JoinPoint): unknown {
     throw e
   }
 
-  const run = (): unknown => {
-    let result: unknown
-    try {
-      result = aspect.around ? aspect.around(joinPoint) : joinPoint.proceed(...joinPoint.args)
-    } catch (e) {
-      return handleError(aspect, joinPoint, e as Error)
-    }
-    // An aspect with only `around` gets its result back as it returned it: the caller keeps that very object.
-    if (
-      aspect.before === undefined &&
-      aspect.afterReturn === undefined &&
-      aspect.afterThrow === undefined &&
-      aspect.after === undefined
-    ) {
-      return result
-    }
-    if (result instanceof Promise) {
-      // Use two-arg .then so hook errors inside handleReturn don't route through handleError
-      return result.then(
-        v => handleReturn(aspect, joinPoint, v),
-        e => handleError(aspect, joinPoint, e as Error),
-      )
-    }
-    return handleReturn(aspect, joinPoint, result)
-  }
-
   if (maybeBefore instanceof Promise) {
     // Chain: catch before-rejection (call after, re-throw), then run method
-    // .then(run) is skipped when catch re-throws, so run's own after logic is isolated
+    // .then(...) is skipped when catch re-throws, so runAround's own after logic is isolated
     return maybeBefore
       .catch(e => {
         void aspect.after?.(joinPoint, undefined, e as Error)
         throw e
       })
-      .then(run)
+      .then(() => runAround(aspect, joinPoint))
   }
 
-  return run()
+  return runAround(aspect, joinPoint)
+}
+
+function runAround(aspect: MethodAspect, joinPoint: JoinPoint): unknown {
+  let result: unknown
+  try {
+    result = aspect.around ? aspect.around(joinPoint) : joinPoint.proceed(...joinPoint.args)
+  } catch (e) {
+    return handleError(aspect, joinPoint, e as Error)
+  }
+  // An aspect with only `around` gets its result back as it returned it: the caller keeps that very object.
+  if (
+    aspect.before === undefined &&
+    aspect.afterReturn === undefined &&
+    aspect.afterThrow === undefined &&
+    aspect.after === undefined
+  ) {
+    return result
+  }
+  if (result instanceof Promise) {
+    // Use two-arg .then so hook errors inside handleReturn don't route through handleError
+    return result.then(
+      v => handleReturn(aspect, joinPoint, v),
+      e => handleError(aspect, joinPoint, e as Error),
+    )
+  }
+  return handleReturn(aspect, joinPoint, result)
 }
 
 // Pointcut helper functions

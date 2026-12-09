@@ -7,7 +7,7 @@ export {
   ErrHTTPIdempotencyUnavailable,
 } from './errors.js'
 export {
-  executionOf,
+  HTTPIdempotencyContext,
   HTTPIdempotent,
   idempotency,
   IdempotencyHTTPBuilder,

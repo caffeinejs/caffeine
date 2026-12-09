@@ -1,6 +1,7 @@
-import { Millisecond } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
+import { ErrOAuthConfiguration } from '../internal/remote/errors.js'
 import { OAuth2AuthenticationOptionsBuilder } from './options.js'
 
 const SCHEME = 'Provider'
@@ -48,6 +49,24 @@ describe('OAuth2AuthenticationOptionsBuilder.build(SCHEME)', () => {
       ['an empty list', [], 'the list of sessionSecret is empty'],
     ])('refuses %s', (_what, secret, message) => {
       expect(() => minimal().sessionSecret(secret).build(SCHEME)).toThrow(`Cannot configure OAuth2: ${message}`)
+    })
+  })
+
+  describe('httpTimeout', () => {
+    it.each([
+      [0, '0s'],
+      [MAX_TIMER_DELAY + 1, '24d20h31m23.648s'],
+    ])('refuses %s ms, which a timer cannot wait', (timeout, printed) => {
+      const build = () => minimal().httpTimeout(timeout).build(SCHEME)
+
+      expect(build).toThrow(ErrOAuthConfiguration)
+      expect(build).toThrow(
+        `Cannot configure OAuth2: httpTimeout must be a duration above 0 and at most "24d20h31m23.647s", got "${printed}"`,
+      )
+    })
+
+    it('accepts the longest delay a timer can wait', () => {
+      expect(minimal().httpTimeout(MAX_TIMER_DELAY).build(SCHEME).httpTimeout).toBe(MAX_TIMER_DELAY)
     })
   })
 

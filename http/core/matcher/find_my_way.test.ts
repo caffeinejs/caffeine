@@ -33,7 +33,34 @@ describe('findMyWayMatcher', () => {
     const m = matcher()
     m.add('GET', '/a', undefined, 'store-a')
 
-    expect(m.match('GET', '/a', undefined)).toEqual({ store: 'store-a', params: {} })
+    const found = m.match('GET', '/a', undefined)
+
+    expect(found?.store).toBe('store-a')
+    expect(found?.params).toEqual({})
+  })
+
+  // Two requests in flight each keep their own values.
+  it('gives each match its own params, so a later match leaves an earlier one as it was', () => {
+    const m = matcher()
+    m.add('GET', '/u/:id', undefined, 'u')
+
+    const first = m.match('GET', '/u/1', undefined)!
+    const second = m.match('GET', '/u/2', undefined)!
+
+    expect(first.params.id).toBe('1')
+    expect(second.params.id).toBe('2')
+  })
+
+  // The factory is public: a plugin's own matcher may register after it has looked a path up.
+  it('matches a route added after the first lookup', () => {
+    const m = matcher()
+    m.add('GET', '/a', undefined, 'a')
+    expect(m.match('GET', '/b', undefined)).toBe(null)
+
+    m.add('GET', '/b', undefined, 'b')
+
+    expect(m.match('GET', '/b', undefined)?.store).toBe('b')
+    expect(m.match('GET', '/a', undefined)?.store).toBe('a')
   })
 
   it('matches case-sensitively', () => {

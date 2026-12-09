@@ -26,6 +26,7 @@ interface Script {
 class FakeDelivery implements RetryDelivery {
   readonly message = {} as KafkaMessage
   readonly sourceTopic = 'orders'
+  readonly groupId = 'g'
   readonly initialAttempt: number
   acked = false
   nacked = false
@@ -136,7 +137,7 @@ describe('blockingRetry', () => {
   })
 
   it('declares no extra topics', () => {
-    expect(blockingRetry({ attempts: 3 }).topics('orders')).toEqual([])
+    expect(blockingRetry({ attempts: 3 }).topics('orders', 'g')).toEqual([])
   })
 
   it('stops at an aborted backoff without recovering or committing, so the record is redelivered', async () => {
@@ -168,12 +169,36 @@ describe('retryTopics', () => {
   it('declares one topic per level with escalating delays', () => {
     const strategy = retryTopics({ attempts: 4, backoff: { type: 'fixed', delay: 100 } })
 
-    expect(strategy.topics('orders')).toEqual([
-      { topic: 'orders-retry-0', delay: 100, partitions: undefined },
-      { topic: 'orders-retry-1', delay: 100, partitions: undefined },
-      { topic: 'orders-retry-2', delay: 100, partitions: undefined },
+    expect(strategy.topics('orders', 'g')).toEqual([
+      { topic: 'orders-g-retry-0', delay: 100, partitions: undefined },
+      { topic: 'orders-g-retry-1', delay: 100, partitions: undefined },
+      { topic: 'orders-g-retry-2', delay: 100, partitions: undefined },
     ])
-    expect(strategy.deadLetterTopic?.('orders')).toBe('orders.DLT')
+    expect(strategy.deadLetterTopic?.('orders', 'g')).toBe('orders-g.DLT')
+  })
+
+  it('hands a custom namer the group id', () => {
+    const topicNamer = vi.fn((source: string, level: number, groupId: string) => `${groupId}.${source}.${level}`)
+    const deadLetterNamer = vi.fn((source: string, groupId: string) => `${groupId}.${source}.dead`)
+    const strategy = retryTopics({ attempts: 3 }, { topicNamer, deadLetterNamer })
+
+    expect(strategy.topics('orders', 'g').map(tier => tier.topic)).toEqual(['g.orders.0', 'g.orders.1'])
+    expect(topicNamer.mock.calls).toEqual([
+      ['orders', 0, 'g'],
+      ['orders', 1, 'g'],
+    ])
+    expect(strategy.deadLetterTopic?.('orders', 'g')).toBe('g.orders.dead')
+    expect(deadLetterNamer).toHaveBeenCalledWith('orders', 'g')
+  })
+
+  it('forwards to the topic the namer gives for the delivery group id', async () => {
+    const topicNamer = vi.fn((source: string, level: number, groupId: string) => `${groupId}.${source}.${level}`)
+    const delivery = new FakeDelivery({ initialAttempt: 2, behavior: throwing('boom') })
+
+    await retryTopics({ attempts: 3 }, { topicNamer }).dispatch(delivery)
+
+    expect(delivery.forwards.map(forward => forward.topic)).toEqual(['g.orders.1'])
+    expect(topicNamer).toHaveBeenCalledWith('orders', 1, 'g')
   })
 
   it('forwards a retryable failure to the next retry topic with journey headers', async () => {
@@ -185,7 +210,7 @@ describe('retryTopics', () => {
     expect(delivery.slept).toBe(true)
     expect(delivery.forwards).toHaveLength(1)
     const [forward] = delivery.forwards
-    expect(forward.topic).toBe('orders-retry-0')
+    expect(forward.topic).toBe('orders-g-retry-0')
     expect(forward.headers?.['x-retry-attempt']).toBe('2')
     expect(forward.headers?.['x-exception-class']).toBe('ErrBoom')
     expect(forward.headers?.['x-retry-not-before']).toBe(String(1_000_000 + 50))

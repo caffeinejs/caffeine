@@ -3,8 +3,15 @@ import { once } from 'node:events'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
-import { connect as http2Connect, constants as http2Constants, type IncomingHttpHeaders } from 'node:http2'
-import { connect as netConnect, type Socket } from 'node:net'
+import {
+  connect as http2Connect,
+  constants as http2Constants,
+  createServer as createHTTP2Server,
+  type IncomingHttpHeaders,
+  type ServerHttp2Session,
+  type ServerHttp2Stream,
+} from 'node:http2'
+import { connect as netConnect, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Writable } from 'node:stream'
@@ -12,7 +19,7 @@ import { gzipSync } from 'node:zlib'
 
 import { GiB, KiB, MiB, type ByteSize } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { decompression } from '../../core/compress/index.js'
@@ -340,24 +347,91 @@ async function postHTTP2(origin: string, chunks: Iterator<Uint8Array>): Promise<
   session.on('error', () => undefined)
   try {
     const stream = session.request({ ':method': 'POST', ':path': '/upload', 'content-type': TYPE })
-    const response = once(stream, 'response') as Promise<[IncomingHttpHeaders]>
+    // Each settles on `close` too: a reset before the response headers closes the stream with neither event.
+    const response = new Promise<IncomingHttpHeaders>((resolve, reject) => {
+      const leave = () => {
+        stream.off('response', onResponse)
+        stream.off('error', onError)
+        stream.off('close', onClose)
+      }
+      const onResponse = (headers: IncomingHttpHeaders) => {
+        leave()
+        resolve(headers)
+      }
+      const onError = (err: Error) => {
+        leave()
+        reject(err)
+      }
+      const onClose = () => {
+        leave()
+        reject(new Error('the stream closed before the response headers'))
+      }
+      stream.on('response', onResponse)
+      stream.on('error', onError)
+      stream.on('close', onClose)
+    })
     const text: Buffer[] = []
     stream.on('data', (chunk: Buffer) => text.push(chunk))
-    const ended = once(stream, 'end')
+    const ended = new Promise<void>((resolve, reject) => {
+      const leave = () => {
+        stream.off('end', onEnd)
+        stream.off('error', onError)
+        stream.off('close', onEnd)
+      }
+      const onEnd = () => {
+        leave()
+        resolve()
+      }
+      const onError = (err: Error) => {
+        leave()
+        reject(err)
+      }
+      stream.on('end', onEnd)
+      stream.on('error', onError)
+      stream.on('close', onEnd)
+    })
+    // Both are awaited once the body is written: a rejection before then is no unhandled one.
+    response.catch(() => undefined)
+    ended.catch(() => undefined)
 
     for (let result = chunks.next(); result.done !== true; result = chunks.next()) {
       if (!stream.write(result.value)) {
-        await once(stream, 'drain')
+        await drained(stream)
+        if (stream.destroyed) {
+          throw new Error('the stream closed before the upload was written')
+        }
       }
     }
     stream.end()
 
-    const [headers] = await response
+    const headers = await response
     await ended
     return { status: Number(headers[':status']), answer: JSON.parse(Buffer.concat(text).toString()) as Answer }
   } finally {
     session.close()
   }
+}
+
+/** Resolves once `stream` can take more or has closed; rejects with its error; leaves no listener behind. */
+function drained(stream: Writable): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      stream.off('drain', onDone)
+      stream.off('error', onError)
+      stream.off('close', onDone)
+    }
+    const onDone = () => {
+      leave()
+      resolve()
+    }
+    const onError = (err: Error) => {
+      leave()
+      reject(err)
+    }
+    stream.on('drain', onDone)
+    stream.on('error', onError)
+    stream.on('close', onDone)
+  })
 }
 
 /** Resolves once `req` can take more, has closed, or `answered` has settled; leaves no listener behind. */
@@ -741,5 +815,56 @@ describe('a large upload', () => {
       session.destroy()
       vi.useRealTimers()
     }
+  })
+})
+
+describe('postHTTP2', () => {
+  /** An HTTP/2 server on `127.0.0.1` that hands each stream to `onStream`; closed with its sessions after the test. */
+  async function serveHTTP2(onStream: (stream: ServerHttp2Stream) => void): Promise<string> {
+    const server = createHTTP2Server()
+    const sessions = new Set<ServerHttp2Session>()
+    server.on('session', session => sessions.add(session))
+    server.on('stream', onStream)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    onTestFinished(
+      () =>
+        new Promise<void>(resolve => {
+          server.close(() => resolve())
+          for (const session of sessions) {
+            session.destroy()
+          }
+        }),
+    )
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  }
+
+  /** `count` chunks of 64 KiB, each counted as it is pulled. */
+  function chunksOf(count: number): { chunks: Iterator<Uint8Array>; pulled(): number } {
+    let pulled = 0
+    function* generate(): Generator<Uint8Array> {
+      for (let i = 0; i < count; i++) {
+        pulled++
+        yield RANDOM[i % RANDOM.length]!
+      }
+    }
+    return { chunks: generate(), pulled: () => pulled }
+  }
+
+  it('rejects when the peer answers 200 and then resets the stream before the body is written', async () => {
+    const origin = await serveHTTP2(stream => {
+      stream.respond({ ':status': 200, 'content-type': 'application/json' })
+      stream.end(JSON.stringify({ fields: {}, files: [] }), () => stream.close(http2Constants.NGHTTP2_CANCEL))
+    })
+    const sent = chunksOf(32)
+
+    await expect(postHTTP2(origin, sent.chunks)).rejects.toThrow('the stream closed before the upload was written')
+    expect(sent.pulled()).toBeLessThan(32)
+  })
+
+  it('rejects when the peer resets the stream before it sends the response headers', async () => {
+    const origin = await serveHTTP2(stream => stream.close(http2Constants.NGHTTP2_CANCEL))
+
+    await expect(postHTTP2(origin, chunksOf(0).chunks)).rejects.toThrow('the stream closed before the response headers')
   })
 })

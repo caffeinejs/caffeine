@@ -100,7 +100,7 @@ let rtHandled: unknown[] = []
 @KafkaHandler()
 class RetryTier {
   @KafkaListener({ topic: 'dl-rt' })
-  @KafkaRetry(retryTopics({ attempts: 2 }))
+  @KafkaRetry(retryTopics({ attempts: 3 }))
   @KafkaParams(k => [k.value()])
   onRecord(value: unknown): void {
     rtHandled.push(value)
@@ -110,7 +110,7 @@ class RetryTier {
 // Subscribes the main consumer to a retry topic the group declares, so a record there reaches the main consumer too.
 @KafkaHandler()
 class RetryWatcher {
-  @KafkaListener({ topic: 'dl-rt-retry-0' })
+  @KafkaListener({ topic: 'dl-rt-dl-retry-0' })
   onRetry(): void {}
 }
 
@@ -196,12 +196,30 @@ describe('delivery', () => {
     await app.close()
   })
 
-  it('passes a configured fallbackMode to the main consumer and keeps the retry consumer at earliest', async () => {
+  it('passes a configured fallbackMode to the main consumer and keeps each retry consumer at earliest', async () => {
     const broker = new FakeBroker()
     const app = await boot(broker, k => k.fallbackMode('latest'))
 
-    expect(consumesOf(broker, 'dl').map(c => c.fallbackMode)).toEqual(['latest'])
-    expect(consumesOf(broker, 'dl-retry').map(c => c.fallbackMode)).toEqual(['earliest'])
+    expect(broker.consumes).toEqual([
+      {
+        groupId: 'dl',
+        topics: ['dl-plain', 'dl-fan', 'dl-fan-fail', 'dl-fan-ack', 'dl-rt', 'dl-rt-dl-retry-0', 'dl-fan-once'],
+        fallbackMode: 'latest',
+        autocommit: false,
+      },
+      {
+        groupId: 'dl.dl-rt-dl-retry-0',
+        topics: ['dl-rt-dl-retry-0'],
+        fallbackMode: 'earliest',
+        autocommit: false,
+      },
+      {
+        groupId: 'dl.dl-rt-dl-retry-1',
+        topics: ['dl-rt-dl-retry-1'],
+        fallbackMode: 'earliest',
+        autocommit: false,
+      },
+    ])
 
     await app.close()
   })
@@ -363,7 +381,7 @@ describe('delivery', () => {
     const app = await boot(broker)
 
     broker.produce({
-      topic: 'dl-rt-retry-0',
+      topic: 'dl-rt-dl-retry-0',
       value: 'retried',
       headers: {
         'x-original-topic': 'dl-rt',

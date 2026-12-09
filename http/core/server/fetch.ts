@@ -1,4 +1,5 @@
 import type { SendPayload } from '../lifecycle/lifecycle.js'
+import { whenAborted } from './answer.js'
 import { readLimited } from './body.js'
 import type { ResponseHead, SendHooks, ServerPlatform } from './platform.js'
 
@@ -59,7 +60,7 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
   hasBody: request => request.body !== null && request.headers.get('content-length') !== '0',
   bodyConsumed,
   readBody: (request, limit) => readLimited(request.body, limit),
-  signal: request => request.signal,
+  watch: (request, onLeave) => whenAborted(request.signal, onLeave),
   remoteAddress: () => undefined,
   context: (_request, extra) => ({ name: 'fetch', runtime: (extra as readonly unknown[] | undefined) ?? [] }),
   respond: (request, head, payload, hooks) => {

@@ -41,6 +41,9 @@ export const KafkaConfigSchema = $t.Object({
     }),
   ),
   deadLetter: $t.Optional($t.Boolean()),
+  maxRecoveryFailures: $t.Optional($t.Number()),
+  concurrency: $t.Optional($t.Number()),
+  maxBuffered: $t.Optional($t.Number()),
 })
 
 type _Satisfies = SchemaSatisfies<KafkaConfig, InferConfig<typeof KafkaConfigSchema>>

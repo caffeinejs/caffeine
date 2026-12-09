@@ -172,10 +172,13 @@ const MEMBERS = new Set([
  */
 export function newProblem(init: ProblemInit): Problem {
   const title = init.title ?? statusPhrase(init.status) ?? 'Unknown Error'
-  const extensions = Object.entries(init.extensions ?? {}).filter(([name]) => !MEMBERS.has(name))
+  const extensions =
+    init.extensions === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(init.extensions).filter(([name]) => !MEMBERS.has(name)))
 
   return {
-    ...Object.fromEntries(extensions),
+    ...extensions,
     type: init.type ?? PROBLEM_TYPE_BLANK,
     title,
     status: init.status,

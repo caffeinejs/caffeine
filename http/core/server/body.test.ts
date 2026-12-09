@@ -1,7 +1,9 @@
 import { Byte } from '@caffeinejs/std/bytes'
+import sjson from 'secure-json-parse'
 import { describe, expect, it } from 'vitest'
 
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { mediaTypeEssence } from '../error/serializer.js'
 import {
   declaredOver,
   ErrRequestBodyConsumed,
@@ -36,8 +38,8 @@ async function drain(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
 }
 
 describe('parsedMediaType', () => {
-  it('ignores parameters', () => {
-    expect(parsedMediaType('application/json; charset=utf-8')).toBe('application/json')
+  it('takes the essence mediaTypeEssence reads, parameters and case aside', () => {
+    expect(parsedMediaType(mediaTypeEssence('Application/JSON; charset=utf-8'))).toBe('application/json')
   })
 
   it.each(['text/plain', 'application/x-www-form-urlencoded'])('parses %s', type => {
@@ -66,6 +68,9 @@ describe('parseBody', () => {
 
   it('answers 400 for an empty JSON body', () => {
     expect(() => parseBody('application/json', new Uint8Array(0))).toThrow(ErrHTTPBadRequest)
+    expect(() => parseBody('application/json', new Uint8Array(0))).toThrow(
+      /^The request body is empty, but its Content-Type is application\/json$/,
+    )
   })
 
   it('answers 400 without echoing the invalid body', () => {
@@ -98,6 +103,130 @@ describe('parseBody', () => {
 
     expect(result).toEqual({ a: ['1', '2'], b: '', c: 'x y' })
     expect('toString' in (result as object)).toBe(false)
+  })
+})
+
+// The secure parser is the oracle: parseBody must refuse what it refuses and return what it returns, so no body can
+// reach a handler with a key that poisons a prototype.
+describe('parseBody parses JSON as secure-json-parse does', () => {
+  // Every character as a \uXXXX escape, in lower- or upper-case hex.
+  const escaped = (key: string, upper = false) =>
+    key.replaceAll(/./g, char => {
+      const hex = char.charCodeAt(0).toString(16).padStart(4, '0')
+      return `\\u${upper ? hex.toUpperCase() : hex}`
+    })
+  const BOM = String.fromCharCode(0xfeff)
+  const bytes = (...values: number[]) => new Uint8Array(values)
+
+  type Outcome = { value: unknown } | 'refused'
+
+  function outcomeOf(parse: () => unknown, refusal: new (...args: never[]) => Error): Outcome {
+    try {
+      return { value: parse() }
+    } catch (err) {
+      if (err instanceof refusal) {
+        return 'refused'
+      }
+      throw err
+    }
+  }
+
+  const cases: [verdict: 'accepts' | 'refuses', name: string, body: Uint8Array][] = [
+    // A __proto__ key.
+    ['refuses', '__proto__', encode('{"__proto__":{}}')],
+    ['refuses', '__proto__ holding a primitive', encode('{"__proto__":1}')],
+    ['refuses', '__proto__ with space before the colon', encode('{"__proto__" \n:{"x":1}}')],
+    ['refuses', '__proto__ nested in an array', encode('{"a":[1,{"__proto__":{"x":1}}]}')],
+    ['refuses', '__proto__ nested in objects', encode('{"a":{"b":{"__proto__":null}}}')],
+    ['refuses', '__proto__ in a top-level array', encode('[{"__proto__":{}}]')],
+    ['refuses', '__proto__ with every character escaped', encode(`{"${escaped('__proto__')}":{}}`)],
+    ['refuses', '__proto__ with every character escaped in upper hex', encode(`{"${escaped('__proto__', true)}":{}}`)],
+    ['refuses', '__proto__ with its first underscore escaped', encode(`{"${escaped('_')}_proto__":{}}`)],
+    ['refuses', '__proto__ with its last underscore escaped', encode(`{"__proto_${escaped('_')}":{}}`)],
+    ['refuses', '__proto__ with only its letters escaped', encode(`{"__${escaped('proto')}__":{}}`)],
+    ['refuses', '__proto__ with one letter escaped', encode(`{"__pr${escaped('o')}to__":{}}`)],
+    // A constructor key holding prototype.
+    ['refuses', 'constructor.prototype', encode('{"constructor":{"prototype":{}}}')],
+    ['refuses', 'constructor.prototype holding null', encode('{"constructor":{"prototype":null}}')],
+    ['refuses', 'constructor.prototype holding a primitive', encode('{"constructor":{"prototype":1}}')],
+    ['refuses', 'constructor.prototype nested', encode('{"a":[{"constructor":{"x":1,"prototype":{}}}]}')],
+    ['refuses', 'constructor escaped, prototype plain', encode(`{"${escaped('constructor')}":{"prototype":{}}}`)],
+    ['refuses', 'constructor plain, prototype escaped', encode(`{"constructor":{"${escaped('prototype')}":{}}}`)],
+    [
+      'refuses',
+      'constructor and prototype escaped in upper hex',
+      encode(`{"${escaped('constructor', true)}":{"${escaped('prototype', true)}":{}}}`),
+    ],
+    ['refuses', 'prototype with one letter escaped', encode(`{"constructor":{"${escaped('p')}rototype":{}}}`)],
+    // A constructor key that holds no prototype.
+    ['accepts', 'constructor holding a number', encode('{"constructor":1}')],
+    ['accepts', 'constructor holding a string', encode('{"constructor":"Pet"}')],
+    ['accepts', 'constructor holding null', encode('{"constructor":null}')],
+    ['accepts', 'constructor holding an empty object', encode('{"constructor":{}}')],
+    ['accepts', 'constructor holding an array', encode('{"constructor":[1,2]}')],
+    ['accepts', 'constructor holding other keys', encode('{"constructor":{"name":"Pet","arity":1}}')],
+    ['accepts', 'constructor nested', encode('{"a":[{"constructor":{"constructor":{}}}]}')],
+    ['accepts', 'constructor escaped, holding other keys', encode(`{"${escaped('constructor')}":{"name":"Pet"}}`)],
+    ['accepts', 'prototype outside a constructor', encode('{"prototype":{"a":1}}')],
+    // proto in strings, never as a forbidden key.
+    ['accepts', 'proto inside a string value', encode('{"a":"prototype of the proto"}')],
+    ['accepts', '__proto__ as a string value', encode('{"a":"__proto__"}')],
+    ['accepts', '__proto__ followed by a colon inside a value', encode('{"a":"\\"__proto__\\": 1"}')],
+    ['accepts', '__proto__ in an array of strings', encode('["__proto__","constructor","prototype"]')],
+    ['accepts', 'an escaped __proto__ as a string value', encode(`{"a":"${escaped('__proto__')}"}`)],
+    ['accepts', 'a key that contains proto', encode('{"protocol":"https","__proto":1,"proto__":2}')],
+    ['accepts', '__Proto__ spelled with an escaped capital', encode(`{"__${escaped('P')}roto__":{}}`)],
+    // Plain escapes, which spell no letter.
+    ['accepts', 'a newline and a tab escaped', encode(String.raw`{"a":"line\nbreak\ttab"}`)],
+    ['accepts', 'an escaped quote and backslash', encode(String.raw`{"a":"say \"hi\" \\ there"}`)],
+    ['accepts', 'every short escape', encode(String.raw`{"a":"\" \\ \/ \b \f \n \r \t"}`)],
+    ['accepts', 'an escaped backslash before u0070', encode(String.raw`{"\\u0070":"\\u0070"}`)],
+    ['accepts', 'a \\u escape of a non-letter', encode(`{"a":"${escaped('é€😀')}"}`)],
+    // A byte order mark: the decoder strips the first, the secure parser strips one more.
+    ['accepts', 'a leading BOM', encode(`${BOM}{"a":1}`)],
+    ['accepts', 'two leading BOMs', encode(`${BOM}${BOM}{"a":1}`)],
+    ['refuses', 'three leading BOMs', encode(`${BOM}${BOM}${BOM}{"a":1}`)],
+    ['refuses', 'two leading BOMs before __proto__', encode(`${BOM}${BOM}{"__proto__":{}}`)],
+    ['refuses', 'a BOM after the value', encode(`{"a":1}${BOM}`)],
+    ['accepts', 'a BOM inside a string', encode(`{"a":"${BOM}"}`)],
+    // Bytes that are not UTF-8: the decoder replaces them with U+FFFD.
+    ['accepts', 'invalid UTF-8 inside a string', bytes(0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0xc3, 0x22, 0x7d)],
+    ['accepts', 'invalid UTF-8 in a key', bytes(0x7b, 0x22, 0xc0, 0xaf, 0x22, 0x3a, 0x31, 0x7d)],
+    ['refuses', 'invalid UTF-8 outside a string', bytes(0x7b, 0xff, 0x7d)],
+    ['refuses', 'a lone BOM', bytes(0xef, 0xbb, 0xbf)],
+    // Malformed JSON.
+    ['refuses', 'an unquoted key', encode('{a:1}')],
+    ['refuses', 'a trailing comma', encode('{"a":1,}')],
+    ['refuses', 'text after the value', encode('{"a":1}x')],
+    ['refuses', 'a cut-off __proto__', encode('{"__proto__":')],
+    ['refuses', 'a cut-off string', encode('{"a":"b')],
+    ['refuses', 'an upper-case \\U escape', encode(String.raw`{"\U005f_proto__":{}}`)],
+    ['refuses', 'a short \\u escape', encode(String.raw`{"a":"\u00"}`)],
+    ['refuses', 'an unknown escape', encode(String.raw`{"a":"\x41"}`)],
+    ['refuses', 'single quotes', encode("{'a':1}")],
+    ['refuses', 'a leading zero', encode('01')],
+    ['refuses', 'NaN', encode('NaN')],
+    // Top-level primitives and the empty body.
+    ['accepts', 'a number', encode('42')],
+    ['accepts', 'a string', encode('"proto"')],
+    ['accepts', 'true', encode('true')],
+    ['accepts', 'null', encode('null')],
+    ['accepts', 'an escaped string', encode(`"${escaped('p')}"`)],
+    ['accepts', 'an empty array', encode(' [] ')],
+    ['refuses', 'an empty body', new Uint8Array(0)],
+    ['refuses', 'a body of whitespace', encode(' \n\t ')],
+  ]
+
+  it.each(cases)('%s %s', (verdict, _name, body) => {
+    const expected = outcomeOf(
+      () =>
+        sjson.parse(new TextDecoder().decode(body), undefined, { protoAction: 'error', constructorAction: 'error' }),
+      SyntaxError,
+    )
+
+    // Not toStrictEqual: it compares each object's own `constructor` key as if it were its class.
+    expect(outcomeOf(() => parseBody('application/json', body), ErrHTTPBadRequest)).toEqual(expected)
+    expect(expected === 'refused' ? 'refuses' : 'accepts').toBe(verdict)
   })
 })
 

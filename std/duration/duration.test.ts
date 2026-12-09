@@ -9,6 +9,7 @@ import {
   formatDuration,
   Hour,
   hours,
+  MAX_TIMER_DELAY,
   Microsecond,
   microseconds,
   Millisecond,
@@ -334,6 +335,37 @@ describe('units', () => {
     expect(hours(Hour)).toBe(1)
     expect(hours(36 * Nanosecond)).toBeCloseTo(1e-11, 25)
     expect(abs(-Minute)).toBe(Minute)
+  })
+})
+
+describe('MAX_TIMER_DELAY', () => {
+  it('is 2,147,483,647 ms', () => {
+    expect(MAX_TIMER_DELAY).toBe(2_147_483_647)
+  })
+
+  // A delay past the bound is not refused by the runtime: the timer fires at once, so a caller must check first.
+  it('is the longest delay a timer waits: one past it fires at once', async () => {
+    const warnings: Error[] = []
+    const onWarning = (warning: Error): void => {
+      warnings.push(warning)
+    }
+    let fired = false
+    const longest = setTimeout(() => {
+      fired = true
+    }, MAX_TIMER_DELAY)
+
+    process.on('warning', onWarning)
+    try {
+      await new Promise(resolve => setTimeout(resolve, MAX_TIMER_DELAY + 1))
+      // The warning is emitted on a later turn than the timer is armed.
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(fired).toBe(false)
+      expect(warnings.map(warning => warning.name)).toEqual(['TimeoutOverflowWarning'])
+    } finally {
+      clearTimeout(longest)
+      process.off('warning', onWarning)
+    }
   })
 })
 

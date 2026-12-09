@@ -1,4 +1,5 @@
 import { createWebApplication, ErrConfiguration, Router, type WebApplication } from '@caffeinejs/http'
+import { Byte } from '@caffeinejs/std/bytes'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { bun } from './bun.js'
@@ -110,5 +111,60 @@ describe('BunHostedServer', () => {
       'Cannot serve HTTP/2 on a Unix socket: Bun serves it on a TCP port only\nPossible Solutions:\n' +
         '  - Listen on a host and port\n  - Leave http2 out',
     )
+  })
+
+  it('counts a body that declares no length to bodyLimit as it streams', async () => {
+    const app = createWebApplication({ adapter: bun() })
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 }, bodyLimit: 8 * Byte }))
+      .mount(
+        new Router('/up')
+          .post('/')
+          .body('buffer')
+          .handler(ctx => String((ctx.req.body() as Uint8Array).byteLength)),
+      )
+    await app.run()
+
+    // One chunk per read. With `onCancel`, the source never ends: only a read cut at the limit settles it.
+    const post = (sizes: number[], onCancel?: () => void): Request => {
+      const queue = [...sizes]
+      const request = new Request('http://127.0.0.1:4000/up', {
+        method: 'POST',
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              const size = queue.shift()
+              if (size !== undefined) {
+                controller.enqueue(new Uint8Array(size))
+              } else if (onCancel === undefined) {
+                controller.close()
+              }
+            },
+            cancel: onCancel,
+          },
+          { highWaterMark: 0 },
+        ),
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' })
+      expect(request.headers.get('content-length')).toBe(null)
+      return request
+    }
+
+    try {
+      const within = await fake.options().fetch(post([4, 4]), fake.server)
+      expect(within.status).toBe(200)
+      expect(await within.text()).toBe('8')
+
+      let cancelled = false
+      const over = await fake.options().fetch(
+        post([5, 5], () => {
+          cancelled = true
+        }),
+        fake.server,
+      )
+      expect(over.status).toBe(413)
+      expect(cancelled).toBe(true)
+    } finally {
+      await app.close()
+    }
   })
 })

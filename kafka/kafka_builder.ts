@@ -63,6 +63,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #classifier?: ErrorClassifier
   #recoverer?: KafkaRecoverer
   #onDeserializationError?: DeserializationErrorHandler
+  #maxRecoveryFailures?: number
+  #concurrency?: number
+  #maxBuffered?: number
   #onError?: (error: unknown, message: KafkaMessage) => void
   #health = false
 
@@ -153,7 +156,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Non-blocking retry via per-level topics (`${topic}-retry-N`), then dead-letter. */
+  /** Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then dead-letter. */
   retryTopics(policy: RetryPolicy, options?: RetryTopicOptions): this {
     this.#retryStrategy = retryTopics(policy, options)
     return this
@@ -165,7 +168,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Enables dead-letter recovery (default `${topic}.DLT`) once retries are exhausted. */
+  /** Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted. */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options
     this.#deadLetterSet = true
@@ -199,6 +202,40 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Handles records that fail deserialization (routed here instead of the listener). */
   onDeserializationError(handler: DeserializationErrorHandler): this {
     this.#onDeserializationError = handler
+    return this
+  }
+
+  /**
+   * How many failed deliveries of one record recovery may have before the engine commits it as recovered.
+   *
+   * Counted while the record's partition stays with this consumer: a partition it loses starts the count over.
+   */
+  maxRecoveryFailures(count: number): this {
+    this.#maxRecoveryFailures = count
+    return this
+  }
+
+  /**
+   * Records of one partition handled at once.
+   *
+   * Default 1: each partition in offset order, partitions in parallel. Above 1, records with the same key stay in
+   * order, and a record without a key waits for every earlier record of its partition and holds back later ones. Under
+   * `record` and `manual` ack modes a record is committed only once every earlier record of its partition settled;
+   * under `auto` the library commits. A record that leaves for a retry topic no longer holds back later records of its
+   * key. Every listener of a group must resolve to the same value.
+   */
+  concurrency(concurrency: number): this {
+    this.#concurrency = concurrency
+    return this
+  }
+
+  /**
+   * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
+   * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
+   * Every listener of a group must resolve to the same value.
+   */
+  maxBuffered(maxBuffered: number): this {
+    this.#maxBuffered = maxBuffered
     return this
   }
 
@@ -312,6 +349,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         classifier: this.#config?.classifier ?? this.#classifier,
         recoverer: this.#config?.recoverer ?? this.#recoverer,
         onDeserializationError: this.#config?.onDeserializationError ?? this.#onDeserializationError,
+        maxRecoveryFailures: this.#config?.maxRecoveryFailures ?? this.#maxRecoveryFailures,
+        concurrency: this.#config?.concurrency ?? this.#concurrency,
+        maxBuffered: this.#config?.maxBuffered ?? this.#maxBuffered,
         onError: this.#config?.onError ?? this.#onError,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },

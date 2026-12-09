@@ -345,6 +345,47 @@ describe('multipart()', () => {
     expect(await res.json()).toEqual({ type: 'multipart/form-data', form: FORM_READ })
   })
 
+  // Built once per request: an onRequest hook that read it hands the same body on to the handler.
+  it('keeps the body an onRequest hook built for the handler', async () => {
+    let early: unknown
+    let title: unknown
+    const app = await served(
+      undefined,
+      new Router('/early')
+        .post('/')
+        .onRequest(async ctx => {
+          early = multipartBody(ctx)
+          title = (await multipartBody(ctx).formData()).get('title')
+        })
+        .handler(ctx => ({ same: multipartBody(ctx) === early, title })),
+    )
+    const res = await app.request('/early', upload(FORM))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ same: true, title: 'Hello' })
+  })
+
+  // The wire header decides, never the validated one: a schema cannot turn another body into an upload.
+  it('refuses with a 415 from multipartBody(ctx) a body whose wire Content-Type is not multipart, though a headers schema rewrites it to multipart', async () => {
+    const app = await served(
+      undefined,
+      new Router('/rewritten')
+        .post('/')
+        .schema({
+          headers: z.object({ 'content-type': z.string().transform(() => TYPE) }),
+        })
+        .handler(async ctx => summary(await multipartBody(ctx).formData())),
+    )
+    const res = await app.request('/rewritten', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'hello',
+    })
+
+    expect(res.status).toBe(415)
+    expect(((await res.json()) as { detail: string }).detail).toBe('The request body is not multipart/form-data')
+  })
+
   it('leaves a GET route untouched', async () => {
     const app = await served(
       undefined,
@@ -467,6 +508,22 @@ describe('multipart() and bodyLimit', () => {
 
     expect(res.status).toBe(200)
     expect(((await res.json()) as [string, { size: number }][])[0][1].size).toBe(32 * KiB)
+  })
+
+  it('holds a body to bodyLimit when maxFileSize is no smaller', async () => {
+    const app = await served(m => m.maxFileSize(1 * KiB), formRoute().bodyLimit(1 * KiB))
+
+    const within = await app.request('/form', upload([file('f', 'f.bin', 'x'.repeat(100))]))
+    expect(within.status).toBe(200)
+    expect(((await within.json()) as [string, { size: number }][])[0][1].size).toBe(100)
+
+    // Each file is within maxFileSize: only the body as a whole is over the limit.
+    const over = await app.request(
+      '/form',
+      upload([file('a', 'a.bin', 'x'.repeat(600)), file('b', 'b.bin', 'x'.repeat(600))]),
+    )
+    expect(over.status).toBe(413)
+    expect(((await over.json()) as { code: string }).code).toBe('ERR_HTTP_CONTENT_TOO_LARGE')
   })
 
   it('holds the decoded bytes of a gzip body to the limit', async () => {

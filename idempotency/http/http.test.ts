@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
-import { CaffeineIoC, Profile } from '@caffeinejs/di'
+import { $i, CaffeineIoC, Profile, Scopes, type Provider } from '@caffeinejs/di'
 import {
   Body,
   Catch,
@@ -14,6 +14,7 @@ import {
   ErrHTTPNotFound,
   ErrInvalidPayloadType,
   Get,
+  kHTTPContext,
   Post,
   Router,
   constraint,
@@ -43,9 +44,29 @@ import type {
 } from '../store.js'
 import { MemoryIdempotencyStore } from '../store/memory/memory.js'
 import { ErrHTTPIdempotencyKeyReused } from './errors.js'
-import { executionOf, HTTPIdempotent, idempotency, type IdempotencyHTTPBuilder } from './http.js'
+import {
+  HTTPIdempotencyContext,
+  HTTPIdempotent,
+  idempotency,
+  type HTTPIdempotentExecution,
+  type IdempotencyHTTPBuilder,
+} from './http.js'
 
 const opened: WebApplication[] = []
+
+// The execution as the class reads it, without a container: these tests are about what the execution does.
+function executionIn(ctx: IContext): HTTPIdempotentExecution | undefined {
+  return new HTTPIdempotencyContext(ctx).execution
+}
+
+// A singleton that reaches the request-scoped class through a provider, as a controller does.
+class Charges {
+  constructor(private readonly idempotency: Provider<HTTPIdempotencyContext>) {}
+
+  key(): string | undefined {
+    return this.idempotency.get().execution?.key
+  }
+}
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -115,6 +136,7 @@ interface Start {
   store?: CountingStore
   plugin?: (i: IdempotencyHTTPBuilder) => void
   profiles?: string[]
+  decorators?: boolean
   before?: (app: WebApplication) => void
   after?: (app: WebApplication) => void
   maxOutcomeSize?: number
@@ -126,9 +148,9 @@ interface Start {
 async function start(routers: Router[], options: Start = {}): Promise<{ app: WebApplication; store: CountingStore }> {
   const store = options.store ?? new CountingStore()
   const container =
-    options.profiles === undefined
+    options.profiles === undefined && options.decorators !== true
       ? new CaffeineIoC({ decorators: false })
-      : new CaffeineIoC({ profiles: options.profiles })
+      : new CaffeineIoC(options.profiles === undefined ? {} : { profiles: options.profiles })
   const app = createWebApplication({ adapter: node(), container, logger: options.logger }).install(
     Idempotency(i => {
       i.store(store)
@@ -970,7 +992,7 @@ describe('idempotency()', () => {
 
   // Stored as given, a database row would replay its private fields to the retry while the first response, written
   // by the route's serializer, left them out.
-  it('stores what executionOf(ctx).complete was given as the route serializer writes it, and sends the same bytes', async () => {
+  it('stores what execution.complete was given as the route serializer writes it, and sends the same bytes', async () => {
     const router = new Router('')
     router
       .post('/completed')
@@ -979,7 +1001,7 @@ describe('idempotency()', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         const row = { id: 1, secret: 'never sent' }
-        await executionOf(ctx)!.complete(row, { status: 201 })
+        await executionIn(ctx)!.complete(row, { status: 201 })
         return row
       })
     const { app } = await start([router])
@@ -1005,7 +1027,7 @@ describe('idempotency()', () => {
       .handler(async ctx => {
         const row = { id: 1, x: 2 }
         ctx.header('content-type', 'application/vnd.v1+json')
-        await executionOf(ctx)!.complete(row, { status: 201 })
+        await executionIn(ctx)!.complete(row, { status: 201 })
         return row
       })
     const { app } = await start([router])
@@ -1039,7 +1061,7 @@ describe('idempotency()', () => {
       .handler(async ctx => {
         ctx.header('content-type', 'application/hal+json')
         try {
-          await executionOf(ctx)!.complete({ id: 1, x: 2 }, { status: 201 })
+          await executionIn(ctx)!.complete({ id: 1, x: 2 }, { status: 201 })
         } catch (error) {
           refused = error as Error
         }
@@ -1066,7 +1088,7 @@ describe('idempotency()', () => {
       .handler(async ctx => {
         const row = { id: 1, x: 2 }
         ctx.header('content-type', 'Application/JSON')
-        await executionOf(ctx)!.complete(row, { status: 201 })
+        await executionIn(ctx)!.complete(row, { status: 201 })
         return row
       })
     const { app } = await start([router])
@@ -1088,19 +1110,19 @@ describe('idempotency()', () => {
       .post('/copies')
       .config({ idempotency: {} })
       .handler(ctx => {
-        key = copy.executionOf(ctx)?.key
+        key = new copy.HTTPIdempotencyContext(ctx).execution?.key
         return { id: 1 }
       })
     const { app } = await start([router])
 
     await post(app, '/copies', {}, { 'idempotency-key': 'k1' })
 
-    expect(copy.executionOf).not.toBe(executionOf)
+    expect(copy.HTTPIdempotencyContext).not.toBe(HTTPIdempotencyContext)
     expect(key).toBe('k1')
   })
 
   // The first response sent the stored body but not the stored headers: a retry carried a Location the first lacked.
-  it('sends the headers executionOf(ctx).complete stored on the first response too', async () => {
+  it('sends the headers execution.complete stored on the first response too', async () => {
     const router = new Router('')
     router
       .post('/located')
@@ -1108,7 +1130,7 @@ describe('idempotency()', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         ctx.header('location', '/located/1')
-        await executionOf(ctx)!.complete({ id: 1 }, { status: 201 })
+        await executionIn(ctx)!.complete({ id: 1 }, { status: 201 })
         return { id: 1 }
       })
     const { app } = await start([router])
@@ -1139,7 +1161,7 @@ describe('idempotency()', () => {
       .status(201)
       .config({ idempotency: {} })
       .handler(async ctx => {
-        await executionOf(ctx)!.complete({ id: 'p-1' }, { transaction: {} })
+        await executionIn(ctx)!.complete({ id: 'p-1' }, { transaction: {} })
         return { id: 'p-1' }
       })
     const { app } = await start([router], { store: new TransactionalStore(), lockTTL: 120 * Second })
@@ -1152,14 +1174,14 @@ describe('idempotency()', () => {
     expect(await retry.json()).toEqual({ id: 'p-1' })
   })
 
-  it('keeps the replayHeaders names on a response stored through executionOf(ctx).complete', async () => {
+  it('keeps the replayHeaders names on a response stored through execution.complete', async () => {
     const router = new Router('')
     router
       .post('/completed-headers')
       .config({ idempotency: {} })
       .handler(async ctx => {
         ctx.header('x-payment-id', 'pay_1').header('x-debug', 'first-only')
-        await executionOf(ctx)!.complete({ id: 1 }, { status: 201 })
+        await executionIn(ctx)!.complete({ id: 1 }, { status: 201 })
         return { id: 1 }
       })
     const { app } = await start([router], { plugin: i => i.scope(false).replayHeaders('x-payment-id') })
@@ -1187,7 +1209,7 @@ describe('idempotency()', () => {
     ['another thenable', { then: (resolve: (value: unknown) => void) => resolve({ id: 1 }) }, undefined],
     ['an object under a content type that is not JSON', { id: 1 }, 'text/csv'],
   ] as const) {
-    it(`refuses executionOf(ctx).complete with ${label}`, async () => {
+    it(`refuses execution.complete with ${label}`, async () => {
       let code: string | undefined
       const router = new Router('')
       router
@@ -1197,7 +1219,7 @@ describe('idempotency()', () => {
           if (type !== undefined) {
             ctx.header('content-type', type)
           }
-          code = await executionOf(ctx)!
+          code = await executionIn(ctx)!
             .complete(body)
             .then(
               () => undefined,
@@ -1219,7 +1241,7 @@ describe('idempotency()', () => {
     ['undefined, which would replay an empty body', undefined, 'ERR_IDEMPOTENCY_CONFIGURATION'],
     ['a body whose toJSON writes nothing', { toJSON: () => undefined }, 'ERR_IDEMPOTENCY_CONFIGURATION'],
   ] as const) {
-    it(`rejects executionOf(ctx).complete with ${label}`, async () => {
+    it(`rejects execution.complete with ${label}`, async () => {
       let refused: string | undefined
       const router = new Router('')
       router
@@ -1228,7 +1250,7 @@ describe('idempotency()', () => {
         .handler(async ctx => {
           let completing: Promise<void> | undefined
           try {
-            completing = executionOf(ctx)!.complete(body)
+            completing = executionIn(ctx)!.complete(body)
           } catch {
             refused = 'thrown'
           }
@@ -1247,14 +1269,14 @@ describe('idempotency()', () => {
 
   // The status would be refused on replay: a committed payment's receipt could never be sent again.
   for (const status of [199, 200.5, 600, 700]) {
-    it(`rejects executionOf(ctx).complete with status ${status}`, async () => {
+    it(`rejects execution.complete with status ${status}`, async () => {
       let refused: string | undefined
       const router = new Router('')
       router
         .post('/status')
         .config({ idempotency: {} })
         .handler(async ctx => {
-          await executionOf(ctx)!
+          await executionIn(ctx)!
             .complete({ ok: true }, { status })
             .catch((error: { code?: string }) => {
               refused = error.code
@@ -1288,7 +1310,7 @@ describe('idempotency()', () => {
     let execution: unknown = 'unset'
     const router = new Router('')
     router.post('/open').handler(ctx => {
-      execution = executionOf(ctx)
+      execution = executionIn(ctx)
       return { ok: true }
     })
     const { app, store } = await start([router])
@@ -1315,7 +1337,7 @@ describe('idempotency()', () => {
         runs++
         started.open()
         await gate.promise
-        late = await executionOf(ctx)!
+        late = await executionIn(ctx)!
           .complete({ ok: true })
           .then(
             () => undefined,
@@ -1607,7 +1629,7 @@ describe('idempotency()', () => {
         runs++
         started.open()
         await erring.promise
-        late = await executionOf(ctx)!
+        late = await executionIn(ctx)!
           .complete({ ok: true })
           .then(
             () => 'stored',
@@ -1671,7 +1693,7 @@ describe('idempotency()', () => {
       .timeout(1 * Second)
       .config({ idempotency: {} })
       .handler(async ctx => {
-        late = await executionOf(ctx)!
+        late = await executionIn(ctx)!
           .complete({ ok: true }, options)
           .then(
             () => 'stored',
@@ -1829,7 +1851,7 @@ describe('idempotency()', () => {
   })
 
   // The handler's own Location went out first, and the stored one on every retry.
-  it('sends the headers executionOf(ctx).complete stored over the ones the handler set', async () => {
+  it('sends the headers execution.complete stored over the ones the handler set', async () => {
     const router = new Router('')
     router
       .post('/located')
@@ -1837,7 +1859,7 @@ describe('idempotency()', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         ctx.header('location', '/located/1')
-        await executionOf(ctx)!.complete({ id: 1 }, { status: 201 })
+        await executionIn(ctx)!.complete({ id: 1 }, { status: 201 })
         ctx.header('location', '/elsewhere')
         return { id: 1 }
       })
@@ -2381,7 +2403,7 @@ describe('idempotency() on paths a request rarely takes', () => {
       .status(201)
       .config({ idempotency: {} })
       .handler(async ctx => {
-        const signal = executionOf(ctx)!.signal
+        const signal = executionIn(ctx)!.signal
         if (!signal.aborted) {
           await once(signal, 'abort')
         }
@@ -2482,7 +2504,7 @@ describe('idempotency() on paths a request rarely takes', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         ctx.header('content-type', 'application/problem+json')
-        await executionOf(ctx)!.complete({ a: 1 })
+        await executionIn(ctx)!.complete({ a: 1 })
         return { a: 1 }
       })
     const { app } = await start([router])
@@ -2497,7 +2519,7 @@ describe('idempotency() on paths a request rarely takes', () => {
     ])
   })
 
-  it('completes with JSON under its own content type through executionOf(ctx).complete and replays it', async () => {
+  it('completes with JSON under its own content type through execution.complete and replays it', async () => {
     const type = 'application/vnd.x+json; charset=utf-8'
     const router = new Router('')
     router
@@ -2505,7 +2527,7 @@ describe('idempotency() on paths a request rarely takes', () => {
       .config({ idempotency: {} })
       .handler(async ctx => {
         ctx.header('content-type', type)
-        await executionOf(ctx)!.complete({ a: 1 })
+        await executionIn(ctx)!.complete({ a: 1 })
         return { a: 1 }
       })
     const { app } = await start([router])
@@ -2549,5 +2571,99 @@ describe('idempotency() on paths a request rarely takes', () => {
     const retry = await post(app, '/payments', { amount: 10 }, { 'idempotency-key': 'k1' })
 
     expect([retry.status, retry.headers.get('idempotent-replayed'), counter.runs]).toEqual([201, null, 2])
+  })
+})
+
+describe('HTTPIdempotencyContext', () => {
+  it('reads the key its request claimed, though resolved before the claim', async () => {
+    let early: HTTPIdempotencyContext | undefined
+    let earlyExecution: unknown = 'unread'
+    let same = false
+    let key: string | undefined
+    const router = new Router('')
+    router
+      .post('/injected')
+      .config({ idempotency: {} })
+      .inject({ idempotency: HTTPIdempotencyContext })
+      .handler((_ctx, deps) => {
+        same = deps.idempotency === early
+        key = deps.idempotency.execution?.key
+        return { id: 1 }
+      })
+    const { app } = await start([router], {
+      decorators: true,
+      before: a =>
+        a.onRequest(() => {
+          early = a.container.get(HTTPIdempotencyContext)
+          earlyExecution = early.execution
+        }),
+    })
+
+    await post(app, '/injected', {}, { 'idempotency-key': 'k1' })
+
+    expect(earlyExecution).toBe(undefined)
+    expect(same).toBe(true)
+    expect(key).toBe('k1')
+  })
+
+  it('reads no execution on a route idempotency() does not protect', async () => {
+    let seen: unknown = 'unread'
+    const router = new Router('')
+    router
+      .post('/open')
+      .inject({ idempotency: HTTPIdempotencyContext })
+      .handler((_ctx, deps) => {
+        seen = deps.idempotency.execution
+        return { id: 1 }
+      })
+    const { app } = await start([router], { decorators: true })
+
+    await post(app, '/open', {}, { 'idempotency-key': 'k1' })
+
+    expect(seen).toBe(undefined)
+  })
+
+  it('reaches a singleton through a provider, request by request', async () => {
+    const keys: (string | undefined)[] = []
+    const router = new Router('')
+    router
+      .post('/charges')
+      .config({ idempotency: {} })
+      .inject({ charges: Charges })
+      .handler((_ctx, deps) => {
+        keys.push(deps.charges.key())
+        return { id: 1 }
+      })
+    const { app } = await start([router], {
+      decorators: true,
+      before: a =>
+        a.container.bind(Charges, t => t.toSelf([$i.provide(HTTPIdempotencyContext)]).lifetime(Scopes.SINGLETON)),
+    })
+
+    await post(app, '/charges', {}, { 'idempotency-key': 'k1' })
+    await post(app, '/charges', {}, { 'idempotency-key': 'k2' })
+
+    expect(keys).toEqual(['k1', 'k2'])
+  })
+
+  it('reads no execution in a request scope that serves no HTTP request', async () => {
+    const { app } = await start([], { decorators: true })
+
+    const [execution, context] = await app.container.requestScopeManager.run(() => [
+      app.container.get(HTTPIdempotencyContext).execution,
+      app.container.get(kHTTPContext) as IContext | undefined,
+    ])
+
+    expect(execution).toBe(undefined)
+    expect(context).toBe(undefined)
+  })
+
+  it('stays out of a container that serves no HTTP request', async () => {
+    const container = new CaffeineIoC()
+
+    await container.init()
+
+    expect(container.has(HTTPIdempotencyContext)).toBe(false)
+    await container.dispose()
   })
 })

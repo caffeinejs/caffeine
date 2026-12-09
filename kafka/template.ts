@@ -1,5 +1,8 @@
-import type { KafkaOutboundMessage, ProducerClient } from './config.js'
+import { noopSerializer } from '@platformatic/kafka'
+
+import type { KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
 import type { KafkaRuntime } from './runtime.js'
+import { kSendBytes } from './symbols.js'
 
 /** Options accepted by {@link KafkaTemplate.send}. */
 export interface SendOptions {
@@ -18,6 +21,7 @@ export interface SendOptions {
 export class KafkaTemplate {
   readonly #runtime: KafkaRuntime
   #producer?: ProducerClient
+  #bytesProducer?: ProducerClient
 
   constructor(runtime: KafkaRuntime) {
     this.#runtime = runtime
@@ -49,12 +53,38 @@ export class KafkaTemplate {
     await this.producer().send({ messages })
   }
 
-  /** Closes the underlying producer if one was created. */
+  // Sends a key and value that are already bytes, through a producer that passes them on as they are. Internal: the
+  // engine forwards a record this way so a retry or dead letter keeps the bytes the broker sent.
+  async [kSendBytes](message: {
+    topic: string
+    key?: Buffer | null
+    value?: Buffer | null
+    headers: Record<string, string>
+  }): Promise<void> {
+    const config = this.#runtime.config
+    this.#bytesProducer ??= this.#runtime.clients.createProducer({
+      ...config,
+      serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
+    })
+    await this.#bytesProducer.send({ messages: [message as unknown as KafkaOutboundMessage] })
+  }
+
+  /** Closes the underlying producers that were created. */
   async close(): Promise<void> {
-    if (this.#producer !== undefined) {
-      const producer = this.#producer
-      this.#producer = undefined
-      await producer.close()
+    const producers = [this.#producer, this.#bytesProducer]
+    this.#producer = undefined
+    this.#bytesProducer = undefined
+
+    let failure: { error: unknown } | undefined
+    for (const producer of producers) {
+      try {
+        await producer?.close()
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+    if (failure !== undefined) {
+      throw failure.error
     }
   }
 }

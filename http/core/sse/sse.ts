@@ -3,7 +3,15 @@ import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import type { IContext } from '../../context.js'
 import { MediaType } from '../../media.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
-import { discardChunk, isChunkSource, isStream, openNested, releaseChunks, type OpenSource } from '../server/answer.js'
+import {
+  discardChunk,
+  isChunkSource,
+  isStream,
+  kOnClientLeave,
+  openNested,
+  releaseChunks,
+  type OpenSource,
+} from '../server/answer.js'
 import type { Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
 import { isTimeout, MAX_TIMEOUT } from '../server/settings.js'
@@ -170,7 +178,8 @@ class SSEResult extends Responder {
     if (!ctx.hasHeader('x-accel-buffering')) {
       ctx.header('x-accel-buffering', 'no')
     }
-    return new SSEBody(this.events, this.keepAlive, kit.closing, (ctx as unknown as Context).clientSignal)
+    const context = ctx as unknown as Context
+    return new SSEBody(this.events, this.keepAlive, kit.closing, listener => context[kOnClientLeave](listener))
   }
 }
 
@@ -180,7 +189,8 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
   readonly #events: SSESource | ((signal: AbortSignal) => SSESource)
   readonly #keepAlive: Duration
   readonly #closing: AbortSignal
-  readonly #client: AbortSignal
+  readonly #onClientLeave: (listener: () => void) => () => void
+  #unwatchClient: (() => void) | undefined
   readonly #stream = new AbortController()
   #opened: OpenSource | undefined
   #reading = false
@@ -206,12 +216,12 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
     events: SSESource | ((signal: AbortSignal) => SSESource),
     keepAlive: Duration,
     closing: AbortSignal,
-    client: AbortSignal,
+    onClientLeave: (listener: () => void) => () => void,
   ) {
     this.#events = events
     this.#keepAlive = keepAlive
     this.#closing = closing
-    this.#client = client
+    this.#onClientLeave = onClientLeave
   }
 
   [Symbol.asyncIterator](): this {
@@ -290,8 +300,9 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
   // The body is being sent: it listens for the server closing and the client leaving, and keeps the stream alive.
   #start(): OpenSource {
     this.#listen(this.#closing, this.#onClosing)
-    this.#listen(this.#client, this.#onClientLeft)
-    if (!this.#client.aborted) {
+    // Called at once for a client already gone.
+    this.#unwatchClient = this.#onClientLeave(this.#onClientLeft)
+    if (!this.#left) {
       this.#arm()
     }
     return this.#open()
@@ -356,7 +367,7 @@ class SSEBody implements AsyncIterableIterator<string | Uint8Array> {
     this.#released = true
     clearTimeout(this.#timer)
     this.#closing.removeEventListener('abort', this.#onClosing)
-    this.#client.removeEventListener('abort', this.#onClientLeft)
+    this.#unwatchClient?.()
     this.#stream.abort(reason)
     this.#wake?.()
 

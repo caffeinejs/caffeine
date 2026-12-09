@@ -61,15 +61,15 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
     code: string,
     stored: RemoteAuthenticationState,
   ): Promise<RemoteAuthenticationIdentity> {
-    const tokens = await this.#exchangeCode(code, stored)
+    const tokens = await this.#exchangeCode(code, stored, ctx.signal)
 
     if (!tokens.accessToken) {
       throw this.callbackFailure('token response contained no access token')
     }
 
-    let userInfo = await this.#fetchUserInfo(tokens.accessToken)
+    let userInfo = await this.#fetchUserInfo(tokens.accessToken, ctx.signal)
     if (this.options.enrichUserInfo) {
-      userInfo = await this.options.enrichUserInfo(userInfo, tokens)
+      userInfo = await this.options.enrichUserInfo(userInfo, tokens, ctx.signal)
     }
 
     await this.options.onTokenValidated?.(ctx, userInfo, tokens)
@@ -85,7 +85,11 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
     return { claims: this.#mapClaims(userInfo), subject: String(subject) }
   }
 
-  async #exchangeCode(code: string, stored: RemoteAuthenticationState): Promise<RemoteAuthenticationTokens> {
+  async #exchangeCode(
+    code: string,
+    stored: RemoteAuthenticationState,
+    signal: AbortSignal,
+  ): Promise<RemoteAuthenticationTokens> {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
@@ -103,6 +107,9 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
       body.set('client_secret', this.options.clientSecret)
     }
 
+    // The request's own signal and the deadline: whichever fires first ends the call, the body read included.
+    const callSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.ceil(this.options.httpTimeout))])
+
     let response: Response
     try {
       response = await fetch(this.options.tokenEndpoint, {
@@ -119,7 +126,7 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
           ...authorization,
         },
         body,
-        signal: AbortSignal.timeout(Math.ceil(this.options.httpTimeout)),
+        signal: callSignal,
       })
     } catch (e) {
       throw this.callbackFailure(`token exchange failed: ${(e as Error).message}`)
@@ -129,6 +136,10 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
     try {
       parsed = await response.json()
     } catch {
+      // The read failed because the call was aborted, not because of what the provider sent.
+      if (callSignal.aborted) {
+        throw this.callbackFailure(`token exchange failed: ${(callSignal.reason as Error).message}`)
+      }
       // Most often a provider that answered `application/x-www-form-urlencoded` because the
       // Accept header did not ask for JSON. Say that rather than "no access token", which
       // sends the reader looking at scopes and credentials instead of at content negotiation.
@@ -167,10 +178,11 @@ export class OAuth2AuthenticationHandler extends RemoteAuthenticationHandler<Res
     }
   }
 
-  async #fetchUserInfo(accessToken: string): Promise<Record<string, unknown>> {
+  async #fetchUserInfo(accessToken: string, signal: AbortSignal): Promise<Record<string, unknown>> {
     try {
       return await fetchUserInfo(this.options.userInfoEndpoint, accessToken, {
         timeout: this.options.httpTimeout,
+        signal,
         headers: this.options.userInfoHeaders,
       })
     } catch (e) {

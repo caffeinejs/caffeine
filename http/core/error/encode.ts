@@ -34,8 +34,10 @@ export function problemEncoder({
   formats,
   correlationID,
 }: Required<GlobalErrorHandlerOptions>): ProblemEncoder {
+  const essences = [...formats.keys()]
+
   return (accept, ctx, problem, log, err) => {
-    const format = negotiateProblemFormat(accept, formats)
+    const format = negotiateProblemFormat(accept, formats, essences)
     const stamped: Problem = {
       ...problem,
       ...correlationOf(log, ctx, correlationID),

@@ -10,6 +10,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import { kHTTPContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
 import { node } from '../../platform/node.testkit.js'
@@ -33,6 +34,15 @@ const textGen = async function* () {
 const routes = new Router('/a')
 routes.get('/text').handler(() => 'hello')
 routes.get('/object').handler(() => ({ a: 1 }))
+routes.get('/to-json').handler(() => ({ toJSON: () => ({ shown: true }) }))
+routes.get('/unserializable').handler(ctx => {
+  try {
+    ctx.body({ n: 1n })
+    return { sent: ctx.sent, error: null }
+  } catch (err) {
+    return { sent: ctx.sent, error: (err as Error).name }
+  }
+})
 routes.get('/number').handler(() => 3)
 routes.get('/true').handler(() => true)
 routes.get('/null').handler(() => null)
@@ -392,6 +402,21 @@ describe('answer shaping', () => {
 
     expect(res.headers.get('content-type')).toBe('application/json; charset=utf-8')
     expect(await res.text()).toBe(body)
+  })
+
+  it("sends a plain object's toJSON form", async () => {
+    const res = await get('/to-json')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('{"shown":true}')
+  })
+
+  // Serialized before ctx is marked answered: the handler can still answer once ctx.body throws.
+  it('leaves ctx unanswered when a plain object cannot be serialized, so the handler can still answer', async () => {
+    const res = await get('/unserializable')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ sent: false, error: 'TypeError' })
   })
 
   it('adds the charset to a JSON type the route named', async () => {
@@ -2139,7 +2164,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     let app: Awaited<ReturnType<typeof serve>> | undefined
     router.get('/scope-returned').handler(async function* (ctx) {
       for (let i = 0; i < 3; i++) {
-        yield String(app!.container.get(Context) === (ctx as unknown))
+        yield String(app!.container.get(kHTTPContext) === (ctx as unknown))
       }
     })
     app = await serve(router)
@@ -2156,7 +2181,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
       ctx.body(
         (async function* () {
           for (let i = 0; i < 3; i++) {
-            yield String(app!.container.get(Context) === (ctx as unknown))
+            yield String(app!.container.get(kHTTPContext) === (ctx as unknown))
           }
         })(),
       )

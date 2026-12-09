@@ -151,10 +151,8 @@ export function multipart<C = unknown>(configure?: HTTPPluginConfigurer<Multipar
           // After every onRequest hook, decompression()'s decoder included, and before the handler: a bad boundary or
           // a declared length over the limit is refused here.
           route.onBeforeHandler(ctx => {
-            if (
-              BODY_METHODS.has(ctx.req.method) &&
-              isMultipart((ctx as unknown as Context).req.wireHeader('content-type'))
-            ) {
+            const req = (ctx as unknown as Context).req
+            if (BODY_METHODS.has(req.method) && isMultipartOn(req, req.wireHeader('content-type'))) {
               multipartBody(ctx)
             }
           })
@@ -184,26 +182,30 @@ export function multipartBody(ctx: IContext<object, object, object, object, obje
     )
   }
 
-  const req = (ctx as unknown as Context).req
+  const context = ctx as unknown as Context
+  const req = context.req
   const built = req[kMultipartBody]
   if (built instanceof MultipartBody) {
     return built
   }
 
   const type = req.wireHeader('content-type')
-  if (!BODY_METHODS.has(req.method) || !isMultipart(type)) {
+  if (!BODY_METHODS.has(req.method) || !isMultipartOn(req, type)) {
     throw new ErrHTTPUnsupportedMediaType('The request body is not multipart/form-data')
   }
 
   // The boundary first: a missing one answers 400 before a declared length over the limit answers 413.
   const boundary = boundaryOf(type)
-  const body = new MultipartBody(req.bodyStream(), boundary, limits)
+  // The body limit already holds every file when it is no larger than the file limit: no count per chunk.
+  const held = limits.maxFileSize !== undefined && limits.maxFileSize >= context.bodyLimit
+  const body = new MultipartBody(req.bodyStream(), boundary, held ? { ...limits, maxFileSize: undefined } : limits)
   req[kMultipartBody] = body
   return body
 }
 
-function isMultipart(type: string | undefined): type is string {
-  return type !== undefined && mediaTypeEssence(type) === MULTIPART
+// `readBody` classified `type` already when it left it on the request; otherwise its essence decides.
+function isMultipartOn(req: Context['req'], type: string | undefined): type is string {
+  return type !== undefined && (req[kMultipartBody] === type || mediaTypeEssence(type) === MULTIPART)
 }
 
 function resolveLimits(config: MultipartConfig, where: string): MultipartLimits {

@@ -2,7 +2,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { isValidKey, type Container, type InjectionToken } from '@caffeinejs/di'
 import { ErrConfiguration, type HTTPPlugin, type HTTPPluginConfigurer, type HTTPSetupContext } from '@caffeinejs/http'
 import { type ByteSize, formatBytes } from '@caffeinejs/std/bytes'
-import { type Duration, formatDuration, Second } from '@caffeinejs/std/duration'
+import { type Duration, formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { guardObserver, storeErrorLogger } from './_observe.js'
@@ -79,10 +79,10 @@ function resolveTimeout(
     return fallback
   }
 
-  if (!Number.isFinite(value) || value <= 0) {
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_TIMER_DELAY) {
     throw new ErrConfiguration(
       errMessage(
-        `Cannot install HTTP caching: ${option} must be a positive duration such as 250 * Millisecond, got "${formatDuration(value)}"`,
+        `Cannot install HTTP caching: ${option} must be a positive duration of at most ${formatDuration(MAX_TIMER_DELAY)} such as 250 * Millisecond, got "${formatDuration(value)}"`,
       )
         .reference('@caffeinejs/http', ErrConfiguration)
         .build(),
