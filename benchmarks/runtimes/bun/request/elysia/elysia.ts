@@ -9,14 +9,10 @@ new Elysia({ aot: true })
   .get('/health', () => ({ ok: true }))
   .post(
     '/api/test/:text/:num/:bool',
-    ({ params, query, body, request, set }) => {
-      const hText = request.headers.get('text') ?? ''
-      const hNum = request.headers.get('num') ?? ''
-      const hBool = request.headers.get('bool') ?? ''
-
-      set.headers['text'] = hText
-      set.headers['num'] = hNum
-      set.headers['bool'] = hBool
+    ({ params, query, body, headers, set }) => {
+      set.headers['text'] = headers.text ?? ''
+      set.headers['num'] = headers.num ?? ''
+      set.headers['bool'] = headers.bool ?? ''
 
       return {
         params: { text: params.text, num: params.num, bool: params.bool },
