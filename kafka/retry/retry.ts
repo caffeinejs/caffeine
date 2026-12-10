@@ -8,6 +8,9 @@ import { assertBackOff, delayFor, type RetryPolicy, sleep } from './error_handli
 /** Internal: marks the strategy {@link blockingRetry} returns, which never publishes a record. */
 export const kBlocking = Symbol('@caffeinejs/kafka:blocking')
 
+/** Internal: the hook a built-in strategy calls when it retries a record whose listener threw, before it waits. */
+export const kRetrying = Symbol('@caffeinejs/kafka:retrying')
+
 /**
  * A retry destination a {@link RetryStrategy} consumes from beyond the main topic: one delay tier. The engine
  * opens an isolated consumer for `topic` and auto-provisions it (with `partitions`, if given). `delay` is the
@@ -55,7 +58,7 @@ export interface RetryDelivery {
   /** Publishes this record to `topic` (a retry or dead-letter topic), stamping the journey headers. */
   forward(topic: string, headers?: Record<string, KafkaHeaderValue>): Promise<void>
   /**
-   * Terminal path: fires the `onError` observation hook and the resolved recoverer. Does not commit.
+   * Terminal path: reports the failure to `onFailure` and runs the resolved recoverer. Does not commit.
    *
    * Rejects when the recoverer rejects, until `maxRecoveryFailures` is reached: the record stays uncommitted, the
    * consume loop fails, and the record is redelivered.
@@ -71,6 +74,8 @@ export interface RetryDelivery {
    * The container commits once, after every listener on the record has settled.
    */
   commitAdvance(): Promise<void>
+  /** Internal: reports that the listener threw `error` and the record is tried again. */
+  [kRetrying]?(error: unknown): void
 }
 
 /**
@@ -120,6 +125,7 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
           await delivery.invoke()
         } catch (error) {
           if (delivery.classify(error, attempt) && attempt < attempts) {
+            delivery[kRetrying]?.(error)
             await sleep(delayFor(policy.backoff, attempt), delivery.signal)
             continue
           }
@@ -185,6 +191,7 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
       delivery.reset(attempt)
 
       let failure: unknown
+      let thrown = false
       try {
         await delivery.invoke()
         if (!delivery.nacked) {
@@ -199,9 +206,13 @@ export function retryTopics(policy: RetryPolicy, options: RetryTopicOptions = {}
           return
         }
         failure = error
+        thrown = true
       }
 
       if (attempt < attempts) {
+        if (thrown) {
+          delivery[kRetrying]?.(failure)
+        }
         const delay = delivery.nackDelay ?? delayFor(policy.backoff, attempt)
         const err = failure instanceof Error ? failure : new Error(String(failure))
         await delivery.forward(namer(delivery.sourceTopic, attempt - 1, delivery.groupId), {

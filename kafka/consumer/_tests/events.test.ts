@@ -1,22 +1,35 @@
 import { createApplication } from '@caffeinejs/application'
-import { Minute } from '@caffeinejs/std/duration'
+import { Profile } from '@caffeinejs/di'
+import { Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
-import type { KafkaConsumerEventPayload } from '../../config.js'
+import type { ConsumerClient, KafkaClients, KafkaConsumerEventPayload } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
+import type { KafkaBuilder } from '../../kafka_builder.js'
+import { RecordingLogger } from '../../log.testkit.js'
 import { containerKey } from '../../symbols.js'
 import { KafkaListenerContainer } from '../consumer.js'
 
 let lcHandled = deferred<void>()
+let lcHeld: Promise<void> = Promise.resolve()
 
 @KafkaHandler()
 class LifecycleConsumer {
   @KafkaListener({ topic: 'lc-topic' })
-  onEvent(): void {
+  async onEvent(): Promise<void> {
     lcHandled.resolve()
+    await lcHeld
   }
+}
+
+// A second group, for the tests that need two consumers.
+@KafkaHandler()
+@Profile('lc-two')
+class SecondConsumer {
+  @KafkaListener({ topic: 'lc-two-topic', groupId: 'lc-two' })
+  onEvent(): void {}
 }
 
 class ErrBoom extends Error {
@@ -28,12 +41,26 @@ function flush(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
 
-async function boot(broker: FakeBroker) {
-  const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('lc-group')))
+interface BootOptions {
+  profiles?: string[]
+  configure?: (k: KafkaBuilder) => KafkaBuilder
+  clients?: KafkaClients
+  log?: RecordingLogger
+}
+
+async function boot(broker: FakeBroker, options: BootOptions = {}) {
+  const configure = options.configure ?? (k => k)
+  const app = createApplication({ profiles: options.profiles ?? [], logger: options.log }).install(
+    KafkaWithClients(options.clients ?? broker.clients(), k => configure(k.brokers('b').groupId('lc-group'))),
+  )
   await app.run()
   const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
   return { app, engine }
 }
+
+// The instance's own records at `level`, without the application's.
+const kafkaAt = (log: RecordingLogger, level: 'info' | 'warn' | 'error') =>
+  log.at(level).filter(record => record.bindings.name === 'kafka')
 
 // Collects the container's `error` events and resolves `next()` on each new one.
 function errorsOf(engine: KafkaListenerContainer) {
@@ -68,7 +95,7 @@ describe('consumer lifecycle events + status', () => {
 
     broker.fireEvent('rebalance', 'lc-group')
     expect(engine.status()).toBe('rebalancing')
-    expect(events).toEqual([{ groupId: 'lc-group' }])
+    expect(events).toStrictEqual([{ groupId: 'lc-group', detail: undefined }])
 
     broker.fireEvent('join', 'lc-group')
     expect(engine.status()).toBe('running')
@@ -272,6 +299,405 @@ describe('consumer lifecycle events + status', () => {
     await vi.advanceTimersByTimeAsync(1)
     await flush()
     expect(consumeCount(broker)).toBe(8)
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('logs a failed reopen and the reopen that follows, with the failures so far', async () => {
+    lcHandled = deferred()
+    const boom = new ErrBoom('cannot reopen')
+    const log = new RecordingLogger()
+    const broker = new FakeBroker({ consumeError: (_g, n) => (n === 2 ? boom : undefined) })
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+
+    const failed = observed.next()
+    broker.failStream('lc-group', new ErrBoom('stream lost'))
+    await failed
+    const reopenFailed = observed.next()
+    await vi.advanceTimersByTimeAsync(1000)
+    await reopenFailed
+    await vi.advanceTimersByTimeAsync(2000)
+    await broker.consumesOf('lc-group', 3)
+    await flush()
+
+    const reopen = kafkaAt(log, 'error').filter(record => 'failures' in record.fields)
+    expect(reopen.map(record => record.fields)).toStrictEqual([
+      { groupId: 'lc-group', err: { type: 'ErrBoom', message: boom.message }, failures: 1 },
+    ])
+    expect(
+      kafkaAt(log, 'info')
+        .filter(record => 'failures' in record.fields)
+        .map(r => r.fields),
+    ).toStrictEqual([{ groupId: 'lc-group', failures: 2 }])
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('re-emits a leave and keeps the status', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    const events: KafkaConsumerEventPayload[] = []
+    engine.on('leave', payload => events.push(payload))
+
+    broker.fireEvent('leave', 'lc-group', { reason: 'leaving' })
+
+    expect(events).toStrictEqual([{ groupId: 'lc-group', detail: { reason: 'leaving' } }])
+    expect(engine.status()).toBe('running')
+    expect(kafkaAt(log, 'info').filter(record => 'groupId' in record.fields)).toEqual([])
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    await app.close()
+  })
+
+  it('logs a rebalance and a join, with the generation and the count of partitions assigned', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app } = await boot(broker, { log })
+
+    broker.fireEvent('rebalance', 'lc-group')
+    broker.rejoin('lc-group', {
+      generationId: 4,
+      assignments: [
+        { topic: 'lc-topic', partitions: [0, 1] },
+        { topic: 'other', partitions: [3] },
+      ],
+    })
+
+    expect(
+      kafkaAt(log, 'info')
+        .filter(record => 'groupId' in record.fields)
+        .map(r => r.fields),
+    ).toStrictEqual([{ groupId: 'lc-group' }, { groupId: 'lc-group', generationId: 4, partitions: 3 }])
+
+    await app.close()
+  })
+})
+
+describe('disconnect grace', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('reports disconnected only once a broker disconnect outlasts the grace, and running again on a heartbeat', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', { broker: { host: 'b', port: 9092 } })
+    await vi.advanceTimersByTimeAsync(10 * Second - 1)
+    expect(engine.status()).toBe('running')
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(engine.status()).toBe('disconnected')
+    expect(kafkaAt(log, 'warn').map(record => record.fields)).toStrictEqual([
+      { groupId: 'lc-group', disconnectGraceMs: 10_000 },
+    ])
+
+    broker.fireEvent('heartbeat', 'lc-group')
+    expect(engine.status()).toBe('running')
+    expect(
+      kafkaAt(log, 'info')
+        .filter(record => Object.keys(record.fields).join() === 'groupId')
+        .map(r => r.fields),
+    ).toEqual([{ groupId: 'lc-group' }])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it.each([
+    ['a connect', (broker: FakeBroker) => broker.fireEvent('connect', 'lc-group', {})],
+    ['a join', (broker: FakeBroker) => broker.fireEvent('join', 'lc-group', { generationId: 2 })],
+  ])('reports running again on %s of the disconnected consumer', async (_name, sign) => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    expect(engine.status()).toBe('disconnected')
+
+    sign(broker)
+
+    expect(engine.status()).toBe('running')
+    expect(
+      kafkaAt(log, 'info')
+        .filter(record => Object.keys(record.fields).join() === 'groupId')
+        .map(record => record.fields),
+    ).toStrictEqual([{ groupId: 'lc-group' }])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('reports running again once the disconnected consumer reads a record', async () => {
+    lcHandled = deferred()
+    const held = deferred<void>()
+    lcHeld = held.promise
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    expect(engine.status()).toBe('disconnected')
+
+    broker.produce({ topic: 'lc-topic', value: 1 })
+    // The listener still holds the record: the read alone is the sign.
+    await lcHandled.promise
+    expect(engine.status()).toBe('running')
+    expect(
+      kafkaAt(log, 'info')
+        .filter(record => Object.keys(record.fields).join() === 'groupId')
+        .map(record => record.fields),
+    ).toStrictEqual([{ groupId: 'lc-group' }])
+
+    held.resolve()
+    lcHeld = Promise.resolve()
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('keeps running through a disconnect a heartbeat answers within the grace', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(5 * Second)
+    broker.fireEvent('heartbeat', 'lc-group')
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(engine.status()).toBe('running')
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('ignores an idle disconnect', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', { reason: 'idle' })
+    await vi.advanceTimersByTimeAsync(1 * Minute)
+
+    expect(engine.status()).toBe('running')
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('stays disconnected when only another group shows it works', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log, profiles: ['lc-two'] })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    broker.fireEvent('heartbeat', 'lc-two')
+
+    expect(engine.status()).toBe('disconnected')
+    expect(kafkaAt(log, 'info').filter(record => Object.keys(record.fields).join() === 'groupId')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  // Boots a consumer whose first stream failed and was reopened, with the listeners the first consumer registered:
+  // closing a consumer clears them in the fake broker. `first(event)` is the last of them for `event`.
+  async function bootReplaced(log: RecordingLogger) {
+    const broker = new FakeBroker()
+    const base = broker.clients()
+    const kept: Array<Array<[string, (payload: KafkaConsumerEventPayload) => void]>> = []
+    const clients: KafkaClients = {
+      ...base,
+      createConsumer: (config, groupId): ConsumerClient => {
+        const consumer = base.createConsumer(config, groupId)
+        const listeners: Array<[string, (payload: KafkaConsumerEventPayload) => void]> = []
+        kept.push(listeners)
+        return {
+          ...consumer,
+          on: (event, listener) => {
+            listeners.push([event, listener])
+            consumer.on?.(event, listener)
+          },
+        }
+      },
+    }
+    const { app, engine } = await boot(broker, { log, clients })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+
+    const failed = observed.next()
+    broker.failStream('lc-group', new ErrBoom('stream lost'))
+    await failed
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+    expect(kept).toHaveLength(2)
+
+    const first = (event: string) => kept[0]!.filter(([registered]) => registered === event).at(-1)![1]
+    return { app, engine, broker, first }
+  }
+
+  it.each(['heartbeat', 'connect', 'join'])(
+    'takes no %s from a consumer the supervisor already replaced',
+    async event => {
+      const log = new RecordingLogger()
+      const { app, engine, broker, first } = await bootReplaced(log)
+      broker.fireEvent('disconnect', 'lc-group', {})
+      await vi.advanceTimersByTimeAsync(10 * Second)
+      expect(engine.status()).toBe('disconnected')
+
+      first(event)({ groupId: 'lc-group' })
+
+      expect(engine.status()).toBe('disconnected')
+      expect(kafkaAt(log, 'info').filter(record => Object.keys(record.fields).join() === 'groupId')).toEqual([])
+
+      vi.useRealTimers()
+      await app.close()
+    },
+  )
+
+  it('takes no disconnect from a consumer the supervisor already replaced', async () => {
+    const log = new RecordingLogger()
+    const { app, engine, first } = await bootReplaced(log)
+
+    first('disconnect')({ groupId: 'lc-group', detail: {} })
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(engine.status()).toBe('running')
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('measures the grace from the first disconnect, and warns once while the consumer stays down', async () => {
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(5 * Second)
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(5 * Second)
+    expect(engine.status()).toBe('disconnected')
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(engine.status()).toBe('disconnected')
+    expect(kafkaAt(log, 'warn').map(record => record.fields)).toStrictEqual([
+      { groupId: 'lc-group', disconnectGraceMs: 10_000 },
+    ])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('never reports a consumer down while it drains for a stop past the grace', async () => {
+    lcHandled = deferred()
+    const held = deferred<void>()
+    lcHeld = held.promise
+    const log = new RecordingLogger()
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { log })
+    broker.produce({ topic: 'lc-topic', value: 1 })
+    await lcHandled.promise
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    const stopping = engine.stop()
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(engine.status()).toBe('stopped')
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    held.resolve()
+    lcHeld = Promise.resolve()
+    await stopping
+    expect(kafkaAt(log, 'warn')).toEqual([])
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
+  it('reports stopped during a slow drain, even once the grace passed', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({ closeGate: gate.promise })
+    const { app, engine } = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    const closing = app.close()
+    await vi.advanceTimersByTimeAsync(10 * Second)
+
+    expect(engine.status()).toBe('stopped')
+
+    gate.resolve()
+    vi.useRealTimers()
+    await closing
+    expect(engine.status()).toBe('stopped')
+  })
+
+  it('stays starting until every consumer opened, whatever a join of the first says', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({ consumeGate: groupId => (groupId === 'lc-two' ? gate.promise : undefined) })
+    const app = createApplication({ profiles: ['lc-two'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('lc-group')),
+    )
+    const running = app.run()
+    await broker.consumesOf('lc-two', 1)
+    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+
+    broker.fireEvent('join', 'lc-group')
+    expect(engine.status()).toBe('starting')
+
+    gate.resolve()
+    await running
+    expect(engine.status()).toBe('running')
+    await app.close()
+  })
+
+  it('stays rebalancing while any group rebalances', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { profiles: ['lc-two'] })
+
+    broker.fireEvent('rebalance', 'lc-group')
+    broker.fireEvent('rebalance', 'lc-two')
+    broker.fireEvent('join', 'lc-group')
+    expect(engine.status()).toBe('rebalancing')
+
+    broker.fireEvent('join', 'lc-two')
+    expect(engine.status()).toBe('running')
+    await app.close()
+  })
+
+  it('reports disconnected at once with a grace of 0', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker, { configure: k => k.health({ disconnectGrace: 0 }) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.fireEvent('disconnect', 'lc-group', {})
+    expect(engine.status()).toBe('running')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(engine.status()).toBe('disconnected')
 
     vi.useRealTimers()
     await app.close()

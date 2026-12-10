@@ -1,3 +1,4 @@
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import type { Container } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
@@ -16,6 +17,7 @@ describe('KafkaListenerContainer', () => {
       container: {} as Container,
       config: resolveConfig({ brokers: 'b' }, { serializers: defaultSerializers, deserializers: defaultDeserializers }),
       clients: broker.clients(),
+      log: newNoopLogger(),
     }
     const engine = new KafkaListenerContainer(runtime, new KafkaTemplate(runtime))
 

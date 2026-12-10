@@ -223,6 +223,11 @@ export async function upBroker(signal: AbortSignal): Promise<void> {
   await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'up', '-d', '--wait'], { signal })
 }
 
+/** Stops the compose broker; {@link upBroker} starts it again. Ends the command when `signal` aborts. */
+export async function stopBroker(signal: AbortSignal): Promise<void> {
+  await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'stop', 'kafka'], { signal })
+}
+
 /** Restarts the compose broker and waits until it is healthy again. Ends the command when `signal` aborts. */
 export async function restartBroker(signal: AbortSignal): Promise<void> {
   await execFileAsync('docker', ['compose', '-f', COMPOSE_FILE, 'restart', 'kafka'], { signal })

@@ -1,3 +1,4 @@
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import type { Container } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
@@ -33,7 +34,13 @@ function withoutBytes(): KafkaMessage {
 
 function templateOn(broker: FakeBroker, settings: Partial<KafkaSettings> = {}): KafkaTemplate {
   const config = resolveConfig({ brokers: ['b'], ...settings }, { serializers: {}, deserializers: {} })
-  return new KafkaTemplate({ name: 'default', container: {} as Container, config, clients: broker.clients() })
+  return new KafkaTemplate({
+    name: 'default',
+    container: {} as Container,
+    config,
+    clients: broker.clients(),
+    log: newNoopLogger(),
+  })
 }
 
 describe('deadLetterRecoverer', () => {
