@@ -6,7 +6,27 @@ const encoder = new TextEncoder()
 export interface FormDataBody {
   readonly contentType: string
   readonly length: number
-  readonly body: AsyncIterable<Uint8Array>
+  readonly body: Blob
+}
+
+// A Blob is the one body undici's redirect handling sends again on a 307 or a 308: it asks for a new stream on every
+// send, where an iterable it reads once. This one encodes the parts again on each.
+class MultipartBlob extends Blob {
+  constructor(
+    private readonly chunks: readonly (Uint8Array | Blob)[],
+    private readonly length: number,
+    private readonly signal: AbortSignal | undefined,
+  ) {
+    super()
+  }
+
+  override get size(): number {
+    return this.length
+  }
+
+  override stream(): ReadableStream<Uint8Array<ArrayBuffer>> {
+    return ReadableStream.from(streamParts(this.chunks, this.signal)) as ReadableStream<Uint8Array<ArrayBuffer>>
+  }
 }
 
 // Reads a part only as fast as undici asks for it. Over HTTP/1.1, undici ends an aborted upload by returning from the
@@ -76,11 +96,7 @@ export function encodeFormData(form: FormData, signal?: AbortSignal): FormDataBo
   // cannot make the body longer than the length it was sent with.
   const { contentType, parts } = encodeMultipart(form)
   const chunks = parts.map(part => (typeof part === 'string' ? encoder.encode(part) : part))
+  const length = chunks.reduce((sum, chunk) => sum + (chunk instanceof Uint8Array ? chunk.byteLength : chunk.size), 0)
 
-  return {
-    contentType,
-    length: chunks.reduce((sum, chunk) => sum + (chunk instanceof Uint8Array ? chunk.byteLength : chunk.size), 0),
-    // Iterable again, where a generator is not: undici's redirect handling sends every part again on a 307 or a 308.
-    body: { [Symbol.asyncIterator]: () => streamParts(chunks, signal) },
-  }
+  return { contentType, length, body: new MultipartBlob(chunks, length, signal) }
 }
