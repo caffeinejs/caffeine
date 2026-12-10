@@ -64,7 +64,8 @@ export const fetchPlatform: ServerPlatform<Request, FetchContextPlatform, Respon
   watch: (request, onLeave) => whenAborted(request.signal, onLeave),
   remoteAddress: () => undefined,
   context: (_request, extra) => ({ name: 'fetch', runtime: (extra as readonly unknown[] | undefined) ?? [] }),
-  respond: (request, head, payload, hooks) => {
+  respond: (request, head, payload, given) => {
+    const hooks = linkedTo(request.signal, given)
     const tracked = payload instanceof ReadableStream ? trackEnd(payload) : undefined
     // A `Blob` goes to the `Response` as it is: a runtime sends it under its length, where it sends a stream chunked.
     const answer = new Response(tracked?.stream ?? (payload as Exclude<SendPayload | Blob, ReadableStream>), {
@@ -90,9 +91,6 @@ export const inProcessPlatform: ServerPlatform<Request, FetchContextPlatform, Re
   requestLifetime: 'local',
   protocol: () => 'http',
   remoteAddress: () => '127.0.0.1',
-  // `request()` is the one caller whose abort must fail a body already handed over: its signal cuts the stream.
-  respond: (request, head, payload, hooks) =>
-    fetchPlatform.respond(request, head, payload, linkedTo(request.signal, hooks)),
 }
 
 // Read, or held by a reader that may be reading.
