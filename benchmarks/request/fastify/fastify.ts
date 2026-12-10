@@ -38,16 +38,6 @@ app.post<{
       params: schema,
       querystring: schema,
       body: schema,
-      response: {
-        200: {
-          type: 'object',
-          properties: {
-            params: schema,
-            query: schema,
-            body: schema,
-          },
-        },
-      },
     },
   },
   (req, reply) => {

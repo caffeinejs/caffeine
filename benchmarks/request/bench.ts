@@ -21,11 +21,7 @@ const servers: ServerConfig[] = [
   { name: 'nestjs (node, observe)', port: 3035, ...built('nestjs-observe', 'nestjs.js') },
   { name: 'express', port: 3027, ...built('express', 'express.js') },
   { name: 'caffeine', port: 3023, ...built('caffeine', 'caffeine.js') },
-  { name: 'caffeine (request scoped)', port: 3025, ...built('caffeine-request-scope', 'caffeine.js') },
   { name: 'caffeine (router)', port: 3026, ...built('caffeine-router', 'caffeine.js') },
-  { name: 'caffeine (codec)', port: 3031, ...built('caffeine-web-codec', 'caffeine-web-codec.js') },
-  { name: 'caffeine (o11y)', port: 3032, ...built('caffeine-o11y', 'caffeine.js') },
-  { name: 'caffeine (resilience)', port: 3033, ...built('caffeine-resilience', 'caffeine.js') },
   { name: 'elysia', port: 3024, ...built('elysia', 'elysia.js') },
 ]
 

@@ -15,8 +15,6 @@ import {
   Post,
   Query,
   Res,
-  SerializeOptions,
-  StandardSchemaSerializerInterceptor,
   StandardSchemaValidationPipe,
   UnauthorizedException,
   UseGuards,
@@ -36,12 +34,6 @@ const schema = z.object({
   bool: z.preprocess(v => v === 'true' || v === true, z.boolean()),
 })
 type Schema = z.infer<typeof schema>
-
-const responseSchema = z.object({
-  params: schema,
-  query: schema,
-  body: schema,
-})
 
 @Injectable()
 class RequestIdInterceptor implements NestInterceptor {
@@ -73,8 +65,6 @@ class TestController {
 
   @Post('/api/test/:text/:num/:bool')
   @UseGuards(ApiKeyGuard)
-  @UseInterceptors(StandardSchemaSerializerInterceptor)
-  @SerializeOptions({ schema: responseSchema })
   @HttpCode(200)
   test(
     @Param({ schema }) params: Schema,
