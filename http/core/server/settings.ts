@@ -39,6 +39,14 @@ export interface ServerSettings {
    */
   bodyLimit?: ByteSize
   /**
+   * Whether a request that arrives while the server drains is refused with a 503 through the error handlers, instead
+   * of being served. Served, it is one more request the close waits for, and it has no `ctx.server.waitUntil`. Under
+   * no adapter nothing stops requests from arriving, so overlapping requests can keep the close waiting until a
+   * shutdown budget, if one is set, forces it. A request pipelined behind one served this way can lose its answer:
+   * the connection closes after the answer before it. Unset: `true`.
+   */
+  return503OnClosing?: boolean
+  /**
    * Turns a route's TypeBox schemas into validators and serializers. Unset: {@link typeBoxSchemaCompiler}. A Standard
    * Schema slot validates itself whatever this is.
    */
@@ -75,6 +83,7 @@ export interface ResolvedServerSettings {
   /** The application's name in messages: `fetch application`, `Node application`, `Bun application`. */
   readonly application: string
   readonly bodyLimit: ByteSize
+  readonly return503OnClosing: boolean
   readonly schemaCompiler: SchemaCompiler
 }
 
@@ -106,6 +115,7 @@ const SETTINGS = [
   'trustProxy',
   'requestIDHeader',
   'bodyLimit',
+  'return503OnClosing',
   'schemaCompiler',
 ]
 /** The settings the Node adapter takes beyond the engine's. */
@@ -149,8 +159,8 @@ export const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
  *
  * @throws ErrConfiguration for a section that is not a setting, a `handlerTimeout` not above 0, a `matcher` that is
  *   not a function, a `constraints` setting that is not an array of strategies or names one twice, a `trustProxy` the
- *   application cannot apply, a `requestIDHeader` that is not a header name, or a `fetchWaitUntil` that is not a
- *   function.
+ *   application cannot apply, a `requestIDHeader` that is not a header name, a `return503OnClosing` that is not a
+ *   boolean, or a `fetchWaitUntil` that is not a function.
  */
 export function resolveServerSettings(
   settings: object,
@@ -180,16 +190,18 @@ export function resolveServerSettings(
     trustProxy,
     requestIDHeader,
     bodyLimit,
+    return503OnClosing,
     schemaCompiler,
     fetchWaitUntil,
   } = settings as Omit<
     ServerSettings,
-    'constraints' | 'trustProxy' | 'requestIDHeader' | 'bodyLimit' | 'schemaCompiler'
+    'constraints' | 'trustProxy' | 'requestIDHeader' | 'bodyLimit' | 'return503OnClosing' | 'schemaCompiler'
   > & {
     constraints?: unknown
     trustProxy?: unknown
     requestIDHeader?: unknown
     bodyLimit?: unknown
+    return503OnClosing?: unknown
     schemaCompiler?: unknown
   }
 
@@ -244,6 +256,14 @@ export function resolveServerSettings(
     )
   }
 
+  if (return503OnClosing !== undefined && typeof return503OnClosing !== 'boolean') {
+    throw configurationError(
+      `Cannot set return503OnClosing: expected a boolean, received ${kindOf(return503OnClosing)}`,
+      'Write true or false',
+      'Leave return503OnClosing out to answer 503 while closing',
+    )
+  }
+
   if (schemaCompiler !== undefined && !isSchemaCompiler(schemaCompiler)) {
     throw configurationError(
       'Cannot use the schemaCompiler setting: it must have validator and serializer functions',
@@ -267,6 +287,7 @@ export function resolveServerSettings(
     requestIDHeader: typeof requestIDHeader === 'string' ? requestIDHeader.toLowerCase() : undefined,
     application: application.name,
     bodyLimit: bodyLimit ?? DEFAULT_BODY_LIMIT,
+    return503OnClosing: return503OnClosing ?? true,
     schemaCompiler: schemaCompiler ?? typeBoxSchemaCompiler,
   }
 }

@@ -100,6 +100,12 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    */
   refuseBody?(native: N): void
   /**
+   * Asks for the connection to close once the answer has gone, where the platform can close it then: called for the
+   * answer to every request that arrives once the server has begun closing. A platform that keeps no connections
+   * leaves it out.
+   */
+  closeConnection?(native: N): void
+  /**
    * Calls `onLeave` once when the client leaves, at once if it already has, with the runtime's reason where it gives
    * one. Returns what stops watching.
    */

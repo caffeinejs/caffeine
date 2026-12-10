@@ -4763,4 +4763,503 @@ describe('the request body on Node', () => {
 
     expect((await http2Status(routes, '/b', {}, 'x'.repeat(64))).status).toBe(413)
   })
+
+  describe('closing', () => {
+    function closingRoutes(): {
+      routes: Router<any, any, any, any, any>
+      entered: PromiseWithResolvers<void>
+      held: PromiseWithResolvers<void>
+      hits: () => number
+      body: () => unknown
+    } {
+      const entered = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      let hits = 0
+      let body: unknown
+      const routes = new Router('/c')
+      routes.get('/slow').handler(async () => {
+        entered.resolve()
+        await held.promise
+        return 'slow'
+      })
+      routes.post('/read').handler(async ctx => {
+        body = ctx.req.body()
+        entered.resolve()
+        await held.promise
+        return 'read'
+      })
+      routes
+        .post('/upload')
+        .body('stream')
+        .handler(async () => {
+          entered.resolve()
+          await held.promise
+          return 'uploaded'
+        })
+      routes.get('/hit').handler(() => {
+        hits++
+        return 'hit'
+      })
+      routes.get('/kept').handler(async ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.platform.outgoing.setHeader('connection', 'keep-alive')
+        entered.resolve()
+        await held.promise
+        return 'kept'
+      })
+      return { routes, entered, held, hits: () => hits, body: () => body }
+    }
+
+    // Once the server has stopped listening, the close only waits on what is in flight.
+    async function notListening(app: App): Promise<void> {
+      while ((app.instance as NetServer).listening) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+    }
+
+    // `request` arrives as the application closes, behind a request in flight: served, its answer is sent with
+    // `Connection: close`, while the answer in flight keeps the connection alive.
+    async function expectClosedAnswer(request: string, body: string, fixture = closingRoutes()): Promise<void> {
+      const { app, port } = await serve(fixture.routes, { settings: { return503OnClosing: false } })
+      let requests = 0
+      const arrived = Promise.withResolvers<void>()
+      ;(app.instance as NetServer).on('request', () => {
+        if (++requests === 2) {
+          arrived.resolve()
+        }
+      })
+      const socket = await connected(port)
+      const closed = once(socket, 'close')
+      try {
+        socket.setEncoding('utf8')
+        let received = ''
+        socket.on('data', (chunk: string) => (received += chunk))
+        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+        await fixture.entered.promise
+        const closing = app.close()
+        await notListening(app)
+        socket.write(request)
+        await arrived.promise
+        fixture.held.resolve()
+        await closed
+        await closing
+
+        const second = received.indexOf('HTTP/1.1 ', 1)
+        expect(/\r\nconnection: keep-alive\r\n/i.test(received.slice(0, second))).toBe(true)
+        expect(received.slice(second).startsWith('HTTP/1.1 200 ')).toBe(true)
+        expect(/\r\nconnection: close\r\n/i.test(received.slice(second))).toBe(true)
+        expect(received.endsWith(`\r\n\r\n${body}`)).toBe(true)
+      } finally {
+        socket.destroy()
+      }
+    }
+
+    it('answers a request arriving once closing with Connection: close, and the one in flight with keep-alive', async () => {
+      await expectClosedAnswer('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n', 'hit')
+    })
+
+    it('answers with Connection: close once closing, after reading a body whole', async () => {
+      const fixture = closingRoutes()
+
+      await expectClosedAnswer(
+        'POST /c/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nping',
+        'read',
+        fixture,
+      )
+
+      expect(fixture.body()).toBe('ping')
+    })
+
+    it('answers with Connection: close once closing, over a field the route set', async () => {
+      await expectClosedAnswer('GET /c/kept HTTP/1.1\r\nHost: x\r\n\r\n', 'kept')
+    })
+
+    // A body still arriving keeps its connection open past the answer, even for a request that arrived once closing.
+    it('answers an upload that arrives once closing with keep-alive while its body is still arriving', async () => {
+      const { routes, entered, held } = closingRoutes()
+      const { app, port } = await serve(routes, { settings: { return503OnClosing: false } })
+      let requests = 0
+      const arrived = Promise.withResolvers<void>()
+      ;(app.instance as NetServer).on('request', () => {
+        if (++requests === 2) {
+          arrived.resolve()
+        }
+      })
+      const socket = await connected(port)
+      const errors: Error[] = []
+      socket.on('error', err => errors.push(err))
+      try {
+        socket.setEncoding('utf8')
+        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        socket.write(
+          'POST /c/upload HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 1028\r\n\r\nping',
+        )
+        await arrived.promise
+        const answered = receive(socket, /\r\n\r\nuploaded$/)
+        held.resolve()
+
+        const received = await answered
+        const second = received.indexOf('HTTP/1.1 ', 1)
+        expect(received.slice(second).startsWith('HTTP/1.1 200 ')).toBe(true)
+        expect(/\r\nconnection: keep-alive\r\n/i.test(received.slice(second))).toBe(true)
+        await new Promise<void>(resolve => socket.write(Buffer.alloc(1024), () => resolve()))
+        socket.end()
+        await closing
+        expect(errors).toEqual([])
+      } finally {
+        socket.destroy()
+      }
+    })
+
+    // A body still arriving is left to the body handling of any answer: the close waits for it, and resets nothing.
+    it('answers a client still uploading once closing, and takes the rest of its body without resetting it', async () => {
+      const { routes, entered, held } = closingRoutes()
+      const { app, port } = await serve(routes)
+      const socket = await connected(port)
+      const errors: Error[] = []
+      socket.on('error', err => errors.push(err))
+      try {
+        socket.setEncoding('utf8')
+        socket.write(
+          // Within the default limit: past it the body is refused before the handler runs.
+          'POST /c/upload HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 1028\r\n\r\nping',
+        )
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        const answered = receive(socket, /\r\n\r\nuploaded$/)
+        held.resolve()
+
+        const received = await answered
+        expect(received.startsWith('HTTP/1.1 200')).toBe(true)
+        expect(/\r\nconnection: keep-alive\r\n/i.test(received)).toBe(true)
+        await new Promise<void>(resolve => socket.write(Buffer.alloc(1024), () => resolve()))
+        // The client ends its side: the server keeps such a connection open once the body is taken.
+        socket.end()
+        await closing
+        expect(errors).toEqual([])
+      } finally {
+        socket.destroy()
+      }
+    })
+
+    // The body of a chunked answer: the text after the head, without the framing.
+    function chunkedBody(received: string): string {
+      let rest = received.slice(received.indexOf('\r\n\r\n') + 4)
+      let body = ''
+      for (;;) {
+        const lineEnd = rest.indexOf('\r\n')
+        const sizeLine = rest.slice(0, lineEnd)
+        const size = Number.parseInt(sizeLine, 16)
+        // A response cut short or malformed fails the test rather than loop.
+        if (
+          lineEnd === -1 ||
+          !/^[\da-f]+$/i.test(sizeLine) ||
+          rest.slice(lineEnd + 2 + size, lineEnd + 4 + size) !== '\r\n'
+        ) {
+          throw new Error(`The chunked body is incomplete: ${JSON.stringify(received)}`)
+        }
+        if (size === 0) {
+          return body
+        }
+        body += rest.slice(lineEnd + 2, lineEnd + 2 + size)
+        rest = rest.slice(lineEnd + 2 + size + 2)
+      }
+    }
+
+    it('answers a request pipelined behind one in flight before closing, rather than dropping its answer', async () => {
+      const { routes, entered, held, hits } = closingRoutes()
+      const { app, port } = await serve(routes)
+      let requests = 0
+      const pipelined = Promise.withResolvers<void>()
+      ;(app.instance as NetServer).on('request', () => {
+        if (++requests === 2) {
+          pipelined.resolve()
+        }
+      })
+      const socket = await connected(port)
+      socket.on('error', () => undefined)
+      try {
+        socket.setEncoding('utf8')
+        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\nGET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+        await entered.promise
+        await pipelined.promise
+        const closing = app.close()
+        await notListening(app)
+        const answered = receive(socket, /\r\n\r\nhit$/)
+        held.resolve()
+
+        const received = await answered
+        // Both answers keep the connection alive: the client closes it.
+        socket.end()
+        await closing
+        expect(hits()).toBe(1)
+        expect(received.match(/HTTP\/1\.1 200 /g)).toHaveLength(2)
+        expect(received.match(/\r\nconnection: keep-alive\r\n/gi)).toHaveLength(2)
+      } finally {
+        socket.destroy()
+      }
+    })
+
+    it('answers a request a native checkContinue listener queued behind one in flight as closing starts', async () => {
+      const { routes, entered, held } = closingRoutes()
+      const { app, port } = await serve(routes)
+      const queued = Promise.withResolvers<void>()
+      ;(app.instance as NetServer).on('checkContinue', (_req: IncomingMessage, res: ServerResponse) => {
+        res.end('mine')
+        queued.resolve()
+      })
+      const socket = await connected(port)
+      socket.on('error', () => undefined)
+      try {
+        socket.setEncoding('utf8')
+        socket.write(
+          'GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n' +
+            'POST /native HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n',
+        )
+        await entered.promise
+        await queued.promise
+        const closing = app.close()
+        await notListening(app)
+        const answered = receive(socket, /\r\n\r\nmine$/)
+        held.resolve()
+
+        const received = await answered
+        expect(received.match(/HTTP\/1\.1 200 /g)).toHaveLength(2)
+        expect(received.indexOf('\r\n\r\nslow')).toBeLessThan(received.indexOf('\r\n\r\nmine'))
+        socket.end()
+        await closing
+      } finally {
+        socket.destroy()
+      }
+    })
+
+    // Served while closing, a pipelined request would reach its handler: the guard, not the closing 503, keeps it out.
+    it('serves no request pipelined behind an answer sent once closing', async () => {
+      const entered = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      let hits = 0
+      const routes = new Router('/c')
+      routes.get('/slow').handler(async () => {
+        entered.resolve()
+        await held.promise
+        return 'slow'
+      })
+      routes.get('/stream').handler(() => {
+        const encoder = new TextEncoder()
+        return new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode('first;'))
+            await finish.promise
+            controller.enqueue(encoder.encode('second;'))
+            controller.close()
+          },
+        })
+      })
+      routes.get('/hit').handler(() => {
+        hits++
+        return 'hit'
+      })
+      const { app, port } = await serve(routes, { settings: { return503OnClosing: false } })
+      let requests = 0
+      const arrived = Promise.withResolvers<void>()
+      const pipelined = Promise.withResolvers<void>()
+      ;(app.instance as NetServer).on('request', () => {
+        if (++requests === 2) {
+          arrived.resolve()
+        } else if (requests === 3) {
+          pipelined.resolve()
+        }
+      })
+      const socket = await connected(port)
+      socket.on('error', () => undefined)
+      const closed = once(socket, 'close')
+      try {
+        socket.setEncoding('utf8')
+        let received = ''
+        socket.on('data', (chunk: string) => (received += chunk))
+        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        // Arrives once closing, behind the request in flight: its answer closes the connection.
+        socket.write('GET /c/stream HTTP/1.1\r\nHost: x\r\n\r\n')
+        await arrived.promise
+        const head = receive(socket, /first;/)
+        held.resolve()
+        await head
+
+        // A request behind it, while the answer sent once closing is still going out.
+        socket.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+        await pipelined.promise
+        finish.resolve()
+        await closed
+        await closing
+
+        const streamed = received.slice(received.indexOf('HTTP/1.1 ', 1))
+        expect(/\r\nconnection: close\r\n/i.test(streamed)).toBe(true)
+        expect(chunkedBody(streamed)).toBe('first;second;')
+        expect(received.match(/HTTP\/1\.1 \d{3}/g)).toHaveLength(2)
+        expect(hits).toBe(0)
+      } finally {
+        finish.resolve()
+        socket.destroy()
+      }
+    })
+
+    it('serves no request pipelined behind a synchronous answer sent once closing', async () => {
+      const entered = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const syncEntered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const third = Promise.withResolvers<void>()
+      let hits = 0
+      const routes = new Router('/c')
+      routes.get('/slow').handler(async () => {
+        entered.resolve()
+        await held.promise
+        return 'slow'
+      })
+      routes.get('/sync').handler(() => {
+        syncEntered.resolve()
+        return new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('sync;'))
+            await finish.promise
+            controller.close()
+          },
+        })
+      })
+      routes.get('/hit').handler(() => {
+        hits++
+        return 'hit'
+      })
+      const { app, port } = await serve(routes, { settings: { return503OnClosing: false } })
+      let requests = 0
+      ;(app.instance as NetServer).on('request', () => {
+        if (++requests === 3) {
+          third.resolve()
+        }
+      })
+      const socket = await connected(port)
+      socket.on('error', () => undefined)
+      socket.resume()
+      const closed = once(socket, 'close')
+      try {
+        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        socket.write('GET /c/sync HTTP/1.1\r\nHost: x\r\n\r\n')
+        await syncEntered.promise
+        socket.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+        await third.promise
+        held.resolve()
+        finish.resolve()
+        await closed
+        await closing
+
+        expect(hits).toBe(0)
+      } finally {
+        held.resolve()
+        finish.resolve()
+        socket.destroy()
+      }
+    })
+
+    it('sends no 100 Continue before an answer that does not take the body once closing', async () => {
+      const entered = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const routes = new Router('/c')
+      routes
+        .post('/upload')
+        .body('stream')
+        .handler(async () => {
+          entered.resolve()
+          await held.promise
+          return 'uploaded'
+        })
+      const { app, port } = await serve(routes)
+      const socket = await connected(port)
+      socket.on('error', () => undefined)
+      try {
+        socket.setEncoding('utf8')
+        socket.write(
+          'POST /c/upload HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n',
+        )
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        const head = receive(socket, /\r\n\r\n/)
+        held.resolve()
+
+        expect((await head).startsWith('HTTP/1.1 200')).toBe(true)
+        socket.end()
+        await closing
+      } finally {
+        held.resolve()
+        socket.destroy()
+      }
+    })
+
+    it('answers an HTTP/2 stream in flight once closing', async () => {
+      const { routes, entered, held } = closingRoutes()
+      const { app, origin } = await serve(routes, { settings: { http2: true } })
+      const session = http2Connect(origin)
+      session.on('error', () => undefined)
+      try {
+        const stream = session.request({ ':path': '/c/slow' }, { endStream: true })
+        const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+        stream.resume()
+        await entered.promise
+        const closing = app.close()
+        await notListening(app)
+        held.resolve()
+
+        expect(await status).toBe(200)
+        session.close()
+        await closing
+      } finally {
+        session.close()
+      }
+    })
+
+    it('answers a request arriving once closing on a connection that is no socket with Connection: close', async () => {
+      const fixture = closingRoutes()
+      const { app } = await serve(fixture.routes, { settings: { return503OnClosing: false } })
+      const [client, server] = duplexPair()
+      client.on('error', () => undefined)
+      client.setEncoding('utf8')
+      let received = ''
+      const answered = Promise.withResolvers<void>()
+      client.on('data', (chunk: string) => {
+        received += chunk
+        if (received.endsWith('\r\n\r\nhit')) {
+          answered.resolve()
+        }
+      })
+      try {
+        ;(app.instance as NetServer).emit('connection', server)
+        client.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+        await fixture.entered.promise
+        const closing = app.close()
+        await notListening(app)
+        client.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
+        fixture.held.resolve()
+        await answered.promise
+        await closing
+
+        const next = received.indexOf('HTTP/1.1 ', 1)
+        expect(received.slice(next).startsWith('HTTP/1.1 200 ')).toBe(true)
+        expect(/\r\nconnection: close\r\n/i.test(received.slice(next))).toBe(true)
+      } finally {
+        fixture.held.resolve()
+        client.destroy()
+      }
+    })
+  })
 })

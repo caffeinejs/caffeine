@@ -202,7 +202,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Sends `request` to the application's own server, as {@link IServer.request} describes. Bound to the application,
    * so it can be handed on alone.
    *
-   * While {@link close} drains, it is answered 503; once the server is torn down, it rejects.
+   * While {@link close} drains, it is answered 503, unless `return503OnClosing` is `false`; once the server is torn
+   * down, it rejects.
    *
    * @throws ErrApplicationNotReady before {@link ready} has built the server.
    * @throws ErrApplicationClosed once {@link close} has torn the server down.

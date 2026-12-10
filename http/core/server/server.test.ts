@@ -1473,6 +1473,106 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  it('refuses a request whose path cannot be decoded with the closing 503', async () => {
+    const held = latch()
+    const router = new Router('/s')
+    router.get('/held').handler(async () => {
+      await held.promise
+      return 'done'
+    })
+    const served = await serve(router, a => a.shutdown(s => s.drainDelay(0)))
+
+    const first = fetchOn(served, '/s/held')
+    const closing = served.close()
+    await tick()
+
+    const res = await served.fetch(new Request('http://localhost/%'))
+    expect(res.status).toBe(503)
+
+    held.release()
+    await closing
+    await first
+    app = undefined
+  })
+
+  it('hands the error handlers the decoded path of a request refused while closing', async () => {
+    const held = latch()
+    const seen = vi.fn()
+    @Catch(ErrHTTPServiceUnavailable)
+    class ClosingPath implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      handle(ctx: IContext): void {
+        seen(ctx.req.path)
+        ctx.status(503).body('closing')
+      }
+    }
+    const router = new Router('/s')
+    router.get('/held').handler(async () => {
+      await held.promise
+      return 'done'
+    })
+    const served = await serve(router, a =>
+      a.errorHandling(e => e.globalHandlers(ClosingPath)).shutdown(s => s.drainDelay(0)),
+    )
+
+    const first = fetchOn(served, '/s/held')
+    const closing = served.close()
+    await tick()
+
+    const res = await served.fetch(new Request('http://localhost/s/caf%C3%A9'))
+    expect(res.status).toBe(503)
+    expect(seen).toHaveBeenCalledExactlyOnceWith('/s/café')
+
+    held.release()
+    await closing
+    await first
+    app = undefined
+  })
+
+  it('serves a request that arrives while closing when return503OnClosing is false, and close() waits for it', async () => {
+    const first = latch()
+    const second = latch()
+    const entered = latch()
+    const onClose = vi.fn()
+    let secondHadWaitUntil: boolean | undefined
+    const router = new Router('/s')
+    router.get('/first').handler(async () => {
+      await first.promise
+      return 'first'
+    })
+    router.get('/second').handler(async ctx => {
+      secondHadWaitUntil = 'waitUntil' in ctx.server
+      entered.release()
+      await second.promise
+      return 'second'
+    })
+    const served = await serve(router, a =>
+      a
+        .server(() => ({ return503OnClosing: false }))
+        .shutdown(s => s.drainDelay(0))
+        .onClose(onClose),
+    )
+
+    const firstRes = fetchOn(served, '/s/first')
+    const closing = served.close()
+    await tick()
+    const secondRes = fetchOn(served, '/s/second')
+    await entered.promise
+
+    first.release()
+    const answeredFirst = await firstRes
+    expect(answeredFirst.status).toBe(200)
+    await tick()
+    expect(onClose).not.toHaveBeenCalled()
+
+    second.release()
+    const answeredSecond = await secondRes
+    expect(answeredSecond.status).toBe(200)
+    await closing
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(secondHadWaitUntil).toBe(false)
+    app = undefined
+  })
+
   it('accepts work in onSend after ctx.body and observes refused work from onResponse', async () => {
     const accepted = latch()
     const refused = Promise.withResolvers<void>()
@@ -1808,6 +1908,126 @@ describe('HTTPServer', () => {
       }
     },
   )
+
+  it("keeps the handler's signal live until an injected stream registers its cancellation during graceful shutdown", async () => {
+    const register = latch()
+    const cancel = vi.fn()
+    let signal!: AbortSignal
+    const platform: typeof fetchPlatform = {
+      ...fetchPlatform,
+      respond: (native, head, payload, hooks) =>
+        fetchPlatform.respond(native, head, payload, {
+          sent: hooks.sent,
+          cancelWith: cut => void register.promise.then(() => hooks.cancelWith(cut)),
+        }),
+    }
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(ctx => {
+        signal = ctx.signal
+        return new ReadableStream<Uint8Array>({ cancel })
+      }),
+    )
+    const response = await engine.serve(platform, new Request('http://localhost/s'), [], true)
+
+    try {
+      const closing = engine.close()
+      await tick()
+      expect(signal.aborted).toBe(false)
+      expect(cancel).not.toHaveBeenCalled()
+      register.release()
+      await tick()
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(expect.any(ErrHTTPServiceUnavailable))
+      expect(signal.reason).toBeInstanceOf(ErrHTTPServiceUnavailable)
+      await closing
+    } finally {
+      register.release()
+      await response.body?.cancel().catch(() => undefined)
+    }
+  })
+
+  it("runs onClose only once a request scope's async teardown has settled", async () => {
+    class Scoped {}
+    const entered = latch()
+    const teardown = latch()
+    const onClose = vi.fn()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        served.container.get(Scoped)
+        return 'ok'
+      }),
+      a => {
+        a.container.bind(Scoped, t =>
+          t
+            .toSelf()
+            .lifetime(Scopes.REQUEST)
+            .preDestroy(() => {
+              entered.release()
+              return teardown.promise
+            }),
+        )
+        return a.shutdown(s => s.drainDelay(0)).onClose(onClose)
+      },
+    )
+
+    try {
+      expect(await (await served.request('/s')).text()).toBe('ok')
+      await entered.promise
+      const closing = served.close()
+      await tick()
+      expect(onClose).not.toHaveBeenCalled()
+      teardown.release()
+      await closing
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      teardown.release()
+    }
+  })
+
+  it("cuts an unread injected stream while another request's scope teardown waits on it, then runs onClose", async () => {
+    class Scoped {}
+    const entered = latch()
+    const teardown = latch()
+    const cancel = vi.fn()
+    const onClose = vi.fn()
+    const router = new Router('/s')
+    router.get('/stream').handler(
+      () =>
+        new ReadableStream<Uint8Array>({
+          cancel: () => {
+            cancel()
+            teardown.release()
+          },
+        }),
+    )
+    router.get('/scoped').handler(() => {
+      served.container.get(Scoped)
+      return 'ok'
+    })
+    const served = await serve(router, a => {
+      a.container.bind(Scoped, t =>
+        t
+          .toSelf()
+          .lifetime(Scopes.REQUEST)
+          .preDestroy(() => {
+            entered.release()
+            return teardown.promise
+          }),
+      )
+      return a.shutdown(s => s.drainDelay(0)).onClose(onClose)
+    })
+
+    try {
+      const streamed = await served.request('/s/stream')
+      expect(await (await fetchOn(served, '/s/scoped')).text()).toBe('ok')
+      await entered.promise
+      await served.close()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(onClose).toHaveBeenCalledTimes(1)
+      await expect(streamed.text()).rejects.toBeInstanceOf(ErrHTTPServiceUnavailable)
+    } finally {
+      teardown.release()
+    }
+  })
 
   it('cancels only the unread stream and cancels it once when graceful shutdown becomes forced', async () => {
     const router = new Router('/s')
@@ -2365,6 +2585,137 @@ describe('HTTPServer', () => {
     expect(error.mock.calls.map(call => call[1])).toEqual(['Cannot serve the request'])
     await served.close()
     app = undefined
+  })
+
+  describe('closeConnection', () => {
+    function closingRouter(): { router: Router<any, any, any, any, any>; held: ReturnType<typeof latch> } {
+      const held = latch()
+      const router = new Router('/s')
+      router.get('/held').handler(async () => {
+        await held.promise
+        return 'held'
+      })
+      router.get('/now').handler(() => 'now')
+      return { router, held }
+    }
+
+    it('leaves the connection open for an answer sent before closing', async () => {
+      const { router } = closingRouter()
+      const engine = await serveEngine(router, { configure: a => a.shutdown(s => s.drainDelay(0)) })
+      const closeConnection = vi.fn()
+
+      const res = await engine.serve({ ...fetchPlatform, closeConnection }, new Request('http://localhost/s/now'), [])
+
+      expect(res.status).toBe(200)
+      expect(closeConnection).not.toHaveBeenCalled()
+    })
+
+    it('leaves the connection open for an answer to a request in flight when closing starts', async () => {
+      const { router, held } = closingRouter()
+      const engine = await serveEngine(router, { configure: a => a.shutdown(s => s.drainDelay(0)) })
+      const closeConnection = vi.fn()
+
+      const pending = engine.serve({ ...fetchPlatform, closeConnection }, new Request('http://localhost/s/held'), [])
+      const closing = engine.close()
+      held.release()
+
+      expect((await pending).status).toBe(200)
+      expect(closeConnection).not.toHaveBeenCalled()
+      await closing
+    })
+
+    it('closes the connection of an answer to a request served while closing', async () => {
+      const { router, held } = closingRouter()
+      const engine = await serveEngine(router, {
+        configure: a => a.server(() => ({ return503OnClosing: false })).shutdown(s => s.drainDelay(0)),
+      })
+      const closeConnection = vi.fn()
+      const platform = { ...fetchPlatform, closeConnection }
+
+      const pending = engine.serve(platform, new Request('http://localhost/s/held'), [])
+      const closing = engine.close()
+      const now = new Request('http://localhost/s/now')
+
+      expect((await engine.serve(platform, now, [])).status).toBe(200)
+      expect(closeConnection).toHaveBeenCalledExactlyOnceWith(now)
+
+      held.release()
+      await pending
+      await closing
+    })
+
+    it('closes the connection of the 503 answered while closing', async () => {
+      const { router, held } = closingRouter()
+      const engine = await serveEngine(router, { configure: a => a.shutdown(s => s.drainDelay(0)) })
+      const closeConnection = vi.fn()
+      const platform = { ...fetchPlatform, closeConnection }
+
+      const pending = engine.serve(platform, new Request('http://localhost/s/held'), [])
+      const closing = engine.close()
+      const now = new Request('http://localhost/s/now')
+
+      expect((await engine.serve(platform, now, [])).status).toBe(503)
+      expect(closeConnection).toHaveBeenCalledExactlyOnceWith(now)
+
+      held.release()
+      await pending
+      await closing
+    })
+
+    it('closes the connection of the plain 503 after the drain', async () => {
+      const { router } = closingRouter()
+      const engine = await serveEngine(router, { configure: a => a.shutdown(s => s.drainDelay(0)) })
+      const closeConnection = vi.fn()
+
+      await engine.close()
+      const res = await engine.serve({ ...fetchPlatform, closeConnection }, new Request('http://localhost/s/now'), [])
+
+      expect(res.status).toBe(503)
+      expect(closeConnection).toHaveBeenCalledTimes(1)
+    })
+
+    it('cancels the unsent stream and runs the end hooks when closing its connection throws', async () => {
+      const held = latch()
+      const cancel = vi.fn()
+      const thrown = new Error('cannot close the connection')
+      const onResponse = vi.fn()
+      const onRequestAborted = vi.fn()
+      const onRequestEnd = vi.fn()
+      const router = new Router('/s')
+      router.get('/held').handler(async () => {
+        await held.promise
+        return 'held'
+      })
+      router.get('/stream').handler(async () => new ReadableStream<Uint8Array>({ cancel }))
+      const engine = await serveEngine(router, {
+        logger: capturing(),
+        configure: a =>
+          a
+            .server(() => ({ return503OnClosing: false }))
+            .shutdown(s => s.drainDelay(0))
+            .onResponse(onResponse)
+            .onRequestAborted(onRequestAborted)
+            .onRequestEnd(onRequestEnd),
+      })
+      const closeConnection = vi.fn(() => {
+        throw thrown
+      })
+      const platform = { ...fetchPlatform, closeConnection }
+
+      // In flight as closing starts, it keeps the close open: the stream arrives while closing.
+      const pending = engine.serve(platform, new Request('http://localhost/s/held'), [])
+      const closing = engine.close()
+
+      await expect(engine.serve(platform, new Request('http://localhost/s/stream'), [])).rejects.toBe(thrown)
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(onRequestAborted).toHaveBeenCalledTimes(1)
+      expect(onRequestEnd).toHaveBeenCalledTimes(1)
+      expect(onResponse).not.toHaveBeenCalled()
+
+      held.release()
+      await pending
+      await closing
+    })
   })
 })
 

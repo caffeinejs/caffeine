@@ -328,7 +328,8 @@ describe('ResponderKit', () => {
         const app = held()
         await app.run()
 
-        const res = await fetch(`${app.address!.origin}/held`)
+        // A connection the client keeps alive past the answer would hold the close.
+        const res = await fetch(`${app.address!.origin}/held`, { headers: { connection: 'close' } })
         const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
         await reader.read()
         const pending = reader.read()

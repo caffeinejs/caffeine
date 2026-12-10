@@ -46,8 +46,11 @@ export interface NodePlatform extends ServerPlatform<NodeExchange, NodeContextPl
 
 /** What the platform keeps for a request that declares a body: the keep-alive it closed, and how far the body was read. */
 interface BodyState {
-  /** Set where the platform closed the connection until the body is read: what to restore. */
-  readonly keepAlive?: boolean
+  /**
+   * Set where the platform closed the connection until the body is read: what to restore, unless a closing server
+   * closes it for good.
+   */
+  keepAlive?: boolean
   /** The server's {@link NodePlatform.lingering}, set with {@link keepAlive}. */
   readonly lingering?: WeakSet<Socket>
   /** The limit the body is held to, told as the answer goes out: what is left of it is dropped up to it. */
@@ -118,6 +121,28 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
+    // A route may have set the field itself. Node's own keep-alive goes too: `keepWhileRead` restores it for a body
+    // held or never touched.
+    closeConnection: x => {
+      const res = x.res
+      if (res instanceof Http2ServerResponse || res.headersSent) {
+        return
+      }
+      // A body still arriving keeps the connection as `keepWhileRead` decides: the server's close ends it once the
+      // answer has gone and the body is dealt with.
+      if (x.body !== undefined && !res.req.complete) {
+        return
+      }
+      res.setHeader('connection', 'close')
+      res.shouldKeepAlive = false
+      if (x.body?.keepAlive !== undefined) {
+        x.body.keepAlive = false
+      }
+      // No request that follows on the connection is served.
+      if (res.req.socket instanceof Socket) {
+        platform.lingering.add(res.req.socket)
+      }
+    },
     holdBodyTo: (x, limit) => {
       if (x.body !== undefined) {
         x.body.limit = limit

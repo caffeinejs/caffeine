@@ -398,4 +398,74 @@ describe('BunHostedServer', () => {
       }
     })
   })
+
+  describe('closing', () => {
+    async function serving(): Promise<{ app: WebApplication<unknown, unknown>; held: PromiseWithResolvers<void> }> {
+      const held = Promise.withResolvers<void>()
+      const router = new Router('/c')
+      router.get('/held').handler(async () => {
+        await held.promise
+        return 'held'
+      })
+      router.get('/hi').handler(() => 'hi')
+      const app = createWebApplication({ adapter: bun() })
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+        .shutdown(s => s.drainDelay(0))
+        .mount(router)
+      await app.run()
+      return { app, held }
+    }
+
+    // The engine's close starts first, in the same `Promise.all` as Bun's stop.
+    function stopping(): PromiseWithResolvers<void> {
+      const stopped = Promise.withResolvers<void>()
+      stop = closeActive => {
+        if (closeActive === false) {
+          stopped.resolve()
+        }
+        return Promise.resolve()
+      }
+      return stopped
+    }
+
+    it('leaves the connection of an answer to a request in flight as the server closes', async () => {
+      const { app, held } = await serving()
+      const stopped = stopping()
+
+      try {
+        const pending = fake.options().fetch(new Request('http://127.0.0.1:4000/c/held'), fake.server)
+        const closing = app.close()
+        await stopped.promise
+        held.resolve()
+
+        expect((await pending).headers.get('connection')).toBe(null)
+        await closing
+      } finally {
+        held.resolve()
+        await app.close()
+      }
+    })
+
+    it('answers a request arriving while closing 503, with connection: close', async () => {
+      const { app, held } = await serving()
+      const stopped = stopping()
+
+      try {
+        const pending = fake.options().fetch(new Request('http://127.0.0.1:4000/c/held'), fake.server)
+        const closing = app.close()
+        await stopped.promise
+
+        const refused = await fake.options().fetch(new Request('http://127.0.0.1:4000/c/hi'), fake.server)
+        expect(refused.status).toBe(503)
+        expect(refused.headers.get('connection')).toBe('close')
+
+        held.resolve()
+        await pending
+        await closing
+      } finally {
+        held.resolve()
+        await app.close()
+      }
+    })
+  })
 })

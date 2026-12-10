@@ -47,6 +47,23 @@ describe('request() on the Node application', () => {
     await expect(app.request('/a/hi')).rejects.toBeInstanceOf(ErrApplicationClosed)
   })
 
+  it('rejects with ErrApplicationClosed once a close whose onClose hook failed has torn the server down', async () => {
+    const failure = new Error('onClose failed')
+    const app = createWebApplication({ adapter: node() })
+      .mount(new Router('/a').get('/hi').handler(() => 'hi'))
+      .onClose(() => {
+        throw failure
+      })
+    await app.bootstrap()
+
+    const closing = await app.close().catch((err: unknown) => err)
+
+    expect(closing).toBeInstanceOf(AggregateError)
+    expect((closing as AggregateError).errors).toHaveLength(1)
+    expect((closing as AggregateError).errors[0]).toBe(failure)
+    await expect(app.request('/a/hi')).rejects.toBeInstanceOf(ErrApplicationClosed)
+  })
+
   // A forced close cuts what is still in flight, as it destroys a socket's: the caller is never handed an answer the
   // handler did not give, and learns why as on the fetch application.
   it('fails a pending call that a forced close cuts with the 503 error, rather than answering it 500', async () => {

@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http'
 import { connect as http2Connect, type ClientHttp2Session } from 'node:http2'
 import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
@@ -5,6 +6,7 @@ import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 import { newNoopLogger } from '@caffeinejs/application/logger'
 import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { type AnyRouter, createWebApplication, Router, type WebApplication } from '@caffeinejs/http'
+import { MiB } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { testTLS } from '@caffeinejs/testing/tls'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -90,7 +92,6 @@ function h2(path: string, session: ClientHttp2Session): Promise<number> {
 }
 
 describe('closing the Node application', () => {
-  // Re-pins `_tests/graceful_shutdown.test.ts`.
   it('closes a connection that never sent a request instead of waiting out the budget', async () => {
     const { app, port } = await start(routes().router)
     const client = await silentConnection(app, port)
@@ -100,8 +101,7 @@ describe('closing the Node application', () => {
     await hungUp
   })
 
-  // Re-pins `_tests/graceful_shutdown.test.ts`.
-  it('lets a request in flight finish, then closes the connection it kept alive', async () => {
+  it('lets a request in flight finish, then waits for the client to close the connection it kept alive', async () => {
     const { router, inFlight, release } = routes()
     const { app, port } = await start(router)
 
@@ -111,18 +111,114 @@ describe('closing the Node application', () => {
     idle.write('GET /drain/fast HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
     await answered
 
-    const request = fetch(`http://127.0.0.1:${port}/drain/slow`)
-    await inFlight.promise
-    idle.once('close', release.resolve)
-    const closed = app.close()
+    const slow = netConnect(port, '127.0.0.1')
+    slow.on('error', () => undefined)
+    try {
+      const answer = reading(slow, received => received.endsWith('{"ok":true}'))
+      slow.write('GET /drain/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+      await inFlight.promise
+      // Idle as the close starts: ended by it.
+      idle.once('close', release.resolve)
+      let settled = false
+      const closed = app.close().finally(() => (settled = true))
 
-    const response = await request
-    expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true })
-    await expect(closed).resolves.toBeUndefined()
+      expect(await answer).toMatch(/^HTTP\/1\.1 200 .*\r\nConnection: keep-alive\r\n/s)
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve)))
+      expect(settled).toBe(false)
+
+      slow.end()
+      await expect(closed).resolves.toBeUndefined()
+    } finally {
+      slow.destroy()
+    }
   })
 
-  // Re-pins `_tests/graceful_shutdown.test.ts`.
+  it('never cuts an answer still going out to a slow client when an upload ends during the close', async () => {
+    const size = 32 * MiB
+    const entered = { count: 0, both: Promise.withResolvers<void>() }
+    const enter = () => {
+      if (++entered.count === 2) {
+        entered.both.resolve()
+      }
+    }
+    const releaseBig = Promise.withResolvers<void>()
+    const releaseUpload = Promise.withResolvers<void>()
+    const router = new Router('/drain')
+    router.get('/big').handler(async () => {
+      enter()
+      await releaseBig.promise
+      return new Uint8Array(size)
+    })
+    router
+      .post('/upload')
+      .body('stream')
+      .handler(async () => {
+        enter()
+        await releaseUpload.promise
+        return { ok: true }
+      })
+    const { app, port } = await start(router)
+    const uploaded = Promise.withResolvers<void>()
+    ;(app.instance as NetServer).on('request', (req: IncomingMessage) => {
+      if (req.method === 'POST') {
+        req.once('end', uploaded.resolve)
+      }
+    })
+
+    // A slow client: it reads the start of its answer, then stops reading.
+    const big = netConnect(port, '127.0.0.1')
+    big.on('error', () => undefined)
+    const started = Promise.withResolvers<void>()
+    const whole = Promise.withResolvers<number>()
+    const chunks: Buffer[] = []
+    let head = -1
+    big.on('data', (chunk: Buffer) => {
+      chunks.push(chunk)
+      if (chunks.length === 1) {
+        big.pause()
+        started.resolve()
+      }
+      const received = Buffer.concat(chunks)
+      head = head === -1 ? received.indexOf('\r\n\r\n') + 4 : head
+      if (received.length - head >= size) {
+        whole.resolve(received.length - head)
+      }
+    })
+    big.once('close', () => whole.resolve(Buffer.concat(chunks).length - head))
+    const upload = netConnect(port, '127.0.0.1')
+    upload.on('error', () => undefined)
+    try {
+      big.write('GET /drain/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+      const answered = reading(upload, received => received.endsWith('{"ok":true}'))
+      upload.write(
+        'POST /drain/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 1028\r\n\r\nping',
+      )
+      await entered.both.promise
+      const closed = app.close()
+      while ((app.instance as NetServer).listening) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+
+      releaseBig.resolve()
+      await started.promise
+      releaseUpload.resolve()
+      await answered
+      upload.write(Buffer.alloc(1024))
+      await uploaded.promise
+      // What the end of the upload could set off runs on later turns.
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve)))
+      big.resume()
+
+      expect(await whole.promise).toBe(size)
+      big.end()
+      upload.end()
+      await expect(closed).resolves.toBeUndefined()
+    } finally {
+      big.destroy()
+      upload.destroy()
+    }
+  })
+
   it('forces connections shut and reports a timeout when a request in flight overruns the budget', async () => {
     const { router, inFlight, release } = routes()
     const { app, port } = await start(router, {}, 30 * Second)
@@ -155,7 +251,7 @@ describe('closing the Node application', () => {
     await request
   })
 
-  // Re-pins `_tests/https.test.ts`: a browser's TLS preconnect.
+  // A browser's TLS preconnect.
   it('closes a TLS connection that completed its handshake and never sent a request', async () => {
     const { app, port } = await start(routes().router, { https: { key, cert } })
     const secured = new Promise(resolve => (app.instance as NetServer).once('secureConnection', resolve))
@@ -168,7 +264,6 @@ describe('closing the Node application', () => {
     await hungUp
   })
 
-  // Re-pins `_tests/https.test.ts`.
   it('closes an HTTP/1.1 connection that never sent a request on an allowHTTP1 server', async () => {
     const { app, port } = await start(routes().router, { https: { key, cert }, http2: { allowHTTP1: true } })
     const secured = new Promise(resolve => (app.instance as NetServer).once('secureConnection', resolve))
@@ -187,7 +282,6 @@ describe('closing the Node application', () => {
     await hungUp
   })
 
-  // Re-pins `_tests/https.test.ts`.
   it('lets an HTTP/1.1 request in flight finish on an allowHTTP1 server, then closes the connection it kept alive', async () => {
     const { router, inFlight, release } = routes()
     const { app, port } = await start(router, { https: { key, cert }, http2: { allowHTTP1: true } })
@@ -211,14 +305,19 @@ describe('closing the Node application', () => {
     const slow = keptAlive('/drain/slow')
     await inFlight.promise
 
-    idle.socket.once('close', release.resolve)
     const closed = app.close()
+    while ((app.instance as NetServer).listening) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    release.resolve()
 
-    expect(await slow.answered).toMatch(/^HTTP\/1\.1 200 /)
+    expect(await slow.answered).toMatch(/^HTTP\/1\.1 200 [\s\S]*\r\n\r\n\{"ok":true\}$/)
+    idle.socket.end()
+    slow.socket.end()
     await expect(closed).resolves.toBeUndefined()
   })
 
-  // Re-pins `_tests/https.test.ts`: within the budget, or `close()` rejects with the timeout.
+  // Within the budget, or `close()` rejects with the timeout.
   it('closes within the budget with an idle HTTP/2 session still open', async () => {
     const { app, origin } = await start(routes().router, { https: { key, cert }, http2: true })
     const session = http2Connect(origin, { ca: cert, servername: 'localhost' })
@@ -229,7 +328,6 @@ describe('closing the Node application', () => {
     session.close()
   })
 
-  // Re-pins `_tests/https.test.ts`.
   it('lets an HTTP/2 stream in flight finish while the server closes', async () => {
     const { router, inFlight, release } = routes()
     const { app, origin } = await start(router, { https: { key, cert }, http2: true })

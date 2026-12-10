@@ -1,4 +1,3 @@
-import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import type { EventEmitter } from 'node:events'
 import type { Server } from 'node:http'
 import type { Http2SecureServer, Http2Server, ServerHttp2Session } from 'node:http2'
@@ -24,9 +23,6 @@ export interface OpenConnections {
   readonly sessions: Set<ServerHttp2Session>
 }
 
-/** Node's diagnostics channel for an HTTP/1 response that has finished, on any server: `{ server, socket, … }`. */
-const RESPONSE_FINISH = 'http.server.response.finish'
-
 /**
  * Starts keeping what `server` has open.
  *
@@ -45,8 +41,9 @@ export function trackConnections(server: NetServer): OpenConnections {
 }
 
 /**
- * Closes `server` gracefully: ends what is silent, closes HTTP/2 sessions, ends HTTP/1 connections left idle as each
- * response finishes, then awaits `close`, which stops the server.
+ * Closes `server` gracefully: ends what is silent, closes HTTP/2 sessions, then awaits `close`, which stops the server
+ * and ends the HTTP/1 connections idle by then. One kept alive past an answer that finishes later holds the close until
+ * the client closes it, the keep-alive timeout ends it, or the shutdown budget forces it.
  */
 export async function closeServer(server: NetServer, open: OpenConnections, close: () => Promise<void>): Promise<void> {
   const { sockets, secured, sessions } = open
@@ -75,25 +72,10 @@ export async function closeServer(server: NetServer, open: OpenConnections, clos
     session.close()
   }
 
-  // A request in flight that finishes after Node's one pass over the idle HTTP/1 connections leaves its own idle
-  // and kept alive for the client, so the idle ones are ended again as each response finishes. Subscribed only
-  // while closing: the channel reports every server's HTTP/1 responses, `allowHTTP1` ones included. A server with
-  // no idle connections to end, an HTTP/2 one, is skipped.
-  const closeIdle = (message: unknown) => {
-    if ((message as { server: unknown }).server === server) {
-      setImmediate(() => (server as Partial<Pick<Server, 'closeIdleConnections'>>).closeIdleConnections?.())
-    }
-  }
-
-  subscribe(RESPONSE_FINISH, closeIdle)
-  try {
-    // Node 26's `close()` resets a connection that has not delivered a request yet, bytes already arrived included:
-    // the server reads them first, and the silent connections above are judged by then.
-    await new Promise<void>(resolve => afterIO(resolve))
-    await close()
-  } finally {
-    unsubscribe(RESPONSE_FINISH, closeIdle)
-  }
+  // Node 26's `close()` resets a connection that has not delivered a request yet, bytes already arrived included:
+  // the server reads them first, and the silent connections above are judged by then.
+  await new Promise<void>(resolve => afterIO(resolve))
+  await close()
 }
 
 /**

@@ -74,7 +74,7 @@ export interface IServer<I = unknown> {
    * read as `options`: `Bun.serve({ fetch: request => app.request(request) })`.
    *
    * @throws ErrApplicationClosed once the application's close has torn the server down; while it drains, the answer
-   * is a 503.
+   * is a 503, unless `return503OnClosing` is `false`.
    */
   request(request: Request | string | URL, options?: RequestInit): Promise<Response>
 

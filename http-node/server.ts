@@ -21,7 +21,7 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
   readonly #listen: ListenOptions | undefined
   readonly #open: OpenConnections
   readonly #logger: Logger
-  // Set once the teardown is over: while it drains, a request is still answered, with the engine's 503.
+  // Set once the teardown is over: while it drains, a request is still answered by the engine.
   #closed = false
 
   constructor(
@@ -90,10 +90,11 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
   }
 
   teardown(): Promise<void> {
-    // The engine first: it answers 503 from now on, and resolves once what is in flight has been answered.
+    // The engine first: it answers as `return503OnClosing` says from now on, and resolves once what is in flight has
+    // been answered. A close that rejects, as an `onClose` hook failing does, has torn the server down all the same.
     return closeServer(this.#server, this.#open, () =>
       Promise.all([this.#engine.close(), stopListening(this.#server)]).then(() => undefined),
-    ).then(() => {
+    ).finally(() => {
       this.#closed = true
     })
   }

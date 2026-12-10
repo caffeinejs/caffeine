@@ -19,6 +19,7 @@ describe('resolveServerSettings', () => {
       requestIDHeader: undefined,
       application: 'fetch application',
       bodyLimit: 1 * MiB,
+      return503OnClosing: true,
       schemaCompiler: typeBoxSchemaCompiler,
     })
   })
@@ -78,6 +79,22 @@ describe('resolveServerSettings', () => {
     expect(() => resolveServerSettings({ bodyLimit })).toThrow(
       `Cannot set bodyLimit to "${String(bodyLimit)}": it must be a whole number of bytes above 0`,
     )
+  })
+
+  it('keeps return503OnClosing false', () => {
+    expect(resolveServerSettings({ return503OnClosing: false }).return503OnClosing).toBe(false)
+  })
+
+  it('refuses a return503OnClosing that is not a boolean', () => {
+    let failure: unknown
+    try {
+      resolveServerSettings({ return503OnClosing: 'false' })
+    } catch (err) {
+      failure = err
+    }
+
+    expect(failure).toBeInstanceOf(ErrConfiguration)
+    expect((failure as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
   })
 
   it('takes a schema compiler of its own', () => {
@@ -202,14 +219,14 @@ describe('resolveServerSettings', () => {
       'Cannot build the server: "http2" is not a setting of the fetch application\nPossible Solutions:\n' +
         '  - Pass adapter: node() from "@caffeinejs/http-node" or adapter: bun() from "@caffeinejs/http-bun" to ' +
         'createWebApplication() to serve HTTP/2\n' +
-        '  - Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, ' +
+        '  - Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, ' +
         'fetchWaitUntil from ".server(...)"',
     )
   })
 
   it('lists every setting the application takes when refusing an unknown one', () => {
     expect(() => resolveServerSettings({ port: 3000 })).toThrow(
-      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, fetchWaitUntil from ".server(...)"',
+      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, fetchWaitUntil from ".server(...)"',
     )
   })
 })
