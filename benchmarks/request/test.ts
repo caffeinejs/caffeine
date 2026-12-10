@@ -88,38 +88,10 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
-    name: 'caffeine (request scoped)',
-    cmd: 'node',
-    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-request-scope', 'caffeine.js')],
-    port: 3025,
-    requiresBuild: true,
-  },
-  {
     name: 'caffeine (router)',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-router', 'caffeine.js')],
     port: 3026,
-    requiresBuild: true,
-  },
-  {
-    name: 'caffeine (codec)',
-    cmd: 'node',
-    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-web-codec', 'caffeine-web-codec.js')],
-    port: 3031,
-    requiresBuild: true,
-  },
-  {
-    name: 'caffeine (o11y)',
-    cmd: 'node',
-    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-o11y', 'caffeine.js')],
-    port: 3032,
-    requiresBuild: true,
-  },
-  {
-    name: 'caffeine (resilience)',
-    cmd: 'node',
-    args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine-resilience', 'caffeine.js')],
-    port: 3033,
     requiresBuild: true,
   },
   {

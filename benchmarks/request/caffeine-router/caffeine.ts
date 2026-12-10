@@ -11,14 +11,6 @@ const schema = $t.Object({
   bool: $t.Boolean(),
 })
 
-const responseSchema = {
-  200: $t.Object({
-    params: schema,
-    query: schema,
-    body: schema,
-  }),
-}
-
 @Injectable()
 class APIKeyGuard implements Guard {
   guard(input: GuardInput): boolean | GuardResult {
@@ -36,7 +28,7 @@ api.get('/health', () => ({ ok: true }))
 api
   .post('/api/test/:text/:num/:bool')
   .guards([APIKeyGuard])
-  .schema({ params: schema, querystring: schema, body: schema, response: responseSchema })
+  .schema({ params: schema, querystring: schema, body: schema })
   .handler(ctx => {
     const params = ctx.req.param()
     const query = ctx.req.query()

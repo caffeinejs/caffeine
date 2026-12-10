@@ -19,9 +19,9 @@ Close everything else on the machine before a timing run, and do not run two ben
 | Name                           | Measures                                                                            |
 | ------------------------------ | ----------------------------------------------------------------------------------- |
 | `helloworld`                   | Routing and serialization floor: one `GET` returning a small object                 |
-| `request`                      | A validated `POST`: params, query, body, headers, a hook, a response schema         |
+| `request`                      | A validated `POST`: params, query, body, headers, a hook                            |
 | `request:bun`                  | `request` on Bun, through each framework's Bun server where it has one              |
-| `mixedscopes`                  | `request` plus one request-scoped dependency                                        |
+| `mixedscopes`                  | `request` with a response schema, plus one request-scoped dependency                |
 | `authn`                        | JWT bearer verification and a role check                                            |
 | `caching`                      | A 16 KB JSON `GET` served from each framework's response cache, and uncached        |
 | `fastify`                      | The server alone against its fetch-style routing plugin                             |
@@ -47,12 +47,14 @@ Close everything else on the machine before a timing run, and do not run two ben
   round before. The table reports the median round, with the minimum and maximum beside it. If two rows'
   ranges overlap, the run does not separate them.
 - The load generator runs in worker threads, not on the harness thread.
-- A run with any non-2xx response fails the benchmark. Connection errors and timeouts fail it once they
+- A run with any response outside its expected status class (2xx, or 3xx for a revalidation), or with none in
+  it, fails the benchmark. Connection errors and timeouts fail it once they
   pass `BENCH_MAX_FAILURES`; below that they are reported under the table.
 - A port already in use fails the benchmark. The harness does not kill the process holding it.
 
 | Variable             | Default            | Meaning                                                |
 | -------------------- | ------------------ | ------------------------------------------------------ |
+| `BENCH_SMOKE`        | `0`                | `1` for a smoke run: defaults of 1 round, 0s, 1s       |
 | `BENCH_ROUNDS`       | `3`                | Rounds per server                                      |
 | `BENCH_WARMUP`       | `5`                | Seconds of unmeasured load                             |
 | `BENCH_DURATION`     | `10`               | Seconds of measured load                               |
@@ -61,6 +63,10 @@ Close everything else on the machine before a timing run, and do not run two ben
 | `BENCH_WORKERS`      | cores − 2, max 4   | Load generator threads                                 |
 | `BENCH_TIMEOUT`      | `10`               | Seconds a connection may go without a response         |
 | `BENCH_MAX_FAILURES` | `BENCH_PIPELINING` | Failed requests a run may report and still be accepted |
+
+A smoke run, `BENCH_SMOKE=1 make bench:request`, checks in seconds that every server starts and answers, within
+the `BENCH_MAX_FAILURES` budget. An explicit `BENCH_ROUNDS`, `BENCH_WARMUP` or `BENCH_DURATION` still wins over it. Its numbers compare
+nothing.
 
 `BENCH_CONNECTIONS` × `BENCH_PIPELINING` is the window of outstanding requests, and it follows the cores
 because the load generator, the harness and a single-threaded server share the machine. A window wide enough
