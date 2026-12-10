@@ -122,22 +122,36 @@ function linkedTo(signal: AbortSignal, hooks: SendHooks): SendHooks {
   }
 }
 
-function headersOf(head: ResponseHead): Headers {
-  const headers = new Headers()
+// The head's own object when every field has one value, so the runtime builds the headers in one call; name-value
+// pairs once a field repeats, such as `set-cookie`.
+function headersOf(head: ResponseHead): Readonly<Record<string, string>> | [string, string][] {
+  const fields = head.headers
 
-  for (const name in head.headers) {
-    const value = head.headers[name]
+  for (const name in fields) {
+    if (typeof fields[name] !== 'string') {
+      return pairsOf(fields)
+    }
+  }
+
+  return fields as Readonly<Record<string, string>>
+}
+
+function pairsOf(fields: ResponseHead['headers']): [string, string][] {
+  const pairs: [string, string][] = []
+
+  for (const name in fields) {
+    const value = fields[name]
 
     if (typeof value === 'string') {
-      headers.set(name, value)
+      pairs.push([name, value])
     } else {
       for (const item of value) {
-        headers.append(name, item)
+        pairs.push([name, item])
       }
     }
   }
 
-  return headers
+  return pairs
 }
 
 /**
