@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../application.js'
 import { Router } from '../core/routing/programmatic/programmatic.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import type { HTTPPlugin } from '../plugin.js'
 import { Controller } from './controller.js'
 import { Use } from './use.js'
@@ -102,7 +102,7 @@ let app: WebApplication<any, any, any>
 beforeAll(async () => {
   const container = new CaffeineIoC()
   container.bind(kStamp, t => t.toValue(stamp))
-  app = createWebApplication({ adapter: node(), container })
+  app = createWebApplication({ adapter: adapter(), container })
   await app.bootstrap()
 })
 

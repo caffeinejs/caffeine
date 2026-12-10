@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { csrf } from '../../core/csrf/index.js'
 import { Catch, Router, type ActionResult, type ErrorHandler, type IContext } from '../../index.js'
-import { ADAPTER } from '../../platform/node.testkit.js'
+import { on } from '../../platform/runtime.testkit.js'
 import { closeAll, exchange, open, type Exchange } from './client.js'
 import { closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP1, serveHTTP2, TRANSPORTS, type Served, type Transport } from './serve.js'
@@ -235,7 +235,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
   // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
   it.each(INVALID_VALUES)(
     'ends a request whose field value has %s with RST_STREAM PROTOCOL_ERROR',
-    { fails: ADAPTER === 'node' },
+    { fails: on('node') },
     async (_, value) => {
       const { frame } = await rawAnswer(
         holder.served,
@@ -251,7 +251,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.2.1 field validity over %s', transport =
   // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-04. A release that fixes it turns this red: drop the flag then.
   it.each(INVALID_VALUES)(
     'does not reach the handler of a request whose field value has %s',
-    { fails: ADAPTER === 'node' },
+    { fails: on('node') },
     async (_, value) => {
       const before = reached
       await rawAnswer(holder.served, requestFields(holder.served, 'GET', '/hello', [['x-value', value]]))
@@ -385,7 +385,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 request pseudo-header fields over %s
   it('takes :authority as the host when a host field names another authority, or Bun refuses the request', async () => {
     const answer = await get(holder.served, '/authority', { ':authority': 'right.example', host: 'wrong.example' })
 
-    if (ADAPTER === 'bun') {
+    if (on('bun')) {
       // Bun treats the request as malformed itself, as RFC 9113 §8.3.1 says a server should.
       expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
       return
@@ -477,7 +477,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 one authority for CSRF over %s', tra
       origin: `${scheme(transport)}://wrong.example`,
     })
 
-    if (ADAPTER === 'bun') {
+    if (on('bun')) {
       expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
       return
     }
@@ -491,7 +491,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.3.1 one authority for CSRF over %s', tra
       origin: `${scheme(transport)}://right.example`,
     })
 
-    if (ADAPTER === 'bun') {
+    if (on('bun')) {
       expect(answer.end).toEqual({ kind: 'reset', code: constants.NGHTTP2_PROTOCOL_ERROR })
       return
     }
@@ -519,7 +519,7 @@ describe.each(TRANSPORTS)('RFC 9110 §7.1 OPTIONS * over %s', transport => {
   })
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-04. A release that fixes it turns this red: drop the flag then.
-  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
+  it('answers OPTIONS with :path * as it answers OPTIONS * over HTTP/1.1', { fails: on('bun') }, async () => {
     const plain = await serveHTTP1(app => app.mount(...routes()))
     let expected: number
     try {
@@ -546,7 +546,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.5 the CONNECT method over %s', transport
 
     // Node refuses a CONNECT nothing listens for with 405 itself. Bun hands it to the application, whose router has
     // no route for it.
-    expect(answer.status).toBe(ADAPTER === 'bun' ? 404 : 405)
+    expect(answer.status).toBe(on('bun') ? 404 : 405)
     expect(answer.end).toEqual({ kind: 'end' })
     expect((await get(served, '/hello')).status).toBe(200)
     await expect(served.close()).resolves.toBeUndefined()

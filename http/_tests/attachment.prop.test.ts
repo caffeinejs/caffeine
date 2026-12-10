@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Attachment, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import { expectRangeAnswer, extendedName, NAMED_DOWNLOAD, type RangeAnswer } from './bodies.js'
 import { patterned } from './patterned.js'
 
@@ -218,7 +218,7 @@ routes.get('/conditional/:id').handler(ctx => {
   return Attachment(patterned(0, CONDITIONAL_SIZE), content)
 })
 
-const app = createWebApplication({ adapter: node() }).mount(routes)
+const app = createWebApplication({ adapter: adapter() }).mount(routes)
 
 beforeAll(async () => {
   await app.bootstrap()

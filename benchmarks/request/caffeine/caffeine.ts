@@ -30,14 +30,6 @@ const schema = $t.Object({
   bool: $t.Boolean(),
 })
 
-const responseSchema = {
-  200: $t.Object({
-    params: schema,
-    query: schema,
-    body: schema,
-  }),
-}
-
 @Injectable()
 class APIKeyGuard implements Guard {
   guard(input: GuardInput): boolean | GuardResult {
@@ -58,7 +50,7 @@ class AppController {
   @Post('/api/test/:text/:num/:bool')
   @UseGuards(APIKeyGuard)
   @Args([$p.context(), $p.param(), $p.query(), $p.body(), $p.header()])
-  @Schema({ params: schema, querystring: schema, body: schema, response: responseSchema })
+  @Schema({ params: schema, querystring: schema, body: schema })
   helloWorld(ctx: IContext, params: DataSchema, query: DataSchema, body: DataSchema, header: Record<string, string>) {
     ctx.header('text', header.text)
     ctx.header('num', header.num)

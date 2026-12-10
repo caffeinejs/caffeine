@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
 import { type HTTPPlugin, type WebApplication, Router } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * A listener's own plugins: registered on its builder with `l.use(...)`, they run on that server alone, and nothing
@@ -39,7 +39,7 @@ describe("a listener's own plugins", () => {
   }
 
   it("installs its own plugins in the order they were written, and none of the application's", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l =>
         l
           .server(() => ({ listen: listener }))
@@ -64,7 +64,7 @@ describe("a listener's own plugins", () => {
 
   it("runs a listener's hooks and plugins in the order written", async () => {
     const trace: string[] = []
-    app = createWebApplication({ adapter: node() }).listener('admin', l =>
+    app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l
         .server(() => ({ listen: listener }))
         .onRequest(() => void trace.push('m'))

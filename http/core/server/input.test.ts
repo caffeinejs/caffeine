@@ -1,3 +1,7 @@
+import { once } from 'node:events'
+import { connect } from 'node:net'
+import { gzipSync } from 'node:zlib'
+
 import { $t } from '@caffeinejs/application/schema'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
@@ -6,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import { adapter } from '../../platform/adapter.testkit.js'
+import { decompression } from '../compress/decompression.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { ServerSettings } from './settings.js'
 
@@ -14,11 +20,14 @@ type AnyRouter = Router<any, any, any, any, any>
 type FetchApp = WebApplication<any, any, any>
 
 let app: FetchApp | undefined
+let listening: WebApplication<any, any, any, any> | undefined
 
 afterEach(async () => {
   vi.useRealTimers()
   await app?.close()
   app = undefined
+  await listening?.close()
+  listening = undefined
 })
 
 async function serve(router: AnyRouter, settings: ServerSettings = {}): Promise<FetchApp> {
@@ -509,5 +518,66 @@ describe('validating the request', () => {
 
     expect(res.status).toBe(503)
     expect((await problem(res)).code).toBe('ERR_HTTP_SERVICE_UNAVAILABLE')
+  })
+})
+
+describe('a body that names no Content-Type', () => {
+  /** A chunked POST to `/b` on a listening app, its head written by hand to a socket: `answered` resolves with the status code. */
+  async function openPost(router: AnyRouter, headers: string) {
+    listening = createWebApplication({ adapter: adapter() })
+      .use(decompression())
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .mount(router)
+    await listening.run()
+
+    const socket = connect(Number(listening.address!.port), '127.0.0.1')
+    await once(socket, 'connect')
+    socket.setEncoding('utf8')
+    socket.on('error', () => undefined)
+    let answer = ''
+    const statusLine = Promise.withResolvers<string>()
+    socket.on('data', (chunk: string) => {
+      answer += chunk
+      if (answer.includes('\r\n')) {
+        statusLine.resolve(answer.slice(0, answer.indexOf('\r\n')))
+      }
+    })
+    const closed = once(socket, 'close')
+    socket.write(`POST /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n${headers}\r\n`)
+    return { socket, answered: statusLine.promise.then(line => line.split(' ')[1]), closed, answer: () => answer }
+  }
+
+  /** The status code and the body of the answer to a chunked POST whose chunks are `chunks`, written by hand to a socket. */
+  async function answerTo(chunks: string | Buffer, headers = ''): Promise<{ status: string; body: string }> {
+    const echo = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+    const post = await openPost(echo, headers)
+    post.socket.write(chunks)
+    await post.closed
+    const [head, body = ''] = post.answer().split('\r\n\r\n')
+    return { status: head.split(' ')[1], body }
+  }
+
+  // Transfer-Encoding says the request has a body (RFC 9112 §6.3), whatever its chunks hold.
+  it('answers 415 to a chunked body that names no Content-Type, even one that ends at once', async () => {
+    const answer = await answerTo('0\r\n\r\n')
+
+    expect(answer.status).toBe('415')
+  })
+
+  it('answers 415 to a chunked body that names no Content-Type', async () => {
+    const answer = await answerTo('4\r\nabcd\r\n0\r\n\r\n')
+
+    expect(answer.status).toBe('415')
+  })
+
+  // A coded body carries bytes whatever it decodes to: the check measures what was sent, not what it decodes to.
+  it('answers 415 to a coded chunked body that names no Content-Type, though it decodes to nothing', async () => {
+    const coded = gzipSync('')
+    const answer = await answerTo(
+      Buffer.concat([Buffer.from(`${coded.length.toString(16)}\r\n`), coded, Buffer.from('\r\n0\r\n\r\n')]),
+      'Content-Encoding: gzip\r\n',
+    )
+
+    expect(answer.status).toBe('415')
   })
 })

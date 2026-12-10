@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { version } from '../constraints/route.js'
 import { ErrConfiguration } from '../error/common.js'
 import { findMyWayMatcher } from '../matcher/find_my_way.js'
@@ -490,7 +490,7 @@ describe('cors() on a preflight', () => {
   })
 
   it('answers on the Node application the same way', async () => {
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .use(cors(c => c.origins(A)))
       .mount(r())
     app = built

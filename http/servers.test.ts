@@ -1,5 +1,3 @@
-import type { Server as HTTPServer } from 'node:http'
-
 import { kFeatureConfigure, kFeatureName, type Feature } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { Byte } from '@caffeinejs/std/bytes'
@@ -10,7 +8,7 @@ import { createWebApplication, type WebApplication } from './application.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from './plugin.js'
 import { ServerDefinition } from './server_definition.js'
 import { ServerSet } from './servers.js'
@@ -27,7 +25,7 @@ describe('ServerSet', () => {
 
   // A configurer that leaves a section out, as `undefined`, does not erase what an earlier one set for it.
   it('keeps a section an earlier .server(...) set when a later one leaves it undefined', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ bodyLimit: 8 * Byte }))
       .server(() => ({ bodyLimit: undefined }))
       .mount(new Router('/limited').post('/', () => ({ ok: true })))
@@ -73,7 +71,7 @@ describe('ServerSet', () => {
   // Only an object section merges over the one before it: a list merged by index would keep stale entries. An
   // in-process request comes from 127.0.0.1, which only the first list trusts.
   it('replaces an array section, never merging it', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ trustProxy: ['10.0.0.1', '127.0.0.1'] }))
       .server(() => ({ trustProxy: ['10.0.0.2'] }))
       .mount(new Router('/h').get('/', ctx => ctx.req.host))
@@ -91,7 +89,7 @@ describe('ServerSet', () => {
 
   // Only `undefined` leaves an earlier section in place: `null` is a value like any other, and the setting refuses it.
   it('takes null as a section that replaces the one before it', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ handlerTimeout: 5 * Second }))
       .server(() => ({ handlerTimeout: null }) as never)
 
@@ -102,12 +100,28 @@ describe('ServerSet', () => {
     }
   })
 
-  // close() after a failed bootstrap() tears down what the boot brought up: an engine whose server never got built too.
+  // close() after a failed run() tears down what the boot brought up: an engine whose server never got built too.
+  const ON_CLOSE = 'runs the onClose hooks of a server when %s, once close() is called'
+
+  async function runsOnClose(_what: string, build: (closed: string[], boom: Error) => WebApplication): Promise<void> {
+    const boom = new Error('boom')
+    const closed: string[] = []
+    const app = build(closed, boom)
+
+    try {
+      await expect(app.run()).rejects.toBe(boom)
+    } finally {
+      await app.close()
+    }
+
+    expect(closed).toEqual(['closed'])
+  }
+
   it.each<[string, (closed: string[], boom: Error) => WebApplication]>([
     [
-      'its Node server failed to build',
+      'its server callback failed',
       (closed, boom) =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .onClose(() => void closed.push('closed'))
           .serverCallback(() => {
             throw boom
@@ -122,19 +136,7 @@ describe('ServerSet', () => {
           })
           .onClose(() => void closed.push('closed')),
     ],
-  ])('runs the onClose hooks of a server when %s, once close() is called', async (_what, build) => {
-    const boom = new Error('boom')
-    const closed: string[] = []
-    const app = build(closed, boom)
-
-    try {
-      await expect(app.bootstrap()).rejects.toBe(boom)
-    } finally {
-      await app.close()
-    }
-
-    expect(closed).toEqual(['closed'])
-  })
+  ])(ON_CLOSE, runsOnClose)
 })
 
 /** A feature that binds nothing. */
@@ -150,7 +152,7 @@ describe('ServerSet teardown', () => {
   // leaves no engine to run it, so the server's teardown does.
   it("runs the onClose of the plugins that registered when a router's plugin fails start-up", async () => {
     const closed: string[] = []
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(({ server }) => {
         server.onClose(() => void closed.push('server'))
       })
@@ -179,7 +181,7 @@ describe('ServerSet teardown', () => {
       })
       server.onClose(() => void closed.push('C'))
     }
-    const app = createWebApplication({ adapter: node() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
+    const app = createWebApplication({ adapter: adapter() }).mount(new Router('/r').use(parent).get('/', () => 'r'))
 
     await expect(app.bootstrap()).rejects.toThrow('boom')
     await app.close()
@@ -190,7 +192,7 @@ describe('ServerSet teardown', () => {
   // A plugin that registered its `onClose` before it failed holds what it opened too: its own hook runs, once.
   it('runs the onClose a plugin registered before its own registration failed, once', async () => {
     const closed: string[] = []
-    const app = createWebApplication({ adapter: node() }).use(({ server }) => {
+    const app = createWebApplication({ adapter: adapter() }).use(({ server }) => {
       server.onClose(() => void closed.push('self'))
       throw new Error('register failed')
     })
@@ -213,7 +215,7 @@ describe('ServerSet teardown', () => {
       }
     const errors = vi.fn()
     const logger: Logger = { ...newNoopLogger(), error: errors }
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(logger))
       .use(failing('first'))
       .use(failing('second'))
@@ -277,16 +279,16 @@ describe('context.server', () => {
     ])
   })
 
+  // Every adapter refuses a listen section with a host and no port: replaced rather than merged, run() rejects.
   it('merges an object section over the one before it', async () => {
-    const app = createWebApplication({ adapter: node() })
-      .server(() => ({ http: { keepAliveTimeout: 1234 } }))
-      .server(() => ({ http: { headersTimeout: 5678 } }))
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen: { port: 0 } }))
+      .server(() => ({ listen: { host: '127.0.0.1' } }))
 
     try {
-      await app.bootstrap()
+      await app.run()
 
-      const server = app.instance as HTTPServer
-      expect([server.keepAliveTimeout, server.headersTimeout]).toEqual([1234, 5678])
+      expect(app.address!.host).toBe('127.0.0.1')
     } finally {
       await app.close()
     }
@@ -319,7 +321,7 @@ describe('context.server', () => {
       .use(placer(seen))
       .get('/')
       .handler(() => 'ok')
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .basePath('/api')
       .use(placer(seen))
       .mount(new Router('/r').use(placer(seen)).mount(nested))
@@ -361,7 +363,7 @@ describe('context.server', () => {
   it("reports the listener's server on a listener's slot", async () => {
     expect(
       await serverSeen(seen =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .basePath('/api')
           .listener('admin', l => l.use(recorder(seen))),
       ),
@@ -385,7 +387,7 @@ describe('context.server', () => {
   // Read on each access: a plugin holding its server sees where it listens once it does, and nothing before.
   it('reports where the server listens once it does', async () => {
     let held: HTTPSetupContext['server'] | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
       .use(({ server }) => {
         held = server

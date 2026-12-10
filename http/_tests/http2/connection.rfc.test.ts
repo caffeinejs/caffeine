@@ -8,7 +8,7 @@ import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { Router } from '../../index.js'
-import { ADAPTER } from '../../platform/node.testkit.js'
+import { on } from '../../platform/runtime.testkit.js'
 import { closeAll, exchange, goaway, open } from './client.js'
 import { closeAllRaw, FrameType, RawSession, requestFields } from './frames.js'
 import { CERT, serveHTTP2, TRANSPORTS, type Served } from './serve.js'
@@ -116,14 +116,14 @@ describe('RFC 9113 §3.3 an HTTP/1.1 request to a server that speaks only HTTP/2
   afterAll(() => (closed ? undefined : served.close()))
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
-  it('is not answered as HTTP/1.1', { fails: ADAPTER === 'bun' }, async () => {
+  it('is not answered as HTTP/1.1', { fails: on('bun') }, async () => {
     const received = await writeCleartext(served, REQUEST)
 
     expect(received.toString('latin1').startsWith('HTTP/1.1')).toBe(false)
   })
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-05. A release that fixes it turns this red: drop the flag then.
-  it('sends SETTINGS and GOAWAY, then closes the connection', { fails: ADAPTER === 'bun' }, async () => {
+  it('sends SETTINGS and GOAWAY, then closes the connection', { fails: on('bun') }, async () => {
     const received = await writeCleartext(served, REQUEST)
 
     expect(frameTypes(received)).toEqual([FrameType.SETTINGS, FrameType.GOAWAY])

@@ -52,6 +52,11 @@ export type ActionResult = ActionResultTypes | PromiseLike<ActionResultTypes>
 export interface ResponderKit {
   /** The application's container: the services the application and its features bound. */
   readonly container: Pick<Container, 'get' | 'getOptional'>
+  /**
+   * Aborts when the server begins closing. A responder that holds its answer open ends it then: a close waits for
+   * every answer in flight.
+   */
+  readonly closing: AbortSignal
 }
 
 /**

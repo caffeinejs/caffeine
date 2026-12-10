@@ -17,7 +17,7 @@ import {
   Authentication,
   Authorization,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * `fallbackPolicy` — the posture switch that makes an undecorated route protected rather than public.
@@ -64,7 +64,7 @@ class OptedOutController {
 void [UndecoratedController, OptedOutController]
 
 function buildApp(withFallback: boolean): WebApplication {
-  const builder = createWebApplication({ adapter: node() })
+  const builder = createWebApplication({ adapter: adapter() })
 
   builder
     .install(Authentication(auth => auth.addStrategy('Header', new HeaderSchemeHandler()).default('Header')))

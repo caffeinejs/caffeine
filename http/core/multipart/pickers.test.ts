@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { $p, Args, BodyLimit, Controller, Post } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import type { HTTPPlugin } from '../../plugin.js'
 import type { MultipartFile, MultipartPart } from './body.js'
 import { ErrMultipartBodyBuffered } from './errors.js'
@@ -129,7 +129,7 @@ const bufferFirst: HTTPPlugin = context => {
   })
 }
 
-const app = createWebApplication({ adapter: node() }).use(multipart()).use(bufferFirst)
+const app = createWebApplication({ adapter: adapter() }).use(multipart()).use(bufferFirst)
 
 beforeAll(() => app.bootstrap())
 afterAll(() => app.close())
@@ -144,8 +144,11 @@ function upload(path: string, parts: readonly RawPart[]) {
 
 describe('$multipart', () => {
   it('file(name) hands the handler the named file, and undefined when it is absent', async () => {
-    const sent = await upload('/pick/file', [field('title', 't'), file('doc', 'a.txt', 'hello', 'text/plain')])
-    expect(await sent.json()).toEqual({ doc: { name: 'a.txt', type: 'text/plain', text: 'hello' } })
+    const sent = await upload('/pick/file', [
+      field('title', 't'),
+      file('doc', 'a.txt', 'hello', 'application/octet-stream'),
+    ])
+    expect(await sent.json()).toEqual({ doc: { name: 'a.txt', type: 'application/octet-stream', text: 'hello' } })
 
     const absent = await upload('/pick/file', [field('title', 't')])
     expect(await absent.json()).toEqual({ doc: null })
@@ -185,9 +188,9 @@ describe('$multipart', () => {
   })
 
   it('works inside an @Args builder', async () => {
-    const res = await upload('/pick/builder?q=2', [file('doc', 'd.txt', 'D', 'text/plain')])
+    const res = await upload('/pick/builder?q=2', [file('doc', 'd.txt', 'D', 'application/octet-stream')])
 
-    expect(await res.json()).toEqual({ q: '2', doc: { name: 'd.txt', type: 'text/plain', text: 'D' } })
+    expect(await res.json()).toEqual({ q: '2', doc: { name: 'd.txt', type: 'application/octet-stream', text: 'D' } })
   })
 
   it('stream(name) hands the named file as a stream beside another pick, and undefined when it is absent', async () => {

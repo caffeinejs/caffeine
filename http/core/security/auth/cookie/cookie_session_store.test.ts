@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { createWebApplication } from '../../../../application.js'
 import type { IContext } from '../../../../context.js'
 import { Args, Authentication, Authorize, Controller, Get, $p } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { authentication } from '../../security.js'
 import type { CredentialUser } from '../credentials/index.js'
@@ -943,7 +943,7 @@ describe('a cookie scheme with a session store', () => {
       const store = new FailingSessionStore(failure, [])
       const { cookie } = await signIn(makeHandler(store))
 
-      const builder = createWebApplication({ adapter: node(), container: new CaffeineIoC() })
+      const builder = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() })
       builder
         .install(Authentication(auth => auth.addCookie(o => o.sessionSecret(SECRET).secure(false).sessionStore(store))))
         .use(authentication())

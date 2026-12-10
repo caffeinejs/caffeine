@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Catch, Controller, Get, type HTTPPlugin, type IContext } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /** An asynchronous `onSend` hook, counting each run through `onRun` and holding the send for `ms`. */
 function slowSend(onRun: () => void, ms: number): HTTPPlugin {
@@ -54,7 +54,7 @@ describe('the global error handler under an asynchronous onSend hook', () => {
     let runs = 0
 
     try {
-      const app = createWebApplication({ adapter: node() }).use(slowSend(() => runs++, 1))
+      const app = createWebApplication({ adapter: adapter() }).use(slowSend(() => runs++, 1))
       close = () => app.close()
       await app.bootstrap()
 
@@ -106,7 +106,7 @@ describe('the global error handler under an asynchronous onSend hook', () => {
     let runs = 0
 
     try {
-      const app = createWebApplication({ adapter: node() }).use(slowSend(() => runs++, 20))
+      const app = createWebApplication({ adapter: adapter() }).use(slowSend(() => runs++, 20))
       close = () => app.close()
       await app.bootstrap()
 

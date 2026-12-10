@@ -10,7 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Attachment, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
+import { on } from '../platform/runtime.testkit.js'
 import { expectPatternedBody, expectRangeAnswer } from './bodies.js'
 import { fillPatterned, firstMismatch, patterned } from './patterned.js'
 
@@ -96,7 +97,7 @@ routes.get('/stream').handler(() => generated(FILE_SIZE))
 
 // A client that stops a download part-way can leave the server a connection with no request on it, which its
 // graceful close would otherwise wait out (caffeinejs/caffeine#131): every connection is closed as the server closes.
-const app = createWebApplication({ adapter: node() })
+const app = createWebApplication({ adapter: adapter() })
   .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
   .shutdown(s => s.shutdownTimeout(1 * Second))
   .mount(routes)
@@ -309,6 +310,7 @@ describe('a large download resumed and read in parts', { timeout: 60_000 }, () =
           [MiB - 6, MiB + 9],
           [FILE_SIZE - 1, FILE_SIZE - 1],
         ],
+        chunked: on('bun'),
       },
       FILE_SIZE,
     )
@@ -326,6 +328,7 @@ describe('a large download resumed and read in parts', { timeout: 60_000 }, () =
           [0, 8 * MiB - 1],
           [tail, FILE_SIZE - 1],
         ],
+        chunked: on('bun'),
       },
       FILE_SIZE,
     )
@@ -347,10 +350,12 @@ describe('a large download resumed and read in parts', { timeout: 60_000 }, () =
   })
 })
 
+// Held on Bun: its `new Blob(parts)` drops the parts a file backs, so the fixture's Blob is empty there (File API: a
+// Blob holds the bytes of every part it is built from).
 describe('a download at and past the 32-bit limit', { timeout: 60_000 }, () => {
   const unsparse = 'this filesystem cannot make sparse files, and the parts would be written out in full'
 
-  it('announces the whole length of a 5 GiB Blob, beyond what 32 bits hold', async ({ skip }) => {
+  it('announces the whole length of a 5 GiB Blob, beyond what 32 bits hold', { fails: on('bun') }, async ({ skip }) => {
     skip(!sparse, unsparse)
 
     for (const path of ['/big/huge', '/big/huge-plain']) {
@@ -361,7 +366,7 @@ describe('a download at and past the 32-bit limit', { timeout: 60_000 }, () => {
     }
   })
 
-  it('streams a 5 GiB Blob from its first byte', async ({ skip }) => {
+  it('streams a 5 GiB Blob from its first byte', { fails: on('bun') }, async ({ skip }) => {
     skip(!sparse, unsparse)
 
     const start = await readThenAbort('/big/huge-plain', WINDOW)
@@ -370,70 +375,76 @@ describe('a download at and past the 32-bit limit', { timeout: 60_000 }, () => {
     expect(firstMismatch(start, 0)).toBe(-1)
   })
 
-  it('answers a range of a Blob past 4 GiB with the whole body, and the process lives on to serve the next request', async ({
-    skip,
-  }) => {
-    skip(!sparse, unsparse)
+  it(
+    'answers a range of a Blob past 4 GiB with the whole body, and the process lives on to serve the next request',
+    { fails: on('bun') },
+    async ({ skip }) => {
+      skip(!sparse, unsparse)
 
-    // Ranges are not offered, since the part could not be cut out of it.
-    const head = await fetch(`${origin}/big/huge`, { method: 'HEAD' })
-    expect(head.headers.get('accept-ranges')).toBeNull()
+      // Ranges are not offered, since the part could not be cut out of it.
+      const head = await fetch(`${origin}/big/huge`, { method: 'HEAD' })
+      expect(head.headers.get('accept-ranges')).toBeNull()
 
-    for (const range of ['bytes=0-', `bytes=${2 ** 32 - 6}-${2 ** 32 + 9}`, 'bytes=-16', 'bytes=0-9,100-109']) {
-      const controller = new AbortController()
-      const res = await fetch(`${origin}/big/huge`, { headers: { range }, signal: controller.signal })
+      for (const range of ['bytes=0-', `bytes=${2 ** 32 - 6}-${2 ** 32 + 9}`, 'bytes=-16', 'bytes=0-9,100-109']) {
+        const controller = new AbortController()
+        const res = await fetch(`${origin}/big/huge`, { headers: { range }, signal: controller.signal })
 
-      expect(res.status).toBe(200)
-      expect(res.headers.get('content-range')).toBeNull()
-      controller.abort()
-    }
+        expect(res.status).toBe(200)
+        expect(res.headers.get('content-range')).toBeNull()
+        controller.abort()
+      }
 
-    expect((await fetch(`${origin}/big/edge`, { method: 'HEAD' })).status).toBe(200)
-  })
+      expect((await fetch(`${origin}/big/edge`, { method: 'HEAD' })).status).toBe(200)
+    },
+  )
 
-  it('serves ranges of a Blob of 2^32 - 1 bytes, the largest that can be cut, up to its very last byte', async ({
-    skip,
-  }) => {
-    skip(!sparse, unsparse)
+  it(
+    'serves ranges of a Blob of 2^32 - 1 bytes, the largest that can be cut, up to its very last byte',
+    { fails: on('bun') },
+    async ({ skip }) => {
+      skip(!sparse, unsparse)
 
-    const head = await fetch(`${origin}/big/edge`, { method: 'HEAD' })
-    expect(head.headers.get('content-length')).toBe(String(LARGEST_RANGED))
-    expect(head.headers.get('accept-ranges')).toBe('bytes')
+      const head = await fetch(`${origin}/big/edge`, { method: 'HEAD' })
+      expect(head.headers.get('content-length')).toBe(String(LARGEST_RANGED))
+      expect(head.headers.get('accept-ranges')).toBe('bytes')
 
-    for (const range of ['bytes=-16', `bytes=${LARGEST_RANGED - 100}-`, `bytes=${LARGEST_RANGED - 64}-${2 ** 40}`]) {
-      const res = await fetch(`${origin}/big/edge`, { headers: { range } })
-      const body = new Uint8Array(await res.arrayBuffer())
-      const first = LARGEST_RANGED - body.length
+      for (const range of ['bytes=-16', `bytes=${LARGEST_RANGED - 100}-`, `bytes=${LARGEST_RANGED - 64}-${2 ** 40}`]) {
+        const res = await fetch(`${origin}/big/edge`, { headers: { range } })
+        const body = new Uint8Array(await res.arrayBuffer())
+        const first = LARGEST_RANGED - body.length
 
-      expect(res.status).toBe(206)
-      expect(res.headers.get('content-range')).toBe(`bytes ${first}-${LARGEST_RANGED - 1}/${LARGEST_RANGED}`)
-      expect(firstMismatch(body, first)).toBe(-1)
-    }
-  })
+        expect(res.status).toBe(206)
+        expect(res.headers.get('content-range')).toBe(`bytes ${first}-${LARGEST_RANGED - 1}/${LARGEST_RANGED}`)
+        expect(firstMismatch(body, first)).toBe(-1)
+      }
+    },
+  )
 
-  it('serves several ranges of that Blob together, at offsets past 31 bits and up to its very last byte', async ({
-    skip,
-  }) => {
-    skip(!sparse, unsparse)
+  it(
+    'serves several ranges of that Blob together, at offsets past 31 bits and up to its very last byte',
+    { fails: on('bun') },
+    async ({ skip }) => {
+      skip(!sparse, unsparse)
 
-    const parts = [
-      [0, 99],
-      [2 ** 32 - 1000, 2 ** 32 - 901],
-      [LARGEST_RANGED - 1, LARGEST_RANGED - 1],
-    ] as const
-    const res = await fetch(`${origin}/big/edge`, {
-      headers: { range: `bytes=${parts.map(([start, end]) => `${start}-${end}`).join(',')}` },
-    })
+      const parts = [
+        [0, 99],
+        [2 ** 32 - 1000, 2 ** 32 - 901],
+        [LARGEST_RANGED - 1, LARGEST_RANGED - 1],
+      ] as const
+      const res = await fetch(`${origin}/big/edge`, {
+        headers: { range: `bytes=${parts.map(([start, end]) => `${start}-${end}`).join(',')}` },
+      })
 
-    await expectRangeAnswer(res, { status: 206, parts }, LARGEST_RANGED)
-  })
+      await expectRangeAnswer(res, { status: 206, parts, chunked: on('bun') }, LARGEST_RANGED)
+    },
+  )
 })
 
 describe('a large download over HTTP/2', { timeout: 60_000 }, () => {
   const key = readFileSync(new URL('./_testdata/tls/localhost.key', import.meta.url))
   const cert = readFileSync(new URL('./_testdata/tls/localhost.crt', import.meta.url))
 
-  const secure = createWebApplication({ adapter: node() })
+  const secure = createWebApplication({ adapter: adapter() })
     .server(() => ({ http2: true, https: { key, cert }, listen: { host: '127.0.0.1', port: 0 } }))
     .mount(new Router('/h2').get('/file').handler(bigFile))
 

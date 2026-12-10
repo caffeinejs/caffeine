@@ -80,9 +80,11 @@ function acceptQueueLimit(): number {
   }
 }
 
-const ROUNDS = Math.max(1, intEnv('BENCH_ROUNDS', 3))
-const WARMUP = intEnv('BENCH_WARMUP', 5)
-const DURATION = Math.max(1, intEnv('BENCH_DURATION', 10))
+// A smoke run shows that every server starts and answers, in one short round; its numbers compare nothing.
+const SMOKE = intEnv('BENCH_SMOKE', 0) > 0
+const ROUNDS = Math.max(1, intEnv('BENCH_ROUNDS', SMOKE ? 1 : 3))
+const WARMUP = intEnv('BENCH_WARMUP', SMOKE ? 0 : 5)
+const DURATION = Math.max(1, intEnv('BENCH_DURATION', SMOKE ? 1 : 10))
 // The load generator, the harness and a single-threaded server share the machine, so the window of
 // outstanding requests follows the cores rather than a fixed number: a window wide enough to queue measures
 // the queue, and on a CPU-poor box it measures the collapse. A window wider than the accept queue fails the
@@ -191,6 +193,10 @@ async function measure(server: ServerConfig, benchmark: LoadBenchmark): Promise<
     const unexpected = result['1xx'] + result['2xx'] + result['3xx'] + result['4xx'] + result['5xx'] - result[expected]
     if (unexpected > 0) {
       throw new Error(`Cannot accept the "${server.name}" run: ${unexpected} responses that are not ${expected}`)
+    }
+    // A route that never answers within a run shorter than the timeout leaves every count at zero.
+    if (result[expected] === 0) {
+      throw new Error(`Cannot accept the "${server.name}" run: no ${expected} response`)
     }
     // `errors` counts timeouts too.
     if (result.errors > MAX_FAILURES) {

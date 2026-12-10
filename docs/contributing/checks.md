@@ -20,7 +20,7 @@ One non-md file means the task is not docs-only: TSDoc inside `.ts`, YAML, JSON,
 - `npm run build` does not produce the CLI binary. After a clone or a clean, run `npm run build:cli` (or `make build:cli`) before any example test or `caffeine generate`: until then `caffeine` is missing, is not executable, or fails with `ErrBinaryNotFound`.
 - A new production dependency or required peer must carry a license in the allowlist in `tools/check-licenses.mjs`; the `license-check` workflow fails the pull request otherwise.
 - A change to `http-node/**` or `http-bun/**` also runs the `@caffeinejs/http` steps, whose suites exercise the adapters; a package whose tests import a workspace package its build project does not reference builds that package first (`npm run build -w <dep>`).
-- A code change under `fetchy/fetchy/**`, `http/core/multipart/**`, `http/core/helmet/**` or `http-node/**` also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
+- A code change at or below a directory that holds a `*.browser.test.ts` file, directly or in its `_tests/` (`git ls-files '*.browser.test.ts'`), or under `http-node/**`, which serves the `http` suites, also runs `make test-browser` once the steps above pass, `make check` included: none of them runs the `*.browser.test.ts` suites. It runs them in Chromium and WebKit; Firefox runs only in the manually dispatched `.github/workflows/fetchy-browser.yml`. Install the engines once, and again after a Playwright upgrade: `npx playwright install chromium webkit`.
 
 ## Build and check projects
 
@@ -47,6 +47,7 @@ One non-md file means the task is not docs-only: TSDoc inside `.ts`, YAML, JSON,
 - A generated `*.gen.ts` file is compiled like any source, so no `tsconfig.build.json` excludes it, but coverage and analysis leave it out: its source is measured where it lives.
 - `npm run build` is `tsc --build tsconfig.build.json`; `npm run test:typecheck` is `tsc --build tsconfig.check.json`. Both are incremental. Never edit `dist/` by hand.
 - A green `npm run build` says nothing about tests: only a check project reads a test file. Vitest type-checks only where a config turns it on (`brewer/` and `testing/`, through their own `tsconfig.vitest.json`); `npm test` elsewhere runs tests it never type-checked.
-- `cli/` and `benchmarks/` are outside `tsconfig.check.json` and own a `test:typecheck` script; they are the only workspaces where `npm run test:typecheck -w <pkg>` does anything. `examples/**` are type-checked by nothing.
+- `cli/` is outside `tsconfig.check.json` and owns a `test:typecheck` script. `examples/**` are type-checked by nothing.
+- A change under `benchmarks/` also runs the checks [`benchmarks/AGENTS.md`](../../benchmarks/AGENTS.md) names. A performance change anywhere follows its rule on full benchmark runs.
 - Tests resolve `@caffeinejs/*` through package `exports` to `dist/*.d.ts`. There is no `source` condition and no `paths` map, so a type-check needs the dependency `dist/` to exist: build first.
 - The root `.npmrc` sets `ignore-scripts=true`. Never rely on npm `pre*` / `post*` / `postinstall` hooks; they will not fire. Explicit `npm run <name>` still runs.

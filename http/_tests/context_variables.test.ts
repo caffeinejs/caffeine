@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Args, Catch, type IContext, Controller, Get, type RequestHook, Router, $p } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 declare module '../context.js' {
   interface ContextVariableMap {
@@ -68,7 +68,7 @@ const tenancy: RequestHook<Vars> = ctx => {
 }
 
 function newApp() {
-  const app = createWebApplication({ adapter: node(), container: new CaffeineIoC() })
+  const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() })
   app.onRequest(tenancy as unknown as RequestHook)
   return app
 }

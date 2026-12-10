@@ -15,7 +15,7 @@ import {
   Authentication,
   Authorization,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 // Kept in its own file, protected-route cases last: `WebApplication` snapshots the global `@Controller`
 // registry at construction, and that registry only ever grows within a test file — so an `@Authorize`-
@@ -32,7 +32,7 @@ describe('authorization installation', () => {
     }
     void [NoneNeededController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/authz-none-needed')
@@ -52,7 +52,7 @@ describe('authorization installation', () => {
     }
     void [AnonOnlyController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap()
 
     const res = await app.request('/authz-anon-only')
@@ -69,7 +69,7 @@ describe('authorization installation', () => {
     }
     void [StandaloneController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     // Never named by a route: the policy is only there so `.install(Authorization(...))` has something to install.
     app.install(Authorization(authz => authz.addPolicy('SignedIn', p => p.requireAuthenticated())))
     await app.bootstrap()
@@ -93,7 +93,7 @@ describe('authorization installation', () => {
     }
     void [NeitherConfiguredController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     await expect(app.bootstrap()).rejects.toThrow(ErrAuthenticationRequired)
   })
@@ -111,7 +111,7 @@ describe('authorization installation', () => {
     }
     void [BypassedController]
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     app.container.bind(AuthenticationService, t => t.toValue({} as AuthenticationService))
 
     await expect(app.bootstrap()).rejects.toThrow(ErrAuthorizationRequired)
@@ -136,7 +136,7 @@ describe('authorization installation', () => {
       }
     }
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
     await app.bootstrap((_config, application) => {
       application
         .install(Authentication(auth => auth.addStrategy('default', new None({})).default('default')))

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from './application.js'
 import { type ActionResult, BindTo, Controller, Get, type WebApplication } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 /**
  * A controller bound to a name no installed server has stops the application at start-up rather than landing anywhere:
@@ -31,7 +31,7 @@ describe('a controller bound to a name no server has', () => {
   })
 
   it('refuses to start, naming the controller and the servers there are', async () => {
-    app = createWebApplication({ adapter: node() }).listener('admin') as WebApplication
+    app = createWebApplication({ adapter: adapter() }).listener('admin') as WebApplication
 
     const error = await app.bootstrap().catch((error: unknown) => error)
 
@@ -44,7 +44,7 @@ describe('a controller bound to a name no server has', () => {
   })
 
   it('offers only to add the listener when none is installed', async () => {
-    app = createWebApplication({ adapter: node() }) as WebApplication
+    app = createWebApplication({ adapter: adapter() }) as WebApplication
 
     const error = await app.bootstrap().catch((error: unknown) => error)
 

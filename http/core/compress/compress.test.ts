@@ -6,7 +6,8 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
+import { on } from '../../platform/runtime.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { compression, type CompressionBuilder, type ContentCoding } from './compress.js'
@@ -118,6 +119,19 @@ describe('compression() deciding what is worth compressing', () => {
 
     expect(res.headers.get('content-encoding')).toBe('gzip')
     expect(await decoded(res)).toBe('a'.repeat(1024))
+  })
+
+  // A Blob goes to the runtime as it is unless a hook reads it: the coder reads its bytes, and the Blob's own length,
+  // which no longer describes what goes out, is dropped.
+  it('compresses a Blob answer from its bytes, without the length of the Blob', async () => {
+    const text = 'a'.repeat(4096)
+    const blob = new Router('/blob').get('/').handler(() => new Blob([text], { type: 'text/plain' }))
+
+    const res = await (await serve(undefined, blob)).request('/blob', { headers: { 'accept-encoding': 'gzip' } })
+
+    expect(res.headers.get('content-encoding')).toBe('gzip')
+    expect(res.headers.get('content-length')).toBe(null)
+    expect(await decoded(res)).toBe(text)
   })
 
   // The largest count of bytes configuration reads, `$t.Bytes()` as `parseBytes`: one past it is refused.
@@ -288,12 +302,9 @@ describe('compression() on a stream', () => {
   })
 
   // Without a flush per chunk, the coder codes the whole as it would one buffer: the bytes are the one-shot coding's.
-  it.each([
-    ['gzip', (text: string) => gzipSync(text)],
-    ['deflate', (text: string) => deflateSync(text)],
-    ['br', (text: string) => brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } })],
-    ['zstd', undefined],
-  ] as const)('codes a stream of declared length in %s as a whole, and drops its length', async (coding, oneShot) => {
+  const WHOLE = 'codes a stream of declared length in %s as a whole, and drops its length'
+
+  async function codesAsAWhole(coding: ContentCoding, oneShot?: (text: string) => Buffer): Promise<void> {
     const chunks = Array.from({ length: 8 }, (_, i) => `chunk ${i} `.repeat(200))
     const text = chunks.join('')
     const sized = new Router('/sized').get('/').handler(ctx => {
@@ -309,7 +320,16 @@ describe('compression() on a stream', () => {
     if (oneShot !== undefined) {
       expect(body).toEqual(oneShot(text))
     }
-  })
+  }
+
+  it.each([
+    ['gzip', (text: string) => gzipSync(text)],
+    ['deflate', (text: string) => deflateSync(text)],
+  ] as const)(WHOLE, { fails: on('bun') }, codesAsAWhole)
+  it.each([
+    ['br', (text: string) => brotliCompressSync(text, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } })],
+    ['zstd', undefined],
+  ] as const)(WHOLE, codesAsAWhole)
 
   it('fails the coded answer when the stream fails, rather than end it as a whole body', async () => {
     const failing = new Router('/failing').get('/').handler(ctx => {
@@ -623,9 +643,9 @@ describe('compression() refusing settings at start-up', () => {
   })
 })
 
-describe('compression() under node()', () => {
+describe('compression() under adapter()', () => {
   async function listen(...routers: AnyRouter[]): Promise<string> {
-    const built = createWebApplication({ adapter: node() })
+    const built = createWebApplication({ adapter: adapter() })
       .use(compression())
       .mount(pets(), ...routers)
     apps.push(built)

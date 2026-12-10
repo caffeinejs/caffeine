@@ -13,7 +13,7 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { kHTTPContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Responder } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
@@ -135,6 +135,23 @@ routes.get('/body-then-value').handler(ctx => {
   ctx.body('from ctx')
   return 'from return'
 })
+
+// A response that lists only a text type: a text body takes no serializer, so none is asked for under JSON.
+routes
+  .get('/sse-only')
+  .schema({ response: { 200: { content: { 'text/event-stream': { schema: $t.String() } } } } })
+  .produces('text/event-stream')
+  .handler(() =>
+    (async function* () {
+      yield 'data: a\n\n'
+    })(),
+  )
+
+routes
+  .get('/sse-only-empty')
+  .schema({ response: { 200: { content: { 'text/event-stream': { schema: $t.String() } } } } })
+  .produces('text/event-stream')
+  .handler(async function* () {})
 
 routes.get('/gen-text').handler(textGen)
 routes.get('/gen-bytes').handler(async function* () {
@@ -364,6 +381,21 @@ describe('answer shaping', () => {
       expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_INVALID_PAYLOAD_TYPE' }) }),
       'Cannot finish the response body: a chunk was refused',
     )
+  })
+
+  it('sends a generator of text for a route whose response lists only a text type with a schema', async () => {
+    const res = await get('/sse-only')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('data: a\n\n')
+  })
+
+  it('answers an empty source on a route whose response lists only a text type with a schema as an empty 200', async () => {
+    const res = await get('/sse-only-empty')
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('text/event-stream')
+    expect(await res.text()).toBe('')
   })
 
   it('sends a string as text/plain', async () => {
@@ -855,7 +887,7 @@ describe('a Node stream answer an onSend hook is handed', () => {
     })
     .handler(() => Readable.from(['a', 'b', 'c']))
 
-  const served = createWebApplication({ adapter: node() })
+  const served = createWebApplication({ adapter: adapter() })
     .logger(b => b.use(newNoopLogger()))
     .mount(streams)
 
@@ -1710,6 +1742,88 @@ describe('an iterable answer, sent chunk by chunk', () => {
     expect(destroyed).toBe(false)
   })
 
+  it('unlocks a web stream nested in an iterable answer once it is read to its end', async () => {
+    const stream = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue('a')
+        controller.close()
+      },
+    })
+    const router = new Router('/s')
+    router.get('/unlock-read').handler(async function* () {
+      yield stream
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/unlock-read')
+
+    expect(await res.text()).toBe('a')
+    expect(stream.locked).toBe(false)
+  })
+
+  it('unlocks a nested web stream when the client cancels after its first chunk', async () => {
+    const cancelled = Promise.withResolvers<void>()
+    const stream = new ReadableStream<string>({
+      start(controller) {
+        controller.enqueue('a')
+      },
+      cancel() {
+        cancelled.resolve()
+      },
+    })
+    const router = new Router('/s')
+    router.get('/unlock-cancel').handler(async function* () {
+      yield stream
+    })
+    const { request } = await serve(router)
+
+    const res = await request('/s/unlock-cancel')
+    const reader = res.body!.getReader()
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+    await reader.cancel()
+    await cancelled.promise
+
+    await vi.waitFor(() => expect(stream.locked).toBe(false))
+  })
+
+  it.each(['resolves', 'rejects'] as const)(
+    'keeps a nested web stream locked until its own cancel %s',
+    async settle => {
+      const cancelling = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      const stream = new ReadableStream<string>({
+        start(controller) {
+          controller.enqueue('a')
+        },
+        cancel() {
+          cancelling.resolve()
+          return held.promise
+        },
+      })
+      const router = new Router('/s')
+      router.get('/unlock-held').handler(async function* () {
+        yield stream
+      })
+      const { request } = await serve(router)
+
+      const res = await request('/s/unlock-held')
+      const reader = res.body!.getReader()
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('a')
+      await reader.cancel()
+      await cancelling.promise
+      // Lets every callback the cancel queued run.
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(stream.locked).toBe(true)
+      if (settle === 'resolves') {
+        held.resolve()
+      } else {
+        held.reject(new Error('cancel failed'))
+      }
+      await vi.waitFor(() => expect(stream.locked).toBe(false))
+    },
+  )
+
   it('cancels a nested web stream that is waiting for data when the client cancels', async () => {
     const pulled = Promise.withResolvers<void>()
     const cancelled = Promise.withResolvers<void>()
@@ -2062,6 +2176,27 @@ describe('an iterable answer, sent chunk by chunk', () => {
     await cancelled.promise
   })
 
+  // A stream from a userland stream library pipes as Node's do, but is no `Readable` of this Node: a platform that pipes
+  // no Node stream, as this one, reads it through its async iterator, its text chunks encoded as UTF-8.
+  it('sends the chunks of a Node-style stream that is not a Readable of this Node, read through its iterator', async () => {
+    const router = new Router('/s')
+    router.get('/userland').handler(() => ({
+      pipe: () => {
+        throw new Error('read through its iterator, never piped')
+      },
+      async *[Symbol.asyncIterator]() {
+        yield 'a'
+        yield new TextEncoder().encode('é')
+      },
+    }))
+    const { request } = await serve(router)
+
+    const res = await request('/s/userland')
+
+    expect(res.headers.get('content-type')).toBe(OCTET)
+    expect(await res.text()).toBe('aé')
+  })
+
   it('sends the bytes of an ArrayBuffer from another realm', async () => {
     const router = new Router('/s')
     router.get('/foreign-buffer').handler(async function* () {
@@ -2318,7 +2453,7 @@ describe('an iterable answer over a socket', () => {
   })
 
   async function listen(router: AnyRouter): Promise<string> {
-    const application = createWebApplication({ adapter: node() })
+    const application = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(newNoopLogger()))
       .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
       .mount(router)

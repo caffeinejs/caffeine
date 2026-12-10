@@ -18,7 +18,7 @@ import {
   type WebApplication,
   Router,
 } from '../../../index.js'
-import { node, type NodeAdapter } from '../../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * Scenario: routers on a listener with guards and plugins.
@@ -85,7 +85,7 @@ describe('routers on a listener with guards and plugins', () => {
   }
 
   it("runs a router's own plugin on what it serves on the listener, and nowhere else", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', admin(new Router('/jobs').use(marking('x-router-plugin')).get('/', () => ({ jobs: true }))))
       .server(() => ({ listen: listener }))
       .mount(new Router('/api').get('/', () => ({ api: true }))) as WebApplication
@@ -97,7 +97,7 @@ describe('routers on a listener with guards and plugins', () => {
   })
 
   it("denies with the router's own guards on the listener, and runs the global guards there too", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(
@@ -115,7 +115,7 @@ describe('routers on a listener with guards and plugins', () => {
   })
 
   it('carries the listener, the plugin and the guards of a router down to the routers nested in it', async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(
@@ -139,7 +139,7 @@ describe('routers on a listener with guards and plugins', () => {
   })
 
   it("answers on the listener with the application's error handlers and its not-found problem", async () => {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener(
         'admin',
         admin(

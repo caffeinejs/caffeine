@@ -20,7 +20,7 @@ import {
   Authentication,
   Authorization,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -67,7 +67,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -92,7 +92,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'sub', value: 'u1' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -117,7 +117,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.fail(new Error('bad token'))
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -148,7 +148,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -178,7 +178,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -208,7 +208,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -238,7 +238,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'admin' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -263,7 +263,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'viewer' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -288,7 +288,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'admin' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -313,7 +313,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'viewer' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -349,7 +349,7 @@ describe('auth configurer (fake handler)', () => {
     }
     void [CustomChallengeController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', new CustomChallengeHandler()).default('default')))
       .use(authentication())
@@ -386,7 +386,7 @@ describe('auth configurer (fake handler)', () => {
     }
     void [CustomForbidController]
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', new CustomForbidHandler()).default('default')))
       .use(authentication())
@@ -413,7 +413,7 @@ describe('auth configurer (fake handler)', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'sub', value: 'alice' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -449,7 +449,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -474,7 +474,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'viewer' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -499,7 +499,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'admin' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -525,7 +525,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'roles', value: 'viewer' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -556,7 +556,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = AuthenticateResult.none()
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())
@@ -588,7 +588,7 @@ describe('authorization policies', () => {
     const handler = new FakeAuthHandler()
     handler.result = successTicket([{ type: 'permission', value: 'orders:read' }])
 
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(Authentication(auth => auth.addStrategy('default', handler).default('default')))
       .use(authentication())

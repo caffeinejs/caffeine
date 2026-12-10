@@ -15,7 +15,7 @@ import {
   type AuthenticationGateBuilder,
   Router,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 import type { HTTPPluginConfigurer } from '../../../../plugin.js'
 import { authentication } from '../../security.js'
 import { encodeState } from '../internal/remote/state_store.js'
@@ -45,7 +45,7 @@ function makeOIDCApp(
     onFail?: OIDCAuthenticationOptions['onFail']
   } = {},
 ) {
-  const builder = createWebApplication({ adapter: node() })
+  const builder = createWebApplication({ adapter: adapter() })
   if (basePath !== undefined) {
     builder.basePath(basePath)
   }

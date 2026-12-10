@@ -7,7 +7,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { multipart, multipartBody } from './multipart.js'
 import { encode, field } from './multipart.testkit.js'
@@ -39,7 +39,7 @@ function routes(): Router<any, any, any, any, any> {
 }
 
 async function start(http2 = false): Promise<string> {
-  app = createWebApplication({ adapter: node() })
+  app = createWebApplication({ adapter: adapter() })
     .server(() => ({ http2, listen: LISTEN }))
     .shutdown(s => s.shutdownTimeout(1 * Second))
     .use(multipart(m => m.maxFileSize(1 * KiB)))
@@ -136,7 +136,7 @@ describe('multipart() on the socket', () => {
   it('fails formData() with ERR_REQUEST_BODY_DISCARDED once a timeout has answered an HTTP/2 upload still arriving', async () => {
     const started = Promise.withResolvers<void>()
     const failed = Promise.withResolvers<unknown>()
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .server(() => ({ http2: true, listen: LISTEN, handlerTimeout: 1 * Second }))
       .shutdown(s => s.shutdownTimeout(1 * Second))
       .use(multipart())

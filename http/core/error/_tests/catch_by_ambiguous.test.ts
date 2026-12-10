@@ -11,7 +11,7 @@ import {
   Get,
   type ActionResult,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 // Both handlers cover ErrAmbiguous, and one @CatchWith names them both.
 class ErrAmbiguous extends Error {}
@@ -39,7 +39,7 @@ void [AmbiguousController]
 
 describe('ambiguous @CatchWith', () => {
   it('rejects when two referenced handlers cover the same error type', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
 
     await expect(app.bootstrap()).rejects.toThrow(ErrConfiguration)
   })

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
 import { Router } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrHTTPConflict } from './http.js'
 import { mediaTypeEssence, selectMediaType } from './serializer.js'
 
@@ -13,7 +13,7 @@ function orders() {
 }
 
 describe('problem negotiation', () => {
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .errorHandling(e => e.serializer('text/html', (_ctx, problem) => `<h1>${problem.title}</h1>`))
     .mount(orders())
 

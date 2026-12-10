@@ -16,7 +16,7 @@ import {
   type IContext,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { authentication } from '../../security/security.js'
 import { csrf } from '../csrf.js'
 
@@ -123,7 +123,7 @@ describe('csrf() in front of a webhook receiver', () => {
   // no configuration, and its own signature check is what decides.
   it('takes a JSON delivery from a server with no configuration, leaving the signature to the receiver', async () => {
     const accepted: unknown[] = []
-    const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(github(accepted)))
+    const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(github(accepted)))
     // Spacing a re-serialised body would lose: the signature covers these bytes, which reach the receiver as sent.
     const body = '{"zen":"Keep it logically awesome.",  "hook_id":1}'
 
@@ -148,7 +148,7 @@ describe('csrf() in front of a webhook receiver', () => {
       return ok()
     })
 
-    const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(twilio))
+    const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(twilio))
     const res = await deliver(app, '/webhooks/twilio', 'MessageSid=SM123&Body=hello', FORM_DELIVERY)
 
     expect(res.status).toBe(200)
@@ -165,7 +165,7 @@ describe('csrf() in front of a webhook receiver', () => {
       .patch('/', count)
       .delete('/', count)
 
-    const app = await ready(createWebApplication({ adapter: node() }).use(csrf()).mount(receiver))
+    const app = await ready(createWebApplication({ adapter: adapter() }).use(csrf()).mount(receiver))
 
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'application/json']) {
@@ -181,7 +181,7 @@ describe('csrf() in front of a webhook receiver', () => {
   // A forgery costs nothing past its headers: refused before the body limit ever sees it.
   it('refuses a forged delivery before reading its body: 403, not 413', async () => {
     const app = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf())
         .mount(
           new Router('/webhooks/stripe')
@@ -198,7 +198,7 @@ describe('csrf() in front of a webhook receiver', () => {
 
   it('refuses a sender that sets an Origin of its own', async () => {
     const app = await ready(
-      createWebApplication({ adapter: node() }).use(csrf()).mount(new Router('/webhooks/partner').post('/', ok)),
+      createWebApplication({ adapter: adapter() }).use(csrf()).mount(new Router('/webhooks/partner').post('/', ok)),
     )
 
     expect((await deliver(app, '/webhooks/partner', '{}', SENDER_WITH_ORIGIN)).status).toBe(403)
@@ -219,14 +219,14 @@ describe('csrf() in front of a webhook receiver', () => {
         }
         void [PartnerHooks]
 
-        return createWebApplication({ adapter: node() }).use(csrf())
+        return createWebApplication({ adapter: adapter() }).use(csrf())
       },
     ],
     [
       'csrf: { exempt: true } on its router',
       '/webhooks/partner',
       () =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf())
           .mount(new Router('/webhooks/partner').config({ csrf: { exempt: true } }).post('/', ok)),
     ],
@@ -234,7 +234,7 @@ describe('csrf() in front of a webhook receiver', () => {
       'exclude() of its path',
       '/webhooks/partner',
       () =>
-        createWebApplication({ adapter: node() })
+        createWebApplication({ adapter: adapter() })
           .use(csrf(c => c.exclude('/webhooks')))
           .mount(new Router('/webhooks/partner').post('/', ok)),
     ],
@@ -249,7 +249,7 @@ describe('csrf() in front of a webhook receiver', () => {
   it('hands a forgery to an exempt receiver, whose signature check refuses it', async () => {
     const accepted: unknown[] = []
     const app = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf(c => c.exclude('/webhooks')))
         .mount(github(accepted)),
     )
@@ -264,7 +264,7 @@ describe('csrf() in front of a webhook receiver', () => {
   it('refuses a return through the browser with Origin: null, unless its route is exempt', async () => {
     const payment = 'PaRes=eJzVWNt&MD=4af1'
     const trusting = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf(c => c.trustedOrigins('https://acs.bank.example').trustOrigin(() => true)))
         .mount(new Router('/payments').post('/return', ok)),
     )
@@ -273,7 +273,7 @@ describe('csrf() in front of a webhook receiver', () => {
     await close?.()
 
     const exempt = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf())
         .mount(
           new Router('/payments')
@@ -293,7 +293,7 @@ describe('csrf() in front of a webhook receiver', () => {
     const settings = (router = new Router('/webhooks/settings')) => router.post('/', ok)
 
     const narrow = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf(c => c.exclude('/webhooks/github')))
         .mount(github([]), settings()),
     )
@@ -303,7 +303,7 @@ describe('csrf() in front of a webhook receiver', () => {
     await close?.()
 
     const wide = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(csrf(c => c.exclude('/webhooks')))
         .mount(github([]), settings(new Router('/webhooks/settings').config({ csrf: { exempt: false } }))),
     )
@@ -314,7 +314,7 @@ describe('csrf() in front of a webhook receiver', () => {
 
   it('writes an exclusion without the base path', async () => {
     const app = await ready(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .basePath('/api')
         .use(csrf(c => c.exclude('/webhooks')))
         .mount(new Router('/webhooks/stripe').post('/', ok), new Router('/webhooksx').post('/', ok)),
@@ -346,7 +346,7 @@ describe('csrf() in front of a webhook receiver', () => {
     const body = '{"zen":"Design for failure."}'
     const delivery = { ...SENDER_WITH_ORIGIN, 'x-hub-signature-256': sign(body) }
     const gated = () =>
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .install(Authentication(a => a.addStrategy('Nobody', new Nobody()).default('Nobody')))
         .install(Authorization(z => z.requireAuthenticatedByDefault()))
         .use(csrf(c => c.exclude('/webhooks')))

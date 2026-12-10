@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
 import { $p, Args, Controller, Get, Post } from '../../index.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
@@ -67,7 +67,7 @@ async function serve(app: App): Promise<App> {
 
 function served(configure: ((m: MultipartBuilder) => MultipartBuilder) | undefined, ...routers: AnyRouter[]) {
   return serve(
-    createWebApplication({ adapter: node() })
+    createWebApplication({ adapter: adapter() })
       .use(multipart(configure))
       .mount(...routers),
   )
@@ -97,10 +97,10 @@ function streamed(bytes: Uint8Array): RequestInit {
 const formRoute = (path = '/form') =>
   new Router(path).post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
 
-const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'text/plain')]
+const FORM = [field('title', 'Hello'), file('doc', 'a.txt', 'file text', 'application/octet-stream')]
 const FORM_READ = [
   ['title', 'Hello'],
-  ['doc', { filename: 'a.txt', type: 'text/plain', size: 9, text: 'file text' }],
+  ['doc', { filename: 'a.txt', type: 'application/octet-stream', size: 9, text: 'file text' }],
 ]
 
 /** A body of `length` bytes: one file, padded to that length. */
@@ -210,7 +210,7 @@ describe('multipart()', () => {
   it('covers the routes of its scope only', async () => {
     const inside = new Router('/inside').use(multipart())
     inside.post('/').handler(async ctx => summary(await multipartBody(ctx).formData()))
-    const app = await serve(createWebApplication({ adapter: node() }).mount(inside, formRoute('/outside')))
+    const app = await serve(createWebApplication({ adapter: adapter() }).mount(inside, formRoute('/outside')))
 
     expect((await app.request('/outside', upload(FORM))).status).toBe(415)
     const res = await app.request('/inside', upload(FORM))
@@ -236,7 +236,7 @@ describe('multipart()', () => {
 
   it('refuses multipartBody(ctx) on a route nothing covers, naming the route', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() }).mount(
+      createWebApplication({ adapter: adapter() }).mount(
         new Router('/caught').post('/').handler(ctx => {
           try {
             multipartBody(ctx)
@@ -260,7 +260,7 @@ describe('multipart()', () => {
   it('refuses multipartBody(ctx) where no route matched, naming the request', async () => {
     let line: string | undefined
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(multipart())
         .onRequest(ctx => {
           try {
@@ -502,7 +502,7 @@ describe('multipart() and bodyLimit', () => {
 
   it("reads a body under the route's limit above the server's", async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .server(() => ({ bodyLimit: 1 * KiB }))
         .use(multipart())
         .mount(formRoute().bodyLimit(64 * KiB)),
@@ -531,7 +531,7 @@ describe('multipart() and bodyLimit', () => {
 
   it('holds the decoded bytes of a gzip body to the limit', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(decompression())
         .use(multipart())
         .mount(formRoute().bodyLimit(1 * KiB)),
@@ -551,7 +551,7 @@ describe('multipart() and bodyLimit', () => {
   // The body is built after every onRequest hook, so the decoder decompression() sets is in place whatever the order.
   it('decodes a gzip upload when decompression() is registered after multipart()', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() })
+      createWebApplication({ adapter: adapter() })
         .use(multipart())
         .use(decompression())
         .mount(formRoute().bodyLimit(1 * KiB)),
@@ -623,7 +623,7 @@ describe('multipart() settings', () => {
       .source(new InlineConfigSource({ app: { multipart: { maxFiles: 1 } } }))
       .build().config
     const app = await serve(
-      createWebApplication({ adapter: node(), config })
+      createWebApplication({ adapter: adapter(), config })
         .use(multipart((m, { config: c }) => m.config(c.app.multipart)))
         .mount(formRoute()),
     )
@@ -649,7 +649,7 @@ describe('multipart() settings', () => {
 
   /** What booting `router` under a default `multipart()` fails with. */
   async function startupFailure(router: AnyRouter): Promise<unknown> {
-    const app = createWebApplication({ adapter: node() }).use(multipart()).mount(router)
+    const app = createWebApplication({ adapter: adapter() }).use(multipart()).mount(router)
     apps.push(app)
 
     return app.bootstrap().then(
@@ -749,7 +749,7 @@ describe('multipart() settings', () => {
 
   it('ignores the multipart settings of a route outside every multipart()', async () => {
     const app = await serve(
-      createWebApplication({ adapter: node() }).mount(
+      createWebApplication({ adapter: adapter() }).mount(
         new Router('/raw')
           .post('/')
           .body('stream')
@@ -784,7 +784,7 @@ describe('multipart() settings', () => {
     [{ maxFiles: 1.5 }, 'Cannot build multipart(): "maxFiles" is not a whole number of 0 or more'],
     [{ maxFields: -1 }, 'Cannot build multipart(): "maxFields" is not a whole number of 0 or more'],
   ])('refuses %o at start-up', async (config, line) => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(multipart(m => m.config(config as MultipartConfig)))
       .mount(formRoute())
     apps.push(app)
@@ -800,7 +800,7 @@ describe('multipart() settings', () => {
 
 describe('multipart() and the stream picks', () => {
   async function boot(profile: string): Promise<unknown> {
-    const app = createWebApplication({ adapter: node(), profiles: [profile] }).use(multipart())
+    const app = createWebApplication({ adapter: adapter(), profiles: [profile] }).use(multipart())
     apps.push(app)
     return app.bootstrap().then(
       () => undefined,

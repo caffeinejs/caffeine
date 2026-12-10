@@ -4,12 +4,12 @@ import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { send } from './compress.testkit.js'
 import { decompression } from './decompression.js'
 
-/** `decompression()` in the situations an application meets it, over a socket under `node()`: uploads. */
+/** `decompression()` in the situations an application meets it, over a socket under `adapter()`: uploads. */
 
 type AnyRouter = Router<any, any, any, any, any>
 
@@ -26,7 +26,7 @@ async function listen(app: ReturnType<typeof createWebApplication>, ...routers: 
   return `http://127.0.0.1:${address!.port}`
 }
 
-const app = () => createWebApplication({ adapter: node() })
+const app = () => createWebApplication({ adapter: adapter() })
 
 describe('uploads under decompression()', () => {
   const echo = () => new Router('/upload').post('/').handler(ctx => ({ received: ctx.req.body() }))
