@@ -1,5 +1,6 @@
 import { expectTypeOf } from 'vitest'
 
+import type { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { ContextPlatform } from '../server/platform.js'
 import type {
@@ -18,6 +19,15 @@ expectTypeOf<Parameters<HookFn<'onSend'>>[1]>().toEqualTypeOf<SendPayload>()
 expectTypeOf<Parameters<HookFn<'onError'>>[1]>().toEqualTypeOf<Error>()
 expectTypeOf<Parameters<HookFn<'onRoute'>>>().toEqualTypeOf<[RouteDefinition, HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onReady'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
+
+/** `onContext` carries the application's configuration type on its context as on its kit, and returns nothing. */
+interface AppConfig {
+  app: { name: string }
+}
+expectTypeOf<Parameters<HookFn<'onContext', AppConfig>>>().toEqualTypeOf<
+  [IContext<Record<never, never>, AppConfig>, HTTPSetupContext<AppConfig>]
+>()
+expectTypeOf<ReturnType<HookFn<'onContext'>>>().toEqualTypeOf<void>()
 
 expectTypeOf<Parameters<HookFn<'onRequest'>>[0]['platform']>().toEqualTypeOf<ContextPlatform>()
 

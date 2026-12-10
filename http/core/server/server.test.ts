@@ -6,8 +6,9 @@ import {
   CaffeineIoC,
   type Container,
   type ContextKey,
+  contextKey,
   ContextStorage,
-  type ExecutionContext,
+  ExecutionContext,
   Injectable,
   Lifetime,
   Scopes,
@@ -3432,5 +3433,337 @@ describe('HTTPServer client signal', () => {
 
     expect(await res.text()).toBe('ok')
     expect(reads()).toBe(0)
+  })
+})
+
+describe('onContext', () => {
+  // A global error handler that records what it caught and answers 418 'handled'.
+  function recorder(): { Handler: new () => ErrorHandler<Error>; seen: unknown[] } {
+    const seen: unknown[] = []
+    @Catch(Error)
+    class Recorder implements ErrorHandler<Error> {
+      handle(ctx: IContext, err: unknown): string {
+        seen.push(err)
+        ctx.status(418)
+        return 'handled'
+      }
+    }
+    return { Handler: Recorder, seen }
+  }
+
+  it('runs once per request, before onRequest, with the context the handler gets', async () => {
+    const order: string[] = []
+    let hooked: IContext | undefined
+    let handled: IContext | undefined
+    const served = await serve(
+      new Router('/s').get('/').handler(ctx => {
+        order.push('handler')
+        handled = ctx
+        return 'ok'
+      }),
+      a =>
+        a
+          .onContext(ctx => {
+            order.push('context')
+            hooked = ctx
+          })
+          .onRequest(() => void order.push('request')),
+    )
+
+    expect(await (await served.request('/s')).text()).toBe('ok')
+
+    expect(order).toEqual(['context', 'request', 'handler'])
+    expect(hooked).toBe(handled)
+  })
+
+  it('runs in the continuation that called the server, outside the request frame', async () => {
+    const key = contextKey<string>('outer')
+    const outer = ExecutionContext.ROOT.with(key, 'v')
+    const slot = {} as { store: ContextStorage }
+    let inHook: ExecutionContext | undefined
+    let inHandler: string | undefined = 'unread'
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        inHandler = slot.store.getStore()?.get(key)
+        return 'ok'
+      }),
+      a =>
+        a
+          .use(({ container }) => {
+            slot.store = container.get(ContextStorage)
+          })
+          .onContext(() => {
+            inHook = slot.store.getStore()
+          }),
+    )
+
+    await slot.store.run(outer, () => served.request('/s'))
+
+    expect(inHook).toBe(outer)
+    expect(inHandler).toBe(undefined)
+  })
+
+  it("runs the server's hooks for a request no route matched", async () => {
+    let runs = 0
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.onContext(() => void runs++),
+    )
+
+    expect((await served.request('/missing')).status).toBe(404)
+    expect(runs).toBe(1)
+  })
+
+  it("runs a router plugin's hooks only for that router's routes, after the server's own", async () => {
+    const order: string[] = []
+    const other = new Router('/r')
+      .use(({ server }) => {
+        server.onContext(() => void order.push('b1'))
+      })
+      .get('/x', () => 'r')
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.mount(other).onContext(() => void order.push('a1')),
+    )
+
+    await served.request('/r/x')
+    expect(order).toEqual(['a1', 'b1'])
+    order.length = 0
+    await served.request('/s')
+    expect(order).toEqual(['a1'])
+  })
+
+  it("runs the hooks of every router a route is nested in, outermost first, and only the server's for a miss", async () => {
+    const order: string[] = []
+    const hooked = (name: string) => (r: AnyRouter) =>
+      r.use(({ server }) => {
+        server.onContext(() => void order.push(name))
+      })
+    const child = hooked('child')(new Router('/c')).get('/x', () => 'x')
+    const parent = hooked('parent')(new Router('/p')).mount(child)
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.mount(parent).onContext(() => void order.push('root')),
+    )
+
+    await served.request('/p/c/x')
+    expect(order).toEqual(['root', 'parent', 'child'])
+    order.length = 0
+    expect((await served.request('/missing')).status).toBe(404)
+    expect(order).toEqual(['root'])
+  })
+
+  it('hands each hook the kit of the plugin that added it', async () => {
+    let prefix: string | undefined
+    const other = new Router('/r')
+      .use(({ server }) => {
+        server.onContext((_ctx, kit) => {
+          prefix = kit.server.prefix
+        })
+      })
+      .get('/x', () => 'r')
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.mount(other),
+    )
+
+    await served.request('/r/x')
+
+    expect(prefix).toBe('/r')
+  })
+
+  it('fails the request through the error handler on a throw, running the other onContext hooks but not the handler', async () => {
+    const thrown = new Error('x')
+    const order: string[] = []
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => {
+        order.push('handler')
+        return 'ok'
+      }),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onContext(() => {
+            order.push('context-1')
+            throw thrown
+          })
+          .onContext(() => void order.push('context-2'))
+          .onRequest(() => void order.push('request'))
+          .onError(() => void order.push('error'))
+          .onResponse(() => void order.push('response')),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('handled')
+    await tick()
+    expect(order).toEqual(['context-1', 'context-2', 'error', 'response'])
+    expect(seen).toEqual([thrown])
+    expect(seen[0]).toBe(thrown)
+  })
+
+  it('reports the first of two hooks that throw', async () => {
+    const first = new Error('first')
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onContext(() => {
+            throw first
+          })
+          .onContext(() => {
+            throw new Error('second')
+          }),
+    )
+
+    await served.request('/s')
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toBe(first)
+  })
+
+  it('fails the request with ErrConfiguration on a returned promise, whose rejection is not unhandled', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const { Handler, seen } = recorder()
+      const served = await serve(
+        new Router('/s').get('/').handler(() => 'ok'),
+        a => a.errorHandling(e => e.globalHandlers(Handler)).onContext((() => Promise.reject(new Error('x'))) as never),
+      )
+
+      const res = await served.request('/s')
+
+      expect(res.status).toBe(418)
+      expect(seen[0]).toBeInstanceOf(ErrConfiguration)
+      expect((seen[0] as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
+      await tick()
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+  it('takes back an answer a hook made, and fails the request with ErrConfiguration', async () => {
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.errorHandling(e => e.globalHandlers(Handler)).onContext(ctx => void ctx.body('early')),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('handled')
+    expect(seen[0]).toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('takes back an empty answer a hook made', async () => {
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a => a.errorHandling(e => e.globalHandlers(Handler)).onContext(ctx => void ctx.body(null)),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    expect(await res.text()).toBe('handled')
+    expect(seen[0]).toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('reports the throw of a hook that answered and then threw, and takes the answer back', async () => {
+    const thrown = new Error('x')
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onContext(ctx => {
+            ctx.body('early')
+            throw thrown
+          }),
+    )
+
+    const res = await served.request('/s')
+
+    expect(await res.text()).toBe('handled')
+    expect(seen[0]).toBe(thrown)
+  })
+
+  it('takes back the answer of an async hook that answered before its first await', async () => {
+    const { Handler, seen } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onContext((async (ctx: IContext) => {
+            ctx.body('early')
+          }) as never),
+    )
+
+    const res = await served.request('/s')
+
+    expect(await res.text()).toBe('handled')
+    expect(seen[0]).toBeInstanceOf(ErrConfiguration)
+  })
+
+  it('cancels a stream a hook answered with', async () => {
+    const cancelled = latch()
+    const { Handler } = recorder()
+    const served = await serve(
+      new Router('/s').get('/').handler(() => 'ok'),
+      a =>
+        a
+          .errorHandling(e => e.globalHandlers(Handler))
+          .onContext(ctx => void ctx.body(new ReadableStream<Uint8Array>({ cancel: cancelled.release }))),
+    )
+
+    const res = await served.request('/s')
+
+    expect(res.status).toBe(418)
+    await cancelled.promise
+  })
+
+  it('keeps the failure of a request refused before the hooks, and still runs them, over a hook that throws', async () => {
+    const started = latch()
+    const held = latch()
+    const paths: string[] = []
+    const router = new Router('/s')
+    router.get('/slow').handler(async () => {
+      started.release()
+      await held.promise
+      return 'done'
+    })
+    router.get('/fast').handler(() => 'fast')
+    const served = await serve(router, a =>
+      a
+        .shutdown(s => s.drainDelay(0))
+        .onContext(ctx => {
+          paths.push(ctx.req.path)
+          if (ctx.req.path === '/s/fast') {
+            throw new Error('x')
+          }
+        }),
+    )
+
+    const first = fetchOn(served, '/s/slow')
+    await started.promise
+    const closing = served.close()
+    await tick()
+
+    const second = await fetchOn(served, '/s/fast')
+
+    expect(second.status).toBe(503)
+    expect(paths).toEqual(['/s/slow', '/s/fast'])
+    held.release()
+    await first
+    await closing
   })
 })

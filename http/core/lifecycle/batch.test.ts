@@ -18,4 +18,14 @@ describe('HookBatch', () => {
     expect(batch.request.onBeforeHandler).toEqual([first, second])
     expect(batch.onReady).toEqual([first])
   })
+
+  it('keeps onContext hooks apart from the request hooks', () => {
+    const batch = new HookBatch(kit)
+    const hook = (): void => undefined
+
+    batch.add('onContext', hook)
+
+    expect(batch.onContext).toEqual([hook])
+    expect(batch.request.onRequest).toEqual([])
+  })
 })

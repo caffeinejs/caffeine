@@ -12,6 +12,7 @@ import {
 import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import {
+  context as otelContext,
   diag,
   isSpanContextValid,
   propagation,
@@ -26,6 +27,7 @@ import {
   type Span,
   type TextMapGetter,
 } from '@opentelemetry/api'
+import { getRPCMetadata, isTracingSuppressed, RPCType } from '@opentelemetry/core'
 
 import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
@@ -49,19 +51,22 @@ declare module '@caffeinejs/http' {
   interface ContextVariableMap {
     /** Written by `o11y()`: what the registration recording this request measures it with. */
     [kRequestState]?: RequestState
+    /** Written by `o11y()` in `onContext`: the OpenTelemetry context active where the server was called. */
+    [kArrival]?: Context
   }
 }
 
 /** What `o11y()` records, and what a route's `telemetry` option overrides, member by member. */
 export interface TelemetryRouteConfig {
-  /** One server span per request. */
+  /** One server span per request; under an SDK instrumentation's valid server span, an `INTERNAL` child of it. */
   tracing?: boolean
-  /** One `http.server.request.duration` measurement per request. */
+  /** One `http.server.request.duration` measurement per request, unless an SDK instrumentation records it. */
   metrics?: boolean
 }
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kRequestState: unique symbol = Symbol('caffeine.o11y.http.request')
+const kArrival: unique symbol = Symbol('caffeine.o11y.http.arrival')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
@@ -109,6 +114,8 @@ interface RequestState {
   span: Span | undefined
   context: Context | undefined
   error: Error | undefined
+  /** The SDK's instrumentation started this request's server span and records its duration. */
+  readonly sdkServer: boolean
 }
 
 /** Settings of one `o11y()`: what it records on the routes that set nothing of their own. */
@@ -117,13 +124,19 @@ export class O11yHTTPBuilder {
   #metrics = true
   #durationBuckets: readonly Duration[] = DURATION_BUCKETS
 
-  /** One server span per request, on unless a route says otherwise. */
+  /**
+   * One server span per request; under an SDK instrumentation's valid server span, an `INTERNAL` child of it. On
+   * unless a route says otherwise.
+   */
   tracing(enabled = true): this {
     this.#tracing = enabled
     return this
   }
 
-  /** One `http.server.request.duration` measurement per request, on unless a route says otherwise. */
+  /**
+   * One `http.server.request.duration` measurement per request, unless an SDK instrumentation records it. On unless a
+   * route says otherwise.
+   */
   metrics(enabled = true): this {
     this.#metrics = enabled
     return this
@@ -181,6 +194,42 @@ function guarded<T>(point: string, fn: (ctx: IContext, arg: T) => void): (ctx: I
       report(point, error)
     }
   }
+}
+
+/** What a request arrived with, as an SDK instrumentation of the runtime's server left it. */
+interface Arrival {
+  /** The OpenTelemetry context active where the server was called. */
+  readonly context: Context
+  /** The instrumentation started this request's server span and records its duration. */
+  readonly sdkServer: boolean
+  /** The request continues {@link context}: under the instrumentation's server span, or its suppression. */
+  readonly continued: boolean
+  /** This plugin's span: a child under the instrumentation's own valid server span, else the server span. */
+  readonly kind: SpanKind
+}
+
+// Only a native request went through an instrumentation of the runtime's server, and only the HTTP metadata of the span
+// active on arrival is that instrumentation's for this request. Its suppression wins. The instrumentation takes the
+// route, when there is one.
+function arrivalOf(ctx: IContext, route: string | undefined): Arrival {
+  const context = ctx.vars[kArrival] ?? ROOT_CONTEXT
+  if (ctx.platform.name !== 'node') {
+    return { context, sdkServer: false, continued: false, kind: SpanKind.SERVER }
+  }
+  if (isTracingSuppressed(context)) {
+    return { context, sdkServer: false, continued: true, kind: SpanKind.SERVER }
+  }
+  const rpc = getRPCMetadata(context)
+  if (rpc?.type !== RPCType.HTTP || rpc.span !== trace.getSpan(context)) {
+    return { context, sdkServer: false, continued: false, kind: SpanKind.SERVER }
+  }
+  if (route !== undefined) {
+    rpc.route = route
+  }
+  // Under an invalid span, or the remote caller's the instrumentation reused, this plugin's span is the server span.
+  const sc = rpc.span.spanContext()
+  const owned = isSpanContextValid(sc) && sc.isRemote !== true
+  return { context, sdkServer: true, continued: true, kind: owned ? SpanKind.INTERNAL : SpanKind.SERVER }
 }
 
 function refusal(problem: string, ...solutions: string[]): ErrConfiguration {
@@ -323,6 +372,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     const method = METHODS.has(sent) ? sent : '_OTHER'
     // A request that came without the base path has `''` there, so the route agrees with `url.path`.
     const route = policy.route === undefined ? undefined : ctx.req.basePath + policy.route
+    const arrival = arrivalOf(ctx, route)
     // Stored before any span work, so a failing tracer costs the span and nothing else.
     const state: RequestState = {
       owner,
@@ -332,11 +382,12 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       span: undefined,
       context: undefined,
       error: undefined,
+      sdkServer: arrival.sdkServer,
     }
     ctx.vars.set(kRequestState, state)
 
     if (policy.tracing) {
-      const parent = propagation.extract(ROOT_CONTEXT, ctx.req, HEADERS)
+      const parent = arrival.continued ? arrival.context : propagation.extract(ROOT_CONTEXT, ctx.req, HEADERS)
       const attributes: Attributes = {
         'http.request.method': method,
         'url.path': ctx.req.basePath + ctx.req.path,
@@ -352,10 +403,17 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       const token = method === '_OTHER' ? 'HTTP' : method
       state.span = tracer.startSpan(
         route === undefined ? token : `${token} ${route}`,
-        { kind: SpanKind.SERVER, attributes, startTime: state.start },
+        {
+          kind: arrival.kind,
+          attributes,
+          startTime: state.start,
+        },
         parent,
       )
       state.context = trace.setSpan(parent, state.span)
+    } else if (arrival.continued) {
+      // A route that traces nothing still runs its handler under the SDK's span, or its suppression.
+      state.context = arrival.context
     }
 
     // The state lives as long as the request: work of the request reads its trace until the request is released.
@@ -401,7 +459,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       type = state.error === undefined ? String(status) : errorType(state.error)
     }
 
-    if (policy.metrics) {
+    if (policy.metrics && !state.sdkServer) {
       attempt(point, () => {
         const attributes: Attributes = { 'http.request.method': state.method }
         if (answered) {
@@ -455,6 +513,16 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   const done = guarded('onResponse', (ctx: IContext) => finish(ctx, false))
   const gone = guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true))
 
+  // Before the request's frame opens: the context active where the server was called, such as the SDK's span. Only for
+  // a request this registration records.
+  context.server.onContext(
+    guarded('onContext', (ctx: IContext) => {
+      const policy = policyOf(ctx)
+      if (policy.owner === owner && (policy.tracing || policy.metrics)) {
+        ctx.vars.set(kArrival, otelContext.active())
+      }
+    }),
+  )
   // Server-wide whatever the settings: the span starts ahead of the guards, and a request refused before its hooks ran
   // begins in `onError`.
   context.server.onRequest(
@@ -481,17 +549,24 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * Records HTTP telemetry for the scope it is used in: one `SERVER` span and one `http.server.request.duration`
  * measurement, in seconds, per request, both on by default.
  *
+ * Beside an SDK instrumentation of incoming HTTP requests (`@opentelemetry/instrumentation-http`), the SDK's span takes
+ * the route. Under it, this span is an `INTERNAL` child, or a `SERVER` span when the SDK hands an invalid or remote one
+ * (`requireParentforIncomingSpans`). The SDK records the duration through the meter provider its instrumentation is
+ * given, so `durationBuckets(...)` and the `aborted` error type do not apply there. A request the SDK ignores is traced
+ * by neither, and measured here when the route's metrics are on. Cooperation assumes the HTTP RPC metadata active on a
+ * native request is that request's: a native server started inside an instrumented request is not supported.
+ *
  * The span is named `METHOD /route/template`, or the method alone for a request no route matched, and carries
  * `http.request.method`, `http.route`, `url.path`, `url.scheme` and `http.response.status_code`; a method outside the
  * known set is recorded as `_OTHER`, with `http.request.method_original`, and names the span `HTTP`. The span and the
- * measurement cover the same interval. The measurement carries the method, the
+ * measurement cover the same interval when both are this plugin's. The measurement carries the method, the
  * route, the scheme and the status. The query string, headers and bodies are never recorded.
  *
  * The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
  * answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
  * trace, unless it made a span context active itself. An incoming trace context is continued through the propagator
- * the SDK registered; a context active around the server is not, so a request made inside a span continues it only
- * through its headers. A 5xx sets status `ERROR`, records `error.type`
+ * the SDK registered. A context active where the server was called, such as around `app.request()` or where it started
+ * listening, is not: only an SDK instrumentation's server span is. A 5xx sets status `ERROR`, records `error.type`
  * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
  *
  * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when
@@ -499,8 +574,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  *
  * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
  * route, or two on one server for a request no route matched, the first registered records it. Register it first, so
- * the span covers the plugins after it. An SDK
- * instrumentation for incoming HTTP requests, enabled beside it, records each request a second time.
+ * the span covers the plugins after it.
  *
  * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
  * @throws ErrConfiguration at start-up when tracing is on and another context manager is registered, or none is while a

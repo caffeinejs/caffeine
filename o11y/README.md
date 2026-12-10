@@ -111,10 +111,19 @@ after it. On a server it also covers requests no route matched; each listener ne
 `o11y()` over one route, such as one on the server and one on a router, or two on one server for a request no route
 matched, the first registered records it.
 
-Do not enable an SDK instrumentation for incoming HTTP requests (such as `@opentelemetry/instrumentation-http`) beside
-it: each request would be recorded twice.
+Beside an SDK instrumentation of incoming HTTP requests (`@opentelemetry/instrumentation-http`), the SDK's span takes
+the route. Under it, the span of `o11y()` is an `INTERNAL` child, or a `SERVER` span when the SDK hands an invalid or
+remote one (`requireParentforIncomingSpans`). The SDK records the duration through the meter provider its
+instrumentation is given, so `durationBuckets(...)` and the `aborted` error type do not apply there. A request the SDK
+ignores is traced by neither, and measured by `o11y()` when the route's metrics are on.
+
+Cooperation assumes the HTTP RPC metadata active on a native request is that request's: a native server started inside
+an instrumented request is not supported.
 
 ### What one request records
+
+Beside `@opentelemetry/instrumentation-http`, the server span and the duration are the SDK's, and the span below is its
+child.
 
 One `SERVER` span:
 
@@ -136,15 +145,15 @@ adds no status and no `error.type` of its own.
 
 One `http.server.request.duration` measurement, a histogram in seconds, with `http.request.method`, `http.route`,
 `url.scheme`, `http.response.status_code` and, on a 5xx, `error.type`. The span and the measurement cover the same
-interval, so the time an exporter spends on the span is in neither. Without
+interval when both are this plugin's, so the time an exporter spends on the span is in neither. Without
 `o.meterProvider(...)`, a meter provider registered with the OpenTelemetry API after start-up is picked up by the next
 measured request.
 
 The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
 answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
 trace, unless it made a span context active itself. An incoming `traceparent` is continued through the propagator the
-SDK registered. A context active around the server is not: a request made inside a span continues it only through its
-headers.
+SDK registered. A context active where the server was called, such as around `app.request()` or where it started
+listening, is not: only an SDK instrumentation's server span is.
 
 ### Switches
 

@@ -58,6 +58,18 @@ export interface RequestHooks<V = Record<never, never>, C = Record<never, never>
 /** The server lifecycle, handed the context of the plugin or application that added the hook. */
 export interface ServerHooks<C = unknown> {
   /**
+   * Runs for every request to the scope's routes, and on the server for requests no route matched too, as soon as its
+   * context exists: before guards, and before the request's frame and request scope open, in the continuation that
+   * handed the server the request. That is where to read what was active when the request arrived, such as an
+   * instrumentation's span, and keep it on `ctx.vars`. Inject nothing request-scoped here: use `ctx`.
+   *
+   * Synchronous and cheap. A throw, a returned promise or an answer such as `ctx.body(...)` fails the request
+   * (`ErrConfiguration` for the last two); the other `onContext` hooks still run, the handler and the request hooks
+   * before it do not, and the error handler answers. Work a returned promise goes on to do is not awaited, and must not
+   * answer the request. A server that has closed answers 503 before any context exists, and runs none.
+   */
+  onContext: (ctx: IContext<Record<never, never>, C>, kit: HTTPSetupContext<C>) => void
+  /**
    * Runs once for each route, after every plugin has registered and before the route serves. It reads the route and
    * may add hooks to it with its `on…` methods, such as `route.onRequest(...)`. Synchronous: a returned promise is
    * refused at start-up.
@@ -105,6 +117,11 @@ export interface RequestHookMethods<V = Record<never, never>, C = Record<never, 
 
 /** One method per server hook point. */
 export interface ServerHookMethods<C = unknown> {
+  /**
+   * Adds a hook that runs for every request to the scope's routes as soon as its context exists. It is synchronous:
+   * see {@link ServerHooks.onContext}.
+   */
+  onContext(fn: ServerHooks<C>['onContext']): this
   /** Adds a hook that runs once for each route, before it serves. It is synchronous: see {@link ServerHooks}. */
   onRoute(fn: ServerHooks<C>['onRoute']): this
   /** Adds a hook that runs once the server is built, before it serves a request. */
@@ -162,6 +179,11 @@ export abstract class HookAdder<C = unknown>
   extends RequestHookAdder<Record<never, never>, C>
   implements ServerHookMethods<C>
 {
+  onContext(fn: ServerHooks<C>['onContext']): this {
+    this[kAddHook]('onContext', fn)
+    return this
+  }
+
   onRoute(fn: ServerHooks<C>['onRoute']): this {
     this[kAddHook]('onRoute', fn)
     return this
