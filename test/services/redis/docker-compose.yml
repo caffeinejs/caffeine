@@ -19,12 +19,13 @@ services:
       retries: 5
   # One-node clusters. A single node owns every slot, and still answers CROSSSLOT to a command whose keys fall in
   # two of them, which is what a cluster-aware client of these has to be tested against. The node announces the
-  # address the host reaches it on, since a cluster client dials what the node announces.
+  # address the host reaches it on, since a cluster client dials what the node announces. Redis refuses to start a
+  # cluster node whose bus runs without TLS unless told the bus port is trusted: it is not published here.
   redis-cluster:
     image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     command: >
       sh -c "redis-server --port 6381 --cluster-enabled yes --cluster-announce-ip 127.0.0.1
-      --cluster-announce-port 6381 --save '' --appendonly no &
+      --cluster-announce-port 6381 --cluster-bus-port-protected-mode no --save '' --appendonly no &
       until redis-cli -p 6381 ping; do sleep 0.2; done;
       redis-cli -p 6381 cluster addslotsrange 0 16383;
       wait"
