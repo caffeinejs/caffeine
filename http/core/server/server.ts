@@ -7,6 +7,7 @@ import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 
 import { stripBasePath } from '../../base_path.js'
 import { ErrWaitUntilClosed, type ServerContext, type TrailerValue } from '../../context.js'
+import type { HTTPSetupContext } from '../../plugin.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
@@ -26,6 +27,7 @@ import {
   runHooks,
   runSendHooks,
   type SendPayload,
+  type ServerHooks,
 } from '../lifecycle/lifecycle.js'
 import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
@@ -75,6 +77,14 @@ export interface RouteStore {
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
   readonly serializerFor: SerializerLookup
+  /** The `onContext` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
+  readonly onContext: readonly ContextHook[]
+}
+
+/** An `onContext` hook, with the kit of the plugin or application that added it. */
+interface ContextHook {
+  readonly fn: ServerHooks['onContext']
+  readonly kit: HTTPSetupContext
 }
 
 export interface HTTPServerInput {
@@ -205,6 +215,7 @@ export class HTTPServer {
       twin: false,
       input: undefined,
       serializerFor: NO_SERIALIZER,
+      onContext: contextHooks(input.levels.root),
     }
     this.routes = this.#register(input.routeGroups, settings)
   }
@@ -297,6 +308,11 @@ export class HTTPServer {
       flight.ctx = current
       const hooks = store.hooks
       flight.hooks = hooks
+
+      // Before the request's frame opens: a hook reads the continuation that handed the server the request.
+      if (store.onContext.length > 0) {
+        failure = runContextHooks(store.onContext, current, failure)
+      }
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
 
@@ -602,6 +618,7 @@ export class HTTPServer {
       }),
       definition: open.definition as RouteDefinition,
       twin: false,
+      onContext: contextHooks(batches.flat()),
     }
   }
 
@@ -1485,8 +1502,52 @@ function queryAfter(url: string, end: number): string {
   return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
 }
 
+// The `onContext` hooks of these batches, in order, each with the kit it was added with.
+function contextHooks(batches: Iterable<HookBatch>): readonly ContextHook[] {
+  const hooks: ContextHook[] = []
+  for (const batch of batches) {
+    for (const fn of batch.onContext) {
+      hooks.push({ fn, kit: batch.kit })
+    }
+  }
+  return hooks
+}
+
+// Runs every hook. The first failure wins: one set before them, then a throw, a returned promise, an answer. An answer
+// is dropped and taken back whatever else the hook did, so the error handler answers instead.
+function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: Error | undefined): Error | undefined {
+  const status = ctx.statusCode
+  let first = failure
+  for (const { fn, kit } of hooks) {
+    let refused: Error | undefined
+    try {
+      const result: unknown = fn(ctx, kit)
+      if (isThenable(result)) {
+        // Observed, so a rejection the hook may still make is not reported as unhandled.
+        Promise.resolve(result).catch(() => undefined)
+        refused = configurationError(
+          'Cannot run an onContext hook: it returned a promise',
+          'Make onContext synchronous: it runs before the request frame opens',
+        )
+      }
+    } catch (err) {
+      refused = asError(err)
+    }
+    if (ctx.sent) {
+      dropped(ctx.payload)
+      ctx.reopen(status)
+      refused ??= configurationError(
+        'Cannot run an onContext hook: it answered the request',
+        'Answer from onRequest or the handler: onContext reads the arrival and sets ctx.vars',
+      )
+    }
+    first ??= refused
+  }
+  return first
+}
+
 // A body that will not go out: a stream is cancelled, so its source stops.
-function dropped(payload: Outgoing): null {
+function dropped(payload: Outgoing | undefined): null {
   if (payload instanceof ReadableStream) {
     void payload.cancel().catch(() => undefined)
   } else if (payload instanceof HeldStream) {

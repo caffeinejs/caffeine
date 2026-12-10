@@ -19,6 +19,7 @@ export class HookBatch {
     onRequestEnd: [],
   }
 
+  readonly onContext: ServerHooks['onContext'][] = []
   readonly onRoute: ServerHooks['onRoute'][] = []
   readonly onReady: ServerHooks['onReady'][] = []
   readonly onClose: ServerHooks['onClose'][] = []

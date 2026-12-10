@@ -83,6 +83,8 @@
     "@arethetypeswrong/cli": "^0.18.5",
     "@fast-check/vitest": "^0.6.1",
     "@modelcontextprotocol/client": "2.4.0",
+    "@opentelemetry/exporter-prometheus": "^0.302.0",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
     "@redis/client": "^6.2.1",
     "@swc/core": "^1.16.22",
     "@types/node": "^26.6.11",
