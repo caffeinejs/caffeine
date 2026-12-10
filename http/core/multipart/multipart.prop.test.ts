@@ -2,7 +2,7 @@ import { fc, it } from '@fast-check/vitest'
 import { afterAll, beforeAll, describe, expect } from 'vitest'
 
 import { createWebApplication } from '../../application.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { fileName } from '../attachment/file_name.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { multipart, multipartBody } from './multipart.js'
@@ -22,7 +22,7 @@ async function entries(form: FormData): Promise<unknown[]> {
   return out
 }
 
-const app = createWebApplication({ adapter: node() })
+const app = createWebApplication({ adapter: adapter() })
   .use(multipart())
   .mount(
     new Router('/form').post('/').handler(async ctx => entries(await multipartBody(ctx).formData())),
@@ -57,7 +57,7 @@ const entry = fc.oneof(
     kind: fc.constant('file' as const),
     name,
     filename: name.filter(filename => fileName(filename) === filename),
-    type: fc.constantFrom('text/plain', 'image/png', 'application/octet-stream'),
+    type: fc.constantFrom('text/csv', 'image/png', 'application/octet-stream'),
     bytes: fc.uint8Array({ maxLength: 2048 }),
   }),
 )
@@ -83,21 +83,23 @@ function send(path: string, list: readonly Entry[]): Promise<Response> {
 }
 
 describe('multipart() (property)', () => {
-  it.prop([form], { numRuns: 50 })(
-    "reads back in order every entry of any FormData the runtime's encoder wrote",
-    async list => {
-      const res = await send('/form', list)
+  describe('over FormData', () => {
+    it.prop([form], { numRuns: 50 })(
+      "reads back in order every entry of any FormData the runtime's encoder wrote",
+      async list => {
+        const res = await send('/form', list)
 
-      expect(res.status).toBe(200)
-      expect(await res.json()).toEqual(
-        list.map(item =>
-          item.kind === 'field'
-            ? [item.name, item.value]
-            : [item.name, item.filename, item.type, item.bytes.byteLength, [...item.bytes]],
-        ),
-      )
-    },
-  )
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual(
+          list.map(item =>
+            item.kind === 'field'
+              ? [item.name, item.value]
+              : [item.name, item.filename, item.type, item.bytes.byteLength, [...item.bytes]],
+          ),
+        )
+      },
+    )
+  })
 
   it.prop([form], { numRuns: 50 })('reads the same parts with parts() as with formData()', async list => {
     const [streamed, buffered] = await Promise.all([send('/parts', list), send('/form', list)])

@@ -187,7 +187,7 @@ const transports = [
   ['over a socket', ((options?: BrewOptions) => brewer<typeof app>(origin, options)) as Connect],
 ] as const
 
-describe.each(transports)('brewer uploading under an expiring token, %s', (_transport, connect) => {
+describe.each(transports)('brewer uploading under an expiring token, %s', (transport, connect) => {
   describe('given a profile form with files', () => {
     // Each encoding of a form draws a boundary of its own: a follow-up that kept the first one's content type would
     // reach the server unreadable.
@@ -263,33 +263,48 @@ describe.each(transports)('brewer uploading under an expiring token, %s', (_tran
   })
 
   describe('given a file that cannot be read again', () => {
-    // A file deleted between the two sends fails the call: it must not go out as an empty upload under its name.
-    it('should reject when the function throws for the follow-up, and store nothing more', async () => {
+    // A file deleted between the two sends fails the call: it must not go out as an empty upload under its name. In
+    // process the failure reaches the route's read, which answers 400, where `fetch` rejects the call over a socket.
+    it('should fail the follow-up when the function throws for it, and store nothing more', async () => {
       const client = connect({ headers: expired, authenticator: oneRound })
+      const gone = new Error('the file is gone')
       let opens = 0
 
-      const failure = await client.files.raw
-        .post({
-          body: () => {
-            if (++opens === 2) {
-              throw new Error('the file is gone')
-            }
-            return new Blob(['first upload']).stream()
-          },
-        })
-        .catch((error: unknown) => error)
+      const sent = client.files.raw.post({
+        body: () => {
+          if (++opens === 2) {
+            throw gone
+          }
+          return new Blob(['first upload']).stream()
+        },
+      })
 
-      expect(failure).toBeInstanceOf(Error)
-      expect(String((failure as Error).message) + String((failure as Error).cause)).toContain('the file is gone')
+      if (transport === 'in process') {
+        expect((await sent).status).toBe(400)
+      } else {
+        const failure = await sent.then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        expect(failure).toBeInstanceOf(TypeError)
+        expect((failure as TypeError).cause).toBe(gone)
+      }
       expect(uploads.map(upload => upload.size)).toEqual(['first upload'.length])
     })
 
-    // A function must open a new stream every time: handing back one already read fails loudly, never empty.
-    it('should reject the follow-up when the function hands back the stream it already read', async () => {
+    // A function must open a new stream every time: handing back one already read fails loudly, never empty. In
+    // process the failure reaches the route's read, which answers 400, where `fetch` rejects the call over a socket.
+    it('should fail the follow-up when the function hands back the stream it already read', async () => {
       const client = connect({ headers: expired, authenticator: oneRound })
       const once = new Blob(['first upload']).stream()
 
-      await expect(client.files.raw.post({ body: () => once })).rejects.toThrow(TypeError)
+      const sent = client.files.raw.post({ body: () => once })
+
+      if (transport === 'in process') {
+        expect((await sent).status).toBe(400)
+      } else {
+        await expect(sent).rejects.toThrow(TypeError)
+      }
       expect(uploads.map(upload => upload.size)).toEqual(['first upload'.length])
     })
   })

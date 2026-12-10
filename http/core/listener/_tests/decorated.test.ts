@@ -16,7 +16,7 @@ import {
   UseGuards,
   type WebApplication,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 /**
  * A controller bound with `@BindTo(...)`: the controller counterpart of `l.mount(...)`, carrying its
@@ -76,7 +76,7 @@ describe('a controller bound with @BindTo', () => {
   })
 
   async function started(): Promise<{ main: string; admin: string }> {
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .listener('admin', l => l.server(() => ({ listen: listener })))
       .server(() => ({ listen: listener }))
 

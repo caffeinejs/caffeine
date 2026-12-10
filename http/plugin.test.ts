@@ -15,7 +15,7 @@ import { describe, it, expect, expectTypeOf } from 'vitest'
 
 import { createWebApplication } from './application.js'
 import { type HTTPPlugin, Router, type HTTPPluginConfigurer, type IContext } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 // A sentinel the feature's configurer binds into the container so a test can prove the feature rode
 // the same `bootstrap()` path as the built-in auth/authz services.
@@ -45,7 +45,7 @@ function probe<C = unknown>(configure?: FeatureConfigurer<ProbeBuilder<C>, C>): 
 describe('WebApplication.install()', () => {
   it('installs the feature and rides the bootstrap path into the container', async () => {
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container }).install(probe(t => t.capture('localhost:9092')))
+    const app = createWebApplication({ adapter: adapter(), container }).install(probe(t => t.capture('localhost:9092')))
 
     await app.bootstrap()
 
@@ -53,7 +53,7 @@ describe('WebApplication.install()', () => {
   })
 
   it('does not add methods to the builder', () => {
-    const app = createWebApplication({ adapter: node() }).install(probe())
+    const app = createWebApplication({ adapter: adapter() }).install(probe())
     // @ts-expect-error features no longer contribute methods
     const missing: unknown = app.probe
     expect(missing).toBeUndefined()
@@ -64,7 +64,7 @@ describe('WebApplication.install()', () => {
     const schema = $t.Object({ nothing: $t.String({ default: '' }) })
     const conf = newConfiguration(schema).source(new EnvConfigSource()).build().config
 
-    const app = createWebApplication({ adapter: node(), container, config: conf }).install(
+    const app = createWebApplication({ adapter: adapter(), container, config: conf }).install(
       probe(t => t.capture('after-config:9092')),
     )
 
@@ -77,7 +77,7 @@ describe('WebApplication.install()', () => {
     const schema = $t.Object({ app: $t.Object({ server: $t.Object({ host: $t.String(), port: $t.Number() }) }) })
     const conf = newConfiguration(schema).source(new EnvConfigSource()).build().config
 
-    const app = createWebApplication({ adapter: node(), config: conf })
+    const app = createWebApplication({ adapter: adapter(), config: conf })
       .install(probe())
       .server(({ config }) => ({ listen: config.app.server }))
 
@@ -89,7 +89,7 @@ describe('WebApplication.use()', () => {
   it('hands a plugin the slot of the request frame, so code outside a hook finds the request being served', async () => {
     let seen = false
     let storage: ContextStorage | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .use(({ server, container }) => {
         const key = server.contextKey
         const store = container.get(ContextStorage)
@@ -290,7 +290,7 @@ describe('WebApplication.use()', () => {
       registered++
     }
     const shared = new Router('/r').use(counting).get('/', () => 'r')
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/a').mount(shared),
       new Router('/b').mount(shared),
     )
@@ -313,7 +313,7 @@ describe('plugin copies', () => {
 
   // Nothing claims to be alone: two routers may each want the same plugin.
   it('allows one plugin on each of two routers', async () => {
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .mount(new Router('/a').use(counted).get('/', () => 'a'))
       .mount(new Router('/b').use(counted).get('/', () => 'b'))
 
@@ -328,7 +328,7 @@ describe('plugin copies', () => {
   // Registering a plugin twice is the user's to decide: both register, and nothing reconciles them.
   it('registers a plugin used twice in one scope once each time', async () => {
     registered = 0
-    const app = createWebApplication({ adapter: node() }).use(counted).use(counted)
+    const app = createWebApplication({ adapter: adapter() }).use(counted).use(counted)
 
     try {
       await app.bootstrap()
@@ -365,7 +365,7 @@ describe('configure callback typing', () => {
   it('types the callback against the application configuration, on either registration', () => {
     const conf = newConfiguration(schema).source(new InlineConfigSource({})).build().config
 
-    createWebApplication({ adapter: node(), config: conf })
+    createWebApplication({ adapter: adapter(), config: conf })
       .install(plain((_b, kit) => expectTypeOf(kit.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
       .use(pluginSide((_b, context) => expectTypeOf(context.config).toEqualTypeOf<ConfigSnapshot<AppConfig>>()))
   })
@@ -374,7 +374,7 @@ describe('configure callback typing', () => {
 /** An application serving `routes`, whose plugin hands out the slot of the request frame and the storage carrying it. */
 function framed(routes: Router<any, any, any, any, any>) {
   const slot = {} as { key: ContextKey<IContext>; store: ContextStorage }
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
     .use(({ server, container }) => {
       slot.key = server.contextKey
       slot.store = container.get(ContextStorage)

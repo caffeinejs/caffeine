@@ -12,7 +12,7 @@ import {
   type RouteDefinition,
   Router,
 } from '../index.js'
-import { node, type NodeAdapter } from '../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 
 // The lifecycle as every application runs it: this file is in the Node and fetch projects alike.
 
@@ -103,7 +103,7 @@ afterEach(async () => {
 })
 
 async function boot(build: (app: App) => unknown): Promise<App> {
-  app = createWebApplication({ adapter: node() })
+  app = createWebApplication({ adapter: adapter() })
   build(app)
   await app.bootstrap()
   return app

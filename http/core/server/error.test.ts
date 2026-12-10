@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import type { IContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
-import { node, type NodeAdapter } from '../../platform/node.testkit.js'
+import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
 import type { ActionResult } from '../../response.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTP, ErrHTTPConflict, ErrHTTPForbidden } from '../error/http.js'
@@ -221,7 +221,7 @@ describe('a request that fails its schema, on the Node application', () => {
   }
 
   beforeAll(async () => {
-    served = createWebApplication({ adapter: node() }).mount(
+    served = createWebApplication({ adapter: adapter() }).mount(
       new Router('/slots')
         .post('/body', { body: $t.Object({ a: $t.Integer() }) }, () => ({ ok: true }))
         .get('/query', { querystring: $t.Object({ a: $t.Integer() }) }, () => ({ ok: true }))
@@ -375,7 +375,7 @@ describe('a request that fails its schema, on the Node application', () => {
       title: 'Request validation failed',
       code: 'ERR_REQUEST_INVALID',
     }
-    const typed = createWebApplication({ adapter: node() })
+    const typed = createWebApplication({ adapter: adapter() })
       .errorHandling(e =>
         e.validation({ type: configured.type, title: configured.title }).validation({ code: configured.code }),
       )

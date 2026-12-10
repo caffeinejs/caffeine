@@ -14,7 +14,7 @@ import {
   Router,
   ActionResult,
 } from './index.js'
-import { node } from './platform/node.testkit.js'
+import { adapter } from './platform/adapter.testkit.js'
 
 // A custom response kind with NO view involvement: it renders itself through the platform-neutral
 // Context API alone. Proves the adapter dispatches any ResponseResult subclass, not just ViewResult, and
@@ -66,7 +66,7 @@ void [CustomController]
 
 describe('custom ResponseResult dispatch', () => {
   async function buildApp() {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e => e.globalHandlers(CustomErrorHandler))
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e => e.globalHandlers(CustomErrorHandler))
     await app.bootstrap()
     return app
   }
@@ -182,7 +182,7 @@ describe('number, boolean and null results', () => {
 
   void [ScalarController]
 
-  const app = createWebApplication({ adapter: node() })
+  const app = createWebApplication({ adapter: adapter() })
 
   beforeAll(async () => {
     await app.bootstrap()
@@ -229,7 +229,7 @@ describe('ResponderKit', () => {
   }
 
   it("hands a Responder the application's bindings", async () => {
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/kit').get('/').handler(() => new GreetingResult()),
     )
     app.container.bind(kGreeting, t => t.toValue('hello'))
@@ -252,7 +252,7 @@ describe('ResponderKit', () => {
         return 'replacing'
       }
     }
-    const app = createWebApplication({ adapter: node() }).mount(
+    const app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/kit')
         .get('/')
         .handler(() => new GreetingResult())
@@ -271,7 +271,7 @@ describe('ResponderKit', () => {
   })
 
   it('hands it the bindings on a request no route matched', async () => {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e => e.globalHandlers(NotFoundGreeting))
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e => e.globalHandlers(NotFoundGreeting))
     app.container.bind(kGreeting, t => t.toValue('hello'))
     await app.bootstrap()
 
@@ -280,5 +280,63 @@ describe('ResponderKit', () => {
     expect(res.status).toBe(404)
     expect(await res.text()).toBe('hello')
     await app.close()
+  })
+
+  describe('closing', () => {
+    class HeldResult extends Responder {
+      respond(ctx: IContext, kit: ResponderKit): ActionResult {
+        ctx.header('content-type', 'text/plain')
+        let onClosing: (() => void) | undefined
+        return new ReadableStream<string>({
+          start(controller) {
+            onClosing = () => controller.close()
+            controller.enqueue(String(kit.closing.aborted))
+            kit.closing.addEventListener('abort', onClosing, { once: true })
+          },
+          cancel() {
+            if (onClosing !== undefined) {
+              kit.closing.removeEventListener('abort', onClosing)
+            }
+          },
+        })
+      }
+    }
+
+    function held() {
+      return createWebApplication({ adapter: adapter() })
+        .mount(new Router('/held').get('/').handler(() => new HeldResult()))
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+    }
+
+    it('hands a responder a closing signal that is not aborted while the application serves', async () => {
+      const app = held()
+      await app.run()
+
+      const res = await fetch(`${app.address!.origin}/held`)
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+      const first = await reader.read()
+      await reader.cancel()
+      await app.close()
+
+      expect(first).toEqual({ done: false, value: 'false' })
+    })
+
+    it(
+      'aborts the closing signal when the application closes, so a held answer ends and close() resolves',
+      { timeout: 10_000 },
+      async () => {
+        const app = held()
+        await app.run()
+
+        const res = await fetch(`${app.address!.origin}/held`)
+        const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
+        await reader.read()
+        const pending = reader.read()
+        const closed = app.close()
+
+        expect(await pending).toEqual({ done: true, value: undefined })
+        await expect(closed).resolves.toBeUndefined()
+      },
+    )
   })
 })

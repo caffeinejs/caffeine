@@ -1,6 +1,7 @@
 import { Console } from 'node:console'
 import { generateKeyPairSync } from 'node:crypto'
-import { PassThrough } from 'node:stream'
+import { once } from 'node:events'
+import { PassThrough, type Readable } from 'node:stream'
 import { createSecureContext } from 'node:tls'
 import { inspect } from 'node:util'
 
@@ -11,6 +12,7 @@ import {
   Admin,
   AuthenticationError,
   Consumer,
+  MessagesStream,
   MultipleErrors,
   NetworkError,
   ProtocolError,
@@ -63,7 +65,10 @@ const config = resolve()
 
 // The real library consumer, with only its `consume` watched: what matters is the options the adapter hands it.
 const consumeWith = async (autocommit: boolean | number) => {
-  const consume = vi.spyOn(Consumer.prototype, 'consume').mockResolvedValue({} as never)
+  const consume = vi
+    .spyOn(Consumer.prototype, 'consume')
+    .mockImplementation(((_options: unknown, callback: (error: null, stream: object) => void) =>
+      callback(null, {})) as never)
   const client = defaultKafkaClients.createConsumer(config, 'clients-test')
   try {
     await client.consume({ topics: ['t'], autocommit, fallbackMode: 'earliest' })
@@ -81,13 +86,16 @@ describe('defaultKafkaClients consumer', () => {
   it('hands the library a whole-millisecond autocommit interval, rounded up', async () => {
     const consume = await consumeWith(100.5 * Millisecond)
 
-    expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ autocommit: 101 }))
+    expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ autocommit: 101 }), expect.any(Function))
   })
 
   it('hands the library a boolean autocommit as given', async () => {
     const consume = await consumeWith(false)
 
-    expect(consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ autocommit: false }))
+    expect(consume).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ autocommit: false }),
+      expect.any(Function),
+    )
   })
 
   it('starts the library lag monitoring on the topics, with a whole-millisecond interval rounded up', () => {
@@ -120,6 +128,31 @@ describe('defaultKafkaClients consumer', () => {
 
     const [options] = consume.mock.calls[0] as [{ deserializers: Record<string, unknown> }]
     expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
+  })
+
+  it('ends without an error the stream of a consumer closed while it joined its group', async () => {
+    // The library's race: a stop closes the consumer during its group join, and the join still hands over a stream.
+    vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (
+      this: Consumer,
+      options: unknown,
+      callback?: (error: Error | null, stream: unknown) => void,
+    ) {
+      void this.close(true)
+      const stream = new MessagesStream(this, options as never)
+      if (callback === undefined) {
+        return Promise.resolve(stream)
+      }
+      callback(null, stream)
+      return undefined
+    } as never)
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+
+    const stream = (await client.consume({ topics: ['t'], fallbackMode: 'earliest' })) as unknown as Readable
+    if (!stream.closed) {
+      await once(stream, 'close')
+    }
+
+    expect(stream.errored).toBe(null)
   })
 })
 

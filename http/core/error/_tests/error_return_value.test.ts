@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
 import { Catch, type ActionResult, type IContext, Controller, ErrorHandler, Get } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 
 // Error handlers, like controller handlers, may RETURN a value the framework finalizes: a plain object
 // serializes as JSON, and a handler that responds via ctx (returning void) is unchanged.
@@ -42,7 +42,7 @@ void [ErrReturnController]
 
 describe('error handler return values', () => {
   it('serializes a returned object as JSON', async () => {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e =>
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e =>
       e.globalHandlers(ReturnJsonHandler, ReturnVoidHandler),
     )
     await app.bootstrap()
@@ -55,7 +55,7 @@ describe('error handler return values', () => {
   })
 
   it('leaves a ctx-based (void-returning) handler unchanged', async () => {
-    const app = createWebApplication({ adapter: node() }).errorHandling(e =>
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e =>
       e.globalHandlers(ReturnJsonHandler, ReturnVoidHandler),
     )
     await app.bootstrap()

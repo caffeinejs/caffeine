@@ -198,7 +198,22 @@ export const defaultKafkaClients: KafkaClients = {
             headerValue: headerValueDeserializer,
           },
         }
-        return (await consumer.consume(consumeOptions as never)) as unknown as ConsumerStream
+        // A consumer closed while it joins its group still hands over a stream, whose first offset lookup then fails
+        // before anyone can listen for its error. Closed in the callback, before that lookup runs, the stream just ends.
+        return new Promise<ConsumerStream>((resolve, reject) => {
+          consumer.consume(consumeOptions as never, (error, created) => {
+            if (error) {
+              reject(error)
+              return
+            }
+            const stream = created as unknown as ConsumerStream
+            if (consumer.closed) {
+              stream.close().then(() => resolve(stream), reject)
+            } else {
+              resolve(stream)
+            }
+          })
+        })
       },
       close(force?: boolean): Promise<void> {
         return consumer.close(force)

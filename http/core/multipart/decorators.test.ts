@@ -6,7 +6,7 @@ import type { IContext } from '../../context.js'
 import { Controller } from '../../decorators/controller.js'
 import { Args, Body } from '../../decorators/index.js'
 import { Get, Post } from '../../decorators/verbs.js'
-import { node } from '../../platform/node.testkit.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { $p } from '../routing/picker.js'
 import { Multipart } from './decorators.js'
@@ -31,7 +31,7 @@ function upload(parts: readonly RawPart[]): RequestInit {
 }
 
 async function serve() {
-  const built = createWebApplication({ adapter: node(), container: new CaffeineIoC() }).use(multipart())
+  const built = createWebApplication({ adapter: adapter(), container: new CaffeineIoC() }).use(multipart())
   app = built
   await built.bootstrap()
   return built

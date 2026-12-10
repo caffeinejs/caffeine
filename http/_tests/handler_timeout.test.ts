@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, type HTTPPlugin, Responder, Router } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * A handler that outlives its timeout is answered with a 503. An `onSend` hook that is asynchronous — a
@@ -72,7 +72,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() })
+      const app = createWebApplication({ adapter: adapter() })
         .server(() => ({ handlerTimeout: 30 * Millisecond }))
         .use(slowSend(runs))
       close = () => app.close()
@@ -102,7 +102,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
+      const app = createWebApplication({ adapter: adapter() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -130,7 +130,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
+      const app = createWebApplication({ adapter: adapter() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -155,7 +155,7 @@ describe('a handler that outlives its timeout', () => {
 
     const runs = { n: 0 }
     await sendsOnce(async () => {
-      const app = createWebApplication({ adapter: node() }).use(slowSend(runs)).mount(timed)
+      const app = createWebApplication({ adapter: adapter() }).use(slowSend(runs)).mount(timed)
       close = () => app.close()
       await app.bootstrap()
 
@@ -176,7 +176,7 @@ describe('a route timeout that is not a whole number of milliseconds', () => {
       .timeout(1 * Second + 0.5 * Millisecond)
       .handler(() => 'ok')
 
-    const app = createWebApplication({ adapter: node() }).mount(timed)
+    const app = createWebApplication({ adapter: adapter() }).mount(timed)
     try {
       await app.bootstrap()
 
@@ -225,7 +225,7 @@ describe('a Responder that rejects after its handler timed out', () => {
         const failing = new Failing()
         return resolved ? Promise.resolve(failing) : failing
       })
-    const app = createWebApplication({ adapter: node() }).use(plugin).mount(timed)
+    const app = createWebApplication({ adapter: adapter() }).use(plugin).mount(timed)
 
     try {
       await app.bootstrap()

@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
 import { describe, expect, it } from 'vitest'
 
+import { on } from '../../platform/runtime.testkit.js'
 import { ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
 import { MultipartBody, type MultipartFile, type MultipartLimits, type MultipartPart } from './body.js'
 import {
@@ -322,7 +323,10 @@ describe('MultipartBody.formData()', () => {
     expect(new Uint8Array(await doc.arrayBuffer())).toEqual(bytes)
     expect([...form.keys()]).toEqual(['a', 'f', 'b'])
     expect(form.get('b')).toBe('2')
-    expect(await body.file('f')).toBe(doc)
+    // The same entry, compared by what it holds: Bun's `FormData.get()` hands out a new `File` on every call.
+    const picked = await body.file('f')
+    expect(picked?.name).toBe('f.bin')
+    expect(new Uint8Array(await picked!.arrayBuffer())).toEqual(bytes)
   })
 
   it('reads an empty form', async () => {
@@ -475,26 +479,32 @@ describe('MultipartBody charsets', () => {
     expect(form.get('b')).toBe('\uFEFFx')
   })
 
-  it("reads the same fields as the runtime's own Request.formData() on the same bytes", async () => {
-    const parts = [
-      field('_charset_', 'windows-1252'),
-      field('caption', 'café'),
-      latin1('latin'),
-      { headers: ['Content-Disposition: form-data; name="bad"'], body: new Uint8Array([0xff, 0xfe, 0x41]) },
-      field('bom', '\uFEFFx'),
-      {
-        headers: ['Content-Disposition: form-data; name="unknown"', 'Content-Type: text/plain; charset=x-unknown'],
-        body: 'v',
-      },
-    ]
-    const native = await new Request('http://localhost/', {
-      method: 'POST',
-      headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
-      body: encode(parts, BOUNDARY),
-    }).formData()
+  // Held on Bun: its `Request.formData()` strips a leading BOM from a field value, where the Fetch multipart parser
+  // decodes UTF-8 without BOM handling and keeps U+FEFF.
+  it(
+    "reads the same fields as the runtime's own Request.formData() on the same bytes",
+    { fails: on('bun') },
+    async () => {
+      const parts = [
+        field('_charset_', 'windows-1252'),
+        field('caption', 'café'),
+        latin1('latin'),
+        { headers: ['Content-Disposition: form-data; name="bad"'], body: new Uint8Array([0xff, 0xfe, 0x41]) },
+        field('bom', '\uFEFFx'),
+        {
+          headers: ['Content-Disposition: form-data; name="unknown"', 'Content-Type: text/plain; charset=x-unknown'],
+          body: 'v',
+        },
+      ]
+      const native = await new Request('http://localhost/', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+        body: encode(parts, BOUNDARY),
+      }).formData()
 
-    expect([...(await bodyOf(parts).body.formData()).entries()]).toEqual([...native.entries()])
-  })
+      expect([...(await bodyOf(parts).body.formData()).entries()]).toEqual([...native.entries()])
+    },
+  )
 })
 
 describe('MultipartBody limits', () => {

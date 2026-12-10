@@ -1,6 +1,14 @@
-import { createWebApplication, ErrConfiguration, Router, type WebApplication } from '@caffeinejs/http'
+import {
+  createWebApplication,
+  ErrConfiguration,
+  ErrHTTPServiceUnavailable,
+  Router,
+  type WebApplication,
+} from '@caffeinejs/http'
+import { decompression } from '@caffeinejs/http/compress'
 import { Byte } from '@caffeinejs/std/bytes'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Millisecond } from '@caffeinejs/std/duration'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { bun } from './bun.js'
 import type { BunServeOptions, BunServer } from './runtime.js'
@@ -41,6 +49,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   delete (globalThis as { Bun?: unknown }).Bun
 })
 
@@ -166,5 +175,227 @@ describe('BunHostedServer', () => {
     } finally {
       await app.close()
     }
+  })
+
+  it('stops Bun with its connections cut before it fails the requests still in flight', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = new Promise<never>(() => undefined)
+    const app = createWebApplication({ adapter: bun() })
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+      .mount(
+        new Router('/slow').get('/').handler(() => {
+          started.resolve()
+          return held
+        }),
+      )
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const events: unknown[] = []
+    stop = closeActiveConnections => {
+      events.push(['stop', closeActiveConnections])
+      return Promise.resolve()
+    }
+    const outcome = Promise.resolve(fake.options().fetch(new Request('http://127.0.0.1:4000/slow'), fake.server)).then(
+      () => void events.push('fulfilled'),
+      (err: unknown) => {
+        events.push('rejected')
+        return err
+      },
+    )
+    await started.promise
+
+    const closing = app.close().catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(200 * Millisecond)
+    await closing
+
+    expect(await outcome).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    const stopped = events.findIndex(event => Array.isArray(event) && event[0] === 'stop' && event[1] === true)
+    expect(stopped).not.toBe(-1)
+    expect(stopped).toBeLessThan(events.indexOf('rejected'))
+    expect(events).not.toContain('fulfilled')
+  })
+
+  describe('a refused body', () => {
+    async function serving(): Promise<WebApplication<unknown, unknown>> {
+      const app = createWebApplication({ adapter: bun() })
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+        .mount(
+          new Router('/up')
+            .post('/')
+            .bodyLimit(10 * Byte)
+            .handler(ctx => String(ctx.req.body())),
+        )
+      await app.run()
+      return app
+    }
+
+    const streamed = (size: number): Request =>
+      new Request('http://127.0.0.1:4000/up', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              controller.enqueue(new Uint8Array(size))
+              controller.close()
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' })
+
+    it('closes the connection after refusing a body declared over the limit', async () => {
+      const app = await serving()
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain', 'content-length': '100' },
+            body: 'x'.repeat(100),
+          }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(413)
+        expect(res.headers.get('connection')).toBe('close')
+      } finally {
+        await app.close()
+      }
+    })
+
+    it('closes the connection after cutting a body of no declared length at the limit', async () => {
+      const app = await serving()
+
+      try {
+        const res = await fake.options().fetch(streamed(100), fake.server)
+
+        expect(res.status).toBe(413)
+        expect(res.headers.get('connection')).toBe('close')
+      } finally {
+        await app.close()
+      }
+    })
+
+    // Only a body the server refused closes the connection: one the client cut short is a failed read, not a refusal.
+    it('answers 400 to a body that fails part-way, and leaves the connection open', async () => {
+      const app = await serving()
+      let sent = false
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain' },
+            body: new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  if (sent) {
+                    controller.error(new Error('the client went away'))
+                  } else {
+                    sent = true
+                    controller.enqueue(new Uint8Array(3))
+                  }
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            duplex: 'half',
+          } as RequestInit & { duplex: 'half' }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(400)
+        expect(res.headers.get('connection')).toBe(null)
+      } finally {
+        await app.close()
+      }
+    })
+
+    // The route's cancel has not travelled through the body's streams when it answers: the body is refused by then.
+    it('closes the connection after a route cancels its body and answers at once', async () => {
+      const app = createWebApplication({ adapter: bun() })
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+        .mount(
+          new Router('/up')
+            .post('/')
+            .body('stream')
+            .handler(ctx => {
+              void (ctx.req.body() as ReadableStream<Uint8Array>).cancel()
+              return 'ok'
+            }),
+        )
+      await app.run()
+
+      try {
+        const res = await fake.options().fetch(streamed(5), fake.server)
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('connection')).toBe('close')
+      } finally {
+        await app.close()
+      }
+    })
+
+    it('closes the connection after a route reads a body whose coding is malformed', async () => {
+      const app = createWebApplication({ adapter: bun() })
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+        .use(decompression())
+        .mount(
+          new Router('/up')
+            .post('/')
+            .body('stream')
+            .handler(async ctx => new Uint8Array(await new Response(ctx.req.body() as ReadableStream).arrayBuffer())),
+        )
+      await app.run()
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'application/octet-stream', 'content-encoding': 'gzip' },
+            body: new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  controller.enqueue(new TextEncoder().encode('not gzip at all'))
+                  controller.close()
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            duplex: 'half',
+          } as RequestInit & { duplex: 'half' }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(400)
+        expect(res.headers.get('connection')).toBe('close')
+      } finally {
+        await app.close()
+      }
+    })
+
+    it('keeps the connection after a body read whole', async () => {
+      const app = await serving()
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain' },
+            body: 'x'.repeat(5),
+          }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(200)
+        expect(res.headers.get('connection')).toBe(null)
+      } finally {
+        await app.close()
+      }
+    })
   })
 })

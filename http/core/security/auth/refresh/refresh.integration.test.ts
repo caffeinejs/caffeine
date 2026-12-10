@@ -22,7 +22,7 @@ import {
   $p,
   Authentication,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 const SECRET = 'a-very-long-test-secret-key-32-bytes!'
 const ISSUER = 'https://test.example.com'
@@ -117,7 +117,7 @@ async function buildApp() {
   const container = new CaffeineIoC()
   const store = new InMemoryRefreshStore()
   container.bind(RefreshTokenStore, t => t.toValue(store))
-  const builder = createWebApplication({ adapter: node(), container })
+  const builder = createWebApplication({ adapter: adapter(), container })
   builder
     .install(
       Authentication(a =>

@@ -13,7 +13,7 @@ import { healthProbes } from '../core/health/index.js'
 import { Router, type AnyRouter } from '../core/routing/programmatic/programmatic.js'
 import { Controller, Get, Use } from '../decorators/index.js'
 import { type HTTPPlugin, type WebApplication } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 import type { HTTPSetupContext } from '../plugin.js'
 
 /**
@@ -56,7 +56,7 @@ describe('plugin registration', () => {
   it('registers plugins in the order .use() was written', async () => {
     const log: string[] = []
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .use(stamping('third', 'x-third', log))
       .use(stamping('first', 'x-first', log))
       .use(stamping('second', 'x-second', log))
@@ -80,8 +80,8 @@ describe('plugin registration', () => {
     })
     const reading: HTTPPlugin = context => marking('x-greeting', context.container.get(kGreeting))(context)
 
-    const before = createWebApplication({ adapter: node() }).install(greeting()).use(reading)
-    const after = createWebApplication({ adapter: node() }).use(reading).install(greeting())
+    const before = createWebApplication({ adapter: adapter() }).install(greeting()).use(reading)
+    const after = createWebApplication({ adapter: adapter() }).use(reading).install(greeting())
 
     try {
       await before.bootstrap()
@@ -99,7 +99,7 @@ describe('plugin registration', () => {
   it('answers hasFeature on the setup context handed to factories', async () => {
     let seen: boolean[] = []
 
-    app = createWebApplication({ adapter: node() }).use(context => {
+    app = createWebApplication({ adapter: adapter() }).use(context => {
       seen = [context.hasFeature('cookie'), context.hasFeature('nope')]
     })
 
@@ -115,7 +115,7 @@ describe('plugin registration', () => {
     const custom: Logger = { ...newNoopLogger() }
     const seen: { first?: HTTPSetupContext; second?: HTTPSetupContext } = {}
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .logger(b => b.use(custom))
       .use(context => {
         seen.first = context
@@ -141,7 +141,7 @@ describe('plugin registration', () => {
 
     const factory: HTTPPlugin = context => marking('x-greeting', context.container.get(kGreeting))(context)
 
-    app = createWebApplication({ adapter: node(), container }).use(factory)
+    app = createWebApplication({ adapter: adapter(), container }).use(factory)
 
     await expect(app.bootstrap()).resolves.not.toThrow()
 
@@ -160,7 +160,7 @@ describe('plugin registration', () => {
       return stamping('awaiting', 'x-awaiting', log)
     }
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .use(stamping('before', 'x-before', log))
       .use(async context => {
         const plugin = await awaiting()
@@ -185,7 +185,7 @@ describe('plugin registration', () => {
     }
     void [HeadSlotController]
 
-    app = createWebApplication({ adapter: node() }).use(stamping('stamp', 'x-stamp'))
+    app = createWebApplication({ adapter: adapter() }).use(stamping('stamp', 'x-stamp'))
 
     await app.bootstrap()
 
@@ -199,7 +199,7 @@ describe('plugin registration', () => {
   // The tail slot: the not-found answer is contributed last, so it sees whatever the plugins decorated the
   // server with and still answers a URL no route matched.
   it('answers an unmatched URL from the not-found handler registered after every plugin', async () => {
-    app = createWebApplication({ adapter: node() }).use(stamping('stamp', 'x-stamp'))
+    app = createWebApplication({ adapter: adapter() }).use(stamping('stamp', 'x-stamp'))
 
     await app.bootstrap()
 
@@ -222,7 +222,7 @@ describe('scoped plugin registration', () => {
   // A router's plugins register on the server it is mounted on, after that server's own: they may rely on them.
   it("registers a router's plugins after the server's own", async () => {
     const log: string[] = []
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .use(stamping('server', 'x-server', log))
       .mount(new Router('/order').use(stamping('router', 'x-router', log)).get('/', () => ({ ok: true })))
     await app.bootstrap()
@@ -235,7 +235,7 @@ describe('scoped plugin registration', () => {
     const empty = new Router('/empty').use(({ server }) => {
       server.mount(new Router('/inner').get('/', () => ({ inner: true })))
     })
-    app = createWebApplication({ adapter: node() }).mount(empty)
+    app = createWebApplication({ adapter: adapter() }).mount(empty)
     await app.bootstrap()
 
     const res = await app.request('/empty/inner')
@@ -248,7 +248,7 @@ describe('scoped plugin registration', () => {
     const api = new Router('/api').use(({ server }) => {
       server.mount(child)
     })
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
       .use(({ server }) => {
         server.mount(api)
       })
@@ -270,7 +270,7 @@ describe('scoped plugin registration', () => {
         })
       })
       .get('/', () => ({ ok: true }))
-    app = createWebApplication({ adapter: node() }).mount(router)
+    app = createWebApplication({ adapter: adapter() }).mount(router)
     await app.bootstrap()
 
     expect(seen).toEqual(['/admin'])
@@ -283,7 +283,7 @@ describe('scoped plugin registration', () => {
       server.onReady(() => void seen.push('ready'))
       server.onClose(() => void seen.push('close'))
     })
-    const built = createWebApplication({ adapter: node() }).mount(empty)
+    const built = createWebApplication({ adapter: adapter() }).mount(empty)
     await built.bootstrap()
     await built.close()
 
@@ -298,7 +298,7 @@ describe('scoped plugin registration', () => {
         registered++
       })
       .get('/', () => ({ ok: true }))
-    app = createWebApplication({ adapter: node() }).mount(
+    app = createWebApplication({ adapter: adapter() }).mount(
       new Router('/api').config(version('1.0.0')).mount(child),
       new Router('/api').config(version('2.0.0')).mount(child),
     )
@@ -327,7 +327,7 @@ describe('scoped plugin registration', () => {
       })
       .get('/', () => ({ pets: true }))
       .mount(new Router('/kids').get('/', () => ({ kids: true })))
-    app = createWebApplication({ adapter: node() }).mount(new Router('/api').mount(prefixed))
+    app = createWebApplication({ adapter: adapter() }).mount(new Router('/api').mount(prefixed))
     await app.bootstrap()
 
     expect(seen).toEqual([at])
@@ -351,7 +351,7 @@ describe('scoped plugin registration', () => {
         seen.push(server.prefix)
       })
       .get('/', () => ({ things: true }))
-    app = createWebApplication({ adapter: node() }).mount(mount(child))
+    app = createWebApplication({ adapter: adapter() }).mount(mount(child))
     await app.bootstrap()
 
     expect([seen, (await app.request('/api/external/v1/things')).status]).toEqual([['/api/external/v1/things'], 200])
@@ -369,7 +369,7 @@ describe('scoped plugin registration', () => {
         server.mount(new Router('/extra').get('/', () => ({ extra: true })))
       })
       .get('/', () => ({ child: true }))
-    app = createWebApplication({ adapter: node() }).mount(new Router().mount('/api/', child))
+    app = createWebApplication({ adapter: adapter() }).mount(new Router().mount('/api/', child))
     await app.bootstrap()
 
     expect([seen, (await app.request('/api/child')).status, (await app.request('/api/child/extra')).status]).toEqual([
@@ -390,7 +390,7 @@ describe('scoped plugin registration', () => {
         server.mount(new Router('/child').get('/', () => ({ child: true })))
       })
       .get('/', () => ({ parent: true }))
-    app = createWebApplication({ adapter: node() }).mount(parent)
+    app = createWebApplication({ adapter: adapter() }).mount(parent)
     await app.bootstrap()
 
     expect([calls, (await app.request('/conf/child')).status]).toEqual([1, 200])
@@ -404,7 +404,7 @@ describe('scoped plugin registration', () => {
     // Mounted next to a plugin-scoped router all the same.
     const orders = new Router('/scoped-orders').get('/', () => ({ ok: true }))
 
-    app = createWebApplication({ adapter: node() }).mount(pets, orders)
+    app = createWebApplication({ adapter: adapter() }).mount(pets, orders)
 
     await app.bootstrap()
 
@@ -419,7 +419,7 @@ describe('scoped plugin registration', () => {
 
     shop.group('/items', items => items.get('/', () => ({ ok: true })))
 
-    app = createWebApplication({ adapter: node() }).mount(shop)
+    app = createWebApplication({ adapter: adapter() }).mount(shop)
 
     await app.bootstrap()
 
@@ -446,7 +446,7 @@ describe('scoped plugin registration', () => {
     }
     void [AdminController, PublicController]
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
 
     await app.bootstrap()
 
@@ -470,7 +470,7 @@ describe('scoped plugin registration', () => {
     }
     void StackedController
 
-    app = createWebApplication({ adapter: node() })
+    app = createWebApplication({ adapter: adapter() })
 
     await app.bootstrap()
 
@@ -490,7 +490,7 @@ describe('scoped plugin registration', () => {
       log.push('twice')
     }
 
-    app = createWebApplication({ adapter: node() }).use(twice).use(twice)
+    app = createWebApplication({ adapter: adapter() }).use(twice).use(twice)
 
     await app.bootstrap()
 
@@ -504,7 +504,7 @@ describe('scoped plugin registration', () => {
       .use(stamping('twice-group', 'x-second'))
       .get('/', () => ({ ok: true }))
 
-    app = createWebApplication({ adapter: node() }).mount(twice)
+    app = createWebApplication({ adapter: adapter() }).mount(twice)
     await app.bootstrap()
 
     const res = await app.request('/twice-group')
@@ -517,7 +517,7 @@ describe('scoped plugin registration', () => {
       .use(stamping('inst-orders', 'x-inst-orders'))
       .get('/', () => ({ ok: true }))
 
-    app = createWebApplication({ adapter: node() }).mount(pets, orders)
+    app = createWebApplication({ adapter: adapter() }).mount(pets, orders)
 
     await app.bootstrap()
 
@@ -554,7 +554,7 @@ describe('a plugin typed against the application configuration', () => {
 
     const pets = new Router('/typed').get('/', () => ({ ok: true }))
 
-    app = createWebApplication({ adapter: node(), config: conf })
+    app = createWebApplication({ adapter: adapter(), config: conf })
       .use(healthProbes((h, { config }) => h.config(config.health)))
       .use(context => marking(context.config.security.header)(context))
       .mount(pets)

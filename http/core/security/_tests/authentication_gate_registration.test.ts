@@ -13,7 +13,7 @@ import {
   Principal,
   Router,
 } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { authentication } from '../security.js'
 
 /**
@@ -58,7 +58,7 @@ function schemes() {
 
 describe('gate registration', () => {
   it('refuses a gate whose feature was never installed, at bootstrap', async () => {
-    const app = createWebApplication({ adapter: node() }).use(authentication())
+    const app = createWebApplication({ adapter: adapter() }).use(authentication())
 
     await expect(app.bootstrap()).rejects.toMatchObject({
       code: 'ERR_FEATURE_NOT_INSTALLED',
@@ -68,7 +68,7 @@ describe('gate registration', () => {
 
   it('refuses a gate default scheme nothing registered, at bootstrap', async () => {
     const { a } = schemes()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication(g => g.defaultScheme('Missing')))
 
@@ -78,7 +78,7 @@ describe('gate registration', () => {
   // Both register, as any plugin does twice; a route both would authenticate is what is refused.
   it('refuses two root gates under the default label over a route', async () => {
     const { a } = schemes()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication())
       .use(authentication())
@@ -93,7 +93,7 @@ describe('gate registration', () => {
     const { a } = schemes()
     const guarded = new Router('/dup-scoped').use(authentication()).get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(authentication())
       .mount(guarded)
@@ -111,7 +111,7 @@ describe('gate registration', () => {
       .use(authentication(g => g.name('admin').defaultScheme('B')))
       .get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).addStrategy('B', b).default('A')))
       .install(Authorization(z => z.requireAuthenticatedByDefault()))
       .use(authentication())
@@ -151,7 +151,7 @@ describe('gate registration', () => {
       .authorize()
       .get('/', () => ({ ok: true }))
 
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .mount(open, gated)
 
@@ -172,7 +172,7 @@ describe('gate registration', () => {
     const open = new Router('/feature-no-gate').get('/', () => ({ ok: true }))
 
     let has: boolean | undefined
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(auth => auth.addStrategy('A', a).default('A')))
       .use(context => {
         has = context.hasFeature('auth')

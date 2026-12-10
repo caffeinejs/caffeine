@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
 import { Controller, Get, Version } from '../index.js'
-import { node } from '../platform/node.testkit.js'
+import { adapter } from '../platform/adapter.testkit.js'
 
 /**
  * `@Version` on a decorated controller must compile to the same `version` constraint a programmatic
@@ -32,7 +32,7 @@ describe('API versioning — decorated controllers', () => {
     }
 
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
     await app.bootstrap()
 
     expect(await (await app.request('/pets', { headers: { 'accept-version': '1.x' } })).json()).toEqual({ v: 1 })
@@ -59,7 +59,7 @@ describe('API versioning — decorated controllers', () => {
     }
 
     const container = new CaffeineIoC()
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
     await app.bootstrap()
 
     expect(await (await app.request('/catalog/item', { headers: { 'accept-version': '1.x' } })).json()).toEqual({

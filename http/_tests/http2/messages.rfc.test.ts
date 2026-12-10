@@ -13,7 +13,7 @@ import {
   type ErrorHandler,
   type IContext,
 } from '../../index.js'
-import { ADAPTER } from '../../platform/node.testkit.js'
+import { on } from '../../platform/runtime.testkit.js'
 import { closeAll, exchange, open } from './client.js'
 import { answerFrames, closeAllRaw, Flag, FrameType, RawSession, requestFields, streamFrames } from './frames.js'
 import { serveHTTP2, TRANSPORTS, type Served } from './serve.js'
@@ -135,7 +135,7 @@ describe.each(TRANSPORTS)('RFC 9110 §15.3.5, §15.4.5 and §15.3.6 responses wi
   })
 
   // Skipped on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-01: Bun's node:http2 client reports a content-length the server did not send
-  it.skipIf(ADAPTER === 'bun')('answers 204 with no content-length', async () => {
+  it.skipIf(on('bun'))('answers 204 with no content-length', async () => {
     const answer = await get('/no-content')
 
     expect(answer.status).toBe(204)
@@ -325,7 +325,7 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
   })
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-06. A release that fixes it turns this red: drop the flag then.
-  it.each(unread())('answers %s with no 100', { fails: ADAPTER === 'bun' }, async (_, headers, body) => {
+  it.each(unread())('answers %s with no 100', { fails: on('bun') }, async (_, headers, body) => {
     const answer = await exchangeAfterContinue(open(served), headers, body)
 
     expect(answer.events).toEqual(['response'])
@@ -345,7 +345,7 @@ describe.each(TRANSPORTS)('RFC 9110 §10.1.1 Expect: 100-continue over HTTP/2 (R
   })
 
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-06. A release that fixes it turns this red: drop the flag then.
-  it('sends no 100 while the onRequest hook runs, before the body is read', { fails: ADAPTER === 'bun' }, async () => {
+  it('sends no 100 while the onRequest hook runs, before the body is read', { fails: on('bun') }, async () => {
     started = Promise.withResolvers<void>()
     held = Promise.withResolvers<void>()
     const session = open(served)
@@ -504,7 +504,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
   // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-05. A release that fixes it turns this red: drop the flag then.
   it(
     'ends the stream of a request whose DATA overruns its content-length with RST_STREAM PROTOCOL_ERROR',
-    { fails: ADAPTER === 'node' },
+    { fails: on('node') },
     async () => {
       const answer = await overrun(open(served))
 
@@ -515,7 +515,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1.1 content-length and DATA must agree o
   // Fails on Node: docs/.ai/HTTP2_ISSUES.md H2-05. A release that fixes it turns this red: drop the flag then.
   it(
     'serves on, on the same connection, after a request whose DATA overruns its content-length',
-    { fails: ADAPTER === 'node' },
+    { fails: on('node') },
     async () => {
       const session = open(served)
       await overrun(session)
@@ -562,7 +562,7 @@ describe.each(TRANSPORTS)('RFC 9113 §8.1 a response sent before the request end
     raw.headers(3, requestFields(served, 'GET', '/hello'), true)
     expect(RawSession.status(await raw.next(3, [FrameType.HEADERS]))).toBe(200)
 
-    if (ADAPTER === 'bun') {
+    if (on('bun')) {
       // Bun asks the client to stop sending once its answer is whole, as RFC 9113 §8.1 lets a server: RST_STREAM
       // with NO_ERROR, after END_STREAM.
       expect(RawSession.errorCode(await raw.next(1, [FrameType.RST_STREAM]))).toBe(constants.NGHTTP2_NO_ERROR)
@@ -621,7 +621,7 @@ describe.each(TRANSPORTS)('RFC 9110 §6.1 and §8.6 an incomplete response is no
   // Fails on Bun: docs/.ai/HTTP2_ISSUES.md H2-BUN-02. A release that fixes it turns this red: drop the flag then.
   it(
     'does not end a response that declares content-length 10 and sends 5 bytes with END_STREAM',
-    { fails: ADAPTER === 'bun' },
+    { fails: on('bun') },
     async () => {
       const answer = await exchange(open(served), { ':path': '/short-length' }, undefined, { endStream: true })
 
@@ -671,7 +671,7 @@ describe.each(TRANSPORTS)('RFC 9110 §6.5 response trailers over %s', transport 
     expect(answer.end).toEqual({ kind: 'end' })
   })
 
-  it.runIf(ADAPTER === 'node')(
+  it.runIf(on('node'))(
     'sends a trailer the handler set in a trailing HEADERS frame, announced in Trailer',
     async () => {
       called = 0
@@ -691,7 +691,7 @@ describe.each(TRANSPORTS)('RFC 9110 §6.5 response trailers over %s', transport 
     },
   )
 
-  it.runIf(ADAPTER === 'bun')('sends no trailer, announces none and calls nothing under bun()', async () => {
+  it.runIf(on('bun'))('sends no trailer, announces none and calls nothing under bun()', async () => {
     called = 0
 
     // bun() accepts ctx.trailer and sends nothing: a web Response has no trailers.

@@ -5,7 +5,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createWebApplication } from '../../../application.js'
 import type { IContext } from '../../../context.js'
 import { AuthenticationService, Router } from '../../../index.js'
-import { node } from '../../../platform/node.testkit.js'
+import { adapter } from '../../../platform/adapter.testkit.js'
 import { Claim } from '../identity.js'
 import { authentication } from '../security.js'
 import { Authentication } from './auth.js'
@@ -268,7 +268,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
       })),
     )
     const own = new OwnSignIn()
-    const app = createWebApplication({ adapter: node() })
+    const app = createWebApplication({ adapter: adapter() })
       .install(Authentication(a => a.addStrategy('Own', own).addOAuth2('Google', oauth).default('Own')))
       .use(authentication())
     await app.bootstrap()
@@ -328,7 +328,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
       const container = new CaffeineIoC()
       container.bind(UserProvider, t => t.toValue(new Users()))
       const own = new OwnSignIn()
-      const app = createWebApplication({ adapter: node(), container })
+      const app = createWebApplication({ adapter: adapter(), container })
         .install(
           Authentication(a =>
             a
@@ -358,7 +358,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
       const container = new CaffeineIoC()
       container.bind(UserProvider, t => t.toValue(new Users()))
       const own = new OwnSignIn()
-      const app = createWebApplication({ adapter: node(), container })
+      const app = createWebApplication({ adapter: adapter(), container })
         .install(
           Authentication(a =>
             a
@@ -384,7 +384,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
       const container = new CaffeineIoC()
       container.bind(UserProvider, t => t.toValue(new Users()))
       container.bind(RememberMeTokenStore, t => t.toValue(new MemoryRememberMeTokenStore()))
-      const app = createWebApplication({ adapter: node(), container })
+      const app = createWebApplication({ adapter: adapter(), container })
         .install(
           Authentication(a =>
             a
@@ -433,7 +433,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
           .lazy(),
       )
       const own = new OwnSignIn()
-      const app = createWebApplication({ adapter: node(), container })
+      const app = createWebApplication({ adapter: adapter(), container })
         .install(
           Authentication(a =>
             a
@@ -472,7 +472,7 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
     const handler = new StubHandler()
     container.bind(keyed, t => t.toValue(handler))
     const failures: Error[] = []
-    const app = createWebApplication({ adapter: node(), container })
+    const app = createWebApplication({ adapter: adapter(), container })
       .install(
         Authentication(a =>
           a

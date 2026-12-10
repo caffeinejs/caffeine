@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import { createWebApplication } from '../../../../application.js'
 import { authentication } from '../../../../core/security/security.js'
 import { Authorize, Claim, Controller, Get, Identity, Principal, Authentication } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 const TEST_SECRET = 'test-secret-key-must-be-at-least-32-chars!!'
 const secretBytes = new TextEncoder().encode(TEST_SECRET)
@@ -23,7 +23,7 @@ async function signToken(payload: Record<string, unknown>): Promise<string> {
 
 describe('scheme negotiation (Forward, application)', () => {
   function forwardBuilder() {
-    const builder = createWebApplication({ adapter: node() })
+    const builder = createWebApplication({ adapter: adapter() })
     builder
       .install(
         Authentication(auth =>

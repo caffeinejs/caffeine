@@ -144,6 +144,7 @@ export class HTTPServer {
   #count = 0
   #pendingWork = 0
   #closing = false
+  readonly #closingStarted = new AbortController()
   #closed = false
   #cutting = false
   #closedOnce: Promise<void> | undefined
@@ -173,7 +174,7 @@ export class HTTPServer {
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
-      responderKit: Object.freeze({ container }),
+      responderKit: Object.freeze({ container, closing: this.#closingStarted.signal }),
     }
     this.#basePath = input.basePath
     this.#container = container
@@ -344,6 +345,7 @@ export class HTTPServer {
       this.#resolveDrained = resolve
     })
     this.#closedOnce = drained.then(() => this.#runOnClose())
+    this.#closingStarted.abort()
     this.#settleDrain()
     return this.#closedOnce
   }
@@ -374,6 +376,7 @@ export class HTTPServer {
   forceClose(): void {
     this.#closing = true
     this.#closed = true
+    this.#closingStarted.abort()
 
     const reason = new ErrHTTPServiceUnavailable('The server was closed')
     for (const flight of [...this.#inFlight]) {
@@ -1275,12 +1278,14 @@ class Pipeline<N, R> {
   #answerAgain(failure: unknown): R | Promise<R> {
     const ctx = this.#ctx
 
+    // The answer is let go whatever follows: its body will not go out, and a stream it holds would stay open.
+    dropped(ctx.payload ?? null)
+
     // A forced close cut the request meanwhile.
     if (ctx.responded) {
       return undefined as R
     }
 
-    dropped(ctx.payload ?? null)
     ctx.reopen(this.#freshStatus)
 
     if (this.#answeringError) {
@@ -1292,6 +1297,20 @@ class Pipeline<N, R> {
     // Cookies already written stay on the head; those the error chain sets go out in a pass of their own.
     ctx[kCookieFlush] = 'open'
     return this.#errorThenRespond(failure)
+  }
+
+  // What goes out: a `Blob` nothing has read goes to the platform as it is, and so does a Node stream, to a platform
+  // that pipes it. Anything else goes out as the payload the hooks left.
+  #outgoing(): Outgoing {
+    const ctx = this.#ctx
+    const held = ctx.heldStream
+    if (held?.source instanceof Blob) {
+      return held.source
+    }
+    if (held !== undefined && this.#platform.respondStream !== undefined) {
+      return held
+    }
+    return ctx.payload ?? null
   }
 
   // Sends what the context holds, under the `content-length` rules of a send and of a HEAD route.
@@ -1318,9 +1337,7 @@ class Pipeline<N, R> {
 
     const status = ctx.statusCode
     const head = this.#head
-    // A Node stream nothing has read goes to a platform that pipes it as it is.
-    const held = this.#platform.respondStream === undefined ? undefined : ctx.heldStream
-    let payload: SendPayload | HeldStream = held ?? ctx.payload ?? null
+    let payload = this.#outgoing()
 
     if (payload !== null && status === 204) {
       payload = dropped(payload)
@@ -1443,9 +1460,16 @@ function dropping(logger: Logger, fields: object, message: string): void {
   }
 }
 
-function lengthOf(payload: SendPayload | HeldStream): number | undefined {
+/** What the engine hands the platform as the body. */
+type Outgoing = SendPayload | Blob | HeldStream
+
+function lengthOf(payload: Outgoing): number | undefined {
   if (typeof payload === 'string') {
     return Buffer.byteLength(payload)
+  }
+
+  if (payload instanceof Blob) {
+    return payload.size
   }
 
   return payload instanceof Uint8Array ? payload.byteLength : undefined
@@ -1462,7 +1486,7 @@ function queryAfter(url: string, end: number): string {
 }
 
 // A body that will not go out: a stream is cancelled, so its source stops.
-function dropped(payload: SendPayload | HeldStream): null {
+function dropped(payload: Outgoing): null {
   if (payload instanceof ReadableStream) {
     void payload.cancel().catch(() => undefined)
   } else if (payload instanceof HeldStream) {

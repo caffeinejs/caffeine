@@ -10,7 +10,7 @@ import {
   UserProvider,
   Authentication,
 } from '../../../../index.js'
-import { node } from '../../../../platform/node.testkit.js'
+import { adapter } from '../../../../platform/adapter.testkit.js'
 
 const JWT_SECRET = 'a-jwt-secret-that-is-at-least-32-bytes!!'
 
@@ -23,7 +23,7 @@ class Users extends UserProvider {
 function credentialsApp(container: CaffeineIoC) {
   container.bind(UserProvider, t => t.toValue(new Users()))
 
-  return createWebApplication({ adapter: node(), container })
+  return createWebApplication({ adapter: adapter(), container })
     .install(
       Authentication(a => a.addJWTBearer(b => b.secret(JWT_SECRET).issuer('local').audience('local')).addCredentials()),
     )

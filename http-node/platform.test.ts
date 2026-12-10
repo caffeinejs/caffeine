@@ -1716,9 +1716,9 @@ describe('hooks on Node', () => {
     expect(trace).toEqual(['onRequestAborted', 'onRequestEnd'])
   })
 
-  // Ended is not sent: the end is written while the bytes before it still wait to be flushed, and the connection is
-  // destroyed, as a socket timeout destroys one whose client has stopped reading. The socket's writes are held, as a
-  // full socket buffer holds them.
+  // Ended is not sent: the end is written but waits to be flushed, and the connection is destroyed, as a socket timeout
+  // destroys one whose client has stopped reading. The socket's writes are held from the end on, as a full socket buffer
+  // holds them.
   it('runs onRequestAborted when the connection of a streamed answer whose end is written but not sent is destroyed', async () => {
     const trace: string[] = []
     const endWritten = latch()
@@ -1733,10 +1733,10 @@ describe('hooks on Node', () => {
             const res = ctx.platform.outgoing as ServerResponse
             connection = res.socket as Socket
             const held = connection as unknown as { _write: () => void; _writev: () => void }
-            held._write = () => undefined
-            held._writev = () => undefined
             const end = res.end.bind(res) as (...args: unknown[]) => ServerResponse
             res.end = ((...args: unknown[]) => {
+              held._write = () => undefined
+              held._writev = () => undefined
               const result = end(...args)
               endWritten.release()
               return result
@@ -2169,6 +2169,57 @@ describe('hooks on Node', () => {
 
       expect(received.endsWith('0\r\nx-null: true\r\n\r\n')).toBe(true)
       expect(dechunk(received)).toBe('ab')
+    })
+
+    it('cuts a streamed answer with a trailer when its source fails part-way, and logs it', async () => {
+      const error = vi.fn()
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        ctx.trailer('x-sent', () => 'yes')
+        let sent = false
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent) {
+              controller.error(new Error('the source failed'))
+              return
+            }
+            sent = true
+            controller.enqueue(new TextEncoder().encode('first'))
+          },
+        })
+      })
+      const { origin } = await serve(routes, { logger: { error } })
+
+      // Cut before or after its head is flushed: either way the client never reads a whole answer.
+      await expect(fetch(`${origin}/t`).then(res => res.text())).rejects.toThrow()
+
+      const sending = error.mock.calls.filter(call => call[1] === 'Cannot send the streamed answer')
+      expect(sending.length).toBe(1)
+    })
+
+    it('cancels the streamed answer with a trailer of a response destroyed before it is sent, and logs nothing', async () => {
+      const error = vi.fn()
+      const cancelled = Promise.withResolvers<void>()
+      const routes = new Router('/t')
+      routes.get('/').handler(ctx => {
+        assert(ctx.platform.name === 'node')
+        ctx.trailer('x-sent', () => 'yes')
+        ctx.platform.outgoing.destroy()
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(KiB))
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        })
+      })
+      const { port } = await serve(routes, { logger: { error } })
+
+      await raw(port, get('/t')).catch(() => undefined)
+      await cancelled.promise
+
+      expect(error).toHaveBeenCalledTimes(0)
     })
 
     it("runs a trailer's function in the request's frame of its call, when the answer is sent from outside it", async () => {
@@ -4640,5 +4691,76 @@ describe('the request body on Node', () => {
       expect.objectContaining({ err: expect.objectContaining({ code: 'ERR_REQUEST_BODY_CONSUMED' }) }),
       expect.any(String),
     )
+  })
+
+  // An HTTP/2 stream names no length: its body is told from none by the HEADERS frame that did not end it.
+  async function http2Status(
+    routes: AnyRouter,
+    path: string,
+    headers: Record<string, string> = {},
+    payload: string | null = 'abcd',
+  ): Promise<{ status: unknown; body: string }> {
+    const { origin } = await serve(routes, { settings: { http2: true } })
+    const session = http2Connect(origin)
+    session.on('error', () => undefined)
+    try {
+      const stream = session.request({ ':method': 'POST', ':path': path, ...headers })
+      const status = new Promise(resolve => stream.once('response', headers => resolve(headers[':status'])))
+      const chunks: Buffer[] = []
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+      const ended = once(stream, 'end')
+      stream.end(payload ?? undefined)
+      const code = await status
+      await ended
+      return { status: code, body: Buffer.concat(chunks).toString() }
+    } finally {
+      session.close()
+    }
+  }
+
+  it('answers 415 to an HTTP/2 body that declares no length and names no Content-Type', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    expect((await http2Status(routes, '/b')).status).toBe(415)
+  })
+
+  it('hands a buffer route the HTTP/2 body that declares no length', async () => {
+    const routes = new Router('/b')
+      .post('/')
+      .body('buffer')
+      .handler(ctx => Buffer.from(ctx.req.body() as Uint8Array).toString())
+
+    const answer = await http2Status(routes, '/b')
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('abcd')
+  })
+
+  it('reads no body from an HTTP/2 POST that declares Content-Length 0 and ends with an empty DATA frame', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    const answer = await http2Status(routes, '/b', { 'content-length': '0' }, null)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('{"body":null}')
+  })
+
+  it('reads no body from an HTTP/2 POST that declares no length and ends with an empty DATA frame', async () => {
+    const routes = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+    const answer = await http2Status(routes, '/b', {}, null)
+
+    expect(answer.status).toBe(200)
+    expect(answer.body).toBe('{"body":null}')
+  })
+
+  // The body is read to tell it from none, held to the route's limit: past it, the answer is a 413, not a 415.
+  it("answers 413 to an HTTP/2 body that declares no length, names no Content-Type and outgrows the route's limit", async () => {
+    const routes = new Router('/b')
+      .post('/')
+      .bodyLimit(8 * Byte)
+      .handler(() => 'ok')
+
+    expect((await http2Status(routes, '/b', {}, 'x'.repeat(64))).status).toBe(413)
   })
 })

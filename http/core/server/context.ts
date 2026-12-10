@@ -43,7 +43,7 @@ import {
   REPRESENTATION_HEADERS,
   shapeAnswer,
 } from './answer.js'
-import { contentTooLarge, ErrRequestBodyConsumed, limitStream } from './body.js'
+import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
 import type { ContextPlatform, ServerPlatform } from './platform.js'
 import { parseQuery } from './query.js'
@@ -1114,8 +1114,16 @@ export class ContextRequest implements IRequest<
     const raw = this.raw.body
     const body = this.#platform.requestBodyLimited === true && raw !== null ? raw : limitStream(raw, this.#limit)
     const decoder = this[kDecodeBody]
+    const stream = decoder === undefined ? body : limitStream(decoder.stream(body), this.#limit)
 
-    return decoder === undefined ? body : limitStream(decoder.stream(body), this.#limit)
+    return this.#platform.requestBodyLimited === true
+      ? stream
+      : refusableBody(
+          stream,
+          this.#name,
+          () => this.#ctx.responded,
+          () => this.#platform.refuseBody?.(this.#native),
+        )
   }
 
   /** What the body was read as, or what validation produced for `slot`: read in place of what the request carried. */
@@ -1295,6 +1303,11 @@ export class ContextRequest implements IRequest<
   /** Parsed once per request, on first read. */
   #parsedCookies(): Record<string, string> {
     return (this.#cookies ??= requireCookies(this.#shared.cookies, 'read cookies').parse(this.header('cookie')))
+  }
+
+  // What a failure names the request by: its method and path.
+  get #name(): string {
+    return `${this.#method} ${this.#basePath}${this.#path}`
   }
 
   // Refused before a byte is read: a body something else started reading, or one declaring more than the limit. The
