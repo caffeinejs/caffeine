@@ -2,12 +2,13 @@ import { createApplication, FeatureBuilder, kFeatureName, type FeatureConfigureK
 import { type ContainerOps, Profile, token } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import { FakeBroker, KafkaWithClients } from './broker.testkit.js'
+import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, ProducerClient } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaUnknownInstance } from './errors.js'
-import { containerKey } from './symbols.js'
+import { containerKey, kafkaTemplate } from './symbols.js'
+import type { KafkaTemplate } from './template.js'
 
 function noopClients(): KafkaClients {
   const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
@@ -73,6 +74,67 @@ class LazyTwoConsumer {
   @KafkaListener({ topic: 'li-lazy-two', groupId: 'li-lazy-two' })
   on(): void {}
 }
+
+// The close-order test: a listener of the default instance that, held past the start of the close, sends through
+// instance `b`'s template.
+let liCloseStarted = deferred<void>()
+let liCloseHeld = deferred<void>()
+let liCloseOutcome: unknown
+
+@KafkaHandler<[KafkaTemplate]>({ dependencies: [kafkaTemplate('b')] })
+@Profile('li-close')
+class LateSender {
+  readonly #b: KafkaTemplate
+
+  constructor(b: KafkaTemplate) {
+    this.#b = b
+  }
+
+  @KafkaListener({ topic: 'a-topic', groupId: 'a' })
+  async on(): Promise<void> {
+    liCloseStarted.resolve()
+    await liCloseHeld.promise
+    try {
+      await this.#b.send('b-topic', 'late')
+      liCloseOutcome = 'sent'
+    } catch (error) {
+      liCloseOutcome = error
+    }
+  }
+}
+
+@KafkaHandler({ instance: 'b' })
+@Profile('li-close')
+class BConsumer {
+  @KafkaListener({ topic: 'b-in', groupId: 'b' })
+  on(): void {}
+}
+
+describe('closing every instance', () => {
+  it('drains every instance before closing any template, so a late send leaves no producer open', async () => {
+    liCloseStarted = deferred()
+    liCloseHeld = deferred()
+    liCloseOutcome = undefined
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-close'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-close-ghost')))
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
+      .install(KafkaWithClients(broker.clients(), 'b', k => k.brokers('b')))
+    await app.run()
+
+    await app.container.get<KafkaTemplate>(kafkaTemplate('b')).send('b-warm', 'warm')
+    broker.produce({ topic: 'a-topic', value: 'a1' })
+    await liCloseStarted.promise
+    const closing = app.close()
+    await broker.pausedOf('a')
+    liCloseHeld.resolve()
+    await closing
+
+    expect(broker.openProducers).toBe(0)
+    expect(liCloseOutcome).toBe('sent')
+    expect((await broker.sentTo('b-topic', 1))[0]!.value).toBe('late')
+  })
+})
 
 describe('starting every instance', () => {
   it('stops the instances it already started when a later one fails to start', async () => {
@@ -143,6 +205,37 @@ describe('each instance', () => {
     const opened = broker.consumes.map(c => c.groupId)
     expect(opened).toContain('li-lazy-two')
     expect([...broker.closed].sort()).toEqual([...opened].sort())
+  })
+
+  it('stops every engine when one fails to close its consumer, and rejects the close with that failure', async () => {
+    const boom = new Error('cannot close li-one')
+    const broker = new FakeBroker()
+    const base = broker.clients()
+    const failing: KafkaClients = {
+      ...base,
+      createConsumer: (config, groupId): ConsumerClient => ({
+        ...base.createConsumer(config, groupId),
+        close: () => Promise.reject(boom),
+      }),
+    }
+    const app = createApplication({ profiles: ['li-rollback'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-fail-ghost')))
+      .install(KafkaWithClients(failing, 'li-one', k => k.brokers('b')))
+      .install(KafkaWithClients(broker.clients(), 'li-two', k => k.brokers('b')))
+    await app.run()
+    const engines = ['ghost', 'li-one', 'li-two'].map(name => app.container.get(containerKey(name)))
+
+    const error = await app.close().catch((reason: unknown) => reason)
+
+    // The application gathers each failed teardown step; the container, each component that failed to dispose.
+    expect(error).toBeInstanceOf(AggregateError)
+    expect((error as AggregateError).errors).toHaveLength(1)
+    const disposal = (error as AggregateError).errors[0] as AggregateError
+    expect(disposal).toBeInstanceOf(AggregateError)
+    expect(disposal.errors).toHaveLength(1)
+    expect(disposal.errors[0]).toBe(boom)
+    expect(engines.map(engine => engine.status())).toEqual(['stopped', 'stopped', 'stopped'])
+    expect([...broker.closed].sort()).toEqual(['li-fail-ghost', 'li-two'])
   })
 
   it('starts each engine once, so a later hook does not restart one something stopped', async () => {

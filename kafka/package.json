@@ -21,6 +21,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./otel": {
+      "types": "./dist/otel/index.d.ts",
+      "default": "./dist/otel/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -41,11 +45,22 @@
     "@platformatic/kafka": "^2.20.0"
   },
   "devDependencies": {
-    "@caffeinejs/testing": "0.0.0"
+    "@caffeinejs/testing": "0.0.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/core": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2"
   },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
     "@caffeinejs/di": "0.0.0",
-    "@caffeinejs/std": "0.0.0"
+    "@caffeinejs/std": "0.0.0",
+    "@opentelemetry/api": ">=1 <2"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    }
   }
 }

@@ -1,3 +1,6 @@
+import { tracingChannel } from 'node:diagnostics_channel'
+
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import type { Container } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { noopSerializer } from '@platformatic/kafka'
@@ -7,6 +10,7 @@ import { FakeBroker } from './broker.testkit.js'
 import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
 import { resolveConnection } from './connection.js'
 import { ErrKafkaSend } from './errors.js'
+import { KAFKA_CHANNELS, type KafkaSendContext } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSendBytes } from './symbols.js'
 import { KafkaTemplate } from './template.js'
@@ -72,6 +76,8 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     drainTimeout: 20 * Second,
     concurrency: 1,
     maxBuffered: 1024,
+    errorDetail: 'message',
+    disconnectGrace: 10 * Second,
     serializers: options.serializers ?? {},
     deserializers: {},
     topicProvisioning: { autoCreate: true, partitions: 1 },
@@ -79,7 +85,13 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
   }
 
   return {
-    runtime: { name: 'test', container: {} as Container, config, clients: options.clients ?? clients },
+    runtime: {
+      name: 'test',
+      container: {} as Container,
+      config,
+      clients: options.clients ?? clients,
+      log: newNoopLogger(),
+    },
     sent,
     configs,
     created: () => configs.length,
@@ -440,5 +452,129 @@ describe('KafkaTemplate', () => {
       await expect(template.producer().send({ messages: [{ topic: 'down', value: 1 }] })).rejects.toBe(boom)
       expect(seen).toEqual([])
     })
+  })
+})
+
+describe('send channel', () => {
+  const channel = tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send)
+
+  // Subscribes `start` and `asyncEnd` for this test only, collecting each context they see.
+  function observe(
+    onTestFinished: (fn: () => void) => void,
+    start: (ctx: KafkaSendContext) => void = () => undefined,
+  ): { started: KafkaSendContext[]; ended: KafkaSendContext[] } {
+    const started: KafkaSendContext[] = []
+    const ended: KafkaSendContext[] = []
+    const handlers = {
+      start: (ctx: KafkaSendContext) => {
+        started.push(ctx)
+        start(ctx)
+      },
+      asyncEnd: (ctx: KafkaSendContext) => {
+        ended.push(ctx)
+      },
+    }
+    channel.subscribe(handlers)
+    onTestFinished(() => channel.unsubscribe(handlers))
+    return { started, ended }
+  }
+
+  it("lets a subscriber add a header to the record sent without touching the caller's headers", async ({
+    onTestFinished,
+  }) => {
+    const broker = new FakeBroker()
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    const { started, ended } = observe(onTestFinished, ctx => ctx.records[0]!.setHeader('x-trace', 'a'))
+    const headers = { source: 'test' }
+
+    await template.send('orders', 'v', { headers })
+
+    const [sent] = await broker.sentTo('orders', 1)
+    expect(sent!.headers).toEqual(
+      new Map<string, string>([
+        ['source', 'test'],
+        ['x-trace', 'a'],
+      ]),
+    )
+    expect(headers).toStrictEqual({ source: 'test' })
+    expect(started).toHaveLength(1)
+    expect(started[0]!.instance).toBe('test')
+    expect(started[0]!.records.map(record => record.topic)).toEqual(['orders'])
+    expect(ended).toEqual([started[0]])
+    expect(ended[0]!.error).toBe(undefined)
+  })
+
+  it('sends a header Buffer as it was when set, whatever the subscriber does to it afterwards', async ({
+    onTestFinished,
+  }) => {
+    const broker = new FakeBroker()
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    const bytes = Buffer.from('abc')
+    observe(onTestFinished, ctx => {
+      ctx.records[0]!.setHeader('x-bytes', bytes)
+      bytes.write('xyz')
+    })
+
+    await template.send('orders', 'v')
+
+    const [sent] = await broker.sentTo('orders', 1)
+    expect((sent!.headers as Map<string, Buffer>).get('x-bytes')).toEqual(Buffer.from('abc'))
+  })
+
+  it('gives a subscriber frozen views that expose only the topic and setHeader', async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    const thrown: unknown[] = []
+    let keys: string[] = []
+    observe(onTestFinished, ctx => {
+      const view = ctx.records[0]!
+      keys = Object.keys(view)
+      try {
+        ;(view as { topic: string }).topic = 'elsewhere'
+      } catch (error) {
+        thrown.push(error)
+      }
+      try {
+        ;(ctx.records as unknown[]).push({ topic: 'extra', setHeader: () => undefined })
+      } catch (error) {
+        thrown.push(error)
+      }
+    })
+
+    await template.sendBatch([
+      { topic: 'a', value: 1 },
+      { topic: 'b', value: 2 },
+    ])
+
+    expect(keys).toEqual(['topic', 'setHeader'])
+    expect(thrown).toHaveLength(2)
+    expect(thrown.every(error => error instanceof TypeError)).toBe(true)
+    expect(broker.sent.map(message => message.topic)).toEqual(['a', 'b'])
+  })
+
+  it('sets the producer error on the context while the caller gets ErrKafkaSend with it as the cause', async ({
+    onTestFinished,
+  }) => {
+    const producerError = new Error('broker down')
+    const broker = new FakeBroker({ sendError: () => producerError })
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    const { ended } = observe(onTestFinished)
+
+    const error = await sendError(template.send('orders', 'v'))
+
+    expect(ended).toHaveLength(1)
+    expect(ended[0]!.error).toBe(producerError)
+    expect(error.cause).toBe(producerError)
+  })
+
+  it("hands the producer the caller's own record when nothing subscribes", async () => {
+    const broker = new FakeBroker()
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    const message = { topic: 'orders', value: 'v' }
+
+    await template.sendMessage(message)
+
+    expect(broker.sent).toHaveLength(1)
+    expect(broker.sent[0]).toBe(message)
   })
 })

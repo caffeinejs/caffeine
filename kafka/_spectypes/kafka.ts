@@ -87,6 +87,8 @@ export const KafkaConfigSchema = $t.Object({
   maxRecoveryFailures: $t.Optional($t.Number()),
   concurrency: $t.Optional($t.Number()),
   maxBuffered: $t.Optional($t.Number()),
+  errorDetail: $t.Optional($t.UnionEnum(['minimal', 'message', 'debug'])),
+  lagInterval: $t.Optional($t.Duration()),
 })
 
 type _Satisfies = SchemaSatisfies<KafkaConfig, InferConfig<typeof KafkaConfigSchema>>

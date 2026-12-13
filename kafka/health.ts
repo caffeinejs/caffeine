@@ -1,6 +1,16 @@
 import { down, HealthIndicator, type HealthReport, up } from '@caffeinejs/application/health'
+import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaContainerStatus, KafkaListenerContainer } from './consumer/consumer.js'
+
+/** Options of the builder's `health(...)`. */
+export interface KafkaHealthOptions {
+  /**
+   * How long a consumer may stay disconnected from a broker before the instance reports `disconnected`. Default
+   * 10 * Second. Applies to `status()` whether or not readiness is enabled.
+   */
+  disconnectGrace?: Duration
+}
 
 /** The states in which an instance is considered able to consume. */
 const HEALTHY: ReadonlySet<KafkaContainerStatus> = new Set<KafkaContainerStatus>([
@@ -13,7 +23,8 @@ const HEALTHY: ReadonlySet<KafkaContainerStatus> = new Set<KafkaContainerStatus>
 /**
  * Reports the listener container state of one Kafka instance that enabled `health()` to the readiness probe, so
  * "ready" means the instance's consumers are actually running — not just that it started, or that its port is open.
- * Named `kafka` for the default instance and `kafka:<name>` for a named one.
+ * Named `kafka` for the default instance and `kafka:<name>` for a named one. Up while `running` or `rebalancing`;
+ * down otherwise, `disconnected` included: a consumer that lost its broker for longer than the grace.
  *
  * On the readiness group only. A broker outage must never reach liveness: restarting the pod does not fix Kafka,
  * it just removes a consumer that would otherwise resume the moment the group recovers.

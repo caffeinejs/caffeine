@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { connect } from 'node:net'
 
 import { createApplication } from '@caffeinejs/application'
@@ -9,21 +10,28 @@ import {
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   Kafka,
+  KAFKA_CHANNELS,
   type KafkaCompression,
   type KafkaBuilder,
   type KafkaContext,
   KafkaHandler,
   KafkaListener,
   KafkaListenerContainer,
+  type KafkaLagMessage,
   type KafkaOutboundMessage,
+  type KafkaPartitionLag,
   KafkaParams,
   KafkaRetry,
   KafkaTemplate,
   kafkaTemplate,
   retryTopics,
 } from '@caffeinejs/kafka'
-import { Millisecond } from '@caffeinejs/std/duration'
+import { instrumentKafka } from '@caffeinejs/kafka/otel'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
+import { propagation } from '@opentelemetry/api'
+import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import { type ReadableSpan, TracerProvider } from '@opentelemetry/sdk-trace'
 import {
   Admin,
   Consumer,
@@ -53,6 +61,7 @@ import {
   restartBroker,
   SASL_USERS,
   startLossyProxy,
+  stopBroker,
   upBroker,
 } from './internal/kafka/index.js'
 import { required } from './internal/strict.js'
@@ -82,6 +91,9 @@ const RESTRICTED = `caffeine-e2e-restricted-${RUN}`
 const IDEMPOTENT = `caffeine-e2e-idempotent-${RUN}`
 const LOST_ACK = `caffeine-e2e-lost-ack-${RUN}`
 const LOST_ACK_CONTROL = `caffeine-e2e-lost-ack-control-${RUN}`
+const TRACE = `caffeine-e2e-trace-${RUN}`
+const LAG = `caffeine-e2e-lag-${RUN}`
+const READY = `caffeine-e2e-ready-${RUN}`
 const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
 const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
 // The codec id a record batch carries in the low three bits of its attributes.
@@ -389,6 +401,33 @@ class HeaderConsumer {
   }
 }
 
+@KafkaHandler()
+@Profile('kafka-trace')
+class TraceConsumer {
+  @KafkaListener({ topic: TRACE })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-lag')
+class LagConsumer {
+  @KafkaListener({ topic: LAG })
+  @KafkaParams(k => [k.context()])
+  onRecord(ctx: KafkaContext): Promise<void> {
+    return recorder.record(this, ctx.topic, ctx.value as string)
+  }
+}
+
+@KafkaHandler()
+@Profile('kafka-ready')
+class ReadyConsumer {
+  @KafkaListener({ topic: READY })
+  onRecord(): void {}
+}
+
 // Its retry topics need a Create the restricted user does not have.
 @KafkaHandler()
 @Profile('kafka-restricted')
@@ -416,6 +455,7 @@ describe.skipIf(!up)('kafka', () => {
       [SECURE, HEADERS, RESTRICTED, IDEMPOTENT, LOST_ACK, LOST_ACK_CONTROL, ...CODECS.map(codecTopic)],
       1,
     )
+    await createTopics([TRACE, LAG, READY], 1)
     await app.run()
   })
 
@@ -1108,6 +1148,70 @@ describe.skipIf(!up)('kafka', () => {
     })
   })
 
+  describe('observability', () => {
+    it('carries trace context from produce to consume', async context => {
+      const processed = Promise.withResolvers<void>()
+      const ended: ReadableSpan[] = []
+      const tracerProvider = new TracerProvider({
+        spanProcessors: [
+          {
+            onStart: () => undefined,
+            onEnd: span => {
+              ended.push(span)
+              if (span.name === `process ${TRACE}`) {
+                processed.resolve()
+              }
+            },
+            forceFlush: async () => undefined,
+            shutdown: async () => undefined,
+          },
+        ],
+      })
+      propagation.setGlobalPropagator(new W3CTraceContextPropagator())
+      const stop = instrumentKafka({ tracerProvider })
+      context.onTestFinished(() => {
+        stop()
+        propagation.disable()
+      })
+      await startDelivery(context, `caffeine-e2e-trace-${RUN}`, k => k, 'kafka-trace')
+
+      await send(TRACE, 't1')
+      await processed.promise
+
+      const sent = ended.filter(span => span.name === `send ${TRACE}`)
+      const process = ended.filter(span => span.name === `process ${TRACE}`)
+      expect(sent).toHaveLength(1)
+      expect(process).toHaveLength(1)
+      expect(process[0]!.parentSpanContext?.spanId).toBe(sent[0]!.spanContext().spanId)
+      expect(process[0]!.spanContext().traceId).toBe(sent[0]!.spanContext().traceId)
+    })
+
+    it('reports lag', async context => {
+      const group = `caffeine-e2e-lag-${RUN}`
+      await startDelivery(context, group, k => k.lagInterval(200 * Millisecond), 'kafka-lag')
+      const hold = recorder.hold('l3', context)
+
+      await send(LAG, 'l1', 'l2', 'l3', 'l4', 'l5')
+      await hold.started
+      const sampled = Promise.withResolvers<KafkaPartitionLag>()
+      const onLag = (message: unknown): void => {
+        const { groupId, partitions } = message as KafkaLagMessage
+        const partition = partitions.find(p => p.topic === LAG && p.partition === 0)
+        if (groupId === group && partition !== undefined) {
+          sampled.resolve(partition)
+        }
+      }
+      subscribe(KAFKA_CHANNELS.lag, onLag)
+      context.onTestFinished(() => {
+        unsubscribe(KAFKA_CHANNELS.lag, onLag)
+      })
+      const { lag } = await sampled.promise
+
+      // l3, l4 and l5 are still uncommitted while l3 is held; l1 and l2 may be too, until their commits land.
+      expect(lag >= 3n && lag <= 5n).toBe(true)
+    })
+  })
+
   describe('resilience', { timeout: 120_000 }, () => {
     // It restarts the compose broker, which a custom KAFKA_BROKER may not be.
     it.skipIf(process.env.KAFKA_BROKER !== undefined)(
@@ -1133,6 +1237,28 @@ describe.skipIf(!up)('kafka', () => {
 
         expect([...handled].sort()).toEqual(['r1', 'r10', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9'])
         expect(await committedOffset(group, RECOVER)).toBe(10n)
+      },
+    )
+
+    // It stops the compose broker, which a custom KAFKA_BROKER may not be.
+    it.skipIf(process.env.KAFKA_BROKER !== undefined)(
+      'takes readiness down while the broker is stopped and up once it is back',
+      async context => {
+        const { app: ready } = await startDelivery(
+          context,
+          `caffeine-e2e-ready-${RUN}`,
+          k => k.health({ disconnectGrace: 1 * Second }),
+          'kafka-ready',
+        )
+        // Registered after the application's close, so it runs before it: the close needs the broker.
+        context.onTestFinished(() => upBroker(AbortSignal.timeout(60_000)))
+        const readiness = async () => (await ready.health.readiness()).outcomes.find(o => o.name === 'kafka')!.status
+        expect(await readiness()).toBe('up')
+
+        await stopBroker(context.signal)
+        await expect.poll(readiness, { timeout: 60_000, interval: 100 }).toBe('down')
+        await upBroker(context.signal)
+        await expect.poll(readiness, { timeout: 60_000, interval: 100 }).toBe('up')
       },
     )
   })

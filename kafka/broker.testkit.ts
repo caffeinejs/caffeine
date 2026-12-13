@@ -26,6 +26,13 @@ export interface ConsumeCall {
   fallbackMode?: KafkaFallbackMode
 }
 
+/** One call to a fake consumer's `startLagMonitoring`, as the engine made it. */
+export interface LagMonitor {
+  groupId: string
+  topics: string[]
+  interval: Duration
+}
+
 /** Options controlling the in-memory broker's behaviour. */
 export interface FakeBrokerOptions {
   /** When true, consumers run the (wrapped) value deserializer over delivered values — used for deser-error tests. */
@@ -43,10 +50,10 @@ export interface FakeBrokerOptions {
   /** When it returns a promise, `consume` waits for it before it resolves or rejects (`attempt` as for `consumeError`). */
   consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
   /**
-   * When it returns an error, the producer's `send` rejects with it and records nothing. `attempt` is the 1-based
-   * count of sends to `message.topic`, rejected ones included.
+   * When it returns anything but `undefined`, the producer's `send` rejects with it and records nothing. `attempt` is
+   * the 1-based count of sends to `message.topic`, rejected ones included.
    */
-  sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  sendError?: (message: KafkaOutboundMessage, attempt: number) => unknown
   /** When set, every producer `send` waits for it, after it has the messages, before it rejects or records them. */
   sendGate?: Promise<void>
   /** Fails the admin client's `createTopics` or `partitionCounts` with the error it returns for the topics asked. */
@@ -66,11 +73,12 @@ interface StreamHooks {
   /** `gone` tells, when the commit is issued and again when it lands, whether its stream was closed or destroyed. */
   onCommit(message: KafkaMessage, gone: () => boolean): Promise<void>
   onDelivered(message: KafkaMessage): void
+  onPause(): void
 }
 
 interface LiveConsumer {
   readonly groupId: string
-  readonly listeners: Array<[KafkaConsumerEvent, (payload: { groupId: string }) => void]>
+  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat', (payload: { groupId: string }) => void]>
 }
 
 class FakeStream implements ConsumerStream {
@@ -105,6 +113,7 @@ class FakeStream implements ConsumerStream {
 
   pause(): void {
     this.#paused = true
+    this.#hooks.onPause()
   }
 
   deliver(out: KafkaOutboundMessage, offset: bigint): void {
@@ -248,6 +257,10 @@ export class FakeBroker {
   readonly delivered: KafkaMessage[] = []
   /** Producers created and not yet closed. */
   openProducers = 0
+  /** The group id of each stream paused, in order. */
+  readonly paused: string[] = []
+  /** Each `startLagMonitoring` call of a consumer, in order. */
+  readonly lagMonitors: LagMonitor[] = []
   // A retained log per topic and partition: a record's offset is its index in its partition log, so a consumer
   // created after a message was produced reads from its group's committed position — the real broker's
   // persistence, approximated.
@@ -264,7 +277,7 @@ export class FakeBroker {
   readonly #commitError?: (message: KafkaMessage) => Error | undefined
   readonly #closeGate?: Promise<void>
   readonly #consumeGate?: (groupId: string, attempt: number) => Promise<void> | undefined
-  readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => Error | undefined
+  readonly #sendError?: (message: KafkaOutboundMessage, attempt: number) => unknown
   readonly #sendGate?: Promise<void>
   readonly #sendsTo = new Map<string, number>()
   #heldCommits: Array<() => void> = []
@@ -284,12 +297,29 @@ export class FakeBroker {
     this.#adminCloseError = options.adminCloseError
   }
 
-  /** Fires a normalized lifecycle event to every live consumer's listeners (drives lifecycle/status tests). */
-  fireEvent(event: KafkaConsumerEvent, groupId = 'g'): void {
+  /** Fires a lifecycle event, or `heartbeat`, with `{ groupId, detail }` to the listeners of `groupId`'s live consumers. */
+  fireEvent(event: KafkaConsumerEvent | 'heartbeat', groupId = 'g', detail?: unknown): void {
     for (const consumer of this.#liveConsumers) {
+      if (consumer.groupId !== groupId) {
+        continue
+      }
       for (const [registered, listener] of consumer.listeners) {
         if (registered === event) {
-          listener({ groupId })
+          listener({ groupId, detail } as { groupId: string })
+        }
+      }
+    }
+  }
+
+  /** Fires `lag` with `{ groupId, detail: lag }` to the live consumers of `groupId` only. */
+  fireLag(groupId: string, lag: Map<string, bigint[]>): void {
+    for (const consumer of this.#liveConsumers) {
+      if (consumer.groupId !== groupId) {
+        continue
+      }
+      for (const [registered, listener] of consumer.listeners) {
+        if (registered === 'lag') {
+          listener({ groupId, detail: lag } as { groupId: string })
         }
       }
     }
@@ -361,6 +391,11 @@ export class FakeBroker {
   /** Resolves once streams have handed out `count` records of `topic` to their readers, with those records. */
   deliveredTo(topic: string, count: number): Promise<readonly KafkaMessage[]> {
     return this.#until(() => this.delivered.filter(m => m.topic === topic), count)
+  }
+
+  /** Resolves once a stream of `groupId` has been paused, as the engine does when it starts to stop. */
+  async pausedOf(groupId: string): Promise<void> {
+    await this.#until(() => this.paused.filter(g => g === groupId), 1)
   }
 
   /** How many commits `holdCommits` is holding. */
@@ -451,6 +486,10 @@ export class FakeBroker {
                   this.delivered.push(message)
                   this.#settle()
                 },
+                onPause: () => {
+                  this.paused.push(groupId)
+                  this.#settle()
+                },
               },
               this.#applyDeserializers ? options.deserializers : undefined,
             )
@@ -466,6 +505,9 @@ export class FakeBroker {
           },
           on: (event, listener) => {
             live.listeners.push([event, listener as (payload: { groupId: string }) => void])
+          },
+          startLagMonitoring: (topics, interval) => {
+            this.lagMonitors.push({ groupId, topics: [...topics], interval })
           },
         }
       },

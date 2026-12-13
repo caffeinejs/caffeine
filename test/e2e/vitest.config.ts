@@ -60,6 +60,7 @@ export default defineConfig({
         new URL('../../distlock/backend/redis/index.ts', import.meta.url),
       ),
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
+      '@caffeinejs/kafka/otel': fileURLToPath(new URL('../../kafka/otel/index.ts', import.meta.url)),
       '@caffeinejs/kafka': fileURLToPath(new URL('../../kafka/index.ts', import.meta.url)),
       // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
       '@caffeinejs/static/build': fileURLToPath(new URL('../../static/build/index.ts', import.meta.url)),

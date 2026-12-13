@@ -3,6 +3,7 @@ import { noopSerializer } from '@platformatic/kafka'
 import { sendFailure } from './clients.js'
 import type { KafkaHeaderValue, KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
 import { ErrKafkaSend } from './errors.js'
+import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSend, kSendBytes } from './symbols.js'
 
@@ -72,17 +73,55 @@ export class KafkaTemplate {
   // Sends a record as given, unwrapped and unreported. Internal: the engine forwards a retry or dead letter this way
   // when it has no bytes to forward, and reports a failure itself.
   async [kSend](message: KafkaOutboundMessage): Promise<void> {
-    await this.producer().send({ messages: [message], acks: this.#runtime.config.producer.acks })
+    await this.#publish([message], messages =>
+      this.producer().send({ messages, acks: this.#runtime.config.producer.acks }),
+    )
   }
 
   async #send(records: KafkaOutboundMessage[]): Promise<void> {
     try {
-      await this.producer().send({ messages: records, acks: this.#runtime.config.producer.acks })
+      await this.#publish(records, messages =>
+        this.producer().send({ messages, acks: this.#runtime.config.producer.acks }),
+      )
     } catch (error) {
       const failure = new ErrKafkaSend(records, sendFailure(error), { cause: error })
       this.#report(failure)
       throw failure
     }
+  }
+
+  // Sends the records inside the `send` channel. A subscriber sees one view per record, which can only add a header:
+  // the producer gets private copies, so the caller's records and header objects stay as they were.
+  async #publish(
+    records: readonly KafkaOutboundMessage[],
+    send: (records: KafkaOutboundMessage[]) => Promise<unknown>,
+  ): Promise<void> {
+    if (!sendChannel.hasSubscribers) {
+      await send([...records])
+      return
+    }
+    const copies = records.map(record => ({
+      ...record,
+      headers: new Map<string, KafkaHeaderValue | undefined>(
+        record.headers instanceof Map ? record.headers : Object.entries(record.headers ?? {}),
+      ),
+    }))
+    const views = copies.map((copy): KafkaSendRecord =>
+      Object.freeze({
+        topic: copy.topic,
+        setHeader: (name: string, value: KafkaHeaderValue): void => {
+          copy.headers.set(name, typeof value === 'string' ? value : Buffer.from(value))
+        },
+      }),
+    )
+    const ctx: KafkaSendContext = { instance: this.#runtime.name, records: Object.freeze(views) }
+    await traced(
+      sendChannel,
+      () => ctx,
+      async () => {
+        await send(copies)
+      },
+    )
   }
 
   // The hook only observes: neither its throw nor its rejection reaches the caller or the process.
@@ -112,10 +151,10 @@ export class KafkaTemplate {
       ...config,
       serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
     })
-    await this.#bytesProducer.send({
-      messages: [message as unknown as KafkaOutboundMessage],
-      acks: config.producer.acks,
-    })
+    const producer = this.#bytesProducer
+    await this.#publish([message as unknown as KafkaOutboundMessage], messages =>
+      producer.send({ messages, acks: config.producer.acks }),
+    )
   }
 
   /** Closes the underlying producers that were created. */

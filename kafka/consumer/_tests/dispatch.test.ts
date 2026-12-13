@@ -7,6 +7,7 @@ import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage }
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import { KafkaTemplate } from '../../template.js'
 
 // --- a minimal in-memory broker: producer sends are delivered to consumer streams by topic -----------------
@@ -136,13 +137,15 @@ class RequestScopedConsumer {
   }
 }
 
-const errorThrown = deferred<unknown>()
+const failureSeen = deferred<KafkaFailure>()
+let ktThrown: unknown
 
 @KafkaHandler()
 class ThrowingConsumer {
   @KafkaListener({ topic: 'kt-err' })
   onEvent(): void {
-    throw new Error('boom')
+    ktThrown = new Error('boom')
+    throw ktThrown
   }
 }
 
@@ -195,14 +198,14 @@ describe('KafkaListenerContainer', () => {
     await built.close()
   })
 
-  it('routes a handler failure to the onError hook instead of crashing the stream', async () => {
+  it('reports a handler failure to onFailure instead of crashing the stream', async () => {
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('localhost:9092')
           .groupId(GROUP)
-          .onError(error => errorThrown.resolve(error)),
+          .onFailure(failure => failureSeen.resolve(failure)),
       ),
     )
 
@@ -211,9 +214,15 @@ describe('KafkaListenerContainer', () => {
 
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-err', 'x')
 
-    const error = await errorThrown.promise
-    expect(error).toBeInstanceOf(Error)
-    expect((error as Error).message).toBe('boom')
+    const failure = await failureSeen.promise
+    expect(failure.error).toBe(ktThrown)
+    expect([failure.stage, failure.attempt, failure.topic, failure.offset, failure.capped]).toEqual([
+      'recover',
+      1,
+      'kt-err',
+      0n,
+      false,
+    ])
 
     await built.close()
   })

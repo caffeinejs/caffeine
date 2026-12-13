@@ -1,6 +1,7 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit, type FeatureConfigurer } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
-import type { Container, Ctor } from '@caffeinejs/di'
+import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
+import type { Container, ContainerOps, Ctor } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
@@ -13,7 +14,6 @@ import {
   type KafkaConfig,
   type KafkaDeserializers,
   type KafkaFallbackMode,
-  type KafkaMessage,
   type ResolvedKafkaConfig,
   type KafkaSerializers,
   resolveConfig,
@@ -22,8 +22,9 @@ import {
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
-import { KafkaHealthIndicator } from './health.js'
+import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import { KafkaLifecycle } from './lifecycle.js'
+import type { KafkaErrorDetail, KafkaFailure } from './observability/observability.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
@@ -71,9 +72,13 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #maxRecoveryFailures?: number
   #concurrency?: number
   #maxBuffered?: number
-  #onError?: (error: unknown, message: KafkaMessage) => void
+  #errorDetail?: KafkaErrorDetail
+  #lagInterval?: Duration
+  #logger?: Logger | false
+  #onFailure?: (failure: KafkaFailure) => void
   #onSendError?: (error: ErrKafkaSend) => void
   #health = false
+  #disconnectGrace?: Duration
 
   constructor(clients: KafkaClients, name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
     super(configure)
@@ -296,9 +301,41 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Observation hook invoked when the pipeline gives up on a message (logging/metrics). */
-  onError(onError: (error: unknown, message: KafkaMessage) => void): this {
-    this.#onError = onError
+  /**
+   * What a failure's error keeps in this instance's log lines, as {@link KafkaErrorDetail} says. Default `message`.
+   * Replaces any `errorDetail` the block sets.
+   */
+  errorDetail(detail: KafkaErrorDetail): this {
+    this.#errorDetail = detail
+    return this
+  }
+
+  /**
+   * How often each main consumer of this instance reports its lag, on the `lag` channel. Unset: not monitored. Each run
+   * asks the broker for the topics' end offsets. Replaces any `lagInterval` the block sets.
+   */
+  lagInterval(interval: Duration): this {
+    this.#lagInterval = interval
+    return this
+  }
+
+  /**
+   * The logger this instance writes its own records to, or `false` to write none. A given logger is used as it is.
+   *
+   * Left unset, it is the application logger's child named `kafka`, or `kafka:<name>` for a named instance.
+   */
+  logger(logger: Logger | false): this {
+    this.#logger = logger
+    return this
+  }
+
+  /**
+   * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`), with the
+   * failure channel's payload: for logs and metrics. It gets the original error, whatever `errorDetail` says. It cannot
+   * change the outcome, and it is not awaited: what it throws, or a promise it returns rejects with, is ignored.
+   */
+  onFailure(handler: (failure: KafkaFailure) => void): this {
+    this.#onFailure = handler
     return this
   }
 
@@ -319,14 +356,20 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * Readiness only, never liveness: restarting the process does not bring a broker back. Each instance decides for
    * itself, so one can report while another stays out of readiness.
    */
-  health(enabled = true): this {
-    this.#health = enabled
+  health(options: boolean | KafkaHealthOptions = true): this {
+    if (typeof options === 'boolean') {
+      this.#health = options
+      return this
+    }
+    this.#health = true
+    this.#disconnectGrace = options.disconnectGrace
     return this
   }
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
     const config = this.#resolve()
     const rKey = runtimeKey(this.#name)
+    const logger = this.#logger
     const tKey = kafkaTemplate(this.#name)
 
     kit.container.bind(rKey, t =>
@@ -335,15 +378,21 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         container: ctx.container as Container,
         config,
         clients: this.#clients,
+        log: resolveLogger(logger, ctx.container, this[kFeatureName]),
       })),
     )
 
     // The default instance's template is bound under the KafkaTemplate class (so it can be injected by
     // type), carrying tKey as a name alias. Named instances bind under their name key only.
     if (this.#name === DEFAULT_INSTANCE) {
-      kit.container.bind(KafkaTemplate, t => t.toClass(KafkaTemplate, [rKey]).names(tKey))
+      kit.container.bind(KafkaTemplate, t =>
+        t
+          .toClass(KafkaTemplate, [rKey])
+          .names(tKey)
+          .preDestroy(template => template.close()),
+      )
     } else {
-      kit.container.bind(tKey, t => t.toClass(KafkaTemplate, [rKey]))
+      kit.container.bind(tKey, t => t.toClass(KafkaTemplate, [rKey]).preDestroy(template => template.close()))
     }
 
     const cKey = containerKey(this.#name)
@@ -369,7 +418,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     kit.container.bind(lifecycleKey(this.#name), t =>
-      t.toFactory(ctx => new KafkaLifecycle(ctx.container, ctx.container.get(cKey))).bootstrap(l => l.onBootstrap()),
+      t
+        .toFactory(ctx => new KafkaLifecycle(ctx.container, ctx.container.get(cKey)))
+        .bootstrap(l => l.onBootstrap())
+        .preDestroy(l => l.onDestroy()),
     )
 
     // Checked whenever something asks the application's `ApplicationHealth` — the HTTP probes, a Watt check — and then
@@ -420,6 +472,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         maxRecoveryFailures: this.#maxRecoveryFailures ?? this.#config?.maxRecoveryFailures,
         concurrency: this.#concurrency ?? this.#config?.concurrency,
         maxBuffered: this.#maxBuffered ?? this.#config?.maxBuffered,
+        errorDetail: this.#errorDetail ?? this.#config?.errorDetail,
+        lagInterval: this.#lagInterval ?? this.#config?.lagInterval,
         serializers: this.#serializers,
         deserializers: this.#deserializers,
         retryStrategy: this.#retryStrategy,
@@ -428,10 +482,21 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         classifier: this.#classifier,
         recoverer: this.#recoverer,
         onDeserializationError: this.#onDeserializationError,
-        onError: this.#onError,
+        onFailure: this.#onFailure,
+        disconnectGrace: this.#disconnectGrace,
         onSendError: this.#onSendError,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )
   }
+}
+
+// Resolved inside the runtime factory, at `init()`, so it reads the logger `.logger(...)` on the application settled on
+// during `bootstrap()` rather than the one it started with.
+function resolveLogger(logger: Logger | false | undefined, container: ContainerOps, name: string): Logger {
+  if (logger === false) {
+    return newNoopLogger()
+  }
+
+  return logger ?? container.get(logToken()).child({ name })
 }

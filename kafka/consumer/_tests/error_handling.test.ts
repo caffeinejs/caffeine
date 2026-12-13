@@ -10,6 +10,7 @@ import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../feature.js'
+import type { KafkaFailure } from '../../observability/observability.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { retryTopics } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
@@ -70,7 +71,7 @@ class DltSink {
   }
 }
 
-let notRetryState: { attempts: number; onError: ReturnType<typeof deferred<unknown>> }
+let notRetryState: { attempts: number; onFailure: ReturnType<typeof deferred<KafkaFailure>> }
 
 @KafkaHandler()
 class NotRetryableConsumer {
@@ -278,14 +279,14 @@ describe('failed recovery', () => {
 
   it('commits the record at the nth failed recovery when maxRecoveryFailures caps it', async () => {
     const broker = new FakeBroker()
-    const seen: unknown[] = []
+    const seen: KafkaFailure[] = []
     const { errors, errored } = await boot(broker, 'recover-capped', k =>
       k
         .brokers('b')
         .groupId(GROUP)
         .retry({ attempts: 1 })
         .maxRecoveryFailures(2)
-        .onError(error => seen.push(error))
+        .onFailure(failure => seen.push(failure))
         .recoverer(() => {
           throw new ErrRec('always')
         }),
@@ -300,7 +301,12 @@ describe('failed recovery', () => {
     expect(committed.map(m => m.offset)).toEqual([0n])
     expect(errors).toHaveLength(1)
     expect(handledOn['capped-orders']).toBe(2)
-    expect(seen.map(error => (error as Error).constructor)).toEqual([ErrHandler, ErrRec, ErrHandler, ErrRec])
+    expect(seen.map(f => [f.stage, f.attempt, f.capped, (f.error as Error).constructor, f.offset])).toEqual([
+      ['recover', 1, false, ErrHandler, 0n],
+      ['recoverer', 1, false, ErrRec, 0n],
+      ['recover', 1, false, ErrHandler, 0n],
+      ['recoverer', 1, true, ErrRec, 0n],
+    ])
   })
 })
 
@@ -409,7 +415,7 @@ describe('error pipeline', () => {
   it('dead-letters a poison message after retries are exhausted', async () => {
     poisonState = { attempts: 0, error: undefined }
     dltReceived = deferred()
-    const observed = deferred<unknown>()
+    const observed: KafkaFailure[] = []
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       KafkaWithClients(broker.clients(), k =>
@@ -418,7 +424,7 @@ describe('error pipeline', () => {
           .groupId(GROUP)
           .retry({ attempts: 2, backoff: { type: 'fixed', delay: 1 } })
           .deadLetter()
-          .onError(error => observed.resolve(error)),
+          .onFailure(failure => observed.push(failure)),
       ),
     )
     const built = app
@@ -431,13 +437,17 @@ describe('error pipeline', () => {
     expect(dlt.topic).toBe('ep-poison-ep-group.DLT')
     expect(dlt.headers.get('x-exception-class')?.toString()).toBe('ErrTransient')
     expect(dlt.headers.get('x-original-topic')?.toString()).toBe('ep-poison')
-    expect(await observed.promise).toBeInstanceOf(ErrTransient)
+    expect(observed.map(f => [f.stage, f.attempt, f.capped])).toEqual([
+      ['retry', 1, false],
+      ['recover', 2, false],
+    ])
+    expect(observed.every(f => f.error instanceof ErrTransient)).toBe(true)
 
     await built.close()
   })
 
   it('does not retry a not-retryable exception', async () => {
-    notRetryState = { attempts: 0, onError: deferred() }
+    notRetryState = { attempts: 0, onFailure: deferred() }
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       KafkaWithClients(broker.clients(), k =>
@@ -446,7 +456,7 @@ describe('error pipeline', () => {
           .groupId(GROUP)
           .retry({ attempts: 5, backoff: { type: 'fixed', delay: 1 } })
           .notRetryable(ErrPoison)
-          .onError(error => notRetryState.onError.resolve(error)),
+          .onFailure(failure => notRetryState.onFailure.resolve(failure)),
       ),
     )
     const built = app
@@ -454,7 +464,9 @@ describe('error pipeline', () => {
 
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('ep-notretry', { x: 1 })
 
-    expect(await notRetryState.onError.promise).toBeInstanceOf(ErrPoison)
+    const failure = await notRetryState.onFailure.promise
+    expect(failure.error).toBeInstanceOf(ErrPoison)
+    expect([failure.stage, failure.attempt]).toEqual(['recover', 1])
     expect(notRetryState.attempts).toBe(1)
 
     await built.close()

@@ -299,6 +299,26 @@
     },
     "maxBuffered": {
       "type": "number"
+    },
+    "errorDetail": {
+      "anyOf": [
+        {
+          "const": "minimal",
+          "type": "string"
+        },
+        {
+          "const": "message",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "type": "string"
+        }
+      ]
+    },
+    "lagInterval": {
+      "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+      "type": "string"
     }
   }
 }

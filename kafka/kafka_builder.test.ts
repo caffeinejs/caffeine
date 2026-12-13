@@ -9,15 +9,18 @@ import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/c
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
-import type { Container } from '@caffeinejs/di'
+import { type Container, Profile } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
-import { KafkaWithClients } from './broker.testkit.js'
+import { FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import { KafkaHandler } from './decorators/kafka_handler.js'
+import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
+import { RecordingLogger } from './log.testkit.js'
 import type { KafkaRuntime } from './runtime.js'
 import { runtimeKey } from './symbols.js'
 
@@ -151,7 +154,7 @@ describe('kafka configuration', () => {
 
   it('still delivers the members a config tree cannot carry', async () => {
     const serializers = { key: () => Buffer.from('k') }
-    const onError = (): void => undefined
+    const handler = (): void => undefined
 
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
       i === undefined ? KafkaWithClients(noopClients(), configure) : KafkaWithClients(noopClients(), i, configure)
@@ -159,7 +162,7 @@ describe('kafka configuration', () => {
       .source(env({ KAFKA__DEFAULT__BROKERS: 'from-env:9092' }))
       .build().config
     const app = createApplication({ config: conf }).install(
-      kfk((k, { config }) => k.config(config.kafka.default).serializers(serializers).onError(onError)),
+      kfk((k, { config }) => k.config(config.kafka.default).serializers(serializers).onFailure(handler)),
     )
 
     const built = app
@@ -168,7 +171,7 @@ describe('kafka configuration', () => {
     const config = configOf(built.container, 'default')
     expect(config.brokers).toEqual(['from-env:9092'])
     expect(config.serializers.key).toBe(serializers.key)
-    expect(config.onError).toBe(onError)
+    expect(config.onFailure).toBe(handler)
 
     await built.close()
   })
@@ -839,6 +842,243 @@ describe('connection and producer options', () => {
       linger: 5 * Millisecond,
       maxBatchSize: 16_384,
     })
+
+    await app.close()
+  })
+})
+
+@KafkaHandler()
+@Profile('kb-log')
+class LoggedConsumer {
+  @KafkaListener({ topic: 'kb-log', groupId: 'kb-log' })
+  on(): void {}
+}
+
+@KafkaHandler({ instance: 'orders' })
+@Profile('kb-log-orders')
+class LoggedOrdersConsumer {
+  @KafkaListener({ topic: 'kb-log-orders', groupId: 'kb-log-orders' })
+  on(): void {}
+}
+
+describe('instance logger', () => {
+  // The record the engine writes when its start finished: the only one with a `consumers` field.
+  const started = (log: RecordingLogger) => log.at('info').filter(record => 'consumers' in record.fields)
+
+  it('writes through a child of the application logger named kafka', async ({ onTestFinished }) => {
+    const rec = new RecordingLogger()
+    const app = createApplication({ profiles: ['kb-log'], logger: rec }).install(
+      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092')),
+    )
+    onTestFinished(() => app.close())
+
+    await app.run()
+
+    const records = started(rec)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.fields).toStrictEqual({ consumers: 1 })
+    expect(records[0]!.bindings).toStrictEqual({ name: 'kafka' })
+  })
+
+  it('names a named instance kafka:<name>', async ({ onTestFinished }) => {
+    const rec = new RecordingLogger()
+    const app = createApplication({ profiles: ['kb-log-orders'], logger: rec }).install(
+      KafkaWithClients(new FakeBroker().clients(), 'orders', k => k.brokers('b:9092')),
+    )
+    onTestFinished(() => app.close())
+
+    await app.run()
+
+    const records = started(rec)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.fields).toStrictEqual({ consumers: 1 })
+    expect(records[0]!.bindings).toStrictEqual({ name: 'kafka:orders' })
+  })
+
+  it('uses the logger k.logger() gives as it is, with no child binding', async ({ onTestFinished }) => {
+    const rec = new RecordingLogger()
+    const own = new RecordingLogger()
+    const app = createApplication({ profiles: ['kb-log'], logger: rec }).install(
+      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092').logger(own)),
+    )
+    onTestFinished(() => app.close())
+
+    await app.run()
+
+    const records = started(own)
+    expect(records).toHaveLength(1)
+    expect(records[0]!.fields).toStrictEqual({ consumers: 1 })
+    expect(records[0]!.bindings).toStrictEqual({})
+    expect(started(rec)).toHaveLength(0)
+  })
+
+  it('writes no record of its own with k.logger(false)', async ({ onTestFinished }) => {
+    const rec = new RecordingLogger()
+    const app = createApplication({ profiles: ['kb-log'], logger: rec }).install(
+      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092').logger(false)),
+    )
+    onTestFinished(() => app.close())
+
+    await app.run()
+
+    expect(started(rec)).toHaveLength(0)
+    expect(rec.records.filter(record => String(record.bindings.name).startsWith('kafka'))).toHaveLength(0)
+  })
+})
+
+describe('errorDetail', () => {
+  it('defaults to message', async () => {
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').errorDetail).toBe('message')
+
+    await app.close()
+  })
+
+  it.each(['minimal', 'message', 'debug'] as const)('reads %s from the configuration tree', async errorDetail => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { errorDetail } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').errorDetail).toBe(errorDetail)
+
+    await app.close()
+  })
+
+  it('keeps the setter over the configuration block', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k => k.brokers('b:9092').errorDetail('minimal').config({ errorDetail: 'debug' })),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').errorDetail).toBe('minimal')
+
+    await app.close()
+  })
+
+  it('resolves a value that is not a level to minimal, the least data', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k => k.brokers('b:9092').config({ errorDetail: 'loud' as never })),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').errorDetail).toBe('minimal')
+
+    await app.close()
+  })
+
+  it('refuses a configured value that is not a level', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { errorDetail: 'loud' } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrConfigValidation)
+
+    await app.close()
+  })
+})
+
+describe('lagInterval', () => {
+  it('is left unset by default', async () => {
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').lagInterval).toBeUndefined()
+
+    await app.close()
+  })
+
+  it('reads it from the configuration tree as text', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(new InlineConfigSource({ kafka: { default: { lagInterval: '30s' } } }))
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default).brokers('b:9092')),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').lagInterval).toBe(30 * Second)
+
+    await app.close()
+  })
+
+  it('keeps the setter over the configuration block', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k =>
+        k
+          .brokers('b:9092')
+          .lagInterval(5 * Second)
+          .config({ lagInterval: 9 * Second }),
+      ),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').lagInterval).toBe(5 * Second)
+
+    await app.close()
+  })
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])(
+    'refuses a lagInterval of %s, which no timer can wait',
+    async lagInterval => {
+      const app = createApplication({}).install(
+        KafkaWithClients(noopClients(), k => k.brokers('b:9092').lagInterval(lagInterval)),
+      )
+
+      const error = await app.bootstrap().then(
+        () => undefined,
+        (caught: unknown) => caught,
+      )
+
+      expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+
+      await app.close()
+    },
+  )
+})
+
+describe('health', () => {
+  it('defaults the disconnect grace to 10 seconds, with or without readiness', async () => {
+    const app = createApplication({}).install(KafkaWithClients(noopClients(), k => k.brokers('b:9092')))
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').disconnectGrace).toBe(10 * Second)
+
+    await app.close()
+  })
+
+  it('takes the disconnect grace health() is given', async () => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k => k.brokers('b:9092').health({ disconnectGrace: 3 * Second })),
+    )
+    await app.bootstrap()
+
+    expect(configOf(app.container, 'default').disconnectGrace).toBe(3 * Second)
+
+    await app.close()
+  })
+
+  it.each([-1, Number.NaN, 2_147_483_648])('refuses a disconnect grace of %s', async disconnectGrace => {
+    const app = createApplication({}).install(
+      KafkaWithClients(noopClients(), k => k.brokers('b:9092').health({ disconnectGrace })),
+    )
+
+    const error = await app.bootstrap().then(
+      () => undefined,
+      (caught: unknown) => caught,
+    )
+
+    expect(error).toBeInstanceOf(ErrKafkaInvalidDuration)
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
 
     await app.close()
   })
