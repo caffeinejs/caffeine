@@ -1,8 +1,9 @@
 import assert from 'node:assert'
+import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import { EventEmitter, once } from 'node:events'
-import { createServer, IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
+import { createServer, IncomingMessage, request as httpRequest, ServerResponse } from 'node:http'
 import { connect as http2Connect, constants as http2Constants, type Http2ServerResponse } from 'node:http2'
-import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
+import { connect as netConnect, type Server as NetServer, Socket } from 'node:net'
 import { duplexPair, Readable } from 'node:stream'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
@@ -26,7 +27,7 @@ import {
 } from '@caffeinejs/http'
 import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
 import { createNodePlatform } from './platform.js'
@@ -680,6 +681,49 @@ describe('the Node platform', () => {
     expect(await res.text()).toBe('')
     // Logged once, where the answer failed.
     expect(error.mock.calls.map(call => call[1])).toEqual(['Cannot send the answer'])
+  })
+
+  // The same failure once the request waited: it reaches the platform after the engine returned, or while it still serves
+  // a handler that answered before its promise settled.
+  it.each<[string, (routes: AnyRouter) => void]>([
+    [
+      'an async handler returns',
+      routes =>
+        routes.get('/bad-header').handler(async ctx => {
+          ctx.header('x-bad', 'a\r\nb')
+          return 'never'
+        }),
+    ],
+    [
+      'an async handler answers before it settles',
+      routes =>
+        routes.get('/bad-header').handler(async ctx => {
+          ctx.header('x-bad', 'a\r\nb')
+          ctx.body('never')
+          await Promise.resolve()
+        }),
+    ],
+    [
+      'an async onSend hook lets through',
+      routes =>
+        routes
+          .get('/bad-header')
+          .onSend(async ctx => {
+            ctx.header('x-bad', 'a\r\nb')
+          })
+          .handler(() => 'never'),
+    ],
+  ])('answers 500 when the header value cannot be sent with what %s', async (_name, declare) => {
+    const error = vi.fn()
+    const routes = new Router('/a')
+    declare(routes)
+    const { origin } = await serve(routes, { logger: { error } })
+
+    const res = await fetch(`${origin}/a/bad-header`)
+
+    expect(res.status).toBe(500)
+    expect(await res.text()).toBe('')
+    expect(error).toHaveBeenCalledTimes(1)
   })
 
   // The request never reached its handler, so nothing else tells the operator why it was answered 500.
@@ -1526,21 +1570,66 @@ describe('the Node platform', () => {
     }
   })
 
+  // A forced close destroys the sockets first, so only the platform itself shows what it does with the failure.
+  it.each([
+    ['sends nothing for a request a forced close cut', new ErrHTTPServiceUnavailable('closed'), ''],
+    ['answers 500 for a request that failed otherwise', new Error('unsendable'), 'HTTP/1.1 500'],
+  ])('%s', async (_name, failure, start) => {
+    const platform = createNodePlatform(newNoopLogger())
+    const server = createServer((_, res) => platform.failed({ res, body: undefined }, failure))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+
+    try {
+      const answer = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
+
+      expect(answer.slice(0, 12)).toBe(start)
+    } finally {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    }
+  })
+
+  // Left open, the client would wait for the rest of an answer nobody writes.
+  it('cuts the connection of a request that failed once its head had gone', async () => {
+    const platform = createNodePlatform(newNoopLogger())
+    const server = createServer((_, res) => {
+      res.writeHead(200, { 'content-length': '10' })
+      res.write('part', () => platform.failed({ res, body: undefined }, new Error('the rest failed')))
+    })
+    // Not a `finally`: a connection left open keeps the read below waiting, past the test's own timeout.
+    onTestFinished(async () => {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+
+    const answer = await raw(port, 'GET / HTTP/1.1\r\nHost: x\r\n\r\n')
+
+    expect(answer.startsWith('HTTP/1.1 200')).toBe(true)
+    expect(answer.endsWith('\r\n\r\npart')).toBe(true)
+  })
+
+  it('throws for a body whose client has left, and never calls back', () => {
+    const platform = createNodePlatform(newNoopLogger())
+    const done = vi.fn()
+    const incoming = new IncomingMessage(new Socket())
+    incoming.destroy()
+    const x = { res: new ServerResponse(incoming), body: undefined }
+
+    expect(() => platform.readBody(x, 1 * MiB, 5, done)).toThrow(ErrHTTPBadRequest)
+    expect(done).toHaveBeenCalledTimes(0)
+  })
+
   it('refuses a body whose length is not the one the engine declared to readBody', async () => {
     const platform = createNodePlatform(newNoopLogger())
     const outcome = Promise.withResolvers<unknown>()
     const server = createServer((_, res) => {
-      const x = { res, body: undefined } as Parameters<typeof platform.readBody>[0]
-      void platform
-        .readBody(x, 1 * MiB, 5)
-        .then(
-          () => 'resolved',
-          (err: unknown) => err,
-        )
-        .then(result => {
-          outcome.resolve(result)
-          res.end()
-        })
+      platform.readBody({ res, body: undefined }, 1 * MiB, 5, (...result) => {
+        outcome.resolve(result[0] ?? 'read')
+        res.end()
+      })
     })
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as { port: number }
@@ -4504,6 +4593,276 @@ describe('the request body on Node', () => {
       session.destroy()
     }
     await expect(app.close()).resolves.toBeUndefined()
+  })
+
+  // A stream's event runs in the connection's async context: what a hook stored for the request must outlive the body.
+  it.each<[string, (read: () => object) => () => object | Promise<object>]>([
+    ['sync', read => read],
+    [
+      'async',
+      read => async () => {
+        await Promise.resolve()
+        return read()
+      },
+    ],
+  ])("keeps an application's own AsyncLocalStorage past a parsed body, in a %s handler", async (_name, handler) => {
+    const tenant = new AsyncLocalStorage<string>()
+    const routes = new Router('/b')
+    routes
+      .post('/tenant')
+      .onRequest(ctx => tenant.enterWith(ctx.req.header('x-tenant')!))
+      .handler(ctx => handler(() => ({ body: ctx.req.body(), tenant: tenant.getStore() ?? null }))())
+    const { origin } = await serve(routes)
+    const post = (name: string): Promise<unknown> =>
+      fetch(`${origin}/b/tenant`, {
+        method: 'POST',
+        body: JSON.stringify({ from: name }),
+        headers: { 'content-type': 'application/json', 'x-tenant': name },
+      }).then(res => res.json())
+
+    expect(await Promise.all([post('acme'), post('globex')])).toEqual([
+      { body: { from: 'acme' }, tenant: 'acme' },
+      { body: { from: 'globex' }, tenant: 'globex' },
+    ])
+  })
+
+  it("keeps an application's own AsyncLocalStorage past a body that goes over the limit as it arrives", async () => {
+    const tenant = new AsyncLocalStorage<string>()
+    const failed = Promise.withResolvers<unknown>()
+    const routes = new Router('/b')
+    routes
+      .post('/tenant')
+      .bodyLimit(4 * Byte)
+      .onRequest(() => tenant.enterWith('acme'))
+      .onError((_ctx, err) => failed.resolve([(err as ErrHTTPContentTooLarge).statusCode, tenant.getStore()]))
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+
+    const answer = await raw(
+      port,
+      'POST /b/tenant HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n',
+      /\r\n\r\n/,
+    )
+
+    expect(answer.startsWith('HTTP/1.1 413')).toBe(true)
+    expect(await failed.promise).toEqual([413, 'acme'])
+  })
+
+  // A tracer that holds each resource until it hears it is over would hold the body with it.
+  it('tells async_hooks that the read of a body is over, read whole or failed', async () => {
+    const open = new Map<number, object>()
+    let ended = 0
+    const hook = createHook({
+      init: (id, type, _trigger, resource) => {
+        if (type === 'caffeine.http.body') {
+          open.set(id, resource)
+        }
+      },
+      destroy: id => {
+        if (open.delete(id)) {
+          ended++
+        }
+      },
+    })
+    const routes = new Router('/b')
+    routes
+      .post('/read')
+      .bodyLimit(4 * Byte)
+      .handler(ctx => ctx.req.body())
+    const { port } = await serve(routes)
+    const send = (body: string): Promise<string> =>
+      raw(
+        port,
+        `POST /b/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n${body.length}\r\n${body}\r\n0\r\n\r\n`,
+        /\r\n\r\n/,
+      )
+
+    hook.enable()
+    try {
+      expect((await send('ping')).startsWith('HTTP/1.1 200')).toBe(true)
+      expect((await send('hello')).startsWith('HTTP/1.1 413')).toBe(true)
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      hook.disable()
+    }
+
+    expect([open.size, ended]).toEqual([0, 2])
+  })
+
+  // The body fails once the timeout's answer has left, in an event of the stream: a throw there would end the process.
+  it('serves on when the logger throws over a body the timeout answered before', async () => {
+    const started = Promise.withResolvers<void>()
+    const logged = Promise.withResolvers<void>()
+    const routes = new Router('/b')
+    routes
+      .post('/slow')
+      .timeout(1 * Second)
+      .onRequest(() => started.resolve())
+      .handler(() => 'never')
+    routes.get('/next').handler(() => 'served')
+    const { origin, port } = await serve(routes, {
+      logger: {
+        error: () => {
+          logged.resolve()
+          throw new Error('the sink is down')
+        },
+      },
+    })
+
+    const socket = await connected(port)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const answer = receive(socket, /\r\n\r\n/)
+      socket.write('POST /b/slow HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\np')
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+
+      expect((await answer).startsWith('HTTP/1.1 503')).toBe(true)
+      await logged.promise
+      vi.useRealTimers()
+      expect(await (await fetch(`${origin}/b/next`)).text()).toBe('served')
+    } finally {
+      vi.useRealTimers()
+      socket.destroy()
+    }
+  })
+
+  // The operator reads why the request ended in this failure: the server gave up on it, the client cut nothing short.
+  it('logs that the server discarded a body still arriving when the timeout answered', async () => {
+    const started = Promise.withResolvers<void>()
+    const logged = Promise.withResolvers<unknown>()
+    const routes = new Router('/b')
+    routes
+      .post('/slow')
+      .timeout(1 * Second)
+      .onRequest(() => started.resolve())
+      .handler(() => 'never')
+    const { port } = await serve(routes, {
+      logger: { error: fields => logged.resolve((fields as { err?: unknown }).err) },
+    })
+    const socket = await connected(port)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      socket.write('POST /b/slow HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\np')
+      await started.promise
+      await vi.advanceTimersByTimeAsync(1 * Second)
+
+      expect(await logged.promise).toMatchObject({ code: 'ERR_REQUEST_BODY_DISCARDED' })
+    } finally {
+      vi.useRealTimers()
+      socket.destroy()
+    }
+  })
+
+  // The client may send without end: what follows a refused body waits in its socket, not in this process.
+  it('pauses a request whose body went over the limit while its refusal is being answered', async () => {
+    const paused = Promise.withResolvers<boolean>()
+    const routes = new Router('/b')
+    routes
+      .post('/up')
+      .bodyLimit(4 * Byte)
+      .onError(ctx => {
+        assert(ctx.platform.name === 'node')
+        paused.resolve(ctx.platform.incoming.isPaused())
+      })
+      .handler(() => 'never')
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    try {
+      socket.write(
+        'POST /b/up HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n',
+      )
+
+      expect(await paused.promise).toBe(true)
+    } finally {
+      socket.destroy()
+    }
+  })
+
+  // An error hook tells a client that left from a failure by `ctx.signal`: aborted by the time the body fails.
+  it.each<[string, (port: number) => () => void]>([
+    [
+      'HTTP/1.1',
+      port => {
+        const socket = netConnect(port, '127.0.0.1')
+        socket.write('POST /b/up HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 8\r\n\r\npart')
+        return () => socket.destroy()
+      },
+    ],
+    [
+      'HTTP/2',
+      port => {
+        const session = http2Connect(`http://127.0.0.1:${port}`)
+        const stream = session.request({ ':method': 'POST', ':path': '/b/up', 'content-type': 'text/plain' })
+        stream.on('error', () => undefined)
+        stream.write('part')
+        return () => session.destroy()
+      },
+    ],
+    [
+      // Ending short of its length is a protocol error: the stream is reset, its answer reported as over.
+      'misbehaving HTTP/2',
+      port => {
+        const session = http2Connect(`http://127.0.0.1:${port}`)
+        const stream = session.request({
+          ':method': 'POST',
+          ':path': '/b/up',
+          'content-type': 'text/plain',
+          'content-length': '8',
+        })
+        stream.on('error', () => undefined)
+        stream.on('close', () => session.destroy())
+        stream.write('part')
+        return () => stream.end()
+      },
+    ],
+  ])(
+    'fails a parsed body whose %s client leaves part-way, once the client is known to have left',
+    async (name, send) => {
+      const reading = Promise.withResolvers<void>()
+      const ended = Promise.withResolvers<void>()
+      const trace: unknown[] = []
+      const routes = new Router('/b')
+      routes
+        .post('/up')
+        .onRequest(() => reading.resolve())
+        .onRequestAborted(() => void trace.push('onRequestAborted'))
+        .onError(ctx => void trace.push(['onError', ctx.signal.aborted]))
+        .onRequestEnd(() => ended.resolve())
+        .handler(() => void trace.push('handler'))
+      const { port } = await serve(routes, { settings: { http2: name !== 'HTTP/1.1' } })
+
+      const leave = send(port)
+      await reading.promise
+      leave()
+      await ended.promise
+
+      expect(trace).toEqual(['onRequestAborted', ['onError', true]])
+    },
+  )
+
+  // No length and no coding: the request has no body, whatever type it names.
+  it('hands a buffer route no bytes for a POST that names a type and sends no body, and keeps the connection', async () => {
+    const routes = new Router('/b')
+    routes
+      .post('/raw')
+      .body('buffer')
+      .handler(ctx => ({ size: (ctx.req.body() as Uint8Array).byteLength }))
+    const { port } = await serve(routes)
+
+    const socket = await connected(port)
+    try {
+      for (const _request of ['first', 'second']) {
+        const answer = receive(socket, /\}$/)
+        socket.write('POST /b/raw HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\n\r\n')
+
+        expect((await answer).startsWith('HTTP/1.1 200')).toBe(true)
+        expect((await answer).endsWith('{"size":0}')).toBe(true)
+      }
+    } finally {
+      socket.destroy()
+    }
   })
 
   // The client left: its request is cut short, not read by something before the route.

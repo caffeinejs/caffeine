@@ -20,6 +20,7 @@ import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, kHTTPContext, type IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
+import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTP, ErrHTTPServiceUnavailable } from '../error/http.js'
@@ -29,7 +30,7 @@ import { Router } from '../routing/programmatic/programmatic.js'
 import { Context } from './context.js'
 import { fetchPlatform } from './fetch.js'
 import { type FetchAdapter, fetchAdapter, kHosting } from './hosting.js'
-import type { ResponseHead, SendHooks } from './platform.js'
+import type { ContextPlatform, ReportingPlatform, ResponseHead, SendHooks } from './platform.js'
 import type { HTTPServer } from './server.js'
 
 // Any router and any fetch application, as `mount` takes them: the route types each carries are not under test here.
@@ -2944,6 +2945,195 @@ describe('HTTPServer completion', () => {
     expect(handler).toHaveBeenCalledTimes(0)
   })
 
+  // A hook before the handler is where a request is refused: its handler must not run behind the refusal.
+  it.each<[string, (ctx: IContext) => void | Promise<void>]>([
+    ['a sync', ctx => void ctx.status(403).body('refused')],
+    [
+      'an async',
+      async ctx => {
+        await Promise.resolve()
+        ctx.status(403).body('refused')
+      },
+    ],
+  ])('never runs the handler of a request %s onBeforeHandler hook answered', async (_name, refuse) => {
+    const handler = vi.fn(() => 'handler')
+    const served = await serve(new Router('/s').get('/').onBeforeHandler(refuse).handler(handler))
+
+    const res = await fetchOn(served, '/s')
+    await tick()
+
+    expect(res.status).toBe(403)
+    expect(await res.text()).toBe('refused')
+    expect(handler).toHaveBeenCalledTimes(0)
+  })
+
+  // Nothing above the request's own promises is left to catch this: unanswered, the client would wait for ever.
+  it('answers 500 when an async error handler rejects with what the default problem cannot send either', async () => {
+    let ended = 0
+    @Catch(Error)
+    class Failing implements ErrorHandler<Error> {
+      async handle(): Promise<never> {
+        await Promise.resolve()
+        throw new ErrHTTP(500, 'failed', { body: Promise.resolve('never') })
+      }
+    }
+    const served = await serve(
+      new Router('/s').get('/').handler(async () => {
+        throw new Error('the handler failed')
+      }),
+      a => a.errorHandling(e => e.globalHandlers(Failing)).onRequestEnd(() => void ended++),
+    )
+
+    const res = await fetchOn(served, '/s')
+    await res.text()
+    await tick()
+
+    expect(res.status).toBe(500)
+    expect(ended).toBe(1)
+  })
+
+  // A timer left behind holds the request, and the process, until the route's timeout.
+  it('leaves no timer behind once an async handler answered within its timeout', async () => {
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(1 * Second)
+        .handler(async () => 'ok'),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    expect(vi.getTimerCount()).toBe(1)
+    await (await pending).text()
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves no timer behind for a request a forced close cut before its timeout', async () => {
+    const started = latch()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(1 * Second)
+        .handler(async () => {
+          started.release()
+          await new Promise(() => undefined)
+        }),
+      a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const pending = settledOf(fetchOn(served, '/s'))
+    await started.promise
+
+    const closing = served.close()
+    await vi.advanceTimersByTimeAsync(200 * Millisecond)
+    await closing
+    app = undefined
+
+    expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('logs what a handler fails with after its timeout answered', async () => {
+    const logger = capturing()
+    const held = latch()
+    const failure = new Error('the handler failed late')
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .handler(async () => {
+          await held.promise
+          throw failure
+        }),
+      a => a.logger(b => b.use(logger)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await pending).status).toBe(503)
+    held.release()
+    await tick()
+
+    expect(logger.error.mock.calls.filter(([fields]) => (fields as { err?: unknown }).err === failure)).toHaveLength(1)
+  })
+
+  // An upload nobody will use is not read into memory behind the timeout's answer.
+  it('never reads the body of a request whose timeout fired while a hook held it', async () => {
+    const hookHeld = latch()
+    const catchHeld = latch()
+    @Catch(ErrHTTPServiceUnavailable)
+    class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle(ctx: IContext): Promise<unknown> {
+        await catchHeld.promise
+        return ctx.status(503).body('timed out')
+      }
+    }
+    const engine = await serveEngine(
+      new Router('/s')
+        .post('/')
+        .timeout(50 * Millisecond)
+        .onRequest(() => hookHeld.promise)
+        .handler(() => 'late'),
+      { configure: a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)) },
+    )
+    const readBody = vi.fn(fetchPlatform.readBody)
+    const upload = new Request('http://localhost/s', {
+      method: 'POST',
+      body: 'ping',
+      headers: { 'content-type': 'text/plain' },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = engine.serve({ ...fetchPlatform, readBody }, upload, [])
+    await vi.advanceTimersByTimeAsync(50)
+    hookHeld.release()
+    await tick()
+    catchHeld.release()
+
+    expect((await pending).status).toBe(503)
+    expect(readBody).toHaveBeenCalledTimes(0)
+  })
+
+  // The handler runs in a continuation of the hook's promise, where nothing above it catches a throw.
+  it('answers through the error handler when a handler throws after an async hook, and leaves no rejection', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      const failure = new Error('the handler failed')
+      let handled: unknown
+
+      @Catch(Error)
+      class Recording implements ErrorHandler<Error> {
+        handle(ctx: IContext, err: Error) {
+          handled = err
+          ctx.status(418)
+          return 'handled'
+        }
+      }
+
+      const served = await serve(
+        new Router('/s')
+          .get('/')
+          .catchBy([Recording])
+          .handler(() => {
+            throw failure
+          }),
+        a => a.onRequest(async () => undefined),
+      )
+
+      const res = await fetchOn(served, '/s')
+
+      expect(res.status).toBe(418)
+      expect(handled).toBe(failure)
+      await tick()
+      expect(unhandled).toHaveBeenCalledTimes(0)
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
   it('sends what an async onSend hook resolves after a synchronous handler', async () => {
     const served = await serve(
       new Router('/s').get('/').handler(() => 'ok'),
@@ -3042,6 +3232,246 @@ describe('HTTPServer completion', () => {
     expect(error).toBeUndefined()
     expect(await pending).toBeInstanceOf(ErrHTTPServiceUnavailable)
     app = undefined
+  })
+
+  describe('on a platform that sends its answers itself', () => {
+    // Keeps the status of each answer it is handed, and each failure it is told of.
+    function reporting() {
+      const statuses: number[] = []
+      const failures: unknown[] = []
+      const platform: ReportingPlatform<Request, ContextPlatform> = {
+        ...fetchPlatform,
+        respond: (_native, head, _payload, hooks) => {
+          statuses.push(head.status)
+          hooks.sent(true)
+        },
+        failed: (_native, err) => void failures.push(err),
+      }
+      return { platform, statuses, failures }
+    }
+
+    // A `respond` typed to return nothing may still return something: an `async` one does.
+    it('returns nothing, whatever the platform returns from respond', async () => {
+      const engine = await serveEngine(new Router('/s').get('/').handler(() => 'ok'))
+      const { platform, failures } = reporting()
+      const unsendable = new Error('the connection went away')
+      const returning: typeof platform = {
+        ...platform,
+        respond: (_native, _head, _payload, hooks) => {
+          hooks.sent(true)
+          return 1 as unknown as void
+        },
+      }
+      const rejecting: typeof platform = { ...platform, respond: () => Promise.reject(unsendable) }
+
+      expect(engine.serve(returning, new Request('http://localhost/s'), [])).toBe(undefined)
+      expect(engine.serve(rejecting, new Request('http://localhost/s'), [])).toBe(undefined)
+      await tick()
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toBe(unsendable)
+
+      // Closed, the server answers its plain 503 without a request of its own.
+      await app!.close()
+      app = undefined
+      expect(engine.serve(returning, new Request('http://localhost/s'), [])).toBe(undefined)
+      expect(engine.serve(rejecting, new Request('http://localhost/s'), [])).toBe(undefined)
+      await tick()
+      expect(failures).toHaveLength(2)
+      expect(failures[1]).toBe(unsendable)
+    })
+
+    it('hands the platform a synchronous and an asynchronous answer, and no promise', async () => {
+      const router = new Router('/s')
+      router.get('/sync').handler(() => 'ok')
+      router.get('/async').handler(async ctx => {
+        ctx.status(201)
+        return 'ok'
+      })
+      const engine = await serveEngine(router)
+      const { platform, statuses, failures } = reporting()
+
+      expect(engine.serve(platform, new Request('http://localhost/s/sync'), [])).toBe(undefined)
+      expect(statuses).toEqual([200])
+      expect(engine.serve(platform, new Request('http://localhost/s/async'), [])).toBe(undefined)
+      await tick()
+
+      expect(statuses).toEqual([200, 201])
+      expect(failures).toEqual([])
+    })
+
+    it.each<[string, (started: () => void) => AnyRouter]>([
+      [
+        'its handler',
+        started =>
+          new Router('/s').get('/').handler(async () => {
+            started()
+            await new Promise(() => undefined)
+          }),
+      ],
+      [
+        'its onSend hook',
+        started =>
+          new Router('/s')
+            .get('/')
+            .onSend(async () => {
+              started()
+              await new Promise(() => undefined)
+            })
+            .handler(() => 'ok'),
+      ],
+    ])('tells the platform once of a request a forced close cuts while %s never settles', async (_name, route) => {
+      const started = latch()
+      const engine = await serveEngine(route(started.release), {
+        configure: a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+      })
+      const { platform, statuses, failures } = reporting()
+
+      expect(engine.serve(platform, new Request('http://localhost/s'), [])).toBe(undefined)
+      await started.promise
+      await closedPastBudget(app!)
+      app = undefined
+
+      expect(statuses).toEqual([])
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    })
+
+    // The platform has the answer, and is still sending it: it is no failure of the request, and it must not answer twice.
+    it('tells the platform nothing when a forced close cuts an answer it was already handed', async () => {
+      const engine = await serveEngine(
+        new Router('/s').get('/').handler(async () => 'ok'),
+        {
+          configure: a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
+        },
+      )
+      const { platform, failures } = reporting()
+      const handed = latch()
+      const respond = vi.fn(() => handed.release())
+
+      engine.serve({ ...platform, respond }, new Request('http://localhost/s'), [])
+      await handed.promise
+      await closedPastBudget(app!)
+      app = undefined
+
+      expect(respond).toHaveBeenCalledTimes(1)
+      expect(failures).toEqual([])
+    })
+
+    // Serves one request, cuts it with a forced close once `started`, then lets what held it go on.
+    async function cutWhileHeld(
+      engine: HTTPServer,
+      platform: ReportingPlatform<Request, ContextPlatform>,
+      started: Promise<void>,
+      held: { release: () => void },
+    ): Promise<void> {
+      engine.serve(platform, new Request('http://localhost/s'), [])
+      await started
+      await closedPastBudget(app!)
+      app = undefined
+      held.release()
+      await tick()
+    }
+
+    const forced = (a: FetchApp): FetchApp => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+
+    it('sends nothing, and runs no onSend hook, for a request cut while its cookies were being signed', async () => {
+      const started = latch()
+      const held = latch()
+      const onSend = vi.fn()
+      class Slow extends CookieSigner {
+        async sign(value: string): Promise<string> {
+          started.release()
+          await held.promise
+          return value
+        }
+        unsign(): Promise<CookieUnsignResult> {
+          return Promise.resolve({ valid: false, renew: false, value: null })
+        }
+      }
+      const engine = await serveEngine(
+        new Router('/s').get('/').handler(ctx => {
+          ctx.cookie('s', 'v', { signed: true })
+          return 'ok'
+        }),
+        { configure: a => forced(a.cookie(k => k.signer(new Slow())).onSend(onSend)) },
+      )
+      const { platform, statuses, failures } = reporting()
+
+      await cutWhileHeld(engine, platform, started.promise, held)
+
+      expect(statuses).toEqual([])
+      expect(failures).toHaveLength(1)
+      expect(onSend).toHaveBeenCalledTimes(0)
+    })
+
+    // Nothing will read the stream: left open, its source would stay open with it.
+    it('sends nothing for a request cut while its onSend hook ran, and cancels the stream the hook answers with', async () => {
+      const started = latch()
+      const held = latch()
+      const cancelled = vi.fn()
+      const engine = await serveEngine(
+        new Router('/s')
+          .get('/')
+          .onSend(async () => {
+            started.release()
+            await held.promise
+            return new ReadableStream<Uint8Array>({ cancel: cancelled })
+          })
+          .handler(() => 'ok'),
+        { configure: forced },
+      )
+      const { platform, statuses, failures } = reporting()
+
+      await cutWhileHeld(engine, platform, started.promise, held)
+
+      expect(statuses).toEqual([])
+      expect(failures).toHaveLength(1)
+      expect(cancelled).toHaveBeenCalledTimes(1)
+    })
+
+    it('sends nothing for a request cut while its error handler ran', async () => {
+      const started = latch()
+      const held = latch()
+      @Catch(Error)
+      class Slow implements ErrorHandler<Error> {
+        async handle(): Promise<string> {
+          started.release()
+          await held.promise
+          return 'recovered'
+        }
+      }
+      const engine = await serveEngine(
+        new Router('/s').get('/').handler(() => {
+          throw new Error('the handler failed')
+        }),
+        { configure: a => forced(a.errorHandling(e => e.globalHandlers(Slow))) },
+      )
+      const { platform, statuses, failures } = reporting()
+
+      await cutWhileHeld(engine, platform, started.promise, held)
+
+      expect(statuses).toEqual([])
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
+    })
+
+    it('tells the platform once of an answer that cannot be sent', async () => {
+      const unsendable = new Error('the head was refused')
+      const engine = await serveEngine(new Router('/s').get('/').handler(async () => 'ok'))
+      const { platform, failures } = reporting()
+      const refusing: typeof platform = {
+        ...platform,
+        respond: () => {
+          throw unsendable
+        },
+      }
+
+      engine.serve(refusing, new Request('http://localhost/s'), [])
+      await tick()
+
+      expect(failures).toHaveLength(1)
+      expect(failures[0]).toBe(unsendable)
+    })
   })
 
   it('fails a request whose async error handler never settles when a forced close cuts it', async () => {
@@ -3526,9 +3956,9 @@ describe('HTTPServer client signal', () => {
     const seen: unknown[] = []
     const platform: typeof fetchPlatform = {
       ...fetchPlatform,
-      readBody: (native, limit, length) => {
+      readBody: (native, limit, length, done) => {
         seen.push(length)
-        return fetchPlatform.readBody(native, limit, length)
+        fetchPlatform.readBody(native, limit, length, done)
       },
     }
 

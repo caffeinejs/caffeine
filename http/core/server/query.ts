@@ -1,6 +1,6 @@
-// What a parsed query is built on: an object that inherits nothing, made fast. `Object.create(null)` makes one V8 keeps
-// in its slow dictionary mode, which every read and every copy of the query then pays for.
-const Bare = function Bare() {
+// What a parsed query and the response headers are built on: an object that inherits nothing, made fast.
+// `Object.create(null)` makes one V8 keeps in its slow dictionary mode, which every read and every copy then pays for.
+export const Bare = function Bare() {
   // Nothing to set: what matters is the prototype below.
 } as unknown as new () => Record<string, string | string[]>
 Bare.prototype = Object.create(null) as object

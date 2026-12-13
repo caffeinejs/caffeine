@@ -49,13 +49,21 @@ import {
   NO_SERIALIZER,
   type SerializerLookup,
 } from './answer.js'
+import { BODY_METHODS } from './body.js'
 import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
-import { compileRouteInput, readInput, type RouteInput } from './input.js'
+import { compileRouteInput, readBody, validate, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
-import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
+import type {
+  ContextPlatform,
+  ReportingPlatform,
+  ResponseHead,
+  ResponseTrailers,
+  SendHooks,
+  ServerPlatform,
+} from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
 /** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
@@ -118,6 +126,10 @@ const CLOSED_BODY = 'Service Unavailable'
 const NO_HOOKS: SendHooks = { sent: () => undefined, cancelWith: () => undefined }
 // RFC 9110 §5.5 `field-value`: visible characters and obs-text, with spaces and tabs only between them.
 const TRAILER_VALUE = /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\x7e\x80-\xff])?)?$/
+
+/** A platform as the pipeline takes it: one with `failed` is a {@link ReportingPlatform}. */
+type EnginePlatform<N, R> = ServerPlatform<N, ContextPlatform, R> &
+  Partial<Pick<ReportingPlatform<N, ContextPlatform>, 'failed'>>
 
 /** One server of the engine: its routes, and the pipeline every request of every platform goes through. */
 export class HTTPServer {
@@ -207,8 +219,13 @@ export class HTTPServer {
     this.routes = this.#register(input.routeGroups, settings)
   }
 
-  /** Serves one request on `platform`. */
-  serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R> {
+  /**
+   * Serves one request on `platform`. A failure no answer could be sent for is thrown; once the request has to wait, it
+   * rejects the promise returned, or is told to the `failed` of a {@link ReportingPlatform}, which gets no promise.
+   */
+  serve<N>(platform: ReportingPlatform<N, ContextPlatform>, native: N, extra: unknown): void
+  serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R>
+  serve<N, R>(platform: EnginePlatform<N, R>, native: N, extra: unknown): R | Promise<R> {
     const closing = this.#drain.signal.aborted
     if (closing) {
       platform.closeConnection?.(native)
@@ -216,7 +233,7 @@ export class HTTPServer {
 
     // The container may be disposed by now: answer without it.
     if (this.#drain.closed) {
-      return platform.respond(
+      const refused = platform.respond(
         native,
         {
           status: 503,
@@ -225,6 +242,13 @@ export class HTTPServer {
         CLOSED_BODY,
         NO_HOOKS,
       )
+      if (platform.failed === undefined) {
+        return refused
+      }
+      if (isThenable(refused)) {
+        refused.then(undefined, (err: unknown) => platform.failed!(native, err))
+      }
+      return undefined as R
     }
 
     const id = ++this.#ids
@@ -297,7 +321,8 @@ export class HTTPServer {
       // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
       // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
       // the answer has left, and the request is emptied from the frame once it is over.
-      // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
+      // A promise only when the work turned asynchronous, on a platform that is told of no failure: the pipeline's
+      // completion, which a forced close rejects.
       return this.#container.requestScopeManager.enter(
         end => {
           flight.scope = end
@@ -594,7 +619,8 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
    */
   frame: ExecutionContext | undefined
   hooks: StoreHooks | undefined
-  fail: ((reason: Error) => void) | undefined
+  /** The request's pipeline, set once the request waits: what a forced close fails. */
+  pipeline: { fail(reason: unknown): void } | undefined
 
   readonly #drain: Drain
   #cancel: ((reason: Error) => void) | undefined
@@ -778,7 +804,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
     this.ctx?.markResponded()
     this.ctx?.abort(reason)
     this.ctx?.[kAbandon](reason)
-    this.fail?.(reason)
+    this.pipeline?.fail(reason)
   }
 
   // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
@@ -802,7 +828,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
 /** One request through the engine: hooks, handler and answer, then respond, with no `async` function on the way. */
 class Pipeline<N, R> {
   readonly #shared: ServerShared
-  readonly #platform: ServerPlatform<N, ContextPlatform, R>
+  readonly #platform: EnginePlatform<N, R>
   readonly #native: N
   readonly #ctx: Context
   readonly #store: RouteStore
@@ -813,10 +839,18 @@ class Pipeline<N, R> {
   #trailerFree = false
   /** The status an answer taken back starts from: the route's own once its handler is reached. */
   #freshStatus = 200
+  /** What ends the request was decided: its answer, its failure or its timeout. What comes after is logged or dropped. */
+  #done = false
+  #timedOut = false
+  #timer: ReturnType<typeof setTimeout> | undefined
+  /** The caller was given the answer, or told of the failure: it hears of one. */
+  #settled = false
+  #resolve: ((result: R) => void) | undefined
+  #reject: ((reason: unknown) => void) | undefined
 
   constructor(
     shared: ServerShared,
-    platform: ServerPlatform<N, ContextPlatform, R>,
+    platform: EnginePlatform<N, R>,
     native: N,
     ctx: Context,
     store: RouteStore,
@@ -837,70 +871,160 @@ class Pipeline<N, R> {
       return this.#rejectable(this.#errorThenRespond(failure))
     }
 
-    let work: void | PromiseLike<void>
+    let waits: boolean
 
     try {
-      work = this.#work()
+      waits = this.#work()
     } catch (err) {
       return this.#rejectable(this.#errorThenRespond(err))
     }
 
-    return isThenable(work) ? this.#settle(work) : this.#rejectable(this.#respond())
+    return waits ? this.#settle() : this.#rejectable(this.#respond())
   }
 
   // Work that turned asynchronous after the handler, such as an async `onSend` hook or error handler: the request's
-  // completion, which a forced close rejects.
+  // completion, which a forced close fails.
   #rejectable(result: R | Promise<R>): R | Promise<R> {
     if (!isThenable(result)) {
-      return result
+      return this.#platform.failed === undefined ? result : (undefined as R)
+    }
+
+    const completion = this.#completion()
+    this.#follow(result)
+    return completion
+  }
+
+  // What serving a request that waits returns. From here on a forced close fails the request through `fail`.
+  #completion(): R | Promise<R> {
+    this.#hooks.pipeline = this
+
+    if (this.#platform.failed !== undefined) {
+      return undefined as R
     }
 
     return new Promise<R>((resolve, reject) => {
-      result.then(resolve, this.#failWith(reject))
+      this.#resolve = resolve
+      this.#reject = reject
     })
   }
 
-  // What rejects the request's completion, a forced close included: the failure is handled once, as one `serve()`
-  // catches is, before the caller sees it.
-  #failWith(reject: (reason: unknown) => void): (err: unknown) => void {
-    const fail = (err: unknown): void => {
-      reject(err)
-      failed(this.#shared, this.#hooks, err)
-    }
-    this.#hooks.fail = fail
-    return fail
+  #follow(result: Promise<R>): void {
+    result.then(
+      answer => this.#succeed(answer),
+      (err: unknown) => this.fail(err),
+    )
   }
 
-  // Hooks, the route's statics, then the handler and its answer.
+  #succeed(result: R): void {
+    this.#settled = true
+    this.#resolve?.(result)
+  }
+
+  /**
+   * Fails the request, as a forced close does: what its work settles with later is logged. The failure is handled once,
+   * as one `serve()` catches is.
+   */
+  fail(err: unknown): void {
+    this.#done = true
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer)
+    }
+
+    const settled = this.#settled
+    this.#settled = true
+    if (!settled) {
+      this.#reject?.(err)
+    }
+    failed(this.#shared, this.#hooks, err)
+    if (!settled) {
+      this.#platform.failed?.(this.#native, err)
+    }
+  }
+
+  // Goes on with `next` once `pending` settles. A step returns whether the request waits, as this does.
+  #wait<T>(pending: PromiseLike<T>, next: (value: T) => boolean): boolean {
+    Promise.resolve(pending).then(
+      value => this.#resume(next, value),
+      (err: unknown) => this.#workFailed(err),
+    )
+    return true
+  }
+
+  #resume<T>(next: (value: T) => boolean, value: T): void {
+    try {
+      if (next(value)) {
+        return
+      }
+    } catch (err) {
+      this.#workFailed(err)
+      return
+    }
+
+    if (!this.#done) {
+      this.#finish(false)
+    } else if (this.#timedOut) {
+      this.#late()
+    }
+  }
+
+  #workFailed(err: unknown): void {
+    if (!this.#done) {
+      this.#finish(true, err)
+    } else if (this.#timedOut) {
+      this.#late(err)
+    } else {
+      this.#logLate({ reqId: this.#ctx.req.id, err }, 'Handler failed after its answer was sent')
+    }
+  }
+
+  // Hooks, the route's statics, then the handler and its answer: whether the request waits for one of them.
   // Each step goes on in the same call when the one before it stayed synchronous: no closure on that path.
-  #work(): void | PromiseLike<void> {
+  #work(): boolean {
     const ran = runHooks(this.#store.hooks.onRequest, this.#ctx)
-    return isThenable(ran) ? ran.then(() => this.#afterOnRequest()) : this.#afterOnRequest()
+    return isThenable(ran) ? this.#wait(ran, () => this.#afterOnRequest()) : this.#afterOnRequest()
   }
 
   // Expired as well as answered: the timeout expires the request at once, while its 503 may still be on its way.
-  #afterOnRequest(): void | PromiseLike<void> {
+  #afterOnRequest(): boolean {
     if (this.#ctx.sent || this.#ctx.expired) {
-      return
+      return false
     }
 
     // The body is read and the request validated before `onBeforeHandler`, which sees what validation produced.
     const input = this.#store.input
-    const read = input === undefined ? undefined : readInput(this.#ctx, input)
-    return isThenable(read) ? read.then(() => this.#beforeHandler()) : this.#beforeHandler()
+    if (input === undefined) {
+      return this.#beforeHandler()
+    }
+
+    // Asked here, so a request with no body to read makes no callback.
+    const waits =
+      BODY_METHODS.has(this.#ctx.req.method) &&
+      readBody(this.#ctx, input, err => {
+        if (err === undefined) {
+          this.#resume(() => this.#validate(input), undefined)
+        } else {
+          this.#workFailed(err)
+        }
+      })
+    return waits || this.#validate(input)
   }
 
-  #beforeHandler(): void | PromiseLike<void> {
+  #validate(input: RouteInput): boolean {
+    const validated = validate(this.#ctx, input)
+    return isThenable(validated) ? this.#wait(validated, () => this.#beforeHandler()) : this.#beforeHandler()
+  }
+
+  #beforeHandler(): boolean {
     const ran = runHooks(this.#store.hooks.onBeforeHandler, this.#ctx)
-    return isThenable(ran) ? ran.then(() => this.#afterBeforeHandler()) : this.#afterBeforeHandler()
+    return isThenable(ran) ? this.#wait(ran, () => this.#afterBeforeHandler()) : this.#afterBeforeHandler()
   }
 
-  #afterBeforeHandler(): void | PromiseLike<void> {
-    return this.#ctx.sent || this.#ctx.expired ? undefined : this.#handle()
+  #afterBeforeHandler(): boolean {
+    return this.#ctx.sent || this.#ctx.expired ? false : this.#handle()
   }
 
   // The route's statics, then the handler and its answer.
-  #handle(): void | PromiseLike<void> {
+  #handle(): boolean {
     const ctx = this.#ctx
     const store = this.#store
 
@@ -923,95 +1047,77 @@ class Pipeline<N, R> {
       this.#freshStatus = store.status
     }
 
-    // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers'
-    // answer stands, whoever is writing it.
-    return answer(ctx, store.handle(ctx, ctx), false, true)
+    const result = store.handle(ctx, ctx)
+    return isThenable(result) ? this.#wait(result, value => this.#answer(value)) : this.#answer(result)
+  }
+
+  // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers' answer
+  // stands, whoever is writing it.
+  #answer(result: unknown): boolean {
+    const answered = answer(this.#ctx, result, false, true)
+    return isThenable(answered) ? this.#wait(answered, () => false) : false
   }
 
   /**
    * Settles with the first of: the answer through `ctx`, the work settling, the timer. What comes after is logged and
    * dropped.
    */
-  #settle(pending: PromiseLike<void>): Promise<R> {
+  #settle(): R | Promise<R> {
     const ctx = this.#ctx
     const timeout = this.#store.timeout
+    const completion = this.#completion()
 
-    return new Promise<R>((resolve, reject) => {
-      let done = false
-      let timedOut = false
-      let timer: ReturnType<typeof setTimeout> | undefined
+    if (timeout !== undefined) {
+      this.#timer = setTimeout(() => {
+        const err = new ErrHTTPServiceUnavailable(`The request was not answered within ${formatDuration(timeout)}`)
+        this.#timedOut = true
+        ctx.expire()
+        ctx.abort(err)
+        this.#finish(true, err)
+      }, Math.ceil(timeout))
+    }
 
-      // A forced close fails the request through it too: settled, so what the handler settles with later is logged.
-      const fail = (err: unknown): void => {
-        done = true
-        if (timer !== undefined) {
-          clearTimeout(timer)
-        }
-        reject(err)
-        failed(this.#shared, this.#hooks, err)
+    // At once when it is answered already, which clears the timer.
+    ctx.onAnswered(() => this.#finish(false))
+
+    return completion
+  }
+
+  #finish(failure: boolean, err?: unknown): void {
+    if (this.#done) {
+      return
+    }
+
+    this.#done = true
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer)
+    }
+
+    try {
+      const result = failure ? this.#errorThenRespond(err) : this.#respond()
+      if (isThenable(result)) {
+        this.#follow(result)
+      } else {
+        this.#succeed(result)
       }
-      this.#hooks.fail = fail
-
-      const settle = (failure: boolean, err?: unknown): void => {
-        if (done) {
-          return
-        }
-
-        done = true
-        if (timer !== undefined) {
-          clearTimeout(timer)
-        }
-
-        try {
-          const result = failure ? this.#errorThenRespond(err) : this.#respond()
-          if (isThenable(result)) {
-            result.then(resolve, fail)
-          } else {
-            resolve(result)
-          }
-        } catch (err) {
-          fail(err)
-        }
-      }
-
-      if (timeout !== undefined) {
-        timer = setTimeout(() => {
-          const err = new ErrHTTPServiceUnavailable(`The request was not answered within ${formatDuration(timeout)}`)
-          timedOut = true
-          ctx.expire()
-          ctx.abort(err)
-          settle(true, err)
-        }, Math.ceil(timeout))
-      }
-
-      ctx.onAnswered(() => settle(false))
-
-      pending.then(
-        () => {
-          if (!done) {
-            settle(false)
-          } else if (timedOut) {
-            this.#late()
-          }
-        },
-        (err: unknown) => {
-          if (!done) {
-            settle(true, err)
-          } else if (timedOut) {
-            this.#late(err)
-          } else {
-            this.#shared.logger.error({ reqId: ctx.req.id, err }, 'Handler failed after its answer was sent')
-          }
-        },
-      )
-    })
+    } catch (thrown) {
+      this.fail(thrown)
+    }
   }
 
   #late(err?: unknown): void {
-    this.#shared.logger.error(
+    this.#logLate(
       { reqId: this.#ctx.req.id, status: this.#ctx.statusCode, ...(err === undefined ? {} : { err }) },
       'Handler settled after its timeout',
     )
+  }
+
+  #logLate(fields: object, message: string): void {
+    try {
+      this.#shared.logger.error(fields, message)
+    } catch {
+      // A logger that throws loses the line: the request is over, and nothing above is left to catch it.
+    }
   }
 
   #errorThenRespond(err: unknown): R | Promise<R> {

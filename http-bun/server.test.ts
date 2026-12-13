@@ -344,6 +344,33 @@ describe('BunHostedServer', () => {
       }
     })
 
+    // The declared length is the client's word: what arrives is held to the limit all the same.
+    it.each([
+      ['refuses a body that brings more than the limit under a smaller declared length', 11, 413, 'close'],
+      ['reads a body of exactly the limit', 10, 200, null],
+    ])('%s', async (_name, size, status, connection) => {
+      const app = await serving()
+
+      try {
+        const res = await fake.options().fetch(
+          new Request('http://127.0.0.1:4000/up', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain', 'content-length': '10' },
+            body: 'x'.repeat(size),
+          }),
+          fake.server,
+        )
+
+        expect(res.status).toBe(status)
+        expect(res.headers.get('connection')).toBe(connection)
+        if (status === 200) {
+          expect(await res.text()).toBe('x'.repeat(size))
+        }
+      } finally {
+        await app.close()
+      }
+    })
+
     it('closes the connection after cutting a body of no declared length at the limit', async () => {
       const app = await serving()
 
@@ -358,7 +385,10 @@ describe('BunHostedServer', () => {
     })
 
     // Only a body the server refused closes the connection: one the client cut short is a failed read, not a refusal.
-    it('answers 400 to a body that fails part-way, and leaves the connection open', async () => {
+    it.each<[string, Record<string, string>]>([
+      ['a body of no declared length', {}],
+      ['a body that declares its length', { 'content-length': '6' }],
+    ])('answers 400 to %s that fails part-way, and leaves the connection open', async (_name, declared) => {
       const app = await serving()
       let sent = false
 
@@ -366,7 +396,7 @@ describe('BunHostedServer', () => {
         const res = await fake.options().fetch(
           new Request('http://127.0.0.1:4000/up', {
             method: 'POST',
-            headers: { 'content-type': 'text/plain' },
+            headers: { 'content-type': 'text/plain', ...declared },
             body: new ReadableStream<Uint8Array>(
               {
                 pull(controller) {

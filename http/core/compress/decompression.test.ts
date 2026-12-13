@@ -514,6 +514,33 @@ describe('decompression() decoding request bodies', () => {
     expect(await seen).toEqual({ failed: true, invalid: false })
   })
 
+  it('holds the coded bytes of a parsed body to the limit as well, with a 413', async () => {
+    // Over the limit coded, under it decoded: only the limit on the coded bytes refuses it.
+    const decodedSize = 1 * KiB - 14
+    const coded = gzipSync(randomBytes(decodedSize))
+    const small = new Router('/small')
+      .post('/')
+      .bodyLimit(1 * KiB)
+      .handler(() => 'never')
+    const res = await (
+      await serve(small)
+    ).request('/small', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(coded)
+          controller.close()
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(coded.byteLength).toBeGreaterThan(1 * KiB)
+    expect(decodedSize).toBeLessThan(1 * KiB)
+    expect(res.status).toBe(413)
+  })
+
   it('never decodes a GET, whose body is not read', async () => {
     const res = await (await serve()).request('/pets', { headers: { 'content-encoding': 'lzma' } })
 

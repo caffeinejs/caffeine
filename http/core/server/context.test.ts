@@ -944,6 +944,34 @@ describe('response headers', () => {
     expect(captured?.['x-b']).toEqual(['1', '2'])
   })
 
+  // A header may have any name a client or an upstream sends: one every object has is no header until it is written.
+  it('reads no inherited member as a response header, and keeps one named __proto__', async () => {
+    const names = ['constructor', 'toString', '__proto__']
+    let unwritten: unknown
+    let written: unknown
+    const inherited = new Router('/h')
+    inherited.get('/').handler(ctx => {
+      unwritten = names.map(name => [ctx.getHeader(name), ctx.hasHeader(name)])
+      ctx.header('__proto__', 'x')
+      written = [ctx.getHeader('__proto__'), Object.keys(ctx.getHeaders())]
+      ctx.removeHeader('__proto__')
+      return 'ok'
+    })
+    const app = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(inherited)
+    await app.bootstrap()
+
+    try {
+      expect((await app.request('/h')).status).toBe(200)
+    } finally {
+      await app.close()
+    }
+
+    expect(unwritten).toEqual(names.map(() => [undefined, false]))
+    expect(written).toEqual(['x', ['__proto__']])
+  })
+
   // What getHeaders hands out is a copy: a write to it would otherwise reach the answer past the checks `header` makes.
   it('does not send a write to what getHeaders returned', async () => {
     const res = await served.request('/h/copied')
