@@ -104,6 +104,22 @@ describe('consumer lifecycle events + status', () => {
     expect(engine.status()).toBe('stopped')
   })
 
+  it('calls a listener no more once off() removed it, and keeps calling the others', async () => {
+    const broker = new FakeBroker()
+    const { app, engine } = await boot(broker)
+    const removed = vi.fn()
+    const kept = vi.fn()
+    engine.on('rebalance', removed).on('rebalance', kept)
+
+    broker.fireEvent('rebalance', 'lc-group')
+    expect([removed.mock.calls.length, kept.mock.calls.length]).toEqual([1, 1])
+
+    engine.off('rebalance', removed)
+    broker.fireEvent('rebalance', 'lc-group')
+    expect([removed.mock.calls.length, kept.mock.calls.length]).toEqual([1, 2])
+    await app.close()
+  })
+
   it('reports failed and emits error when a consume loop fails, then reopens after a backoff', async () => {
     lcHandled = deferred()
     const broker = new FakeBroker()
@@ -207,6 +223,90 @@ describe('consumer lifecycle events + status', () => {
 
     expect(consumeCount(broker)).toBe(1)
     expect(engine.status()).toBe('stopped')
+  })
+
+  it('closes the stream of a consumer that finishes reopening after the container stopped', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({ consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined) })
+    const { app, engine } = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    broker.failStream('lc-group', new ErrBoom('stream lost'))
+    await flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+
+    const stopping = engine.stop()
+    // The stop closes what is open now; the stream the gate holds back opens only after that.
+    await flush()
+    gate.resolve()
+    await stopping
+
+    expect(broker.streams.map(stream => stream.isClosed)).toEqual([true, true])
+    expect(engine.status()).toBe('stopped')
+
+    await app.close()
+  })
+
+  it('neither reports nor retries a reopen that fails after the container stopped', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({
+      consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined),
+      consumeError: (_groupId, attempt) => (attempt === 2 ? new ErrBoom('cannot reopen') : undefined),
+    })
+    const { app, engine } = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('stream lost')
+    broker.failStream('lc-group', lost)
+    await flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+
+    const stopping = engine.stop()
+    gate.resolve()
+    await stopping
+    await vi.advanceTimersByTimeAsync(1 * Minute)
+    await flush()
+
+    expect(observed.errors).toHaveLength(1)
+    expect(observed.errors[0]!.error).toBe(lost)
+    expect(consumeCount(broker)).toBe(2)
+
+    await app.close()
+  })
+
+  it('reopens a failed consumer even when the old one cannot be closed', async () => {
+    const broker = new FakeBroker()
+    const clients = broker.clients()
+    let closes = 0
+    const { app, engine } = await boot(broker, {
+      clients: {
+        ...clients,
+        createConsumer: (config, groupId) => {
+          const consumer = clients.createConsumer(config, groupId)
+          return {
+            ...consumer,
+            close: force => {
+              closes++
+              return closes === 1 ? Promise.reject(new ErrBoom('cannot close')) : consumer.close(force)
+            },
+          }
+        },
+      },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    broker.failStream('lc-group', new ErrBoom('stream lost'))
+    await flush()
+    expect([closes, engine.status()]).toEqual([1, 'failed'])
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
   })
 
   it('stays failed while a reopened stream fails again', async () => {

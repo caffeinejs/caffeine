@@ -1,7 +1,7 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit, type FeatureConfigurer } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import type { Container, ContainerOps, Ctor } from '@caffeinejs/di'
+import { $i, type ContainerOps, type Ctor, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
@@ -21,14 +21,16 @@ import {
 } from './config.js'
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
+import { Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
-import { KafkaLifecycle } from './lifecycle.js'
+// Registers `KafkaListenerCoordinator`, which starts and drains the engines bound below.
+import './lifecycle.js'
 import type { KafkaErrorDetail, KafkaFailure } from './observability/observability.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { containerKey, DEFAULT_INSTANCE, healthKey, kafkaTemplate, Keys, lifecycleKey, runtimeKey } from './symbols.js'
+import { containerKey, DEFAULT_INSTANCE, kafkaTemplate, kHandler, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
@@ -368,14 +370,13 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
     const config = this.#resolve()
-    const rKey = runtimeKey(this.#name)
+    const rKey = token<KafkaRuntime>(Symbol(`@caffeinejs/kafka:runtime:${this.#name}`))
     const logger = this.#logger
     const tKey = kafkaTemplate(this.#name)
 
     kit.container.bind(rKey, t =>
       t.toFactory((ctx): KafkaRuntime => ({
         name: this.#name,
-        container: ctx.container as Container,
         config,
         clients: this.#clients,
         log: resolveLogger(logger, ctx.container, this[kFeatureName]),
@@ -396,6 +397,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     const cKey = containerKey(this.#name)
+    const hKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${this.#name}`))
+
+    kit.container.bind(hKey, t => t.toClass(Handlers, [$i.just(this.#name), $i.allOf(kHandler)]))
 
     // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
     // carrying cKey as a name alias. Named instances bind under their name key only. The binding stops the engine on
@@ -403,34 +407,24 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaListenerContainer, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey])
-          .names(cKey)
-          .labels(Keys.KAFKA_CONTAINER)
+          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .names(cKey, kListenerContainer)
           .preDestroy(engine => engine.stop()),
       )
     } else {
       kit.container.bind(cKey, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey])
-          .labels(Keys.KAFKA_CONTAINER)
+          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .names(kListenerContainer)
           .preDestroy(engine => engine.stop()),
       )
     }
 
-    kit.container.bind(lifecycleKey(this.#name), t =>
-      t
-        .toFactory(ctx => new KafkaLifecycle(ctx.container, ctx.container.get(cKey)))
-        .bootstrap(l => l.onBootstrap())
-        .preDestroy(l => l.onDestroy()),
-    )
-
     // Checked whenever something asks the application's `ApplicationHealth` — the HTTP probes, a Watt check — and then
     // it is what makes readiness mean "consuming".
     if (this.#health) {
-      kit.container.bind(healthKey(this.#name), t =>
-        t
-          .toFactory(ctx => new KafkaHealthIndicator(ctx.container.get(cKey), this[kFeatureName]))
-          .extends(HealthIndicator),
+      kit.container.bind(token<KafkaHealthIndicator>(Symbol(`@caffeinejs/kafka:health:${this.#name}`)), t =>
+        t.toClass(KafkaHealthIndicator, [cKey, $i.just(this[kFeatureName])]).extends(HealthIndicator),
       )
     }
   }

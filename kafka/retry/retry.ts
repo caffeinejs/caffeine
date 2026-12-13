@@ -49,7 +49,7 @@ export interface RetryDelivery {
   readonly signal: AbortSignal
   /** Resets the per-attempt signal state and sets the current 1-based attempt (drives `ctx.attempt`). */
   reset(attempt: number): void
-  /** Runs the handler once (request-scoped when applicable). Throws whatever the handler throws. */
+  /** Runs the handler once. Throws whatever the handler throws. */
   invoke(): Promise<void>
   /** Classifies a thrown error: `true` = retry, `false` = terminal (recover). */
   classify(error: unknown, attempt: number): boolean

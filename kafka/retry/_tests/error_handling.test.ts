@@ -1,5 +1,4 @@
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import type { Container } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { FakeBroker } from '../../broker.testkit.js'
@@ -36,7 +35,6 @@ function templateOn(broker: FakeBroker, settings: Partial<KafkaSettings> = {}): 
   const config = resolveConfig({ brokers: ['b'], ...settings }, { serializers: {}, deserializers: {} })
   return new KafkaTemplate({
     name: 'default',
-    container: {} as Container,
     config,
     clients: broker.clients(),
     log: newNoopLogger(),
@@ -221,5 +219,16 @@ describe('deadLetterRecoverer', () => {
     })
 
     expect(broker.sent[0]!.topic).toBe('dead.orders')
+  })
+
+  it('describes a thrown value that is not an Error by its text', async () => {
+    const broker = new FakeBroker()
+
+    await deadLetterRecoverer(templateOn(broker))(withoutBytes(), 'out of stock', context)
+
+    expect(broker.sent[0]!.headers).toMatchObject({
+      'x-exception-class': 'Error',
+      'x-exception-message': 'out of stock',
+    })
   })
 })

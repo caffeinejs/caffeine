@@ -1,4 +1,3 @@
-import { type Provider, Scopes } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -16,7 +15,7 @@ import {
   type KafkaHeaderValue,
   type KafkaMessage,
 } from '../config.js'
-import { getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
+import type { ListenerSpec } from '../decorators/registrar.js'
 import {
   ErrKafkaGroupConflict,
   ErrKafkaInvalidOption,
@@ -50,15 +49,14 @@ import {
 } from '../retry/error_handling.js'
 import { blockingRetry, kBlocking, kRetrying, type RetryDelivery, type RetryStrategy } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
-import { DEFAULT_INSTANCE, Keys, kSend, kSendBytes, RetryHeaders } from '../symbols.js'
+import { kSend, kSendBytes, RetryHeaders } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 import { KafkaContext, kSignals } from './context.js'
 import { type DeserError, extractDeserError, rawOf, wrapDeserializers } from './deser.js'
+import type { HandlerObject, Handlers } from './handlers.js'
 import { Lanes } from './lanes.js'
 import { compileArgs } from './pick_compiler.js'
 import { type DeclaredTopics, provisionTopics } from './provisioning.js'
-
-type HandlerInstance = Record<string | symbol, (...args: unknown[]) => unknown>
 
 /**
  * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. `failed`: a consumer's loop failed and it is
@@ -98,11 +96,10 @@ interface RouteErrorHandling {
   ackMode: KafkaAckMode
 }
 
-/** A resolved dispatch target: which class, which method, how to obtain the instance, and how to pick args. */
+/** A resolved dispatch target: which object, which method, and how to pick args. */
 interface Route {
   handlerName: string | symbol
-  provider: Provider<HandlerInstance>
-  requestScoped: boolean
+  target: HandlerObject
   extract: (message: KafkaMessage, context: KafkaContext) => unknown[] | Promise<unknown[]>
   errorHandling: RouteErrorHandling
 }
@@ -281,6 +278,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 export class KafkaListenerContainer {
   readonly #runtime: KafkaRuntime
   readonly #template: KafkaTemplate
+  readonly #handlers: Handlers
   readonly #listeners = new Map<ContainerEvent, Set<EventListener>>()
   // Where the engine is in its lifecycle; once started, `status()` is computed from the run's workers.
   #phase: 'idle' | 'starting' | 'started' | 'stopped' = 'idle'
@@ -291,9 +289,10 @@ export class KafkaListenerContainer {
   // Whether a `wrap` runner that misbehaved was logged already: once per engine.
   #runnerWarned = false
 
-  constructor(runtime: KafkaRuntime, template: KafkaTemplate) {
+  constructor(runtime: KafkaRuntime, template: KafkaTemplate, handlers: Handlers) {
     this.#runtime = runtime
     this.#template = template
+    this.#handlers = handlers
   }
 
   /** The name of the kafka instance this engine serves. */
@@ -845,12 +844,11 @@ export class KafkaListenerContainer {
     }
   }
 
-  // Builds the consumer plan from the labelled handler classes: one consumer per (groupId, deserializers), each
+  // Builds the consumer plan from the instance's handlers: one consumer per (groupId, deserializers), each
   // holding a topic -> routes map so a single consumer can fan a message out to every listener on that topic.
   // Retry/dead-letter topics each route's strategy declares are collected onto the group for provisioning and
   // for the isolated retry consumers.
   #plan(): Map<string, Group> {
-    const container = this.#runtime.container
     const groups = new Map<string, Group>()
     // Distinct deserializer configs get distinct consumers even within the same group id.
     const deserIds = new Map<KafkaDeserializers, number>()
@@ -859,17 +857,8 @@ export class KafkaListenerContainer {
     // The (source, group) pair behind each retry topic of the application: two pairs must not share one.
     const retryTopicOwners = new Map<string, { source: string; groupId: string }>()
 
-    for (const { key, binding } of container.getBindingsByLabel(Keys.KAFKA_HANDLER)) {
-      // Only handlers tagged for this instance (untagged handlers belong to the default instance).
-      const instance = (binding.tags.get(Keys.KAFKA_INSTANCE) as string | undefined) ?? DEFAULT_INSTANCE
-      if (instance !== this.#runtime.name) {
-        continue
-      }
-
-      const specs = getHandlerListeners(binding.type as Function)
-      const requestScoped = container.hasScopeInGraph(key, Scopes.REQUEST)
-
-      for (const spec of specs) {
+    for (const { target, listeners } of this.#handlers) {
+      for (const spec of listeners) {
         if (spec.topics.length === 0) {
           throw new ErrKafkaMissingTopic(String(spec.handlerName))
         }
@@ -920,8 +909,7 @@ export class KafkaListenerContainer {
 
         const route: Route = {
           handlerName: spec.handlerName,
-          provider: container.wrapBinding<HandlerInstance>(binding),
-          requestScoped,
+          target,
           extract: compileArgs(spec.parameters),
           errorHandling: this.#errorHandling(spec, groupId),
         }
@@ -1703,21 +1691,17 @@ export class KafkaListenerContainer {
     return eh.strategy.dispatch(delivery)
   }
 
-  #invoke(w: Worker, s: Session, route: Route, message: KafkaMessage, context: KafkaContext): Promise<void> {
-    const run = async (): Promise<void> => {
-      if (!this.#acts(w, s, message)) {
-        return
-      }
-      const args = await route.extract(message, context)
-      // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
-      // never starts.
-      if (!this.#acts(w, s, message)) {
-        return
-      }
-      const instance = route.provider.get()
-      await instance[route.handlerName](...args)
+  async #invoke(w: Worker, s: Session, route: Route, message: KafkaMessage, context: KafkaContext): Promise<void> {
+    if (!this.#acts(w, s, message)) {
+      return
     }
-    return route.requestScoped ? this.#runtime.container.requestScopeManager.run(run) : run()
+    const args = await route.extract(message, context)
+    // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
+    // never starts.
+    if (!this.#acts(w, s, message)) {
+      return
+    }
+    await route.target[route.handlerName](...args)
   }
 
   // A recoverer, dead-letter publish or deserialization-error handler rejected: reports it and rethrows, so the record

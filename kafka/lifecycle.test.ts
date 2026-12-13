@@ -1,26 +1,17 @@
 import { createApplication, FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { type ContainerOps, Profile, token } from '@caffeinejs/di'
+import { type Ctor, Injectable, Interceptor, type OnDestroy, Profile, token } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
-import type { ConsumerClient, KafkaClients, ProducerClient } from './config.js'
+import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
-import { ErrKafkaUnknownInstance } from './errors.js'
+import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
+import { KafkaListenerCoordinator } from './lifecycle.js'
 import { containerKey, kafkaTemplate } from './symbols.js'
 import type { KafkaTemplate } from './template.js'
 
-function noopClients(): KafkaClients {
-  const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
-  const consumer: ConsumerClient = {
-    consume: () =>
-      Promise.resolve(Object.assign({ async *[Symbol.asyncIterator]() {} }, { close: () => Promise.resolve() })),
-    close: () => Promise.resolve(),
-  }
-  return { createProducer: () => producer, createConsumer: () => consumer }
-}
-
-// Tagged for an instance that no test below configures — isolated in its own file so it does not orphan
+// Names an instance that no test below configures — isolated in its own file so it does not orphan
 // handlers in other suites.
 @KafkaHandler({ instance: 'ghost' })
 class GhostConsumer {
@@ -43,20 +34,22 @@ class TwoConsumer {
   on(): void {}
 }
 
-// A feature whose only binding runs `hook` during `container.init()`, after the features installed before it.
+// A feature whose only binding runs `hook` during `container.init()`, after the components it lists in `after`.
 class HookFeature extends FeatureBuilder {
   readonly [kFeatureName]: string
-  readonly #hook: (container: ContainerOps) => void | Promise<void>
+  readonly #hook: () => void | Promise<void>
+  readonly #after: Ctor[]
 
-  constructor(name: string, hook: (container: ContainerOps) => void | Promise<void>) {
+  constructor(name: string, hook: () => void | Promise<void>, after: Ctor[] = []) {
     super()
     this[kFeatureName] = name
     this.#hook = hook
+    this.#after = after
   }
 
   protected override configure(kit: FeatureConfigureKit): void {
-    kit.container.bind(token<{ container: ContainerOps }>(Symbol(this[kFeatureName])), t =>
-      t.toFactory(ctx => ({ container: ctx.container })).bootstrap(({ container }) => this.#hook(container)),
+    kit.container.bind(token<{ name: string }>(Symbol(this[kFeatureName])), t =>
+      t.toFunction(() => ({ name: this[kFeatureName] }), this.#after).bootstrap(() => this.#hook()),
     )
   }
 }
@@ -110,7 +103,111 @@ class BConsumer {
   on(): void {}
 }
 
+// The replaced-handler test: what the container hands over has the listener method, and no `@KafkaHandler` class.
+@KafkaHandler()
+@Profile('li-replaced')
+@Interceptor<ReplacedConsumer>((_ctx, handler) => ({ on: () => handler.on() }))
+class ReplacedConsumer {
+  @KafkaListener({ topic: 'li-replaced', groupId: 'li-replaced' })
+  on(): void {}
+}
+
+// The injected-component test: a handler held past the start of the close, using what it injects at the end.
+const liHeldStarted = deferred<void>()
+const liHeldRelease = deferred<void>()
+let liHeldOpenAtTheEnd: boolean | undefined
+
+@Injectable()
+@Profile('li-held')
+class HeldClient implements OnDestroy {
+  open = true
+
+  onDestroy(): void {
+    this.open = false
+  }
+}
+
+@KafkaHandler<[HeldClient]>({ dependencies: [HeldClient] })
+@Profile('li-held')
+class HeldConsumer {
+  readonly #client: HeldClient
+
+  constructor(client: HeldClient) {
+    this.#client = client
+  }
+
+  @KafkaListener({ topic: 'li-held', groupId: 'li-held' })
+  async on(): Promise<void> {
+    liHeldStarted.resolve()
+    await liHeldRelease.promise
+    liHeldOpenAtTheEnd = this.#client.open
+  }
+}
+
+// The parallel-drain test: a handler of each instance, both held past the start of the close.
+const liParallelStarted = [deferred<void>(), deferred<void>()]
+const liParallelRelease = deferred<void>()
+
+@KafkaHandler({ instance: 'li-par-one' })
+@Profile('li-parallel')
+class ParallelOneConsumer {
+  @KafkaListener({ topic: 'li-par-one', groupId: 'li-par-one' })
+  on(): Promise<void> {
+    liParallelStarted[0]!.resolve()
+    return liParallelRelease.promise
+  }
+}
+
+@KafkaHandler({ instance: 'li-par-two' })
+@Profile('li-parallel')
+class ParallelTwoConsumer {
+  @KafkaListener({ topic: 'li-par-two', groupId: 'li-par-two' })
+  on(): Promise<void> {
+    liParallelStarted[1]!.resolve()
+    return liParallelRelease.promise
+  }
+}
+
 describe('closing every instance', () => {
+  it('drains every instance at the same time, so their drain timeouts do not add up', { timeout: 5_000 }, async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-parallel'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-par-ghost')))
+      .install(KafkaWithClients(broker.clients(), 'li-par-one', k => k.brokers('b')))
+      .install(KafkaWithClients(broker.clients(), 'li-par-two', k => k.brokers('b')))
+    await app.run()
+
+    broker.produce({ topic: 'li-par-one', value: 'v' })
+    broker.produce({ topic: 'li-par-two', value: 'v' })
+    await Promise.all(liParallelStarted.map(started => started.promise))
+    const closing = app.close()
+    // Both stop reading while neither handler has finished: one drain does not wait for the other.
+    await Promise.all([broker.pausedOf('li-par-one'), broker.pausedOf('li-par-two')])
+    liParallelRelease.resolve()
+    await closing
+
+    expect([...broker.closed].sort()).toEqual(['li-par-ghost', 'li-par-one', 'li-par-two'])
+  })
+
+  it('keeps what a handler injects until Kafka has drained, in a lazy container too', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-held'], container: { lazy: true } })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-held-ghost')))
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
+    await app.run()
+
+    broker.produce({ topic: 'li-held', value: 'v' })
+    await liHeldStarted.promise
+    const client = app.container.get(HeldClient)
+    const closing = app.close()
+    await broker.pausedOf('li-held')
+    liHeldRelease.resolve()
+    await closing
+
+    expect(liHeldOpenAtTheEnd).toBe(true)
+    expect(client.open).toBe(false)
+  })
+
   it('drains every instance before closing any template, so a late send leaves no producer open', async () => {
     liCloseStarted = deferred()
     liCloseHeld = deferred()
@@ -158,11 +255,69 @@ describe('starting every instance', () => {
 
 describe('orphan handler detection', () => {
   it('fails fast at run() when a handler targets an unconfigured instance', async () => {
-    const app = createApplication({}).install(
-      KafkaWithClients(noopClients(), k => k.brokers('localhost:9092').groupId('g')),
-    ) // only the default instance
+    const broker = new FakeBroker()
+    // `li-one` has a listener of its own, which would open a consumer if the check came after the start.
+    const app = createApplication({ profiles: ['li-rollback'] }).install(
+      KafkaWithClients(broker.clients(), 'li-one', k => k.brokers('b')),
+    )
 
     await expect(app.run()).rejects.toBeInstanceOf(ErrKafkaUnknownInstance)
+    expect(broker.consumes).toEqual([])
+  })
+})
+
+describe('a handler replaced by an object of another class', () => {
+  it('fails at run(), since its listeners would never be called', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-replaced'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-replaced-ghost')))
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
+
+    await expect(app.run()).rejects.toBeInstanceOf(ErrKafkaUnknownHandler)
+    expect(broker.consumes).toEqual([])
+  })
+})
+
+describe('the coordinator', () => {
+  it('starts consuming after the hook of a component installed after Kafka', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({})
+    let statusInHook: string | undefined
+    app.install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-order-ghost'))).install(
+      new HookFeature('observer', () => {
+        statusInHook = app.container.get(containerKey('ghost')).status()
+      }),
+    )
+
+    await app.run()
+
+    expect(statusInHook).toBe('idle')
+    expect(app.container.get(containerKey('ghost')).status()).toBe('running')
+
+    await app.close()
+  })
+
+  it('starts nothing in a container that reads no decorators', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ container: { decorators: false } }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('li-plain')),
+    )
+
+    await app.run()
+
+    expect(app.container.get(containerKey('default')).status()).toBe('idle')
+
+    await app.close()
+  })
+
+  it('registers nothing when Kafka is not installed', async () => {
+    const app = createApplication({})
+
+    await app.bootstrap()
+
+    expect(app.container.has(KafkaListenerCoordinator)).toBe(false)
+
+    await app.close()
   })
 })
 
@@ -185,17 +340,21 @@ describe('each instance', () => {
     expect(each.status()).toBe('stopped')
   })
 
-  // A lazy container creates a lifecycle only when its hook is reached; the engines' own bindings stop them.
-  it('stops every engine on close when a hook between two instances fails', async () => {
+  // A failed start-up still drains what the coordinator started.
+  it('stops every engine on close when a hook after the start fails', async () => {
     const boom = new Error('boom')
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['li-lazy'], container: { lazy: true } })
       .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-lazy-ghost')))
       .install(KafkaWithClients(broker.clients(), 'li-lazy-one', k => k.brokers('b')))
       .install(
-        new HookFeature('boom', () => {
-          throw boom
-        }),
+        new HookFeature(
+          'boom',
+          () => {
+            throw boom
+          },
+          [KafkaListenerCoordinator],
+        ),
       )
       .install(KafkaWithClients(broker.clients(), 'li-lazy-two', k => k.brokers('b')))
 
@@ -241,8 +400,11 @@ describe('each instance', () => {
   it('starts each engine once, so a later hook does not restart one something stopped', async () => {
     const broker = new FakeBroker()
     const app = createApplication({})
+    app
       .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-once-ghost')))
-      .install(new HookFeature('stopper', container => container.get(containerKey('ghost')).stop()))
+      .install(
+        new HookFeature('stopper', () => app.container.get(containerKey('ghost')).stop(), [KafkaListenerCoordinator]),
+      )
       .install(KafkaWithClients(broker.clients(), 'li-once', k => k.brokers('b').groupId('li-once')))
 
     await app.run()

@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { ErrKafkaMissingBrokers } from './errors.js'
 import { Kafka, type KafkaConfigurer } from './feature.js'
 import { KafkaListenerContainer } from './index.js'
-import { kafkaTemplate, Keys } from './symbols.js'
+import { kafkaTemplate, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 describe('kafka feature', () => {
@@ -28,7 +28,7 @@ describe('kafka feature', () => {
     expect(built.container.getOptional(KafkaTemplate)).toBeInstanceOf(KafkaTemplate)
     // default template is also reachable by its instance key (name alias)
     expect(built.container.getOptional(kafkaTemplate('default'))).toBe(built.container.getOptional(KafkaTemplate))
-    expect(built.container.getBindingsByLabel(Keys.KAFKA_CONTAINER)).toHaveLength(1)
+    expect(built.container.getMany(kListenerContainer)).toHaveLength(1)
 
     await built.close()
   })
@@ -59,7 +59,7 @@ describe('kafka feature', () => {
     expect(def).toBeInstanceOf(KafkaTemplate)
     expect(orders).toBeInstanceOf(KafkaTemplate)
     expect(def).not.toBe(orders)
-    expect(built.container.getBindingsByLabel(Keys.KAFKA_CONTAINER)).toHaveLength(2)
+    expect(built.container.getMany(kListenerContainer)).toHaveLength(2)
 
     await built.close()
   })
