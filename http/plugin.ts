@@ -12,8 +12,9 @@ import type { ServerAddress } from './server.js'
  * mounts, adds and hooks covers that scope's routes and everything nested in it, never a sibling's.
  *
  * An `on…` method adds at this plugin's position: a request hook covers the scope's routes, and a server hook runs at
- * its point, handed the context the plugin ran with: `onRoute` once for each route of the scope, `onReady` and
- * `onClose` once per server.
+ * its point, handed the context the plugin ran with: `onContext` for every request to the scope's routes as soon as its
+ * context exists (on the server, requests no route matched too), `onRoute` once for each route of the scope, `onReady`
+ * and `onClose` once per server.
  *
  * Its operations work only while that plugin runs, and are refused after; its identity stays readable.
  *

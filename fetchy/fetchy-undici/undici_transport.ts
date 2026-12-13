@@ -63,7 +63,7 @@ export class UndiciTransport implements Transport {
         const form = encodeFormData(requestBody, request.signal)
 
         headers = { ...headers, 'content-type': form.contentType, 'content-length': String(form.length) }
-        body = form.body as Dispatcher.RequestOptions['body']
+        body = form.body as unknown as Dispatcher.RequestOptions['body']
       } else {
         body = asNodeStream(requestBody) ?? body
       }

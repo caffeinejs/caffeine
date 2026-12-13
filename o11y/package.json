@@ -48,6 +48,9 @@
     "test": "vitest run",
     "test:memory": "vitest run --config vitest.leak.config.ts"
   },
+  "dependencies": {
+    "@opentelemetry/core": "^3.1.2"
+  },
   "peerDependencies": {
     "@caffeinejs/application": "0.0.0",
     "@caffeinejs/di": "0.0.0",
@@ -64,9 +67,9 @@
     "@caffeinejs/http": "0.0.0",
     "@caffeinejs/http-node": "0.0.0",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^3.1.1",
-    "@opentelemetry/core": "^3.1.1",
-    "@opentelemetry/sdk-metrics": "^3.1.1",
-    "@opentelemetry/sdk-trace": "^3.1.1"
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/instrumentation-http": "^0.302.0",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2"
   }
 }
