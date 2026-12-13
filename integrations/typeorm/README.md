@@ -34,7 +34,7 @@ The connection is open before `bootstrap()` returns and closed during `close()`,
 ## Configuration
 
 `dataSource` takes TypeORM's own `DataSourceOptions`, in full. This package restates none of them, so every
-driver option works and a TypeORM upgrade needs no change here. Entities travel in those options.
+driver option works and a TypeORM 1.x upgrade needs no change here. Entities travel in those options.
 
 Settings from the configuration tree arrive the way every feature receives them: the application's callback
 hands a node over with `config(...)`, and `dataSource(...)` wins over what it carries. The node holds connection
