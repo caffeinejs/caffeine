@@ -5,13 +5,12 @@ import { Drain, type Drainable } from './drain.js'
 
 const tick = (): Promise<void> => new Promise<void>(resolve => setImmediate(resolve))
 
-function request(onCut?: () => void): Drainable & { readonly cuts: Error[] } {
+function request(): Drainable & { readonly cuts: Error[] } {
   const cuts: Error[] = []
   return {
     cuts,
     cut(reason) {
       cuts.push(reason)
-      onCut?.()
     },
   }
 }
@@ -80,95 +79,13 @@ describe('Drain', () => {
     expect(drain.holdWork()).toBeUndefined()
   })
 
-  it('cuts an unread body once only answered requests are left', async () => {
-    const drain = new Drain()
-    const a = request()
-    const b = request()
-    drain.admit(a)
-    drain.admit(b)
-    drain.answered(a)
-    drain.unread(a)
-
-    drain.close()
-
-    expect(a.cuts).toHaveLength(0)
-
-    drain.answered(b)
-
-    expect(a.cuts).toHaveLength(1)
-    expect(a.cuts[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
-    expect(await pending(drain)).toBe(true)
-
-    drain.release(a)
-    drain.release(b)
-    await drain.drained
-  })
-
-  it('cuts each unread body once across successive sweeps while work holds the drain', () => {
-    const drain = new Drain()
-    const hold = drain.holdWork()!
-    const a = request()
-    drain.admit(a)
-    drain.answered(a)
-    drain.unread(a)
-
-    drain.close()
-
-    expect(a.cuts).toHaveLength(1)
-
-    const c = request()
-    drain.admit(c)
-    drain.answered(c)
-    drain.unread(c)
-
-    expect(c.cuts).toHaveLength(1)
-    expect(a.cuts).toHaveLength(1)
-
-    hold()
-  })
-
-  it('never cuts an answered request until it is marked unread', async () => {
-    const drain = new Drain()
-    const a = request()
-    drain.admit(a)
-    drain.answered(a)
-
-    drain.close()
-
-    expect(a.cuts).toHaveLength(0)
-    expect(await pending(drain)).toBe(true)
-
-    drain.unread(a)
-
-    expect(a.cuts).toHaveLength(1)
-  })
-
-  it('cuts in the same sweep a body marked unread by another cut', () => {
-    const drain = new Drain()
-    const b = request()
-    drain.admit(b)
-    drain.answered(b)
-    const a = request(() => drain.unread(b))
-    drain.admit(a)
-    drain.answered(a)
-    drain.unread(a)
-
-    drain.close()
-
-    expect(a.cuts).toHaveLength(1)
-    expect(b.cuts).toHaveLength(1)
-  })
-
   it('ignores a request already released, or never admitted', async () => {
     const drain = new Drain()
     const a = request()
     const stranger = request()
     drain.admit(a)
-    drain.answered(a)
     drain.release(a)
     drain.release(a)
-    drain.unread(a)
-    drain.unread(stranger)
     drain.release(stranger)
 
     drain.close()

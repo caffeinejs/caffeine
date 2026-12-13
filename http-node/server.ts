@@ -1,17 +1,11 @@
-import type { ListenOptions, Server as NetServer } from 'node:net'
+import type { ListenOptions, Server as NetServer, Socket } from 'node:net'
 
 import { ErrApplicationClosed } from '@caffeinejs/application'
 import type { Logger } from '@caffeinejs/application/logger'
 import type { ServerAddress } from '@caffeinejs/http'
 import { FetchServer, type HostedServer, type HTTPServer, logListening } from '@caffeinejs/http/platform'
 
-import {
-  closeServer,
-  destroyConnections,
-  serverAddress,
-  type NodeHTTPServer,
-  type OpenConnections,
-} from './connections.js'
+import { destroyConnections, serverAddress, type NodeHTTPServer } from './connections.js'
 
 /** One server the Node adapter built. */
 export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
@@ -19,7 +13,7 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
   readonly #engine: HTTPServer
   readonly #inProcess: FetchServer
   readonly #listen: ListenOptions | undefined
-  readonly #open: OpenConnections
+  readonly #open: ReadonlySet<Socket>
   readonly #logger: Logger
   // Set once the teardown is over: while it drains, a request is still answered by the engine.
   #closed = false
@@ -28,7 +22,7 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
     server: NodeHTTPServer,
     engine: HTTPServer,
     listen: ListenOptions | undefined,
-    open: OpenConnections,
+    open: ReadonlySet<Socket>,
     logger: Logger,
   ) {
     this.#server = server
@@ -89,19 +83,27 @@ export class NodeServer implements HostedServer<NodeHTTPServer, ListenOptions> {
     logListening(this.#logger, this.address)
   }
 
-  teardown(): Promise<void> {
-    // The engine first: it answers as `return503OnClosing` says from now on, and resolves once what is in flight has
-    // been answered. A close that rejects, as an `onClose` hook failing does, has torn the server down all the same.
-    return closeServer(this.#server, this.#open, () =>
-      Promise.all([this.#engine.close(), stopListening(this.#server)]).then(() => undefined),
-    ).finally(() => {
+  async teardown(): Promise<void> {
+    // The engine first: from now on it answers as `return503OnClosing` says.
+    const answered = this.#engine.close()
+    const stopped = stopListening(this.#server)
+    try {
+      await answered
+    } finally {
+      // A failed `onClose` is reported once every connection has ended: until then the budget can still cut them.
+      await stopped
       this.#closed = true
-    })
+    }
   }
 
-  /** Cuts every connection and every request still in flight. Called only once the shutdown budget is spent. */
+  /**
+   * Stops listening, and cuts every connection and every request still in flight. Called only once the shutdown budget
+   * is spent.
+   */
   forceTeardown(): Promise<void> {
     this.#closed = true
+    // Listening ends first, for a server whose teardown has not begun: nothing cuts a connection accepted after this.
+    void stopListening(this.#server)
     destroyConnections(this.#open)
     this.#engine.forceClose()
     return Promise.resolve()

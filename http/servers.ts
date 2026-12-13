@@ -1,3 +1,4 @@
+import { ErrApplicationClosed } from '@caffeinejs/application'
 import type { ContextKey } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -59,6 +60,8 @@ export interface ServerSetupInput {
  */
 export class ServerSet {
   readonly #entries: Entry[]
+  /** Set by {@link forceTeardown}: no server starts from then on. */
+  #forced = false
 
   /** @param definitions - The application's own first, then the named ones in install order. */
   constructor(definitions: readonly ServerDefinition[]) {
@@ -203,9 +206,14 @@ export class ServerSet {
   /**
    * Starts every server, one after another, the application's own first: it with what `run(options)` was given, each
    * listener on its own settings alone.
+   *
+   * @throws ErrApplicationClosed when {@link forceTeardown} was called before every server had started.
    */
   async run(options?: object): Promise<void> {
     for (const entry of this.#entries) {
+      if (this.#forced) {
+        throw new ErrApplicationClosed()
+      }
       await entry.server?.run(entry.definition.name === undefined ? options : undefined)
     }
   }
@@ -234,10 +242,10 @@ export class ServerSet {
     return failures
   }
 
+  /** Forces every server at once: none waits for another's forced stop. */
   async forceTeardown(): Promise<void> {
-    for (const entry of this.#entries) {
-      await entry.server?.forceTeardown()
-    }
+    this.#forced = true
+    await Promise.all(this.#entries.map(async entry => entry.server?.forceTeardown()))
   }
 
   #named(): Entry[] {

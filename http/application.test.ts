@@ -1,5 +1,7 @@
 import { ErrApplicationNotReady, ErrApplicationStarted } from '@caffeinejs/application'
-import { afterEach, describe, expect, it, expectTypeOf } from 'vitest'
+import { CaffeineIoC, type OnDestroy } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, expectTypeOf, vi } from 'vitest'
 
 import { type WebApplication, type WebRunInfo, createWebApplication } from './application.js'
 import { ErrConfiguration, Router } from './index.js'
@@ -237,6 +239,92 @@ describe('WebApplication on… methods', () => {
       'onRequestEnd',
       'onClose',
     ])
+  })
+})
+
+describe('WebApplication.close()', () => {
+  // The hooks after it still get their turn: whatever it was waiting for may come once the budget is spent.
+  it('resolves at the shutdown budget while an onClose hook hangs, and runs the next one once it ends', async () => {
+    const trace: string[] = []
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    const hanging = createWebApplication({ adapter: adapter() })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .onClose(async () => {
+        started.resolve()
+        await held.promise
+        trace.push('first')
+      })
+      .onClose(() => {
+        trace.push('second')
+        last.resolve()
+      })
+    await hanging.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = hanging.close().finally(() => (settled = true))
+      await started.promise
+
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(closing).resolves.toBeUndefined()
+      expect(trace).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
+
+    await last.promise
+    expect(trace).toEqual(['first', 'second'])
+  })
+
+  it('gives the onClose and the destroy hooks one shared budget, not one each', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const destroying = Promise.withResolvers<void>()
+    class Pool implements OnDestroy {
+      async onDestroy() {
+        destroying.resolve()
+        await held.promise
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pool, t => t.toSelf())
+    const slow = createWebApplication({ adapter: adapter(), container })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .onClose(async () => {
+        const waited = new Promise(resolve => setTimeout(resolve, 15 * Second))
+        started.resolve()
+        await waited
+      })
+    await slow.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = slow.close().finally(() => (settled = true))
+      await started.promise
+
+      await vi.advanceTimersByTimeAsync(15 * Second)
+      await destroying.promise
+      await vi.advanceTimersByTimeAsync(5 * Second - 1)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await closing
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
   })
 })
 

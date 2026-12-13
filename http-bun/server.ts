@@ -97,8 +97,8 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
     const idle = Math.floor(IDLE_TIMEOUT / Second)
     // Built once Bun's server exists, before it is handed a request: what `ctx.platform.runtime` holds.
     let runtime: readonly unknown[] = []
-    // The requests whose connection closes after the answer: a refused body, or one arriving while the server closes.
-    const closeAfter = new WeakSet<Request>()
+    // The requests whose body was refused: each is answered with `connection: close`.
+    const refused = new WeakSet<Request>()
     const platform: ServerPlatform<Request, FetchContextPlatform, Response> = {
       ...fetchPlatform,
       requestLifetime: 'local',
@@ -106,24 +106,20 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       readBody: (request, limit, declared) =>
         readBody(request, limit, declared).catch((err: unknown) => {
           if (err instanceof ErrHTTPContentTooLarge) {
-            closeAfter.add(request)
+            refused.add(request)
           }
           throw err
         }),
       refuseBody: request => {
-        closeAfter.add(request)
-      },
-      closeConnection: request => {
-        closeAfter.add(request)
+        refused.add(request)
       },
       // The peer is the socket's, never a header's: what `trustProxy` by address decides on.
       remoteAddress: request => this.#server?.requestIP(request)?.address,
       // The idle cut comes back as the answer is handed over: Bun drops a request's own timeout once it completes.
       respond: (request, head, payload, hooks) => {
         this.#server?.timeout(request, idle)
-        // Its connection closes after the answer: a refused body is not read on, and a request that arrived while the
-        // server closes leaves no connection open. HTTP/2 drops the field.
-        const sent = closeAfter.has(request) ? { ...head, headers: { ...head.headers, connection: 'close' } } : head
+        // A refused body closes the connection after the answer, rather than being read on; HTTP/2 drops the field.
+        const sent = refused.has(request) ? { ...head, headers: { ...head.headers, connection: 'close' } } : head
         return fetchPlatform.respond(request, sent, payload, hooks)
       },
     }
@@ -161,7 +157,12 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
     try {
       // The engine first: it answers as `return503OnClosing` says from now on, and resolves once what is in flight has
       // been answered.
-      await Promise.all([this.#inProcess.teardown(), this.#server?.stop(false)])
+      const outcomes = await Promise.allSettled([this.#inProcess.teardown(), this.#server?.stop(false)])
+      // A failure is reported only once both are over: until then the budget can still cut what is open.
+      const failed = outcomes.find(outcome => outcome.status === 'rejected')
+      if (failed !== undefined) {
+        throw failed.reason
+      }
     } finally {
       this.#stopped = true
     }

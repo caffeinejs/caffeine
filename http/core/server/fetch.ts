@@ -91,6 +91,14 @@ export const inProcessPlatform: ServerPlatform<Request, FetchContextPlatform, Re
   requestLifetime: 'local',
   protocol: () => 'http',
   remoteAddress: () => '127.0.0.1',
+  respond: (request, head, payload, hooks) => {
+    const answer = fetchPlatform.respond(request, head, payload, hooks)
+    // A whole body has been sent by now, and the close still waits for the hooks of its end.
+    if (payload instanceof ReadableStream) {
+      hooks.handedOver?.()
+    }
+    return answer
+  },
 }
 
 // Read, or held by a reader that may be reading.

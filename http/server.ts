@@ -62,6 +62,8 @@ export interface IServer<I = unknown> {
    * request close (`ctx.signal`). An answer of text, bytes or a `Blob` is handed over whole, and an abort leaves it
    * readable.
    *
+   * A streamed body is the caller's once the call settles: closing the application neither waits for it nor ends it.
+   *
    * No socket carries the request: it is seen as `http` from `127.0.0.1`, whatever its URL's scheme. Under a
    * `trustProxy` that trusts loopback, its `X-Forwarded-*` headers decide both, so a runtime handing on the requests it
    * received must not leave a client's own in them.

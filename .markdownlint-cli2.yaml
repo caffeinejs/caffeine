@@ -22,6 +22,7 @@ ignores:
   - 'CLAUDE.local.md'
   - 'docs/agent-coordination.md'
   - '.local/**'
+  - '.vscode/**'
   - 'graphify-out/**'
   - 'docs/.ai/**'
   - 'graphify-out/**'

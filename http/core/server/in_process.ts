@@ -23,7 +23,7 @@ export function requestInProcess(
     return new Promise<Response>((resolve, reject) => {
       // Once the answer is handed over this settles nothing: the platform fails the body being read instead.
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      Promise.resolve(server.serve(inProcessPlatform, request, [], true)).then(resolve, reject)
+      Promise.resolve(server.serve(inProcessPlatform, request, [])).then(resolve, reject)
     })
   } catch (err) {
     return Promise.reject(err)

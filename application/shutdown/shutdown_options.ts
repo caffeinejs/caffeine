@@ -49,7 +49,8 @@ export interface ShutdownOptions {
    */
   drainDelay: Duration
   /**
-   * The budget for in-flight work to finish once teardown starts.
+   * The budget for the whole teardown, once the drain delay is over: in-flight work, then the shutdown hooks. Past it,
+   * open connections are cut and a hook still running is no longer waited for. `0` waits indefinitely.
    *
    * Defaults to whatever {@link terminationGracePeriod} has left after the drain delay, so only a value
    * somebody configured can overrun it.

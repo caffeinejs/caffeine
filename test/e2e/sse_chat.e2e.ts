@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { ErrHTTPBadGateway, ErrHTTPBadRequest, Router, SSE } from '@caffeinejs/http'
+import { Second } from '@caffeinejs/std/duration'
 import { createParser } from 'eventsource-parser'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
@@ -326,7 +327,7 @@ async function startChat(): Promise<ChatFixture> {
     }),
   ]
 
-  const running = await startApp(app => app.mount(...routers))
+  const running = await startApp(app => app.shutdown(s => s.shutdownTimeout(1 * Second)).mount(...routers))
   let closed: Promise<void> | undefined
 
   return {

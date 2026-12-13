@@ -64,6 +64,36 @@ describe('request() on the Node application', () => {
     await expect(app.request('/a/hi')).rejects.toBeInstanceOf(ErrApplicationClosed)
   })
 
+  // The hook holds the teardown open, so only the forced close can have refused the call.
+  it('rejects with ErrApplicationClosed once the budget is spent, with an onClose hook still running', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(1 * Second))
+      .mount(new Router('/a').get('/hi').handler(() => 'hi'))
+      .onClose(() => {
+        started.resolve()
+        return held.promise
+      })
+    apps.push(app)
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = app.close()
+      await started.promise
+      expect((await app.request('/a/hi')).status).toBe(503)
+
+      await vi.advanceTimersByTimeAsync(1 * Second)
+      await closing
+
+      await expect(app.request('/a/hi')).rejects.toBeInstanceOf(ErrApplicationClosed)
+    } finally {
+      held.resolve()
+    }
+  })
+
   // A forced close cuts what is still in flight, as it destroys a socket's: the caller is never handed an answer the
   // handler did not give, and learns why as on the fetch application.
   it('fails a pending call that a forced close cuts with the 503 error, rather than answering it 500', async () => {

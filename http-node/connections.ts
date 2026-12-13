@@ -1,9 +1,8 @@
-import type { EventEmitter } from 'node:events'
 import type { Server } from 'node:http'
-import type { Http2SecureServer, Http2Server, ServerHttp2Session } from 'node:http2'
+import type { Http2SecureServer, Http2Server } from 'node:http2'
 import type { Server as HTTPSServer } from 'node:https'
 import type { Server as NetServer, Socket } from 'node:net'
-import { Server as TLSServer, type TLSSocket } from 'node:tls'
+import { Server as TLSServer } from 'node:tls'
 
 import type { ServerAddress } from '@caffeinejs/http'
 import { addressOf } from '@caffeinejs/http/platform'
@@ -12,78 +11,21 @@ import { addressOf } from '@caffeinejs/http/platform'
 export type NodeHTTPServer = Server | HTTPSServer | Http2Server | Http2SecureServer
 
 /**
- * What a server has open, kept so that it can be ended. A set whose event the server never emits stays empty.
+ * Keeps every TCP connection `server` has open, for {@link destroyConnections}: Node can destroy neither an HTTP/2
+ * server's nor one whose TLS handshake never finished.
  */
-export interface OpenConnections {
-  /** Every TCP connection: what {@link destroyConnections} cuts, and {@link closeServer} ends when silent. */
-  readonly sockets: Set<Socket>
-  /** Every TLS connection, the socket requests arrive on: what {@link closeServer} ends when silent. */
-  readonly secured: Set<TLSSocket>
-  /** Every HTTP/2 session: what {@link closeServer} closes. */
-  readonly sessions: Set<ServerHttp2Session>
-}
-
-/**
- * Starts keeping what `server` has open.
- *
- * Node's `close()` waits on what it does not end itself. An HTTP/1 server ends its idle connections once. Node 24
- * counts one that has not sent a request as active, never idle, so a client that connects and stays silent (a
- * browser's preconnect, a load balancer's TCP check) holds it; Node 26 resets it. A TLS server's HTTP layer meets a
- * connection only once its handshake ends, so not even `closeAllConnections()` reaches one still handshaking. Node
- * 22's HTTP/2 server leaves its sessions open, an idle one until its session timeout.
- */
-export function trackConnections(server: NetServer): OpenConnections {
-  const open: OpenConnections = { sockets: new Set(), secured: new Set(), sessions: new Set() }
-  keepOpen(server, 'connection', open.sockets)
-  keepOpen(server, 'secureConnection', open.secured)
-  keepOpen(server, 'session', open.sessions)
+export function trackConnections(server: NetServer): Set<Socket> {
+  const open = new Set<Socket>()
+  server.on('connection', (socket: Socket) => {
+    open.add(socket)
+    socket.once('close', () => open.delete(socket))
+  })
   return open
 }
 
-/**
- * Closes `server` gracefully: ends what is silent, closes HTTP/2 sessions, then awaits `close`, which stops the server
- * and ends the HTTP/1 connections idle by then. One kept alive past an answer that finishes later holds the close until
- * the client closes it, the keep-alive timeout ends it, or the shutdown budget forces it.
- */
-export async function closeServer(server: NetServer, open: OpenConnections, close: () => Promise<void>): Promise<void> {
-  const { sockets, secured, sessions } = open
-
-  // A connection that has not sent a byte carries no request, partial request or upgrade: a TCP connection that
-  // never began its handshake, or a TLS one that finished it and fell silent, an HTTP/2 one that never sent its
-  // preface included. Each is destroyed, whether open when closing began or opening after, before the server stops
-  // listening or from a handshake that ends after. Judged once Node has read what had arrived, so a request already
-  // on its way is answered.
-  const endIfSilent = (socket: Socket) =>
-    afterIO(() => {
-      if (socket.bytesRead === 0) {
-        socket.destroy()
-      }
-    })
-  server.on('connection', endIfSilent)
-  server.on('secureConnection', endIfSilent)
-  for (const socket of [...sockets, ...secured]) {
-    endIfSilent(socket)
-  }
-
-  // An HTTP/2 session, open or opening, is closed: `session.close()` refuses new streams and ends the session once
-  // those still open have. It does not end one that never read a preface, which the rule above sees to.
-  server.on('session', (session: ServerHttp2Session) => session.close())
-  for (const session of sessions) {
-    session.close()
-  }
-
-  // Node 26's `close()` resets a connection that has not delivered a request yet, bytes already arrived included:
-  // the server reads them first, and the silent connections above are judged by then.
-  await new Promise<void>(resolve => afterIO(resolve))
-  await close()
-}
-
-/**
- * Cuts every connection a close is still waiting on: a request or an HTTP/2 stream in flight, a keep-alive
- * connection not yet expired, a TLS handshake that never finished. For when the shutdown budget is spent.
- */
-export function destroyConnections(open: OpenConnections): void {
-  for (const socket of open.sockets) {
+/** Cuts every connection in `open`, whatever it is doing. */
+export function destroyConnections(open: ReadonlySet<Socket>): void {
+  for (const socket of open) {
     socket.destroy()
   }
 }
@@ -95,20 +37,4 @@ export function serverAddress(server: NetServer): ServerAddress | undefined {
 
   // Both HTTPS and HTTP/2 over TLS servers are TLS servers.
   return bound == null ? undefined : addressOf(server instanceof TLSServer ? 'https' : 'http', bound)
-}
-
-/** Keeps in `open` what `server` hands over on `event`, until it closes. */
-function keepOpen<T extends EventEmitter>(server: NetServer, event: string, open: Set<T>): void {
-  server.on(event, (item: T) => {
-    open.add(item)
-    item.once('close', () => open.delete(item))
-  })
-}
-
-/**
- * Calls `fn` once Node has polled for I/O at least once more, so that what a socket had received when this was called
- * has been read. Node polls between two runs of its `setImmediate` callbacks.
- */
-function afterIO(fn: () => void): void {
-  setImmediate(() => setImmediate(fn))
 }

@@ -452,8 +452,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
       return response.status === 409 ? undefined : response
     })
 
-    expect(closed).toBeInstanceOf(AggregateError)
-    expect(((closed as AggregateError).errors[0] as Error).name).toBe('ErrShutdownTimeout')
+    expect(closed).toBeUndefined()
     expect(retried.status).toBe(201)
     expect(retried.headers.get('idempotent-replayed')).toBe(null)
     expect(runs.count).toBe(2)

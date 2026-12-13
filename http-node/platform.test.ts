@@ -4800,13 +4800,6 @@ describe('the request body on Node', () => {
         hits++
         return 'hit'
       })
-      routes.get('/kept').handler(async ctx => {
-        assert(ctx.platform.name === 'node')
-        ctx.platform.outgoing.setHeader('connection', 'keep-alive')
-        entered.resolve()
-        await held.promise
-        return 'kept'
-      })
       return { routes, entered, held, hits: () => hits, body: () => body }
     }
 
@@ -4817,9 +4810,8 @@ describe('the request body on Node', () => {
       }
     }
 
-    // `request` arrives as the application closes, behind a request in flight: served, its answer is sent with
-    // `Connection: close`, while the answer in flight keeps the connection alive.
-    async function expectClosedAnswer(request: string, body: string, fixture = closingRoutes()): Promise<void> {
+    // A request in flight holds the close while `request` arrives behind it, on the same connection.
+    async function arrivingWhileClosing(request: string, fixture: ReturnType<typeof closingRoutes>) {
       const { app, port } = await serve(fixture.routes, { settings: { return503OnClosing: false } })
       let requests = 0
       const arrived = Promise.withResolvers<void>()
@@ -4829,18 +4821,25 @@ describe('the request body on Node', () => {
         }
       })
       const socket = await connected(port)
+      socket.setEncoding('utf8')
+      socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
+      await fixture.entered.promise
+      const closing = app.close()
+      await notListening(app)
+      socket.write(request)
+      await arrived.promise
+      return { socket, closing }
+    }
+
+    it('answers a request arriving once closing with Connection: close, and the one in flight with keep-alive', async () => {
+      const fixture = closingRoutes()
+      const { socket, closing } = await arrivingWhileClosing('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n', fixture)
       const closed = once(socket, 'close')
       try {
-        socket.setEncoding('utf8')
-        let received = ''
-        socket.on('data', (chunk: string) => (received += chunk))
-        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
-        await fixture.entered.promise
-        const closing = app.close()
-        await notListening(app)
-        socket.write(request)
-        await arrived.promise
+        const answered = receive(socket, /\r\n\r\nhit$/)
         fixture.held.resolve()
+        const received = await answered
+        // The server closes the connection: the client never does.
         await closed
         await closing
 
@@ -4848,30 +4847,31 @@ describe('the request body on Node', () => {
         expect(/\r\nconnection: keep-alive\r\n/i.test(received.slice(0, second))).toBe(true)
         expect(received.slice(second).startsWith('HTTP/1.1 200 ')).toBe(true)
         expect(/\r\nconnection: close\r\n/i.test(received.slice(second))).toBe(true)
-        expect(received.endsWith(`\r\n\r\n${body}`)).toBe(true)
       } finally {
         socket.destroy()
       }
-    }
-
-    it('answers a request arriving once closing with Connection: close, and the one in flight with keep-alive', async () => {
-      await expectClosedAnswer('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n', 'hit')
     })
 
-    it('answers with Connection: close once closing, after reading a body whole', async () => {
+    it('answers a request with a body arriving once closing with keep-alive, after reading it whole', async () => {
       const fixture = closingRoutes()
-
-      await expectClosedAnswer(
+      const { socket, closing } = await arrivingWhileClosing(
         'POST /c/read HTTP/1.1\r\nHost: x\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nping',
-        'read',
         fixture,
       )
+      try {
+        const answered = receive(socket, /\r\n\r\nread$/)
+        fixture.held.resolve()
+        const received = await answered
+        socket.end()
+        await closing
 
-      expect(fixture.body()).toBe('ping')
-    })
-
-    it('answers with Connection: close once closing, over a field the route set', async () => {
-      await expectClosedAnswer('GET /c/kept HTTP/1.1\r\nHost: x\r\n\r\n', 'kept')
+        const second = received.indexOf('HTTP/1.1 ', 1)
+        expect(received.slice(second).startsWith('HTTP/1.1 200 ')).toBe(true)
+        expect(/\r\nconnection: keep-alive\r\n/i.test(received.slice(second))).toBe(true)
+        expect(fixture.body()).toBe('ping')
+      } finally {
+        socket.destroy()
+      }
     })
 
     // A body still arriving keeps its connection open past the answer, even for a request that arrived once closing.
@@ -4946,30 +4946,6 @@ describe('the request body on Node', () => {
       }
     })
 
-    // The body of a chunked answer: the text after the head, without the framing.
-    function chunkedBody(received: string): string {
-      let rest = received.slice(received.indexOf('\r\n\r\n') + 4)
-      let body = ''
-      for (;;) {
-        const lineEnd = rest.indexOf('\r\n')
-        const sizeLine = rest.slice(0, lineEnd)
-        const size = Number.parseInt(sizeLine, 16)
-        // A response cut short or malformed fails the test rather than loop.
-        if (
-          lineEnd === -1 ||
-          !/^[\da-f]+$/i.test(sizeLine) ||
-          rest.slice(lineEnd + 2 + size, lineEnd + 4 + size) !== '\r\n'
-        ) {
-          throw new Error(`The chunked body is incomplete: ${JSON.stringify(received)}`)
-        }
-        if (size === 0) {
-          return body
-        }
-        body += rest.slice(lineEnd + 2, lineEnd + 2 + size)
-        rest = rest.slice(lineEnd + 2 + size + 2)
-      }
-    }
-
     it('answers a request pipelined behind one in flight before closing, rather than dropping its answer', async () => {
       const { routes, entered, held, hits } = closingRoutes()
       const { app, port } = await serve(routes)
@@ -5037,140 +5013,6 @@ describe('the request body on Node', () => {
       }
     })
 
-    // Served while closing, a pipelined request would reach its handler: the guard, not the closing 503, keeps it out.
-    it('serves no request pipelined behind an answer sent once closing', async () => {
-      const entered = Promise.withResolvers<void>()
-      const held = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
-      let hits = 0
-      const routes = new Router('/c')
-      routes.get('/slow').handler(async () => {
-        entered.resolve()
-        await held.promise
-        return 'slow'
-      })
-      routes.get('/stream').handler(() => {
-        const encoder = new TextEncoder()
-        return new ReadableStream<Uint8Array>({
-          async start(controller) {
-            controller.enqueue(encoder.encode('first;'))
-            await finish.promise
-            controller.enqueue(encoder.encode('second;'))
-            controller.close()
-          },
-        })
-      })
-      routes.get('/hit').handler(() => {
-        hits++
-        return 'hit'
-      })
-      const { app, port } = await serve(routes, { settings: { return503OnClosing: false } })
-      let requests = 0
-      const arrived = Promise.withResolvers<void>()
-      const pipelined = Promise.withResolvers<void>()
-      ;(app.instance as NetServer).on('request', () => {
-        if (++requests === 2) {
-          arrived.resolve()
-        } else if (requests === 3) {
-          pipelined.resolve()
-        }
-      })
-      const socket = await connected(port)
-      socket.on('error', () => undefined)
-      const closed = once(socket, 'close')
-      try {
-        socket.setEncoding('utf8')
-        let received = ''
-        socket.on('data', (chunk: string) => (received += chunk))
-        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
-        await entered.promise
-        const closing = app.close()
-        await notListening(app)
-        // Arrives once closing, behind the request in flight: its answer closes the connection.
-        socket.write('GET /c/stream HTTP/1.1\r\nHost: x\r\n\r\n')
-        await arrived.promise
-        const head = receive(socket, /first;/)
-        held.resolve()
-        await head
-
-        // A request behind it, while the answer sent once closing is still going out.
-        socket.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
-        await pipelined.promise
-        finish.resolve()
-        await closed
-        await closing
-
-        const streamed = received.slice(received.indexOf('HTTP/1.1 ', 1))
-        expect(/\r\nconnection: close\r\n/i.test(streamed)).toBe(true)
-        expect(chunkedBody(streamed)).toBe('first;second;')
-        expect(received.match(/HTTP\/1\.1 \d{3}/g)).toHaveLength(2)
-        expect(hits).toBe(0)
-      } finally {
-        finish.resolve()
-        socket.destroy()
-      }
-    })
-
-    it('serves no request pipelined behind a synchronous answer sent once closing', async () => {
-      const entered = Promise.withResolvers<void>()
-      const held = Promise.withResolvers<void>()
-      const syncEntered = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
-      const third = Promise.withResolvers<void>()
-      let hits = 0
-      const routes = new Router('/c')
-      routes.get('/slow').handler(async () => {
-        entered.resolve()
-        await held.promise
-        return 'slow'
-      })
-      routes.get('/sync').handler(() => {
-        syncEntered.resolve()
-        return new ReadableStream<Uint8Array>({
-          async start(controller) {
-            controller.enqueue(new TextEncoder().encode('sync;'))
-            await finish.promise
-            controller.close()
-          },
-        })
-      })
-      routes.get('/hit').handler(() => {
-        hits++
-        return 'hit'
-      })
-      const { app, port } = await serve(routes, { settings: { return503OnClosing: false } })
-      let requests = 0
-      ;(app.instance as NetServer).on('request', () => {
-        if (++requests === 3) {
-          third.resolve()
-        }
-      })
-      const socket = await connected(port)
-      socket.on('error', () => undefined)
-      socket.resume()
-      const closed = once(socket, 'close')
-      try {
-        socket.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
-        await entered.promise
-        const closing = app.close()
-        await notListening(app)
-        socket.write('GET /c/sync HTTP/1.1\r\nHost: x\r\n\r\n')
-        await syncEntered.promise
-        socket.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
-        await third.promise
-        held.resolve()
-        finish.resolve()
-        await closed
-        await closing
-
-        expect(hits).toBe(0)
-      } finally {
-        held.resolve()
-        finish.resolve()
-        socket.destroy()
-      }
-    })
-
     it('sends no 100 Continue before an answer that does not take the body once closing', async () => {
       const entered = Promise.withResolvers<void>()
       const held = Promise.withResolvers<void>()
@@ -5225,40 +5067,6 @@ describe('the request body on Node', () => {
         await closing
       } finally {
         session.close()
-      }
-    })
-
-    it('answers a request arriving once closing on a connection that is no socket with Connection: close', async () => {
-      const fixture = closingRoutes()
-      const { app } = await serve(fixture.routes, { settings: { return503OnClosing: false } })
-      const [client, server] = duplexPair()
-      client.on('error', () => undefined)
-      client.setEncoding('utf8')
-      let received = ''
-      const answered = Promise.withResolvers<void>()
-      client.on('data', (chunk: string) => {
-        received += chunk
-        if (received.endsWith('\r\n\r\nhit')) {
-          answered.resolve()
-        }
-      })
-      try {
-        ;(app.instance as NetServer).emit('connection', server)
-        client.write('GET /c/slow HTTP/1.1\r\nHost: x\r\n\r\n')
-        await fixture.entered.promise
-        const closing = app.close()
-        await notListening(app)
-        client.write('GET /c/hit HTTP/1.1\r\nHost: x\r\n\r\n')
-        fixture.held.resolve()
-        await answered.promise
-        await closing
-
-        const next = received.indexOf('HTTP/1.1 ', 1)
-        expect(received.slice(next).startsWith('HTTP/1.1 200 ')).toBe(true)
-        expect(/\r\nconnection: close\r\n/i.test(received.slice(next))).toBe(true)
-      } finally {
-        fixture.held.resolve()
-        client.destroy()
       }
     })
   })

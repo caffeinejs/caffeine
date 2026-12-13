@@ -1,16 +1,15 @@
-import type { IncomingMessage } from 'node:http'
+import { once } from 'node:events'
 import { connect as http2Connect, type ClientHttp2Session } from 'node:http2'
-import { connect as netConnect, type Server as NetServer, type Socket } from 'node:net'
+import { connect as netConnect, createServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 
-import { newNoopLogger } from '@caffeinejs/application/logger'
-import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
+import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { type AnyRouter, createWebApplication, Router, type WebApplication } from '@caffeinejs/http'
-import { MiB } from '@caffeinejs/std/bytes'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { testTLS } from '@caffeinejs/testing/tls'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { trackConnections } from './connections.js'
 import { node, type NodeAdapter } from './node.js'
 
 const { key, cert } = testTLS()
@@ -55,15 +54,6 @@ async function start(router: AnyRouter, settings: object = {}, budget = 5 * Seco
   return { app, port: address.port, origin: address.origin }
 }
 
-/** A client connection that has sent nothing, once the server has accepted it. */
-async function silentConnection(app: App, port: number): Promise<Socket> {
-  const accepted = new Promise(resolve => (app.instance as NetServer).once('connection', resolve))
-  const socket = netConnect(port, '127.0.0.1')
-  socket.on('error', () => undefined)
-  await accepted
-  return socket
-}
-
 /** Reads what arrives on `socket` until `done` says it is all there. */
 function reading(socket: Socket | TLSSocket, done: (received: string) => boolean): Promise<string> {
   socket.setEncoding('utf8')
@@ -91,16 +81,37 @@ function h2(path: string, session: ClientHttp2Session): Promise<number> {
   })
 }
 
-describe('closing the Node application', () => {
-  it('closes a connection that never sent a request instead of waiting out the budget', async () => {
-    const { app, port } = await start(routes().router)
-    const client = await silentConnection(app, port)
-    const hungUp = new Promise(resolve => client.once('close', resolve))
+describe('trackConnections', () => {
+  // Kept past its close, every connection a server ever had would stay in memory for as long as the server runs.
+  it('lets go of a connection once it closes, and of no other', async () => {
+    const server = createServer()
+    const tracked = trackConnections(server)
+    await once(server.listen(0, '127.0.0.1'), 'listening')
+    const clients: Socket[] = []
+    const connect = async (): Promise<Socket> => {
+      const accepted = once(server, 'connection') as Promise<[Socket]>
+      clients.push(netConnect((server.address() as AddressInfo).port, '127.0.0.1'))
+      return (await accepted)[0]
+    }
+    try {
+      const gone = await connect()
+      const kept = await connect()
+      expect(tracked.size).toBe(2)
 
-    await expect(app.close()).resolves.toBeUndefined()
-    await hungUp
+      const closed = once(gone, 'close')
+      gone.destroy()
+      await closed
+
+      expect(tracked.size).toBe(1)
+      expect(tracked.has(kept)).toBe(true)
+    } finally {
+      clients.forEach(client => client.destroy())
+      server.close()
+    }
   })
+})
 
+describe('closing the Node application', () => {
   it('lets a request in flight finish, then waits for the client to close the connection it kept alive', async () => {
     const { router, inFlight, release } = routes()
     const { app, port } = await start(router)
@@ -133,153 +144,149 @@ describe('closing the Node application', () => {
     }
   })
 
-  it('never cuts an answer still going out to a slow client when an upload ends during the close', async () => {
-    const size = 32 * MiB
-    const entered = { count: 0, both: Promise.withResolvers<void>() }
-    const enter = () => {
-      if (++entered.count === 2) {
-        entered.both.resolve()
-      }
-    }
-    const releaseBig = Promise.withResolvers<void>()
-    const releaseUpload = Promise.withResolvers<void>()
-    const router = new Router('/drain')
-    router.get('/big').handler(async () => {
-      enter()
-      await releaseBig.promise
-      return new Uint8Array(size)
-    })
-    router
-      .post('/upload')
-      .body('stream')
-      .handler(async () => {
-        enter()
-        await releaseUpload.promise
-        return { ok: true }
-      })
-    const { app, port } = await start(router)
-    const uploaded = Promise.withResolvers<void>()
-    ;(app.instance as NetServer).on('request', (req: IncomingMessage) => {
-      if (req.method === 'POST') {
-        req.once('end', uploaded.resolve)
-      }
-    })
+  it('cuts a request in flight as the budget ends, never before, and close() resolves', async () => {
+    const { router, inFlight, release } = routes()
+    const { app, port } = await start(router, {}, 20 * Second)
+    const server = app.instance as NetServer
+    const accepted = new Promise<Socket>(resolve => server.once('connection', resolve))
 
-    // A slow client: it reads the start of its answer, then stops reading.
-    const big = netConnect(port, '127.0.0.1')
-    big.on('error', () => undefined)
-    const started = Promise.withResolvers<void>()
-    const whole = Promise.withResolvers<number>()
-    const chunks: Buffer[] = []
-    let head = -1
-    big.on('data', (chunk: Buffer) => {
-      chunks.push(chunk)
-      if (chunks.length === 1) {
-        big.pause()
-        started.resolve()
-      }
-      const received = Buffer.concat(chunks)
-      head = head === -1 ? received.indexOf('\r\n\r\n') + 4 : head
-      if (received.length - head >= size) {
-        whole.resolve(received.length - head)
-      }
-    })
-    big.once('close', () => whole.resolve(Buffer.concat(chunks).length - head))
-    const upload = netConnect(port, '127.0.0.1')
-    upload.on('error', () => undefined)
+    const busy = netConnect(port, '127.0.0.1')
+    busy.on('error', () => undefined)
     try {
-      big.write('GET /drain/big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
-      const answered = reading(upload, received => received.endsWith('{"ok":true}'))
-      upload.write(
-        'POST /drain/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 1028\r\n\r\nping',
-      )
-      await entered.both.promise
-      const closed = app.close()
-      while ((app.instance as NetServer).listening) {
+      busy.write('GET /drain/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+      const socket = await accepted
+      await inFlight.promise
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let settled = false
+      const closed = app.close().finally(() => (settled = true))
+      // The drain delay of 0 is a timer too; the budget starts as the server stops listening.
+      while (server.listening) {
+        await vi.advanceTimersByTimeAsync(0)
         await new Promise(resolve => setImmediate(resolve))
       }
 
-      releaseBig.resolve()
-      await started.promise
-      releaseUpload.resolve()
-      await answered
-      upload.write(Buffer.alloc(1024))
-      await uploaded.promise
-      // What the end of the upload could set off runs on later turns.
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
       await new Promise(resolve => setImmediate(() => setImmediate(resolve)))
-      big.resume()
+      expect(settled).toBe(false)
+      expect(socket.destroyed).toBe(false)
 
-      expect(await whole.promise).toBe(size)
-      big.end()
-      upload.end()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.destroyed).toBe(true)
       await expect(closed).resolves.toBeUndefined()
     } finally {
-      big.destroy()
-      upload.destroy()
+      release.resolve()
+      busy.destroy()
     }
   })
 
-  it('forces connections shut and reports a timeout when a request in flight overruns the budget', async () => {
+  // The connection is kept alive past an answer in flight as the close starts: only the budget, or the client, ends it.
+  it('cuts a connection still open at the budget when an onClose hook failed before it, and logs the hook', async () => {
+    const failure = new Error('Cannot close the pool')
+    const logged = Promise.withResolvers<unknown>()
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => logged.resolve((fields as { err: unknown }).err),
+    }
     const { router, inFlight, release } = routes()
-    const { app, port } = await start(router, {}, 30 * Second)
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(logger))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .mount(router)
+      .onClose(() => {
+        throw failure
+      })
+    const { address } = await app.run({ host: '127.0.0.1', port: 0 })
+    const server = app.instance as NetServer
+    const accepted = new Promise<Socket>(resolve => server.once('connection', resolve))
+    const kept = netConnect(address.port, '127.0.0.1')
+    kept.on('error', () => undefined)
+    try {
+      kept.write('GET /drain/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+      const socket = await accepted
+      await inFlight.promise
 
-    const request = fetch(`http://127.0.0.1:${port}/drain/slow`).catch(() => undefined)
-    await inFlight.promise
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const closed = app.close()
+      // The drain delay of 0 is a timer too; the budget starts as the server stops listening.
+      while (server.listening) {
+        await vi.advanceTimersByTimeAsync(0)
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      release.resolve()
+      expect(await logged.promise).toBe(failure)
+      expect(socket.destroyed).toBe(false)
 
-    // The budget's clock is driven; the close's own `setImmediate` stays real, so each step yields a real tick.
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let error: unknown
-    let settled = false
-    void app.close().then(
-      () => (settled = true),
-      (err: unknown) => {
-        error = err
-        settled = true
-      },
-    )
-    while (!settled) {
-      await vi.advanceTimersByTimeAsync(1 * Second)
-      await new Promise(resolve => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(20 * Second)
+      await expect(closed).resolves.toBeUndefined()
+      expect(socket.destroyed).toBe(true)
+    } finally {
+      release.resolve()
+      kept.destroy()
     }
-    vi.useRealTimers()
-
-    expect(error).toBeInstanceOf(AggregateError)
-    expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
-    expect((app.instance as NetServer).listening).toBe(false)
-
-    release.resolve()
-    await request
   })
 
-  // A browser's TLS preconnect.
-  it('closes a TLS connection that completed its handshake and never sent a request', async () => {
-    const { app, port } = await start(routes().router, { https: { key, cert } })
-    const secured = new Promise(resolve => (app.instance as NetServer).once('secureConnection', resolve))
-    const client = tlsConnect({ host: '127.0.0.1', port, ca: cert, servername: 'localhost' })
-    client.on('error', () => undefined)
-    const hungUp = new Promise(resolve => client.once('close', resolve))
-    await secured
+  // Node's HTTP layer meets a TLS connection once its handshake ends, so none of its own closes reaches this one.
+  it('cuts a connection that never began its TLS handshake once the budget is spent', async () => {
+    const { app, port } = await start(routes().router, { https: { key, cert } }, 20 * Second)
+    const server = app.instance as NetServer
+    const accepted = new Promise<Socket>(resolve => server.once('connection', resolve))
+    const silent = netConnect(port, '127.0.0.1')
+    silent.on('error', () => undefined)
+    try {
+      const socket = await accepted
 
-    await expect(app.close()).resolves.toBeUndefined()
-    await hungUp
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const closed = app.close()
+      // The drain delay of 0 is a timer too; the budget starts as the server stops listening.
+      while (server.listening) {
+        await vi.advanceTimersByTimeAsync(0)
+        await new Promise(resolve => setImmediate(resolve))
+      }
+
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
+      expect(socket.destroyed).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.destroyed).toBe(true)
+      await expect(closed).resolves.toBeUndefined()
+    } finally {
+      silent.destroy()
+    }
   })
 
-  it('closes an HTTP/1.1 connection that never sent a request on an allowHTTP1 server', async () => {
-    const { app, port } = await start(routes().router, { https: { key, cert }, http2: { allowHTTP1: true } })
-    const secured = new Promise(resolve => (app.instance as NetServer).once('secureConnection', resolve))
-    const client = tlsConnect({
-      host: '127.0.0.1',
-      port,
-      ca: cert,
-      servername: 'localhost',
-      ALPNProtocols: ['http/1.1'],
-    })
-    client.on('error', () => undefined)
-    const hungUp = new Promise(resolve => client.once('close', resolve))
-    await secured
+  // Servers close one after another: the budget runs out on the first, and a client comes to the next one before its
+  // turn. Nothing cuts a connection accepted past the forced close, so the listener must have stopped accepting by then.
+  it('refuses a connection to a listener not yet closed once the budget is spent, and close() resolves', async () => {
+    const { router, inFlight, release } = routes()
+    let late: Socket | undefined
+    const outcome = Promise.withResolvers<string>()
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+      .mount(router)
+      .listener('admin', l => l.server(() => ({ listen: { host: '127.0.0.1', port: 0 } })))
+      .onClose(async () => {
+        const listener = app.listeners.get('admin')!
+        ;(listener.instance as NetServer).once('connection', () => outcome.resolve('accepted'))
+        late = netConnect(port, '127.0.0.1')
+        late.once('error', () => outcome.resolve('refused'))
+        await outcome.promise
+      })
+    const { address } = await app.run({ host: '127.0.0.1', port: 0 })
+    const port = app.listeners.get('admin')!.address!.port
 
-    await expect(app.close()).resolves.toBeUndefined()
-    await hungUp
+    const request = fetch(`http://127.0.0.1:${address.port}/drain/slow`).catch(() => undefined)
+    await inFlight.promise
+    const closed = app.close()
+    try {
+      await expect(closed).resolves.toBeUndefined()
+      expect(await outcome.promise).toBe('refused')
+    } finally {
+      late?.destroy()
+      release.resolve()
+      await request
+    }
   })
 
   it('lets an HTTP/1.1 request in flight finish on an allowHTTP1 server, then closes the connection it kept alive', async () => {
@@ -317,15 +324,21 @@ describe('closing the Node application', () => {
     await expect(closed).resolves.toBeUndefined()
   })
 
-  // Within the budget, or `close()` rejects with the timeout.
-  it('closes within the budget with an idle HTTP/2 session still open', async () => {
-    const { app, origin } = await start(routes().router, { https: { key, cert }, http2: true })
+  // A budget past the test's timeout: a close that waits for the budget fails the test.
+  it('closes without waiting out the budget with an idle HTTP/2 session still open', async () => {
+    const { app, origin } = await start(routes().router, { https: { key, cert }, http2: true }, 60 * Second)
     const session = http2Connect(origin, { ca: cert, servername: 'localhost' })
     session.on('error', () => undefined)
     expect(await h2('/drain/fast', session)).toBe(200)
 
-    await expect(app.close()).resolves.toBeUndefined()
-    session.close()
+    // The client never closes it: the server does.
+    const ended = new Promise<void>(resolve => session.once('close', resolve))
+    try {
+      await expect(app.close()).resolves.toBeUndefined()
+      await ended
+    } finally {
+      session.destroy()
+    }
   })
 
   it('lets an HTTP/2 stream in flight finish while the server closes', async () => {
