@@ -25,7 +25,7 @@ import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
 import { newProblem } from '../error/problem.js'
 import type { ValidationSlot } from '../error/validation.js'
-import { isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
+import { asError, isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
 import type { ServedRoute } from '../lifecycle/route_definition.js'
 import { kNoRouteOptions, type RouteOptions } from '../routing/options.js'
 import type { AuthenticationState } from '../security/auth/authentication_state.js'
@@ -45,8 +45,8 @@ import {
 } from './answer.js'
 import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
-import type { ContextPlatform, ServerPlatform } from './platform.js'
-import { parseQuery } from './query.js'
+import type { BodyDone, ContextPlatform, ServerPlatform } from './platform.js'
+import { Bare, parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
 import { HEADER_NAME, type ResolvedServerSettings } from './settings.js'
 
@@ -195,7 +195,7 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   #config?: ConfigSnapshot<Record<never, never>>
 
   #status = 200
-  readonly #headers: Record<string, string | string[]> = Object.create(null)
+  readonly #headers: Record<string, string | string[]> = new Bare()
   #payload: SendPayload | HeldStream | undefined
   /** The Node stream the answer held before {@link payload} read it as web bytes. */
   #held: HeldStream | undefined
@@ -1085,22 +1085,31 @@ export class ContextRequest implements IRequest<
   }
 
   /**
-   * Reads the body whole, held to the route's limit. Rejects with `ErrRequestBodyConsumed` when something started
-   * reading it first, `ErrHTTPContentTooLarge` when it declares or brings more than the limit, and as
-   * {@link ServerPlatform.readBody} does.
+   * Reads the body whole, held to the route's limit, and calls `done` as {@link ServerPlatform.readBody} does.
+   *
+   * @throws ErrRequestBodyConsumed when something started reading the body first.
+   * @throws ErrHTTPContentTooLarge when the body declares more than the limit.
    */
-  readBodyBytes(): Promise<Uint8Array> {
-    let declared: number | undefined
-    try {
-      declared = this.#assertReadable()
-    } catch (err) {
-      return Promise.reject(err)
-    }
-
-    const read = this.#platform.readBody(this.#native, this.#limit, declared)
+  readBodyBytes(done: BodyDone): void {
+    const declared = this.#assertReadable()
     const decoder = this[kDecodeBody]
 
-    return decoder === undefined ? read : read.then(bytes => decoder.bytes(bytes, this.#limit))
+    if (decoder === undefined) {
+      this.#platform.readBody(this.#native, this.#limit, declared, done)
+      return
+    }
+
+    this.#platform.readBody(this.#native, this.#limit, declared, (err, bytes) => {
+      if (err !== undefined) {
+        done(err, undefined)
+        return
+      }
+
+      decoder.bytes(bytes, this.#limit).then(
+        decoded => done(undefined, decoded),
+        (failure: unknown) => done(asError(failure), undefined),
+      )
+    })
   }
 
   /**

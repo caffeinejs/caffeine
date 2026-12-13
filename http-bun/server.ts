@@ -7,6 +7,7 @@ import {
 } from '@caffeinejs/http'
 import {
   addressOf,
+  type BodyDone,
   configurationError,
   contentTooLarge,
   fetchPlatform,
@@ -103,12 +104,12 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
       ...fetchPlatform,
       requestLifetime: 'local',
       headers,
-      readBody: (request, limit, declared) =>
-        readBody(request, limit, declared).catch((err: unknown) => {
-          if (err instanceof ErrHTTPContentTooLarge) {
+      readBody: (request, limit, declared, done) =>
+        readBody(request, limit, declared, (...result) => {
+          if (result[0] instanceof ErrHTTPContentTooLarge) {
             refused.add(request)
           }
-          throw err
+          done(...result)
         }),
       refuseBody: request => {
         refused.add(request)
@@ -180,14 +181,21 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
 
 // A body that declares its length is read whole, and refused with a 413 when it brings more than the limit; a chunked
 // one is counted as it streams, cut at the limit.
-function readBody(request: Request, limit: ByteSize, declared: number | undefined): Promise<Uint8Array> {
+function readBody(request: Request, limit: ByteSize, declared: number | undefined, done: BodyDone): void {
   if (request.headers.get('content-length') === null) {
-    return fetchPlatform.readBody(request, limit, declared)
+    fetchPlatform.readBody(request, limit, declared, done)
+    return
   }
 
-  return request.bytes().then(
-    bytes => (bytes.byteLength > limit ? Promise.reject(contentTooLarge(limit)) : bytes),
-    () => Promise.reject(new ErrHTTPBadRequest('The request body was cut short')),
+  request.bytes().then(
+    bytes => {
+      if (bytes.byteLength > limit) {
+        done(contentTooLarge(limit), undefined)
+      } else {
+        done(undefined, bytes)
+      }
+    },
+    () => done(new ErrHTTPBadRequest('The request body was cut short'), undefined),
   )
 }
 

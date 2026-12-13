@@ -47,6 +47,9 @@ export interface SendHooks {
   handedOver?(): void
 }
 
+/** What {@link ServerPlatform.readBody} calls once: with the whole body, or with why it could not be read. */
+export type BodyDone = (...result: [err: Error, bytes: undefined] | [err: undefined, bytes: Uint8Array]) => void
+
 /**
  * How the engine reads one request of a runtime and answers it. `N` is what the runtime hands per request, `P` is
  * `ctx.platform`, `R` is what its entry returns.
@@ -85,10 +88,14 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
   /**
    * The whole body, counted to at most `limit` bytes. Called once the engine has checked {@link bodyConsumed} and the
    * declared `Content-Length`, which it passes as `declared`: `undefined` when the request declares none, `NaN` when
-   * it is not a number. Rejects with `ErrHTTPContentTooLarge` past the limit, `ErrHTTPBadRequest` for a body cut short
+   * it is not a number. Fails with `ErrHTTPContentTooLarge` past the limit, `ErrHTTPBadRequest` for a body cut short
    * or other than its `Content-Length`.
+   *
+   * Calls `done` once, after `readBody` has returned and in the async context it was called in, such as an
+   * `AsyncLocalStorage` store: the request goes on inside that call, so the platform is through with the body by then.
+   * `done` never throws. A read that cannot start throws instead.
    */
-  readBody(native: N, limit: ByteSize, declared: number | undefined): Promise<Uint8Array>
+  readBody(native: N, limit: ByteSize, declared: number | undefined, done: BodyDone): void
   /**
    * Holds what is left of the request's body to `limit` once the answer has gone: called as the answer is handed over,
    * on a platform that reads and drops that rest so its connection can serve the next request.
@@ -126,4 +133,17 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * stream. Absent on a platform that cannot: the engine then hands `respond` the stream as web bytes.
    */
   respondStream?(native: N, head: ResponseHead, stream: object, hooks: SendHooks): R
+}
+
+/**
+ * A platform that sends its answers itself, as Node's does: serving a request returns nothing to it, and a failure that
+ * comes once the request has to wait is told to {@link failed}.
+ */
+export interface ReportingPlatform<N, P extends ContextPlatform> extends ServerPlatform<N, P, void> {
+  /**
+   * The request failed and no answer of it went out whole: `err` is an `ErrHTTPServiceUnavailable` when a forced close
+   * cut it. Called at most once per request, possibly before the engine returns from serving it, and never for a request
+   * whose serving throws. Must not throw.
+   */
+  failed(native: N, err: unknown): void
 }

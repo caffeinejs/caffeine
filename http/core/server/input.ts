@@ -5,13 +5,13 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
-import { andThen, isThenable } from '../lifecycle/lifecycle.js'
+import { andThen, asError, isThenable } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
 import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
-import { kDecodeBody, kMultipartBody, type Context } from './context.js'
+import { kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
 
@@ -97,19 +97,6 @@ export function compileRouteInput(route: IRoute<Context>, name: string, settings
   return { body: route.bodyAs ?? 'parse', limit: route.bodyLimit ?? settings.bodyLimit, validators, route: name }
 }
 
-/**
- * Reads the body of a request whose method carries one, then validates each slot, writing what validation produced
- * back onto the request. A promise only when the body or a validator is asynchronous.
- *
- * @throws ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType, ErrHTTPContentTooLarge, ErrRequestBodyConsumed for a body
- *   that cannot be read, and ErrRequestValidation for a slot that fails its schema; a promise rejects with the same.
- */
-export function readInput(ctx: Context, input: RouteInput): void | PromiseLike<void> {
-  const read = BODY_METHODS.has(ctx.req.method) ? readBody(ctx, input) : undefined
-
-  return input.validators.length === 0 ? read : andThen(read, () => validate(ctx, input, 0))
-}
-
 function slotValidator(
   authored: AnySchema,
   slot: ValidationSlot,
@@ -131,8 +118,16 @@ function slotValidator(
   return settings.schemaCompiler.validator({ schema, context: `${name} ${slot}` })
 }
 
-// No `Content-Type` and no body is no body; a `Content-Type` decides the parser before a byte is read.
-function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
+/**
+ * Reads the body of a request whose method carries one onto the request, as the route reads it. Whether the body is
+ * still to come: `done` is then called once it is stored, or with why it was not. Not called otherwise.
+ *
+ * No `Content-Type` and no body is no body; a `Content-Type` decides the parser before a byte is read.
+ *
+ * @throws ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType, ErrHTTPContentTooLarge, ErrRequestBodyConsumed for a body
+ *   refused before it is read; `done` is called with the same.
+ */
+export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) => void): boolean {
   const req = ctx.req
   const type = req.header('content-type')
 
@@ -141,7 +136,7 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
       throw new ErrHTTPBadRequest('A QUERY request must carry a Content-Type')
     }
     if (!req.hasBody()) {
-      return
+      return false
     }
     if (input.body === 'parse') {
       // A Content-Length or a Transfer-Encoding says the request has a body (RFC 9112 §6.3), and a coding says it carries
@@ -154,7 +149,7 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
       ) {
         throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
       }
-      return req.readBodyBytes().then(bytes => {
+      return readBytes(req, done, bytes => {
         if (bytes.byteLength > 0) {
           throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
         }
@@ -165,9 +160,9 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
   switch (input.body) {
     case 'stream':
       req.setSlot('body', req.bodyStream())
-      return
+      return false
     case 'buffer':
-      return req.readBodyBytes().then(bytes => req.setSlot('body', bytes))
+      return readBytes(req, done, bytes => req.setSlot('body', bytes))
     case 'parse': {
       const essence = mediaTypeEssence(type!)
       // Read by `multipartBody(ctx)`, from the handler or `multipart()`'s onBeforeHandler hook.
@@ -175,18 +170,41 @@ function readBody(ctx: Context, input: RouteInput): void | Promise<void> {
         // The type it classified, which multipartBody(ctx) and multipart()'s hook take when the wire header is the same.
         // Never over a body an earlier hook built.
         req[kMultipartBody] ??= type
-        return
+        return false
       }
 
       const parsed = parsedMediaType(essence)
-      return req.readBodyBytes().then(bytes => req.setSlot('body', parseBody(parsed, bytes)))
+      return readBytes(req, done, bytes => req.setSlot('body', parseBody(parsed, bytes)))
     }
   }
 }
 
-// Each slot in turn; a validator that answers with a promise holds the rest until it settles, and none starts once
-// the route timeout expired the request.
-function validate(ctx: Context, input: RouteInput, from: number): void | PromiseLike<void> {
+// Reads the body whole and hands it to `store`, whose throw is a failure of the body too.
+function readBytes(req: ContextRequest, done: (err?: Error) => void, store: (bytes: Uint8Array) => void): true {
+  req.readBodyBytes((err, bytes) => {
+    if (err !== undefined) {
+      done(err)
+      return
+    }
+
+    try {
+      store(bytes)
+    } catch (failure) {
+      done(asError(failure))
+      return
+    }
+    done()
+  })
+  return true
+}
+
+/**
+ * Validates each slot in turn, writing what validation produced back onto the request: a promise only when a validator
+ * answers with one. It holds the rest until it settles, and none starts once the route timeout expired the request.
+ *
+ * @throws ErrRequestValidation for a slot that fails its schema; a promise rejects with the same.
+ */
+export function validate(ctx: Context, input: RouteInput, from = 0): void | PromiseLike<void> {
   const validators = input.validators
 
   for (let i = from; i < validators.length; i++) {

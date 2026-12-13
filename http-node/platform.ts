@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks'
 import type { EventEmitter } from 'node:events'
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http'
 import {
@@ -21,14 +22,15 @@ import {
   type NodeContextPlatform,
 } from '@caffeinejs/http'
 import {
+  type BodyDone,
   contentTooLarge,
   declaredOver,
   type HTTPServer,
   isThenable,
+  type ReportingPlatform,
   type ResponseHead,
   type ResponseTrailers,
   type SendHooks,
-  type ServerPlatform,
 } from '@caffeinejs/http/platform'
 import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
 import { Second, type Duration } from '@caffeinejs/std/duration'
@@ -37,7 +39,7 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 export type NodeResponse = NodeContextPlatform['outgoing']
 
 /** The Node adapter's platform: what serves each request a Node server received. */
-export interface NodePlatform extends ServerPlatform<NodeExchange, NodeContextPlatform, void> {
+export interface NodePlatform extends ReportingPlatform<NodeExchange, NodeContextPlatform> {
   /** The sockets of this server's connections closing after a refused body ({@link linger}): they serve no request after it. */
   readonly lingering: WeakSet<Socket>
   /** The responses of requests that expect a 100 Continue: their 100 goes out when the body is first read. */
@@ -118,6 +120,14 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
+    // A forced close fails what it cuts with a 503 error: the response is destroyed, as its socket is, not answered.
+    failed: (x, err) => {
+      if (err instanceof ErrHTTPServiceUnavailable) {
+        destroy(x.res)
+      } else {
+        fail(x.res)
+      }
+    },
     // A request with a body keeps its connection: closed under a client still sending, it would be reset.
     closeConnection: x => {
       if (!(x.res instanceof Http2ServerResponse) && x.body === undefined) {
@@ -311,7 +321,6 @@ function whileConnected(res: NodeResponse): Transform {
  * head has not gone out; otherwise, and for a request a forced close cut, the response is destroyed.
  */
 export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeResponse): void {
-  let answer: void | Promise<void>
   const h2 = res instanceof Http2ServerResponse
 
   // A connection closing after a refused body processes no request that follows on it (RFC 9112 §9.6). While the answer
@@ -346,21 +355,9 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
   }
 
   try {
-    answer = engine.serve(platform, exchange, undefined)
+    engine.serve(platform, exchange, undefined)
   } catch {
     fail(res)
-    return
-  }
-
-  if (isThenable(answer)) {
-    // A forced close fails what it cuts with a 503 error: the response is destroyed, as its socket is, not answered.
-    answer.then(undefined, (err: unknown) => {
-      if (err instanceof ErrHTTPServiceUnavailable) {
-        destroy(res)
-      } else {
-        fail(res)
-      }
-    })
   }
 }
 
@@ -782,95 +779,159 @@ function aborted(cause: Error): Error {
 }
 
 /** Reads the body whole: counted as it arrives, and held to the `Content-Length` the engine read, `declared`. */
-function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined): Promise<Uint8Array> {
-  const res = x.res
-  const incoming = res.req
-
+function readBody(x: NodeExchange, limit: ByteSize, declared: number | undefined, done: BodyDone): void {
   // The client left before its body arrived: no event will come.
-  if (incoming.destroyed) {
-    return Promise.reject(new ErrHTTPBadRequest('The request body was cut short'))
+  if (x.res.req.destroyed) {
+    throw cutShortBody()
   }
 
-  return new Promise<Uint8Array>((resolve, reject) => {
-    const chunks: Uint8Array[] = []
-    let received = 0
-    const answer = answerOf(res)
+  new WholeBodyRead(x, limit, declared, done).start()
+}
 
-    // Kept for `ctx.req.raw`, which must not serve the rest of a body as if it were whole.
-    const fail = (err: Error): void => {
-      ;(x.body ??= {}).failure = err
-      reject(err)
+const kBodyRead = Symbol('caffeine.http-node.body-read')
+
+/** What {@link WholeBodyRead} listens to, holding the read its listeners find: one function serves every request. */
+type BodySource = EventEmitter & { [kBodyRead]?: WholeBodyRead }
+
+/**
+ * One body being read whole. An async resource: its stream's events run in the connection's async context, and the
+ * request goes on in the one that asked for the body.
+ */
+class WholeBodyRead extends AsyncResource {
+  readonly #x: NodeExchange
+  readonly #limit: ByteSize
+  readonly #declared: number | undefined
+  readonly #done: BodyDone
+  readonly #chunks: Uint8Array[] = []
+  #received = 0
+
+  constructor(x: NodeExchange, limit: ByteSize, declared: number | undefined, done: BodyDone) {
+    super('caffeine.http.body')
+    this.#x = x
+    this.#limit = limit
+    this.#declared = declared
+    this.#done = done
+  }
+
+  start(): void {
+    const incoming: BodySource = this.#x.res.req
+    const answer: BodySource = answerOf(this.#x.res)
+
+    incoming[kBodyRead] = this
+    answer[kBodyRead] = this
+    incoming.on('data', onBodyData)
+    incoming.on('end', onBodyEnd)
+    incoming.on('error', onBodyCut)
+    incoming.on('close', onBodyCut)
+    answer.on('finish', onBodyAnswered)
+  }
+
+  data(chunk: Buffer | string): void {
+    const incoming = this.#x.res.req
+    const bytes = chunkBytes(chunk, incoming)
+    this.#received += bytes.byteLength
+
+    if (this.#received > this.#limit) {
+      this.#settle()
+      incoming.pause()
+      stop(this.#x)
+      this.#fail(contentTooLarge(this.#limit))
+      return
     }
 
-    const settle = (): void => {
-      incoming.off('data', onData)
-      incoming.off('end', onEnd)
-      incoming.off('error', onCut)
-      incoming.off('close', onCut)
-      answer.off('finish', onAnswered)
+    this.#chunks.push(bytes)
+  }
+
+  end(): void {
+    this.#settle()
+
+    const x = this.#x
+    const declared = this.#declared
+    const received = this.#received
+    if (declared !== undefined && !Number.isNaN(declared) && declared !== received) {
+      this.#fail(new ErrHTTPBadRequest('The request body does not match its Content-Length'))
+      return
     }
 
-    const onData = (chunk: Buffer | string): void => {
-      const bytes = chunkBytes(chunk, incoming)
-      received += bytes.byteLength
-
-      if (received > limit) {
-        settle()
-        incoming.pause()
-        stop(x)
-        fail(contentTooLarge(limit))
-        return
-      }
-
-      chunks.push(bytes)
+    // Nothing keeps the bytes: a later read of `ctx.req.raw` finds the request read, and is refused.
+    if (x.body !== undefined) {
+      x.body.read = true
+      restoreKeepAlive(x)
     }
-
-    const onEnd = (): void => {
-      settle()
-
-      if (declared !== undefined && !Number.isNaN(declared) && declared !== received) {
-        fail(new ErrHTTPBadRequest('The request body does not match its Content-Length'))
-        return
-      }
-
-      // Nothing keeps the bytes: a later read of `ctx.req.raw` finds the request read, and is refused.
-      if (x.body !== undefined) {
-        x.body.read = true
-        restoreKeepAlive(x)
-      }
-      // Joined in a buffer of its own: `Buffer.concat` takes a short body from Node's shared pool, whose buffer holds
-      // other bytes of the process. Every byte of it is written: `received` counts the chunks' bytes.
-      const body = Buffer.allocUnsafeSlow(received)
-      let offset = 0
-      for (const chunk of chunks) {
-        body.set(chunk, offset)
-        offset += chunk.byteLength
-      }
-      resolve(body)
+    // Joined in a buffer of its own: `Buffer.concat` takes a short body from Node's shared pool, whose buffer holds
+    // other bytes of the process. Every byte of it is written: `received` counts the chunks' bytes.
+    const body = Buffer.allocUnsafeSlow(received)
+    let offset = 0
+    for (const chunk of this.#chunks) {
+      body.set(chunk, offset)
+      offset += chunk.byteLength
     }
+    this.#over(undefined, body)
+  }
 
-    const onCut = (): void => {
-      settle()
-      fail(new ErrHTTPBadRequest('The request body was cut short'))
+  cut(): void {
+    this.#settle()
+    this.#fail(cutShortBody())
+  }
+
+  // Answered before the body was whole, as a timeout answers: what is left goes with the connection, not into memory.
+  // An HTTP/2 stream reads on what the client still sends, and is reset with NO_ERROR only past its limits
+  // ({@link stop}).
+  answered(): void {
+    const res = this.#x.res
+    this.#settle()
+    if (res instanceof Http2ServerResponse) {
+      stop(this.#x)
     }
+    this.#fail(new ErrRequestBodyDiscarded(requestName(res.req)))
+  }
 
-    // Answered before the body was whole, as a timeout answers: what is left goes with the connection, not into memory.
-    // An HTTP/2 stream reads on what the client still sends, and is reset with NO_ERROR only past its limits
-    // ({@link stop}).
-    const onAnswered = (): void => {
-      settle()
-      if (res instanceof Http2ServerResponse) {
-        stop(x)
-      }
-      fail(new ErrRequestBodyDiscarded(requestName(incoming)))
-    }
+  #settle(): void {
+    const incoming: BodySource = this.#x.res.req
+    const answer: BodySource = answerOf(this.#x.res)
 
-    incoming.on('data', onData)
-    incoming.on('end', onEnd)
-    incoming.on('error', onCut)
-    incoming.on('close', onCut)
-    answer.once('finish', onAnswered)
-  })
+    incoming.off('data', onBodyData)
+    incoming.off('end', onBodyEnd)
+    incoming.off('error', onBodyCut)
+    incoming.off('close', onBodyCut)
+    answer.off('finish', onBodyAnswered)
+    incoming[kBodyRead] = undefined
+    answer[kBodyRead] = undefined
+  }
+
+  // Kept for `ctx.req.raw`, which must not serve the rest of a body as if it were whole. Told once every listener of
+  // the event has run: an HTTP/2 request closes before its response, whose close is what says the client left, and the
+  // failure must find `ctx.signal` aborted.
+  #fail(err: Error): void {
+    ;(this.#x.body ??= {}).failure = err
+    queueMicrotask(() => this.#over(err, undefined))
+  }
+
+  #over(...result: Parameters<BodyDone>): void {
+    this.runInAsyncScope(this.#done, undefined, ...result)
+    // Told now rather than once collected: what tracks async resources may hold this one, its bytes included, until then.
+    this.emitDestroy()
+  }
+}
+
+function onBodyData(this: BodySource, chunk: Buffer | string): void {
+  this[kBodyRead]?.data(chunk)
+}
+
+function onBodyEnd(this: BodySource): void {
+  this[kBodyRead]?.end()
+}
+
+function onBodyCut(this: BodySource): void {
+  this[kBodyRead]?.cut()
+}
+
+function onBodyAnswered(this: BodySource): void {
+  this[kBodyRead]?.answered()
+}
+
+function cutShortBody(): ErrHTTPBadRequest {
+  return new ErrHTTPBadRequest('The request body was cut short')
 }
 
 // What an error names a request by: its method and path, the query left out.
