@@ -12,6 +12,7 @@ const built = (dir: string, file: string): Pick<ServerConfig, 'args' | 'builtPat
 
 const servers: ServerConfig[] = [
   { name: 'fastify', port: 3020, ...built('fastify', 'fastify.js') },
+  { name: 'fastify (AsyncLocalStorage)', port: 3036, ...built('fastify-request-context', 'fastify.js') },
   { name: 'hono', port: 3021, ...built('hono', 'hono.js') },
   { name: 'nestjs (fastify)', port: 3022, ...built('nestjs', 'nestjs.js') },
   { name: 'nestjs (express)', port: 3028, ...built('nestjs-express', 'nestjs.js') },
@@ -42,6 +43,7 @@ await runLoadBenchmark({
   },
   versions: [
     'fastify',
+    '@fastify/request-context',
     'hono',
     '@nestjs/core',
     '@nestjs/platform-node',

@@ -25,6 +25,13 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
+    name: 'fastify (AsyncLocalStorage)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'fastify-request-context', 'fastify.js')],
+    port: 3036,
+    requiresBuild: true,
+  },
+  {
     name: 'hono',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'hono', 'hono.js')],
@@ -177,6 +184,7 @@ for (const server of servers) {
         assert.equal(res.status, 200)
         const body = (await res.json()) as Record<string, unknown>
         assert.deepEqual(body, { ok: true })
+        assert.ok(res.headers.get('x-request-id'), 'x-request-id missing')
       })
 
       await t.test('POST without api key returns 401', async () => {
@@ -214,6 +222,15 @@ for (const server of servers) {
         assert.equal(res.headers.get('bool'), REQ_HEADERS.bool, 'bool header not echoed')
         assert.ok(res.headers.get('x-request-id'), 'x-request-id missing')
         // assert.ok(Array.isArray(body.big) && body.big.length === 200, 'big array wrong')
+      })
+
+      await t.test('overlapping requests get their own request id', async () => {
+        const post = () => fetch(url, { method: 'POST', body: REQ_BODY, headers: REQ_HEADERS })
+        const ids = (await Promise.all([post(), post()])).map(res => res.headers.get('x-request-id'))
+
+        assert.ok(ids[0], 'x-request-id missing')
+        assert.ok(ids[1], 'x-request-id missing')
+        assert.notEqual(ids[0], ids[1])
       })
     } finally {
       await killProcess(child)

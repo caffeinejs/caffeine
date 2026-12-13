@@ -14,6 +14,12 @@ const built = (...segments: string[]): Pick<ServerConfig, 'args' | 'builtPath'> 
 
 const servers: ServerConfig[] = [
   { name: 'fastify', cmd: 'bun', port: 3020, args: [resolve(benchmarksRoot, 'request', 'fastify', 'fastify.ts')] },
+  {
+    name: 'fastify (AsyncLocalStorage)',
+    cmd: 'bun',
+    port: 3036,
+    args: [resolve(benchmarksRoot, 'request', 'fastify-request-context', 'fastify.ts')],
+  },
   { name: 'hono', cmd: 'bun', port: 3021, args: [resolve(__dirname, 'hono', 'hono.ts')] },
   { name: 'nestjs', cmd: 'bun', port: 3022, ...built('request', 'nestjs', 'nestjs.js') },
   { name: 'caffeine', cmd: 'bun', port: 3023, ...built('runtimes', 'bun', 'request', 'caffeine', 'caffeine.js') },
@@ -42,5 +48,5 @@ await runLoadBenchmark({
       bool: 'true',
     },
   },
-  versions: ['fastify', 'hono', '@nestjs/core', 'elysia', '@caffeinejs/http'],
+  versions: ['fastify', '@fastify/request-context', 'hono', '@nestjs/core', 'elysia', '@caffeinejs/http'],
 })
