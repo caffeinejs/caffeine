@@ -46,7 +46,7 @@ export class ErrKafkaMissingGroupID extends ErrKafka {
   }
 }
 
-/** Thrown when a handler is tagged for a kafka instance that was never configured. */
+/** Thrown when a handler names a kafka instance that was never configured. */
 export class ErrKafkaUnknownInstance extends ErrKafka {
   constructor(handler: string, instance: string, configured: string[]) {
     const fixes = [`Declare the instance with .install(Kafka("${instance}", k => k.brokers(...)))`]
@@ -62,6 +62,26 @@ export class ErrKafkaUnknownInstance extends ErrKafka {
       'ERR_KAFKA_UNKNOWN_INSTANCE',
     )
     this.name = 'ErrKafkaUnknownInstance'
+  }
+}
+
+/**
+ * Thrown at start when the object of a `@KafkaHandler` is not an instance of the decorated class, as when an
+ * `@Interceptor` returned another object: its listeners cannot be told, so none would be called.
+ */
+export class ErrKafkaUnknownHandler extends ErrKafka {
+  constructor(className: string) {
+    super(
+      errMessage(`Cannot start a Kafka handler: its object is of class "${className}", which has no @KafkaHandler`)
+        .solutions(
+          'Return a Proxy of the handler from its @Interceptor, not another object',
+          'Return an instance of the decorated class from its @UseFactory',
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaUnknownHandler)
+        .build(),
+      'ERR_KAFKA_UNKNOWN_HANDLER',
+    )
+    this.name = 'ErrKafkaUnknownHandler'
   }
 }
 

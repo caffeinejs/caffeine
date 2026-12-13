@@ -1,37 +1,30 @@
 import { CaffeineIoC, Profile } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import { Keys } from '../symbols.js'
+import { kHandler } from '../symbols.js'
 import { KafkaHandler } from './kafka_handler.js'
 import { KafkaListener } from './kafka_listener.js'
+import { getHandlerInstance } from './registrar.js'
 
 describe('@KafkaHandler', () => {
-  it('labels the class for discovery and tags it with the default instance', async () => {
+  it('puts a class that names no instance on the default one', () => {
     @KafkaHandler()
-    class LabelledConsumer {
+    class UnnamedConsumer {
       @KafkaListener({ topic: 't' })
       on() {}
     }
 
-    const container = new CaffeineIoC()
-    await container.compile()
-    const discovered = container.getBindingsByLabel(Keys.KAFKA_HANDLER)
-    const found = discovered.find(d => d.binding.type === LabelledConsumer)
-    expect(found).toBeDefined()
-    expect(found!.binding.tags.get(Keys.KAFKA_INSTANCE)).toBe('default')
+    expect(getHandlerInstance(UnnamedConsumer)).toBe('default')
   })
 
-  it('tags the class with an explicit instance name', async () => {
+  it('puts a class on the instance it names', () => {
     @KafkaHandler({ instance: 'orders' })
-    class OrdersScoped {
+    class OrdersConsumer {
       @KafkaListener({ topic: 't' })
       on() {}
     }
 
-    const container = new CaffeineIoC()
-    await container.compile()
-    const found = container.getBindingsByLabel(Keys.KAFKA_HANDLER).find(d => d.binding.type === OrdersScoped)
-    expect(found!.binding.tags.get(Keys.KAFKA_INSTANCE)).toBe('orders')
+    expect(getHandlerInstance(OrdersConsumer)).toBe('orders')
   })
 })
 
@@ -45,9 +38,9 @@ class ProfiledConsumer {
 }
 
 async function isWired(container: CaffeineIoC): Promise<boolean> {
-  await container.compile()
+  await container.init()
 
-  return container.getBindingsByLabel(Keys.KAFKA_HANDLER).some(d => d.binding.type === ProfiledConsumer)
+  return container.getManyOptional(kHandler).some(handler => handler instanceof ProfiledConsumer)
 }
 
 describe('@KafkaHandler + @Profile', () => {

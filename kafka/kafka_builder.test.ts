@@ -9,20 +9,20 @@ import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/c
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
-import { type Container, Profile } from '@caffeinejs/di'
+import { $i, type Container, ErrCircularDependency, Profile, type Provider } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
-import { FakeBroker, KafkaWithClients } from './broker.testkit.js'
+import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import { KafkaListenerContainer } from './consumer/consumer.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import type { KafkaRuntime } from './runtime.js'
-import { runtimeKey } from './symbols.js'
+import { kafkaTemplate } from './symbols.js'
 
 // The application owns the schema: it declares one block per kafka instance — by importing the feature's own
 // schema rather than restating it — and each `.extend` points its instance at the matching block.
@@ -32,18 +32,27 @@ const rootSchema = $t.Object({
   kafka: $t.Object({ default: instanceSchema, orders: instanceSchema }, { default: {} }),
 })
 
+// The configuration each producer was created with.
+const configs = new WeakMap<ProducerClient, ResolvedKafkaConfig>()
+
 function noopClients(): KafkaClients {
-  const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
   const consumer: ConsumerClient = {
     consume: () =>
       Promise.resolve(Object.assign({ async *[Symbol.asyncIterator]() {} }, { close: () => Promise.resolve() })),
     close: () => Promise.resolve(),
   }
-  return { createProducer: () => producer, createConsumer: () => consumer }
+  return {
+    createProducer: config => {
+      const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
+      configs.set(producer, config)
+      return producer
+    },
+    createConsumer: () => consumer,
+  }
 }
 
 function configOf(container: Container, instance: string): ResolvedKafkaConfig {
-  return (container.get(runtimeKey(instance)) as KafkaRuntime).config
+  return configs.get(container.get(kafkaTemplate(instance)).producer())!
 }
 
 const env = (values: Record<string, string>) => new EnvConfigSource({ env: values })
@@ -270,7 +279,7 @@ describe('kafka configuration', () => {
     const built = app
     await built.bootstrap()
 
-    expect(built.container.getOptional(runtimeKey('ghost'))).toBeUndefined()
+    expect(built.container.getOptional(kafkaTemplate('ghost'))).toBeUndefined()
 
     await built.close()
   })
@@ -860,6 +869,56 @@ class LoggedOrdersConsumer {
   @KafkaListener({ topic: 'kb-log-orders', groupId: 'kb-log-orders' })
   on(): void {}
 }
+
+const kbOwnContainer = deferred<KafkaListenerContainer>()
+
+@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@Profile('kb-own')
+class OwnContainerConsumer {
+  readonly #container: Provider<KafkaListenerContainer>
+
+  constructor(container: Provider<KafkaListenerContainer>) {
+    this.#container = container
+  }
+
+  @KafkaListener({ topic: 'kb-own', groupId: 'kb-own' })
+  on(): void {
+    kbOwnContainer.resolve(this.#container.get())
+  }
+}
+
+@KafkaHandler<[KafkaListenerContainer]>({ dependencies: [KafkaListenerContainer] })
+@Profile('kb-own-direct')
+class OwnContainerDirectConsumer {
+  constructor(readonly container: KafkaListenerContainer) {}
+
+  @KafkaListener({ topic: 'kb-own-direct', groupId: 'kb-own-direct' })
+  on(): void {}
+}
+
+describe("a handler that uses its instance's listener container", () => {
+  it('reaches it through a provider', async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['kb-own'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092')),
+    )
+    onTestFinished(() => app.close())
+    await app.run()
+
+    broker.produce({ topic: 'kb-own', value: 'v' })
+
+    expect(await kbOwnContainer.promise).toBe(app.container.get(KafkaListenerContainer))
+  })
+
+  it('cannot inject it directly: the container depends on its handlers', async ({ onTestFinished }) => {
+    const app = createApplication({ profiles: ['kb-own-direct'] }).install(
+      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092')),
+    )
+    onTestFinished(() => app.close())
+
+    await expect(app.run()).rejects.toBeInstanceOf(ErrCircularDependency)
+  })
+})
 
 describe('instance logger', () => {
   // The record the engine writes when its start finished: the only one with a `consumers` field.

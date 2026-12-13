@@ -1,6 +1,6 @@
-import { type Ctor, type InjectionsFor, Injectable, Label, Tag } from '@caffeinejs/di'
+import { type Ctor, type InjectionsFor, Injectable, Named } from '@caffeinejs/di'
 
-import { DEFAULT_INSTANCE, Keys } from '../symbols.js'
+import { DEFAULT_INSTANCE, kHandler } from '../symbols.js'
 import { registerHandler } from './registrar.js'
 
 /** Options for {@link KafkaHandler}. */
@@ -12,10 +12,9 @@ export interface KafkaHandlerOptions<A extends unknown[] = []> {
 }
 
 /**
- * Marks a class as a Kafka message handler. It is registered as an injectable DI component, labelled for
- * discovery, and tagged with the name of the kafka instance it belongs to, so the matching
- * `KafkaListenerContainer` wires its `@KafkaListener` methods. Plays the same role for Kafka that
- * `@Controller` plays for HTTP.
+ * Marks a class as a Kafka message handler. It is registered as an injectable DI component and belongs to one kafka
+ * instance, whose `KafkaListenerContainer` calls its `@KafkaListener` methods. A handler is a singleton: one object
+ * handles every record. Plays the same role for Kafka that `@Controller` plays for HTTP.
  *
  * ```ts
  * @KafkaHandler({ instance: 'orders' })
@@ -34,9 +33,8 @@ export function KafkaHandler<A extends unknown[] = []>(options: KafkaHandlerOpti
     } else {
       Injectable(options.dependencies)(target, context)
     }
-    Label(Keys.KAFKA_HANDLER)(target, context)
-    Tag(Keys.KAFKA_INSTANCE, instance)(target, context)
+    Named(kHandler)(target, context)
 
-    registerHandler(context.metadata, target)
+    registerHandler(context.metadata, target, instance)
   }
 }

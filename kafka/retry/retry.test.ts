@@ -264,6 +264,39 @@ describe('retryTopics', () => {
     expect(delivery.commits).toEqual(['advance'])
   })
 
+  it('goes straight to recovery for a non-retryable error, with retry levels left', async () => {
+    const boom = new ErrBoom('bad')
+    const delivery = new FakeDelivery({
+      behavior: () => {
+        throw boom
+      },
+      classify: () => false,
+    })
+
+    await retryTopics({ attempts: 3 }).dispatch(delivery)
+
+    expect(delivery.forwards).toEqual([])
+    expect(delivery.recovered).toHaveLength(1)
+    expect(delivery.recovered[0]).toBe(boom)
+    expect(delivery.commits).toEqual(['advance'])
+  })
+
+  it('describes a thrown value that is not an Error by its text when it forwards the record', async () => {
+    const delivery = new FakeDelivery({
+      behavior: () => {
+        throw 'out of stock'
+      },
+    })
+
+    await retryTopics({ attempts: 2 }).dispatch(delivery)
+
+    expect(delivery.forwards).toHaveLength(1)
+    expect(delivery.forwards[0]!.headers).toMatchObject({
+      'x-exception-class': 'Error',
+      'x-exception-message': 'out of stock',
+    })
+  })
+
   it('reports a failure it forwards to a retry topic', async () => {
     const boom = new ErrBoom('boom')
     const delivery = new ReportingDelivery({

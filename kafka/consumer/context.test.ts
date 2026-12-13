@@ -39,6 +39,7 @@ describe('KafkaContext', () => {
     expect(ctx.topic).toBe('orders')
     expect(ctx.partition).toBe(2)
     expect(ctx.offset).toBe(42n)
+    expect(ctx.timestamp).toBe(99n)
     expect(ctx.key).toBe('k1')
     expect(ctx.value).toEqual({ id: 7 })
     expect(ctx.headers.get('h')).toEqual(Buffer.from('v'))
@@ -55,6 +56,15 @@ describe('KafkaContext', () => {
 
     expect(commit).toHaveBeenCalledTimes(1)
     expect(ctx[kSignals].acked).toBe(true)
+  })
+
+  it('commit() commits the message, as ack() does', async () => {
+    const commit = vi.fn()
+    const ctx = makeContext(fakeMessage(commit), {} as KafkaTemplate)
+
+    await ctx.commit()
+
+    expect(commit).toHaveBeenCalledTimes(1)
   })
 
   it('nack() does not commit', () => {
@@ -74,5 +84,36 @@ describe('KafkaContext', () => {
     await ctx.send('other', { hi: 1 }, { key: 'kk' })
 
     expect(send).toHaveBeenCalledWith('other', { hi: 1 }, { key: 'kk' })
+  })
+
+  it('names the topic a retry-topic record came from, and its own topic for any other', () => {
+    const message = { ...fakeMessage(), topic: 'orders-g1-retry-0' }
+    const init = {
+      message,
+      groupId: 'g1',
+      instance: 'orders',
+      consumer: {} as ConsumerClient,
+      stream: {} as ConsumerStream,
+      template: {} as KafkaTemplate,
+    }
+
+    expect(new KafkaContext({ ...init, sourceTopic: 'orders' }).sourceTopic).toBe('orders')
+    expect(new KafkaContext(init).sourceTopic).toBe('orders-g1-retry-0')
+  })
+
+  it('hands over the consumer and the stream the record was read from', () => {
+    const consumer = {} as ConsumerClient
+    const stream = {} as ConsumerStream
+    const ctx = new KafkaContext({
+      message: fakeMessage(),
+      groupId: 'g1',
+      instance: 'orders',
+      consumer,
+      stream,
+      template: {} as KafkaTemplate,
+    })
+
+    expect(ctx.consumer).toBe(consumer)
+    expect(ctx.stream).toBe(stream)
   })
 })

@@ -130,6 +130,19 @@ describe('defaultKafkaClients consumer', () => {
     expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
   })
 
+  it('rejects with the error the library gives when it cannot consume', async () => {
+    const refused = new NetworkError('Connection to 127.0.0.1:9092 failed.')
+    vi.spyOn(Consumer.prototype, 'consume').mockImplementation(((_options: unknown, callback: (error: Error) => void) =>
+      callback(refused)) as never)
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+
+    try {
+      await expect(client.consume({ topics: ['t'], fallbackMode: 'earliest' })).rejects.toBe(refused)
+    } finally {
+      await client.close(true)
+    }
+  })
+
   it('ends without an error the stream of a consumer closed while it joined its group', async () => {
     // The library's race: a stop closes the consumer during its group join, and the join still hands over a stream.
     vi.spyOn(Consumer.prototype, 'consume').mockImplementation(function (

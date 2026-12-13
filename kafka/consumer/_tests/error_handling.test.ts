@@ -9,6 +9,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { ErrKafkaNackExhausted } from '../../errors.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
@@ -128,6 +129,41 @@ class NackDelayConsumer {
       return
     }
     nackDelayState.second.resolve()
+  }
+}
+
+// Throws what the test sets, or succeeds without acknowledging when it is undefined.
+let outcomeState: { attempts: number; error: Error | undefined }
+
+@KafkaHandler()
+class OutcomeConsumer {
+  @KafkaListener({ topic: 'ep-outcome' })
+  onEvent(): void {
+    outcomeState.attempts++
+    if (outcomeState.error !== undefined) {
+      throw outcomeState.error
+    }
+  }
+}
+
+@KafkaHandler()
+class CommitConsumer {
+  @KafkaListener({ topic: 'ep-commit' })
+  @KafkaParams(k => [k.context()])
+  async onEvent(ctx: KafkaContext): Promise<void> {
+    await ctx.commit()
+  }
+}
+
+let alwaysNackAttempts = 0
+
+@KafkaHandler()
+class AlwaysNackConsumer {
+  @KafkaListener({ topic: 'ep-nack-always' })
+  @KafkaParams(k => [k.context()])
+  onEvent(ctx: KafkaContext): void {
+    alwaysNackAttempts++
+    ctx.nack()
   }
 }
 
@@ -565,5 +601,127 @@ describe('error pipeline', () => {
       vi.useRealTimers()
       await built.close()
     }
+  })
+
+  it.each([
+    ['ErrTransient', new ErrTransient('x'), 3],
+    ['ErrPoison', new ErrPoison('x'), 3],
+    ['any other error', new ErrHandler('x'), 1],
+  ])('retries only the errors every retryable() call named: %s', async (_name, error, attempts) => {
+    outcomeState = { attempts: 0, error }
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 3, backoff: { type: 'fixed', delay: 0 } })
+          .retryable(ErrTransient)
+          .retryable(ErrPoison),
+      ),
+    )
+    await app.run()
+
+    broker.produce({ topic: 'ep-outcome', value: 1 })
+    await broker.committedOn('ep-outcome', 1)
+    await app.close()
+
+    expect(outcomeState.attempts).toBe(attempts)
+  })
+
+  it('lets classifier() decide each attempt, whatever retryable() and notRetryable() say', async () => {
+    const error = new ErrPoison('bad data')
+    outcomeState = { attempts: 0, error }
+    const asked: Array<{ error: unknown; attempt: number }> = []
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 5, backoff: { type: 'fixed', delay: 0 } })
+          .retryable(ErrTransient)
+          .notRetryable(ErrPoison)
+          .classifier((thrown, attempt) => {
+            asked.push({ error: thrown, attempt })
+            return attempt < 2
+          }),
+      ),
+    )
+    await app.run()
+
+    broker.produce({ topic: 'ep-outcome', value: 1 })
+    await broker.committedOn('ep-outcome', 1)
+    await app.close()
+
+    expect(outcomeState.attempts).toBe(2)
+    expect(asked.map(call => call.attempt)).toEqual([1, 2])
+    expect(asked.every(call => call.error === error)).toBe(true)
+  })
+
+  it('dead-letters and commits a record nacked on every attempt, so it does not block its partition', async () => {
+    alwaysNackAttempts = 0
+    const observed: KafkaFailure[] = []
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .retry({ attempts: 3, backoff: { type: 'fixed', delay: 0 } })
+          .deadLetter()
+          .onFailure(failure => observed.push(failure)),
+      ),
+    )
+    await app.run()
+
+    broker.produce({ topic: 'ep-nack-always', value: 'n' })
+    await broker.committedOn('ep-nack-always', 1)
+    await app.close()
+
+    expect(alwaysNackAttempts).toBe(3)
+    expect(broker.sent.map(message => [message.topic, message.value])).toEqual([['ep-nack-always-ep-group.DLT', 'n']])
+    expect(observed.map(failure => [failure.stage, failure.attempt])).toEqual([['recover', 3]])
+    expect(observed[0]!.error).toBeInstanceOf(ErrKafkaNackExhausted)
+  })
+
+  it('tells a custom strategy whether the handler acknowledged the record, with ack() or commit()', async () => {
+    manualDone = deferred()
+    outcomeState = { attempts: 0, error: undefined }
+    const acked = new Map<string, boolean>()
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId(GROUP)
+          .ackMode('manual')
+          .retryStrategy({
+            topics: () => [],
+            dispatch: async delivery => {
+              delivery.reset(delivery.initialAttempt)
+              await delivery.invoke()
+              acked.set(delivery.sourceTopic, delivery.acked)
+              await delivery.commitAdvance()
+            },
+          }),
+      ),
+    )
+    await app.run()
+
+    const topics = ['ep-manual', 'ep-commit', 'ep-outcome']
+    for (const topic of topics) {
+      broker.produce({ topic, value: 1 })
+    }
+    await Promise.all(topics.map(topic => broker.committedOn(topic, 1)))
+    await app.close()
+
+    expect(acked).toEqual(
+      new Map([
+        ['ep-manual', true],
+        ['ep-commit', true],
+        ['ep-outcome', false],
+      ]),
+    )
   })
 })

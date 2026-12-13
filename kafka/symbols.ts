@@ -1,26 +1,11 @@
 import { token } from '@caffeinejs/di'
 
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import type { KafkaHealthIndicator } from './health.js'
-import type { KafkaLifecycle } from './lifecycle.js'
-import type { KafkaRuntime } from './runtime.js'
+import type { HandlerObject } from './consumer/handlers.js'
 import type { KafkaTemplate } from './template.js'
 
 /** The default instance name used when a kafka integration is declared without an explicit name. */
 export const DEFAULT_INSTANCE = 'default'
-
-/**
- * Well-known label/tag symbols for the Kafka integration.
- *
- * - `KAFKA_HANDLER` labels every `@KafkaHandler` class (discovery, like the HTTP `CONTROLLER` label).
- * - `KAFKA_CONTAINER` labels every per-instance `KafkaListenerContainer` so the feature can start/stop them all.
- * - `KAFKA_INSTANCE` tags a handler class with the name of the instance it belongs to.
- */
-export const Keys = {
-  KAFKA_HANDLER: Symbol.for('@caffeinejs/kafka:handler'),
-  KAFKA_CONTAINER: Symbol.for('@caffeinejs/kafka:container'),
-  KAFKA_INSTANCE: Symbol.for('@caffeinejs/kafka:instance'),
-}
 
 /**
  * Wire header names stamped on a record as it travels through the non-blocking retry topics. These are data on
@@ -46,10 +31,11 @@ export function kafkaTemplate(name: string = DEFAULT_INSTANCE) {
   return token<KafkaTemplate>(Symbol.for(`@caffeinejs/kafka:template:${name}`))
 }
 
-/** Internal: the DI key of the runtime seam for a named instance. */
-export function runtimeKey(name: string) {
-  return token<KafkaRuntime>(Symbol.for(`@caffeinejs/kafka:runtime:${name}`))
-}
+/** Internal: the name every `@KafkaHandler` answers to. */
+export const kHandler = token<HandlerObject>(Symbol.for('@caffeinejs/kafka:handlers'))
+
+/** Internal: the name every instance's `KafkaListenerContainer` answers to. */
+export const kListenerContainer = token<KafkaListenerContainer>(Symbol.for('@caffeinejs/kafka:containers'))
 
 /** Internal: the DI key of the listener-container engine for a named instance. */
 export function containerKey(name: string) {
@@ -61,13 +47,3 @@ export const kSendBytes = Symbol('@caffeinejs/kafka:send-bytes')
 
 /** Internal: sends a record as given, unwrapped and never reported to `onSendError`. The engine forwards with it. */
 export const kSend = Symbol('@caffeinejs/kafka:send')
-
-/** Internal: the DI key of the lifecycle that starts the engines, one per instance. */
-export function lifecycleKey(name: string) {
-  return token<KafkaLifecycle>(Symbol.for(`@caffeinejs/kafka:lifecycle:${name}`))
-}
-
-/** Internal: the DI key of the readiness indicator of an instance that enabled `health()`. */
-export function healthKey(name: string) {
-  return token<KafkaHealthIndicator>(Symbol.for(`@caffeinejs/kafka:health:${name}`))
-}

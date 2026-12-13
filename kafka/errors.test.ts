@@ -14,6 +14,7 @@ import {
   ErrKafkaInvalidTopicName,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
+  ErrKafkaUnknownHandler,
   ErrKafkaUnknownInstance,
 } from './errors.js'
 
@@ -31,6 +32,15 @@ describe('ErrKafkaUnknownInstance', () => {
 
     expect(err.message).toContain('.install(Kafka("ghost", k => k.brokers(...)))')
     expect(err.message).not.toContain('reassign')
+  })
+})
+
+describe('ErrKafkaUnknownHandler', () => {
+  it('carries its code and name', () => {
+    const err = new ErrKafkaUnknownHandler('Object')
+
+    expect(err.code).toBe('ERR_KAFKA_UNKNOWN_HANDLER')
+    expect(err.name).toBe('ErrKafkaUnknownHandler')
   })
 })
 

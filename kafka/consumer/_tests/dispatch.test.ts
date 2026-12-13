@@ -1,5 +1,4 @@
 import { createApplication } from '@caffeinejs/application'
-import { Lifetime, Scopes } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
 import { KafkaWithClients } from '../../broker.testkit.js'
@@ -9,6 +8,7 @@ import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import { KafkaTemplate } from '../../template.js'
+import { $k } from '../pickers.js'
 
 // --- a minimal in-memory broker: producer sends are delivered to consumer streams by topic -----------------
 
@@ -126,17 +126,6 @@ class SingletonConsumer {
   }
 }
 
-const requestReceived = deferred<KafkaMessage>()
-
-@KafkaHandler()
-@Lifetime(Scopes.REQUEST)
-class RequestScopedConsumer {
-  @KafkaListener({ topic: 'kt-req' })
-  onEvent(message: KafkaMessage): void {
-    requestReceived.resolve(message)
-  }
-}
-
 const failureSeen = deferred<KafkaFailure>()
 let ktThrown: unknown
 
@@ -160,6 +149,17 @@ class ParamsConsumer {
   }
 }
 
+const pickReceived = deferred<unknown[]>()
+
+@KafkaHandler()
+class PickListConsumer {
+  @KafkaListener({ topic: 'kt-picks' })
+  @KafkaParams([$k.key(), $k.value()])
+  onEvent(...args: unknown[]): void {
+    pickReceived.resolve(args)
+  }
+}
+
 const GROUP = 'kafka-test-default'
 
 describe('KafkaListenerContainer', () => {
@@ -177,23 +177,6 @@ describe('KafkaListenerContainer', () => {
     const message = await singletonReceived.promise
     expect(message.topic).toBe('kt-orders')
     expect(message.value).toEqual({ id: 7 })
-
-    await built.close()
-  })
-
-  it('dispatches within a request scope for a request-scoped handler', async () => {
-    const broker = new FakeBroker()
-    const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupId(GROUP)),
-    )
-
-    const built = app
-    await built.run()
-
-    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-req', 'hello')
-
-    const message = await requestReceived.promise
-    expect(message.value).toBe('hello')
 
     await built.close()
   })
@@ -240,6 +223,20 @@ describe('KafkaListenerContainer', () => {
 
     const received = await paramsReceived.promise
     expect(received).toEqual({ value: { n: 1 }, key: 'kk' })
+
+    await built.close()
+  })
+
+  it('takes the @KafkaParams pickers as a list, in argument order', async () => {
+    const broker = new FakeBroker()
+    const built = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('localhost:9092').groupId(GROUP)),
+    )
+    await built.run()
+
+    await built.container.get<KafkaTemplate>(KafkaTemplate).send('kt-picks', { n: 1 }, { key: 'kk' })
+
+    expect(await pickReceived.promise).toEqual(['kk', { n: 1 }])
 
     await built.close()
   })

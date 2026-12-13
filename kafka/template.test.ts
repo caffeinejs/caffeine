@@ -1,7 +1,6 @@
 import { tracingChannel } from 'node:diagnostics_channel'
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import type { Container } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { noopSerializer } from '@platformatic/kafka'
 import { describe, it, expect } from 'vitest'
@@ -87,7 +86,6 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
   return {
     runtime: {
       name: 'test',
-      container: {} as Container,
       config,
       clients: options.clients ?? clients,
       log: newNoopLogger(),

@@ -1,46 +1,45 @@
-import type { ContainerOps } from '@caffeinejs/di'
+import { $i, Conditional, Injectable, type OnBootstrap, type OnDestroy } from '@caffeinejs/di'
 
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import { ErrKafkaUnknownInstance } from './errors.js'
-import { DEFAULT_INSTANCE, Keys } from './symbols.js'
+import type { HandlerObject } from './consumer/handlers.js'
+import { getHandlerInstance } from './decorators/registrar.js'
+import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
+import { kHandler, kListenerContainer } from './symbols.js'
 
 /**
- * Starts the Kafka engines during `container.init()` and drains them during `container.dispose()`. One is bound per
- * instance; the first instance's starts every instance's engine, so Kafka start-up is one operation, and drains every
- * one before any template closes, so a listener of one instance can still send through another's template while it
- * drains. Each engine's binding also stops it on `container.dispose()`.
+ * Starts every instance's listener container during `container.init()` and drains every one during
+ * `container.dispose()`, before any template closes, so a listener of one instance can still send through another's
+ * template while it drains. One exists per application that installs Kafka.
+ *
+ * The containers start in install order. A failed start stops the ones already started, and the start error is what
+ * `container.init()` rejects with. Each container's binding also stops it on `container.dispose()`.
  */
-export class KafkaLifecycle {
-  readonly #container: ContainerOps
-  readonly #engine: KafkaListenerContainer
-  readonly #engines: KafkaListenerContainer[]
+@Conditional(c => c.present(kListenerContainer))
+@Injectable([$i.allOf(kListenerContainer), $i.allOf(kHandler)])
+export class KafkaListenerCoordinator implements OnBootstrap, OnDestroy {
+  readonly #containers: readonly KafkaListenerContainer[]
+  readonly #handlers: readonly HandlerObject[]
 
-  // Resolving every engine here creates this lifecycle after every engine and template, so the container disposes it
-  // before any of them.
-  constructor(container: ContainerOps, engine: KafkaListenerContainer) {
-    this.#container = container
-    this.#engine = engine
-    this.#engines = container
-      .getBindingsByLabel(Keys.KAFKA_CONTAINER)
-      .map(({ binding }) => container.wrapBinding<KafkaListenerContainer>(binding).get())
+  constructor(containers: KafkaListenerContainer[], handlers: HandlerObject[]) {
+    this.#containers = containers
+    this.#handlers = handlers
   }
 
+  /**
+   * Checks every handler before it starts anything.
+   *
+   * @throws ErrKafkaUnknownHandler when a handler's object is not an instance of a `@KafkaHandler` class.
+   * @throws ErrKafkaUnknownInstance when a handler names an instance that is not installed.
+   */
   async onBootstrap(): Promise<void> {
-    const engines = this.#engines
-
-    // The first instance's lifecycle starts them all; the others have nothing left to do.
-    if (engines[0] !== this.#engine) {
-      return
-    }
-
-    const configured = new Set(engines.map(engine => engine.name))
-
-    // Fail fast: a handler tagged for an instance that was never configured would otherwise never run.
-    for (const { key, binding } of this.#container.getBindingsByLabel(Keys.KAFKA_HANDLER)) {
-      const instance = (binding.tags.get(Keys.KAFKA_INSTANCE) as string | undefined) ?? DEFAULT_INSTANCE
-      if (!configured.has(instance)) {
-        const handler = (binding.type as { name?: string } | undefined)?.name ?? String(key)
-        throw new ErrKafkaUnknownInstance(handler, instance, [...configured])
+    const configured = this.#containers.map(container => container.name)
+    for (const { constructor: handler } of this.#handlers) {
+      const instance = getHandlerInstance(handler)
+      if (instance === undefined) {
+        throw new ErrKafkaUnknownHandler(handler.name)
+      }
+      if (!configured.includes(instance)) {
+        throw new ErrKafkaUnknownInstance(handler.name, instance, configured)
       }
     }
 
@@ -48,22 +47,18 @@ export class KafkaLifecycle {
     // so an error stopping must not replace it.
     const started: KafkaListenerContainer[] = []
     try {
-      for (const engine of engines) {
-        started.push(engine)
-        await engine.start()
+      for (const container of this.#containers) {
+        started.push(container)
+        await container.start()
       }
     } catch (error) {
-      await Promise.allSettled(started.map(engine => engine.stop()))
+      await Promise.allSettled(started.map(container => container.stop()))
       throw error
     }
   }
 
-  /** Stops every instance's engine: the first instance's lifecycle drains them all, the others have nothing to do. */
   async onDestroy(): Promise<void> {
-    if (this.#engines[0] !== this.#engine) {
-      return
-    }
-    const results = await Promise.allSettled(this.#engines.map(engine => engine.stop()))
+    const results = await Promise.allSettled(this.#containers.map(container => container.stop()))
     const failed = results.find(result => result.status === 'rejected')
     if (failed !== undefined) {
       throw failed.reason

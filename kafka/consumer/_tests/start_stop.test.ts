@@ -376,6 +376,17 @@ describe('start and stop', () => {
     expect(engine.status()).toBe('stopped')
   })
 
+  it('opens nothing more when started while already running', async () => {
+    const { broker, app } = await boot()
+    await app.run()
+    const opened = broker.consumes.length
+
+    await engineOf(app).start()
+
+    expect(broker.consumes).toHaveLength(opened)
+    expect(engineOf(app).status()).toBe('running')
+  })
+
   it('stops a start called just before it', async () => {
     const { broker, app } = await boot()
     await app.run()
@@ -387,6 +398,102 @@ describe('start and stop', () => {
     const groups = broker.consumes.map(c => c.groupId)
     expect(countOf(broker.closed, 'ss-a')).toBe(countOf(groups, 'ss-a'))
     expect(engine.status()).toBe('stopped')
+  })
+
+  it.each([
+    ['the next group', () => true],
+    ['the retry topics of its group', (groupId: string) => groupId === 'ss-b'],
+  ])('opens no consumer of %s once a stop arrives while a group opens', async (_what, holds) => {
+    let restarting = false
+    const reached = deferred<void>()
+    const gate = deferred<void>()
+    const { broker, app } = await boot({
+      consumeGate: groupId => {
+        if (!restarting || !holds(groupId)) {
+          return undefined
+        }
+        reached.resolve()
+        return gate.promise
+      },
+    })
+    await app.run()
+    const engine = engineOf(app)
+    await engine.stop()
+
+    restarting = true
+    const starting = engine.start()
+    await reached.promise
+    const asked = broker.consumes.length
+    const stopping = engine.stop()
+    gate.resolve()
+    await Promise.all([starting, stopping])
+
+    expect(broker.consumes).toHaveLength(asked)
+    expect(broker.streams.every(stream => stream.isClosed)).toBe(true)
+    expect(engine.status()).toBe('stopped')
+  })
+
+  it('joins a second stop to the one under way: it waits for the same drain and closes nothing twice', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const { broker, app } = await boot()
+    await app.run()
+    const engine = engineOf(app)
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+
+    const first = engine.stop()
+    let secondSettled = false
+    const second = engine.stop().then(() => {
+      secondSettled = true
+    })
+    await flush()
+    expect(secondSettled).toBe(false)
+    held.resolve()
+    await Promise.all([first, second])
+
+    expect(broker.committed.filter(m => m.topic === 'ss-a').map(m => m.offset)).toEqual([0n])
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupId).sort())
+  })
+
+  it('closes every consumer and rejects with the error when a stream fails to close', async () => {
+    const boom = new ErrBoom('cannot close the stream')
+    const broker = new FakeBroker()
+    const clients = broker.clients()
+    app = createApplication({}).install(
+      KafkaWithClients(
+        {
+          ...clients,
+          createConsumer: (config, groupId) => {
+            const consumer = clients.createConsumer(config, groupId)
+            return {
+              ...consumer,
+              consume: async options => {
+                const stream = await consumer.consume(options)
+                if (groupId === 'ss-a') {
+                  const close = stream.close.bind(stream)
+                  stream.close = async () => {
+                    await close()
+                    throw boom
+                  }
+                }
+                return stream
+              },
+            }
+          },
+        },
+        k => k.brokers('b'),
+      ),
+    )
+    await app.run()
+
+    await expect(engineOf(app).stop()).rejects.toBe(boom)
+
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(call => call.groupId).sort())
   })
 
   it('makes no commit for ctx.ack() under ackMode auto once the drain gave up', async () => {

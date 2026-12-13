@@ -274,6 +274,18 @@ describe('retry topic provisioning', () => {
     await app.close()
   })
 
+  it('starts without creating a topic when the clients have no admin client', async () => {
+    const broker = new FakeBroker()
+    const { createAdmin: _admin, ...withoutAdmin } = broker.clients()
+    const app = createApplication({}).install(KafkaWithClients(withoutAdmin, k => k.brokers('b').groupId('g')))
+
+    await app.run()
+
+    expect(broker.createdTopics).toEqual([])
+    expect(broker.consumes.map(call => call.groupId)).toContain('g.prov-g-retry-0')
+    await app.close()
+  })
+
   it("creates a dead-letter topic named like a retry topic once, with the retry topic's partition count", async () => {
     const broker = new FakeBroker({ partitions: { dltr: 6 } })
     const app = createApplication({ profiles: ['dlt-is-retry'] }).install(
