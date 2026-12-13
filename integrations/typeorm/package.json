@@ -46,10 +46,10 @@
     "@caffeinejs/application": "0.0.0",
     "@caffeinejs/di": "0.0.0",
     "@caffeinejs/std": "0.0.0",
-    "typeorm": "^0.3"
+    "typeorm": "^1"
   },
   "devDependencies": {
     "sql.js": "^1.13.0",
-    "typeorm": "^0.3.30"
+    "typeorm": "^1.1.4"
   }
 }
