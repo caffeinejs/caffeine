@@ -1,9 +1,7 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
-
 import { createApplication, type Application } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, type ExecutionContext } from '@caffeinejs/di'
-import { context, createContextKey, metrics, ROOT_CONTEXT, trace, type ContextManager } from '@opentelemetry/api'
+import { CaffeineIoC } from '@caffeinejs/di'
+import { context, createContextKey, metrics, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -17,20 +15,17 @@ function fakeSDK(start: () => void = () => undefined): TelemetrySDK & { start: R
   return { start: vi.fn(start), shutdown: vi.fn(async () => undefined) }
 }
 
-// Registers the harness's providers, propagator and `manager` with the OpenTelemetry API, as NodeSDK does.
-function register(h: TelemetryHarness, manager: ContextManager): void {
+// Registers the harness's providers, propagator and context manager with the OpenTelemetry API, as NodeSDK does.
+function register(h: TelemetryHarness): void {
   trace.setGlobalTracerProvider(h.tracerProvider)
   metrics.setGlobalMeterProvider(h.meterProvider)
-  h.register(manager)
+  h.register()
 }
 
 // An SDK over the harness: what NodeSDK does at start, and shutting its providers down, as NodeSDK does.
-function registeringSDK(
-  h: TelemetryHarness,
-  manager: ContextManager,
-): TelemetrySDK & { shutdown: ReturnType<typeof vi.fn> } {
+function registeringSDK(h: TelemetryHarness): TelemetrySDK & { shutdown: ReturnType<typeof vi.fn> } {
   return {
-    start: () => register(h, manager),
+    start: () => register(h),
     shutdown: vi.fn(async () => {
       await h.tracerProvider.shutdown()
       await h.meterProvider.shutdown()
@@ -60,20 +55,14 @@ describe('O11y', () => {
     await h.close()
   })
 
-  it('starts the SDK once while the application boots, with the container storage already attached', async () => {
-    let manager: ContextManager | undefined
-    let carried = false
-    const sdk = fakeSDK(() => {
-      carried = manager?.with(ctx, () => manager?.active()) === ctx
-    })
+  it('starts the SDK once while the application boots', async () => {
+    const sdk = fakeSDK()
 
     await build(o => {
-      manager = o.contextManager
       o.sdk(sdk)
     }).bootstrap()
 
     expect(sdk.start).toHaveBeenCalledTimes(1)
-    expect(carried).toBe(true)
   })
 
   it('binds Telemetry on the providers it was given', async () => {
@@ -85,20 +74,6 @@ describe('O11y', () => {
     booted.container.get(Telemetry).tracer('t').startSpan('s').end()
 
     expect((await h.spans(1)).map(span => span.name)).toEqual(['s'])
-  })
-
-  it('carries a context across an await once booted', async () => {
-    let manager!: ContextManager
-    await build(o => {
-      manager = o.contextManager
-    }).bootstrap()
-
-    const seen = await manager.with(ctx, async () => {
-      await Promise.resolve()
-      return manager.active()
-    })
-
-    expect(seen).toBe(ctx)
   })
 
   it('shuts the SDK down once when the application closes', async () => {
@@ -156,7 +131,7 @@ describe('O11y', () => {
   it("exports through the second application's own providers once the first has closed", async () => {
     await build(o => {
       o.manageLifecycle()
-      o.sdk(registeringSDK(h, o.contextManager))
+      o.sdk(registeringSDK(h))
     }).bootstrap()
     await app?.close()
     const h2 = telemetryHarness()
@@ -164,7 +139,7 @@ describe('O11y', () => {
     try {
       await build(o => {
         o.manageLifecycle()
-        o.sdk(registeringSDK(h2, o.contextManager))
+        o.sdk(registeringSDK(h2))
       }).bootstrap()
       const telemetry = app!.container.get(Telemetry)
       telemetry.tracer('t').startSpan('s').end()
@@ -241,7 +216,7 @@ describe('O11y', () => {
   it('clears the OpenTelemetry registrations only once the SDK has shut down', async () => {
     let tracedDuringShutdown = false
     const booted = build(o => {
-      const sdk = registeringSDK(h, o.contextManager)
+      const sdk = registeringSDK(h)
       o.manageLifecycle()
       o.sdk({
         start: sdk.start,
@@ -317,7 +292,7 @@ describe('O11y', () => {
       o.manageLifecycle()
       o.sdk({
         start: () => {
-          register(h, o.contextManager)
+          register(h)
           throw new Error('exporter misconfigured')
         },
         shutdown: async () => undefined,
@@ -330,7 +305,7 @@ describe('O11y', () => {
     try {
       await build(o => {
         o.manageLifecycle()
-        o.sdk(registeringSDK(h2, o.contextManager))
+        o.sdk(registeringSDK(h2))
       }).bootstrap()
       app!.container.get(Telemetry).tracer('t').startSpan('s').end()
 
@@ -357,7 +332,7 @@ describe('O11y', () => {
     expect(context.with(ctx, () => context.active())).toBe(ctx)
   })
 
-  // An SDK built without the feature's manager registers its own; the next application must still be able to start.
+  // The next application must still be able to start.
   it('clears the context manager its SDK registered, whichever it is', async () => {
     const booted = build(o => {
       o.manageLifecycle()
@@ -376,38 +351,22 @@ describe('O11y', () => {
     expect(context.with(ctx, () => context.active())).toBe(ROOT_CONTEXT)
   })
 
-  it('unregisters its own context manager on close when it has no SDK', async () => {
-    const booted = build(o => {
-      h.register(o.contextManager)
-      o.tracerProvider(h.tracerProvider)
-    })
+  // They belong to whoever registered them, such as an SDK the process preloads.
+  it('leaves what is registered in place on close when it has no SDK', async () => {
+    register(h)
+    const booted = build(() => undefined)
     await booted.bootstrap()
 
     await booted.close()
-
-    expect(context.with(ctx, () => context.active())).toBe(ROOT_CONTEXT)
-  })
-
-  // Two applications on one storage: closing the one whose manager is not registered leaves the other's in place.
-  it('keeps the context of an application sharing its storage when another without an SDK closes', async () => {
-    const storage = new AsyncLocalStorage<ExecutionContext>()
-    const first = new CaffeineIoC({ decorators: false })
-    first.bindContextStorage(storage)
-    const second = new CaffeineIoC({ decorators: false })
-    second.bindContextStorage(storage)
-    await build(
-      o => {
-        h.register(o.contextManager)
-        o.tracerProvider(h.tracerProvider)
-      },
-      { container: first },
-    ).bootstrap()
-    const other = createApplication({ container: second, logger: false }).install(O11y())
-    await other.bootstrap()
-
-    await other.close()
+    trace.getTracer('t').startSpan('s').end()
+    metrics.getMeter('t').createCounter('after').add(1)
+    const carrier: Record<string, string> = {}
+    propagation.inject(trace.setSpanContext(ROOT_CONTEXT, h.ended[0]!.spanContext()), carrier)
 
     expect(context.with(ctx, () => context.active())).toBe(ctx)
+    expect(h.ended.length).toBe(1)
+    expect(await h.points('after')).toHaveLength(1)
+    expect(carrier.traceparent).toContain(h.ended[0]!.spanContext().traceId)
   })
 
   it('boots and closes with no SDK, managed or not', async () => {
@@ -424,7 +383,7 @@ describe('O11y', () => {
   it('leaves the SDK running and its registrations in place on close when it does not manage it', async () => {
     const shutdown = vi.fn(async () => undefined)
     const booted = build(o => {
-      o.sdk({ start: () => register(h, o.contextManager), shutdown })
+      o.sdk({ start: () => register(h), shutdown })
     })
     await booted.bootstrap()
 
@@ -442,7 +401,7 @@ describe('O11y', () => {
       o.sdk({
         start: () => {
           start()
-          register(h, o.contextManager)
+          register(h)
         },
         shutdown: vi.fn(async () => undefined),
       })
@@ -462,7 +421,7 @@ describe('O11y', () => {
       o.sdk({
         start: () => {
           start()
-          register(h, o.contextManager)
+          register(h)
         },
         shutdown,
       })
@@ -481,7 +440,7 @@ describe('O11y', () => {
     const booted = build(o => {
       o.sdk({
         start: () => {
-          register(h, o.contextManager)
+          register(h)
           throw startErr
         },
         shutdown,

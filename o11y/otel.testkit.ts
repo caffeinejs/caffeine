@@ -1,4 +1,5 @@
-import { context, metrics, propagation, trace, type Attributes, type ContextManager } from '@opentelemetry/api'
+import { context, metrics, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import {
   AggregationTemporality,
@@ -20,8 +21,8 @@ export interface TelemetryHarness {
   points(name: string): Promise<Array<{ attributes: Attributes; value: unknown }>>
   /** What each metric of that name was created with, collected now: more than one when their units differ. */
   descriptors(name: string): Promise<Array<MetricData['descriptor']>>
-  /** Registers `manager` and a W3C trace-context propagator with the OpenTelemetry API. */
-  register(manager: ContextManager): void
+  /** Registers a context manager, the one the SDK uses by default, and a W3C trace-context propagator with the OpenTelemetry API. */
+  register(): void
   /** Shuts both providers down and clears every OpenTelemetry global, whoever registered it. */
   close(): Promise<void>
 }
@@ -78,8 +79,8 @@ export function telemetryHarness(): TelemetryHarness {
         .flatMap(metric => metric.dataPoints as Array<{ attributes: Attributes; value: unknown }>),
     descriptors: async name =>
       (await all()).map(metric => metric.descriptor).filter(descriptor => descriptor.name === name),
-    register: manager => {
-      context.setGlobalContextManager(manager)
+    register: () => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
       propagation.setGlobalPropagator(new W3CTraceContextPropagator())
     },
     close: async () => {

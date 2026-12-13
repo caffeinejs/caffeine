@@ -1,9 +1,11 @@
 import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import {
   context,
+  createContextKey,
   createNoopMeter,
   isSpanContextValid,
   metrics,
+  ROOT_CONTEXT,
   trace,
   type Meter,
   type MeterProvider,
@@ -44,6 +46,13 @@ export function activeTraceID(): string | undefined {
   const sc = trace.getSpanContext(context.active())
 
   return sc !== undefined && isSpanContextValid(sc) ? sc.traceId : undefined
+}
+
+const kProbe = createContextKey('caffeine.o11y.probe')
+
+/** Whether a context manager is registered with the OpenTelemetry API: without one, no context is carried. */
+export function carriesContext(): boolean {
+  return context.with(ROOT_CONTEXT.setValue(kProbe, true), () => context.active().getValue(kProbe) === true)
 }
 
 /** The `error.type` of a failure: the error's name, or `_OTHER` when it has none that can be read. */

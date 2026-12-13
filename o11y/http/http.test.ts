@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { connect, type Socket } from 'node:net'
 
-import { CaffeineIoC, ContextStorage, ExecutionContext, type Ctor } from '@caffeinejs/di'
+import { CaffeineIoC, contextKey, ContextStorage, ExecutionContext, Scopes, type Ctor } from '@caffeinejs/di'
 import {
   Controller,
   createWebApplication,
@@ -20,6 +21,7 @@ import { node, type NodeAdapter } from '@caffeinejs/http-node'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import {
   context,
+  createContextKey,
   diag,
   DiagLogLevel,
   metrics,
@@ -34,7 +36,14 @@ import {
   type TracerProvider,
 } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-import { hrTimeToMilliseconds, RPCType, setRPCMetadata } from '@opentelemetry/core'
+import {
+  CompositePropagator,
+  hrTimeToMilliseconds,
+  RPCType,
+  setRPCMetadata,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from '@opentelemetry/core'
 import { HttpInstrumentation, type HttpInstrumentationConfig } from '@opentelemetry/instrumentation-http'
 import { TracerProvider as SDKTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -72,7 +81,7 @@ describe('o11y()', () => {
     }) as TestApp
     if (options.feature !== false) {
       const defaultFeature: O11yConfigurer = o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
       }
       built = built.install(O11y(options.feature ?? defaultFeature)) as TestApp
@@ -92,7 +101,7 @@ describe('o11y()', () => {
 
   function failingMeter(err: Error): O11yConfigurer {
     return o => {
-      h.register(o.contextManager)
+      h.register()
       o.tracerProvider(h.tracerProvider).meterProvider({
         getMeter: () => {
           throw err
@@ -160,6 +169,32 @@ describe('o11y()', () => {
     expect(span?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
   })
 
+  // The handler's own calls pass on what its caller sent, so the baggage must come with the span.
+  it('carries the incoming baggage to the handler', async () => {
+    let tenant: string | undefined
+    const booted = build({
+      feature: o => {
+        propagation.setGlobalPropagator(
+          new CompositePropagator({ propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()] }),
+        )
+        h.register()
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [
+        new Router('/x').get('/', async () => {
+          await Promise.resolve()
+          tenant = propagation.getActiveBaggage()?.getEntry('tenant')?.value
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x', { headers: { traceparent: TRACEPARENT, baggage: 'tenant=acme' } })
+
+    expect(tenant).toBe('acme')
+  })
+
   it('makes the server span the active one in the handler, across an await', async () => {
     const booted = build({
       routers: [
@@ -224,8 +259,7 @@ describe('o11y()', () => {
     expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
   })
 
-  // Once the request is over, its frame no longer finds it: work it never registered is no part of its trace.
-  it('starts a new trace for work left outside waitUntil once the answer has left', async () => {
+  it('keeps work left outside waitUntil in the trace of its request once the answer has left', async () => {
     const held = Promise.withResolvers<void>()
     let tracer!: Tracer
     const booted = build({
@@ -243,14 +277,13 @@ describe('o11y()', () => {
     tracer = booted.container.get(Telemetry).tracer('t')
 
     await booted.request('/x')
-    await h.spans(1)
+    const [server] = await h.spans(1)
     await new Promise(resolve => setImmediate(resolve))
     held.resolve()
 
     const spans = await h.spans(2)
     const late = spans.find(span => span.name === 'late')
-    expect(late).not.toBe(undefined)
-    expect(late!.parentSpanContext).toBe(undefined)
+    expect(late?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
   })
 
   it('marks a 5xx answered without a throw as an error, with the status as its type', async () => {
@@ -301,7 +334,7 @@ describe('o11y()', () => {
     let keys: string[] = []
     const booted = build({
       feature: o => {
-        h.register(o.contextManager)
+        h.register()
         propagation.disable()
         propagation.setGlobalPropagator({
           inject: () => undefined,
@@ -429,7 +462,7 @@ describe('o11y()', () => {
     const before = leaving()
     const after = leaving()
     const booted = build({
-      feature: o => h.register(o.contextManager),
+      feature: () => h.register(),
       routers: [
         new Router('/a')
           .get('/')
@@ -466,7 +499,7 @@ describe('o11y()', () => {
     const created: string[] = []
     const booted = build({
       feature: o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider(h.tracerProvider).meterProvider({
           getMeter: (...args) => {
             const meter = h.meterProvider.getMeter(...args)
@@ -571,7 +604,7 @@ describe('o11y()', () => {
     try {
       const booted = build({
         feature: o => {
-          h.register(o.contextManager)
+          h.register()
           o.tracerProvider(broken).meterProvider(h.meterProvider)
         },
         routers: [new Router('/on').get('/').handler(() => 'on')],
@@ -706,7 +739,7 @@ describe('o11y()', () => {
       expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
     })
 
-    // A hook ahead of the plugin answered: the plugin never began the request, and the client leaving it is still one abort.
+    // A hook ahead of the plugin answered, and the client leaving is still one abort.
     it('records a stream a hook ahead of it answered as aborted when its client leaves mid-stream, once', async () => {
       const ended = Promise.withResolvers<void>()
       const booted = build({
@@ -742,8 +775,8 @@ describe('o11y()', () => {
       expect(points[0]?.attributes).toMatchObject({ 'error.type': 'aborted', 'http.response.status_code': 200 })
     })
 
-    // An earlier hook still runs when the client leaves: the plugin's own onRequest has not begun the request yet.
-    it('records a request aborted before its onRequest ran, once', async () => {
+    // An earlier hook still runs when the client leaves: the request is recorded whatever hooks it got to.
+    it('records a request aborted while a hook ahead of the plugin runs, once', async () => {
       const started = Promise.withResolvers<void>()
       const ended = Promise.withResolvers<void>()
       const held = Promise.withResolvers<void>()
@@ -778,8 +811,7 @@ describe('o11y()', () => {
   })
 
   describe('a request answered whole', () => {
-    // A hook ahead of the plugin answered: the plugin's hooks never began the request, so there is nothing to record.
-    it('records nothing for a request a hook registered before it answered', async () => {
+    it('records a request a hook registered before it answered', async () => {
       const ended = Promise.withResolvers<void>()
       const booted = build({
         customize: a => a.onRequest(ctx => void ctx.body('early')) as TestApp,
@@ -796,8 +828,10 @@ describe('o11y()', () => {
       expect(await res.text()).toBe('early')
       await ended.promise
 
-      expect(h.ended).toHaveLength(0)
-      expect(await h.points('http.server.request.duration')).toHaveLength(0)
+      const [span] = await h.spans(1)
+      expect(span?.attributes['http.response.status_code']).toBe(200)
+      expect(h.ended).toHaveLength(1)
+      expect(await h.points('http.server.request.duration')).toHaveLength(1)
     })
 
     // Its client leaving once the answer has gone whole is no abort, though a hook ahead of the plugin still runs.
@@ -843,7 +877,7 @@ describe('o11y()', () => {
           built = built
             .install(
               O11y(o => {
-                h.register(o.contextManager)
+                h.register()
                 o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
               }),
             )
@@ -1027,7 +1061,7 @@ describe('o11y()', () => {
   describe('beside a span processor that misbehaves', () => {
     function withProcessor(processor: SpanProcessor): O11yConfigurer {
       return o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider(new SDKTracerProvider({ spanProcessors: [processor] })).meterProvider(h.meterProvider)
       }
     }
@@ -1361,7 +1395,7 @@ describe('o11y()', () => {
 
   // With no tracer provider the span is the caller's own, wrapped: its ids are not the server's to send back.
   it('sends no traceresponse when no tracer provider made a span of its own', async () => {
-    const booted = build({ feature: o => h.register(o.contextManager), routers: [pets()] })
+    const booted = build({ feature: () => h.register(), routers: [pets()] })
     await booted.bootstrap()
 
     const res = await booted.request('/pets/7', { headers: { traceparent: TRACEPARENT } })
@@ -1387,6 +1421,30 @@ describe('o11y()', () => {
     expect(h.ended.length).toBe(1)
     expect(points.length).toBe(1)
     expect(points[0]?.value).toMatchObject({ count: 1 })
+  })
+
+  it('records a route it owns beside a later registration that records nothing', async () => {
+    const { left, resolve } = leaving()
+    // `build` uses its own `o11y()` after `customize`, so the all-off one registers last.
+    const booted = build({
+      customize: a => a.use(o11y()) as TestApp,
+      plugin: o => {
+        o.tracing(false).metrics(false)
+      },
+      routers: [
+        new Router('/x')
+          .get('/')
+          .onResponse(resolve)
+          .handler(() => 'ok'),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/x')
+    await left.promise
+
+    expect(h.ended.map(span => span.name)).toEqual(['GET /x'])
+    expect(await h.points('http.server.request.duration')).toHaveLength(1)
   })
 
   // As over a matched route, the first registration decides, even when it records nothing.
@@ -1450,54 +1508,29 @@ describe('o11y()', () => {
     expect(untraced.correlation_id).toBe('r-1')
   })
 
-  describe('beside another context manager', () => {
-    const providersOnly: O11yConfigurer = o => {
-      o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
-    }
-
-    it('refuses to start beside another context manager', async () => {
-      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
-      const booted = build({ feature: providersOnly, routers: [pets()] })
-
-      const failure = booted.bootstrap()
-
-      await expect(failure).rejects.toThrow(
-        [
-          "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
-          'Possible Solutions:',
-          '  - Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-          '  - Turn request tracing off with o11y(o => o.tracing(false))',
-        ].join('\n'),
-      )
-      await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+  // A service that preloads its SDK, such as with `node --import`, has its own context manager before the application boots.
+  it('records through an SDK registered before the application, with nothing set on O11y', async () => {
+    h.register()
+    trace.setGlobalTracerProvider(h.tracerProvider)
+    metrics.setGlobalMeterProvider(h.meterProvider)
+    const booted = build({
+      feature: () => undefined,
+      routers: [
+        new Router('/x').get('/', async () => {
+          await Promise.resolve()
+          trace.getTracer('t').startSpan('inner').end()
+          return 'ok'
+        }),
+      ],
     })
+    await booted.bootstrap()
 
-    // The plugin's own setting is off, so only the route's can ask for the manager.
-    it('refuses to start when a route turns tracing on and the plugin has it off', async () => {
-      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
-      const booted = build({
-        feature: providersOnly,
-        plugin: o => {
-          o.tracing(false)
-        },
-        routers: [new Router('/x').config({ telemetry: { tracing: true } }).get('/', () => 'ok')],
-      })
+    await booted.request('/x')
 
-      await expect(booted.bootstrap()).rejects.toThrow(/^Cannot trace HTTP requests: the OpenTelemetry context manager/)
-    })
-
-    it('starts beside another context manager with tracing off', async () => {
-      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
-      const booted = build({
-        feature: providersOnly,
-        plugin: o => {
-          o.tracing(false)
-        },
-        routers: [pets()],
-      })
-
-      await expect(booted.bootstrap()).resolves.toBe(undefined)
-    })
+    const spans = await h.spans(2)
+    const inner = spans.find(span => span.name === 'inner')
+    expect(inner?.parentSpanContext?.spanId).toBe(serverSpan(spans)?.spanContext().spanId)
+    expect(await h.points('http.server.request.duration')).toHaveLength(1)
   })
 
   // Without a manager, a handler's spans would start traces of their own, disconnected from the request's.
@@ -1509,18 +1542,34 @@ describe('o11y()', () => {
       routers: [pets()],
     })
 
-    const failure = booted.bootstrap()
+    await expect(booted.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
+  })
 
-    await expect(failure).rejects.toThrow(
-      [
-        "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
-        'Possible Solutions:',
-        '  - Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))',
-        '  - With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
-        '  - Turn request tracing off with o11y(o => o.tracing(false))',
-      ].join('\n'),
-    )
-    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+  // It still traces the requests no route matches.
+  it('refuses a tracer provider given without a context manager registered, in an application with no routes', async () => {
+    const booted = build({
+      feature: o => {
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [],
+    })
+
+    await expect(booted.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
+  })
+
+  // The plugin's own setting is off, so only the route's can ask for the manager.
+  it('refuses a route that turns tracing on when no context manager is registered', async () => {
+    const booted = build({
+      feature: o => {
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      plugin: o => {
+        o.tracing(false)
+      },
+      routers: [new Router('/x').config({ telemetry: { tracing: true } }).get('/', () => 'ok')],
+    })
+
+    await expect(booted.bootstrap()).rejects.toBeInstanceOf(ErrConfiguration)
   })
 
   // A backend groups and filters signals by scope: the spans and the measurements of one package share it.
@@ -1528,7 +1577,7 @@ describe('o11y()', () => {
     const scopes: string[] = []
     const booted = build({
       feature: o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider({
           getTracer: name => {
             scopes.push(`tracer ${name}`)
@@ -1609,7 +1658,7 @@ describe('o11y()', () => {
     try {
       const booted = build({
         feature: o => {
-          h.register(o.contextManager)
+          h.register()
           o.tracerProvider(throwing).meterProvider(h.meterProvider)
         },
         routers: [
@@ -1627,7 +1676,6 @@ describe('o11y()', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toBe('body')
       expect(logger.error).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(logger.error).mock.calls[0]?.[0]).toBe('Cannot record HTTP telemetry on "onRequest"')
       expect((await h.points('http.server.request.duration')).length).toBe(1)
     } finally {
       diag.disable()
@@ -1680,9 +1728,394 @@ describe('o11y()', () => {
       expect((await h.points('http.server.request.duration')).length).toBe(1)
     } finally {
       diag.disable()
-      // Closing the application reads the context API too.
-      context.disable()
     }
+  })
+
+  it('makes its span the active one in the handler when reading the active context failed before', async () => {
+    const manager = new AsyncLocalStorageContextManager().enable()
+    context.setGlobalContextManager(manager)
+    const active = manager.active.bind(manager)
+    const enter = manager.with.bind(manager) as ContextManager['with']
+    let down = false
+    let seen: string | undefined
+    const booted = build({
+      feature: o => {
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [
+        new Router('/x').get('/', () => {
+          seen = trace.getActiveSpan()?.spanContext().spanId
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+    manager.active = () => {
+      if (down) {
+        throw new Error('context down')
+      }
+      return active()
+    }
+    manager.with = (ctx, fn, thisArg, ...args) => {
+      down = false
+      return enter(ctx, fn, thisArg, ...args)
+    }
+    down = true
+
+    const res = await booted.request('/x')
+    const [server] = await h.spans(1)
+
+    expect(res.status).toBe(200)
+    expect(seen).toBe(server?.spanContext().spanId)
+  })
+
+  it('serves the request once when the context manager fails before it runs it, and reports the failure', async () => {
+    const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+    const failure = new Error('context down')
+    const manager = new AsyncLocalStorageContextManager().enable()
+    context.setGlobalContextManager(manager)
+    const { left, resolve } = leaving()
+    const handler = vi.fn(() => 'body')
+    const booted = build({
+      feature: o => {
+        o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+      },
+      routers: [new Router('/x').get('/').onResponse(resolve).handler(handler)],
+    })
+    await booted.bootstrap()
+    manager.with = () => {
+      throw failure
+    }
+    diag.setLogger(logger, DiagLogLevel.ERROR)
+    onTestFinished(() => diag.disable())
+
+    const res = await booted.request('/x')
+    expect(await res.text()).toBe('body')
+    await left.promise
+
+    expect(res.status).toBe(200)
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(await h.points('http.server.request.duration')).toHaveLength(1)
+    expect(vi.mocked(logger.error).mock.calls.flat()).toContain(failure)
+  })
+
+  // The server comes back to the request for each of these from a continuation that is not the handler's.
+  it('keeps its span active in a streamed body, a trailer and the teardown of the request scope', async () => {
+    class Session {}
+    const torndown = Promise.withResolvers<void>()
+    const active: Record<string, string | undefined> = {}
+    const note = (where: string): void => {
+      active[where] = trace.getActiveSpan()?.spanContext().spanId
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Session, t =>
+      t
+        .toSelf()
+        .lifetime(Scopes.REQUEST)
+        .preDestroy(() => {
+          note('teardown')
+          torndown.resolve()
+        }),
+    )
+    const booted = build({
+      container,
+      routers: [
+        new Router('/x')
+          .get('/')
+          .inject(i => ({ session: i.provide(Session) }))
+          .handler(async function* (ctx, deps) {
+            deps.session.get()
+            ctx.trailer('x-t', () => {
+              note('trailer')
+              return 'v'
+            })
+            note('first chunk')
+            yield 'a'
+            await new Promise(resolve => setImmediate(resolve))
+            note('second chunk')
+            yield 'b'
+          }),
+      ],
+    })
+    const { address } = await booted.run({ host: '127.0.0.1', port: 0 })
+
+    expect(await (await fetch(`http://127.0.0.1:${address.port}/x`)).text()).toBe('ab')
+    await torndown.promise
+
+    const [span] = await h.spans(1)
+    const id = span?.spanContext().spanId
+    expect(active).toEqual({ 'first chunk': id, 'second chunk': id, trailer: id, teardown: id })
+  })
+
+  // A bulkhead does this: it starts a queued call, in its caller's frame, from the call that frees its slot.
+  it('runs work of one request resumed by another in its own trace', async () => {
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    let storage!: ContextStorage
+    let queued!: ExecutionContext
+    const booted = build({
+      routers: [
+        new Router('/waits').get('/', async () => {
+          queued = storage.getStore()!
+          waiting.resolve()
+          await held.promise
+          return 'ok'
+        }),
+        new Router('/resumes').get('/', () => {
+          storage.run(queued, () => trace.getTracer('t').startSpan('queued').end())
+          return 'ok'
+        }),
+      ],
+    })
+    trace.setGlobalTracerProvider(h.tracerProvider)
+    await booted.bootstrap()
+    storage = booted.container.get(ContextStorage)
+
+    const first = booted.request('/waits')
+    await waiting.promise
+    await booted.request('/resumes')
+    held.resolve()
+    await first
+
+    const spans = await h.spans(3)
+    const server = spans.find(span => span.attributes['http.route'] === '/waits')
+    const work = spans.find(span => span.name === 'queued')
+    expect(work?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+  })
+
+  // What a request carries, such as its baggage, must not reach the calls of another one, recorded or not.
+  it.each([
+    ['records nothing', 'a traced one', false, true],
+    ['records nothing', 'another that records nothing', false, false],
+    ['only measures', 'a traced one', { tracing: false }, true],
+    ['only measures', 'one that records nothing', { tracing: false }, false],
+  ])(
+    'runs work of a route that %s in the context its request arrived in, resumed by %s',
+    async (_, __, telemetry, resumer) => {
+      const kTenant = createContextKey('tenant')
+      const waiting = Promise.withResolvers<void>()
+      const held = Promise.withResolvers<void>()
+      let storage!: ContextStorage
+      let queued!: ExecutionContext
+      let seen: { tenant: unknown; span: unknown } | undefined
+      const booted = build({
+        routers: [
+          new Router('/waits').config({ telemetry }).get('/', async () => {
+            queued = storage.getStore()!
+            waiting.resolve()
+            await held.promise
+            return 'ok'
+          }),
+          new Router('/resumes').config({ telemetry: resumer }).get('/', () => {
+            storage.run(queued, () => {
+              seen = { tenant: context.active().getValue(kTenant), span: trace.getActiveSpan() }
+            })
+            return 'ok'
+          }),
+        ],
+      })
+      await booted.bootstrap()
+      storage = booted.container.get(ContextStorage)
+
+      const first = context.with(ROOT_CONTEXT.setValue(kTenant, 'first'), () => booted.request('/waits'))
+      await waiting.promise
+      await booted.request('/resumes')
+      held.resolve()
+      await first
+
+      expect(seen).toEqual({ tenant: 'first', span: undefined })
+    },
+  )
+
+  // The server empties the request from its frames once it is over; work still queued then keeps them.
+  it('runs work of a request that is over in its own trace, whoever resumes it', async () => {
+    let storage!: ContextStorage
+    let queued!: ExecutionContext
+    const booted = build({
+      routers: [
+        new Router('/queues').get('/', () => {
+          queued = storage.getStore()!
+          return 'ok'
+        }),
+        new Router('/resumes').get('/', () => {
+          storage.run(queued, () => trace.getTracer('t').startSpan('queued').end())
+          return 'ok'
+        }),
+      ],
+    })
+    trace.setGlobalTracerProvider(h.tracerProvider)
+    await booted.bootstrap()
+    storage = booted.container.get(ContextStorage)
+
+    await booted.request('/queues')
+    const [server] = await h.spans(1)
+    await new Promise(resolve => setImmediate(resolve))
+    await booted.request('/resumes')
+
+    const spans = await h.spans(3)
+    const work = spans.find(span => span.name === 'queued')
+    expect(work?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+  })
+
+  it('runs work resumed by another request once, and hands its error over, when it throws', async () => {
+    const boom = new Error('boom')
+    const waiting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const work = vi.fn(() => {
+      throw boom
+    })
+    let storage!: ContextStorage
+    let queued!: ExecutionContext
+    let caught: unknown
+    const booted = build({
+      routers: [
+        new Router('/waits').get('/', async () => {
+          queued = storage.getStore()!
+          waiting.resolve()
+          await held.promise
+          return 'ok'
+        }),
+        new Router('/resumes').get('/', () => {
+          try {
+            storage.run(queued, work)
+          } catch (err) {
+            caught = err
+          }
+          return 'ok'
+        }),
+      ],
+    })
+    await booted.bootstrap()
+    storage = booted.container.get(ContextStorage)
+
+    const first = booted.request('/waits')
+    await waiting.promise
+    await booted.request('/resumes')
+    held.resolve()
+    await first
+
+    expect(work).toHaveBeenCalledTimes(1)
+    expect(caught).toBe(boom)
+  })
+
+  describe('with a storage the application bound', () => {
+    function bound(): { storage: AsyncLocalStorage<ExecutionContext>; container: CaffeineIoC } {
+      const storage = new AsyncLocalStorage<ExecutionContext>()
+      return { storage, container: new CaffeineIoC({ decorators: false }).bindContextStorage(storage) }
+    }
+
+    it('hands the arguments of run() to its callback', async () => {
+      const { storage, container } = bound()
+      const booted = build({ container, routers: [pets()] })
+      await booted.bootstrap()
+
+      expect(storage.run(ExecutionContext.ROOT, (a: number, b: number) => a + b, 3, 4)).toBe(7)
+    })
+
+    it('lets exit() run its callback outside every frame', async () => {
+      const { storage, container } = bound()
+      const booted = build({ container, routers: [pets()] })
+      await booted.bootstrap()
+
+      const seen = storage.run(ExecutionContext.ROOT, () => storage.exit(() => [storage.getStore()]))
+
+      expect(seen).toEqual([undefined])
+    })
+
+    // A storage may outlive the application: what `o11y()` put there would keep the application reachable.
+    it.each([1, 2])('leaves its run() as it was once an application with %i o11y() has closed', async count => {
+      const { storage, container } = bound()
+      const before = storage.run
+      const booted = build({
+        container,
+        customize: a => (count === 2 ? (a.use(o11y()) as TestApp) : a),
+        routers: [pets()],
+      })
+      await booted.bootstrap()
+      expect(storage.run).not.toBe(before)
+
+      await booted.close()
+
+      expect(storage.run).toBe(before)
+    })
+
+    it('gives back a run() of its own once the application has closed', async () => {
+      const frames = new AsyncLocalStorage<ExecutionContext>()
+      const storage: ContextStorage = {
+        run: (frame, fn) => frames.run(frame, fn),
+        getStore: () => frames.getStore(),
+      }
+      const before = storage.run
+      const booted = build({
+        container: new CaffeineIoC({ decorators: false }).bindContextStorage(storage),
+        routers: [pets()],
+      })
+      await booted.bootstrap()
+
+      await booted.close()
+
+      expect(storage.run).toBe(before)
+    })
+
+    it.each([
+      ['first', 0],
+      ['last', 1],
+    ])('keeps tracing another application that shares it once the one started %s has closed', async (_, closing) => {
+      const { storage } = bound()
+      const before = storage.run
+      let seen: string | undefined
+      const start = async (): Promise<TestApp> => {
+        const booted = build({
+          container: new CaffeineIoC({ decorators: false }).bindContextStorage(storage),
+          routers: [
+            new Router('/x').get('/', () => {
+              seen = trace.getActiveSpan()?.spanContext().spanId
+              return 'ok'
+            }),
+          ],
+        })
+        onTestFinished(() => booted.close())
+        await booted.bootstrap()
+        return booted
+      }
+      const apps = [await start(), await start()]
+
+      await apps[closing]?.close()
+      await apps[1 - closing]?.request('/x')
+      const [server] = await h.spans(1)
+      await apps[1 - closing]?.close()
+
+      expect(seen).toBe(server?.spanContext().spanId)
+      expect(storage.run).toBe(before)
+    })
+  })
+
+  it('keeps a nested span active when a frame of the same request is entered inside it', async () => {
+    let storage!: ContextStorage
+    let seen: string | undefined
+    let nested: string | undefined
+    const booted = build({
+      routers: [
+        new Router('/x').get('/', () => {
+          trace.getTracer('t').startActiveSpan('nested', span => {
+            nested = span.spanContext().spanId
+            storage.run(storage.getStore()!.with(contextKey<string>('slot'), 'v'), () => {
+              seen = trace.getActiveSpan()?.spanContext().spanId
+            })
+            span.end()
+          })
+          return 'ok'
+        }),
+      ],
+    })
+    trace.setGlobalTracerProvider(h.tracerProvider)
+    await booted.bootstrap()
+    storage = booted.container.get(ContextStorage)
+
+    await booted.request('/x')
+
+    expect(nested).toMatch(/^[0-9a-f]{16}$/)
+    expect(seen).toBe(nested)
   })
 
   it('records the status an onSend hook set, once the answer has left', async () => {
@@ -1995,6 +2428,40 @@ describe('o11y()', () => {
       expect(active).toBe(ours(spans)?.spanContext().spanId)
     })
 
+    // The SDK binds the response's events to its own span: once a streamed answer ends, that one is active.
+    it('keeps its span active in the hooks and the body of a streamed answer', async () => {
+      instrument()
+      const ended = Promise.withResolvers<void>()
+      const active: Record<string, string | undefined> = {}
+      const note = (where: string): void => {
+        active[where] = trace.getActiveSpan()?.spanContext().spanId
+      }
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .get('/')
+            .onResponse(() => note('onResponse'))
+            .onRequestEnd(() => {
+              note('onRequestEnd')
+              ended.resolve()
+            })
+            .handler(async function* () {
+              note('first chunk')
+              yield 'a'
+              await new Promise(resolve => setImmediate(resolve))
+              note('second chunk')
+              yield 'b'
+            }),
+        ],
+      })
+
+      await send(booted, '/x')
+      await ended.promise
+
+      const id = ours(await h.spans(2))?.spanContext().spanId
+      expect(active).toEqual({ 'first chunk': id, 'second chunk': id, onResponse: id, onRequestEnd: id })
+    })
+
     // The other onContext hooks still run after one throws, so the capture an earlier hook's failure would skip is made.
     it('cooperates when an onContext hook registered before it throws', async () => {
       instrument()
@@ -2015,6 +2482,27 @@ describe('o11y()', () => {
       expect(spans.filter(span => span.kind === SpanKind.SERVER)).toHaveLength(1)
       expect(ours(spans)?.kind).toBe(SpanKind.INTERNAL)
       expect(await h.points(DURATION)).toHaveLength(1)
+    })
+
+    it("leaves the SDK's span active in the handler of a route that records nothing", async () => {
+      instrument()
+      const sdk = sdkDone()
+      let active: string | undefined
+      const booted = build({
+        routers: [
+          new Router('/x').config({ telemetry: false }).get('/', () => {
+            active = trace.getActiveSpan()?.spanContext().spanId
+            return 'ok'
+          }),
+        ],
+        customize: sdk.customize,
+      })
+
+      await send(booted, '/x')
+      await sdk.done
+
+      const [span] = await h.spans(1)
+      expect(active).toBe(span?.spanContext().spanId)
     })
 
     it('leaves the SDK alone on a route that records nothing', async () => {
@@ -2111,7 +2599,7 @@ describe('o11y()', () => {
     })
       .install(
         O11y(o => {
-          h.register(o.contextManager)
+          h.register()
           o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
         }),
       )

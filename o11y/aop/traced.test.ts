@@ -34,7 +34,7 @@ describe('@Traced', () => {
     container.bind(cls, t => t.toSelf())
     app = createApplication({ container, logger: false }).install(
       O11y(o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider(provider)
       }),
     )
@@ -1231,7 +1231,7 @@ describe('@Traced', () => {
     container.bind(Orders, t => t.toSelf())
     app = createApplication({ container, logger: false }).install(
       O11y(o => {
-        h.register(o.contextManager)
+        h.register()
         o.tracerProvider(h.tracerProvider)
       }),
     )

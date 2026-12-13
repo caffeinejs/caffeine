@@ -31,7 +31,6 @@ app.install(
       .sdk(
         new NodeSDK({
           serviceName: config.app.name,
-          contextManager: o.contextManager,
         }),
       )
       .manageLifecycle(),
@@ -39,10 +38,7 @@ app.install(
 )
 ```
 
-`contextManager: o.contextManager` is required. The feature's context manager carries the active OpenTelemetry context
-on the frame Caffeine already runs each request in, so a request's span is the active one inside its handler without a
-second `AsyncLocalStorage`. An SDK built without it registers its own manager, and `o11y()` refuses to start (see
-[Start-up refusals](#start-up-refusals)).
+If your process already starts an SDK, see [An SDK you already start](#an-sdk-you-already-start).
 
 | Builder method               | What it sets                                                                        |
 | ---------------------------- | ----------------------------------------------------------------------------------- |
@@ -50,7 +46,6 @@ second `AsyncLocalStorage`. An SDK built without it registers its own manager, a
 | `o.manageLifecycle()`        | Hands the SDK's shutdown, and the clearing of its registrations, to the application |
 | `o.tracerProvider(provider)` | Where tracers come from. Unset, the provider registered with the OpenTelemetry API  |
 | `o.meterProvider(provider)`  | Where meters come from. Unset, the provider registered with the OpenTelemetry API   |
-| `o.contextManager`           | The context manager to build the SDK with (read-only)                               |
 
 Lifecycle:
 
@@ -66,24 +61,43 @@ Lifecycle:
 - Start-up fails with `ErrTelemetrySDKRegistered` when an SDK is given and the OpenTelemetry API already holds a tracer
   provider, a meter provider or another owner's context manager: the SDK could not register its own, and a managed one
   would clear the other owner's when it closes.
-- Without an SDK, closing unregisters the feature's context manager when you registered it. Providers you built stay
-  yours.
+- Without an SDK, closing leaves everything registered with the OpenTelemetry API in place.
 - Managed, what the container creates before `Telemetry` is destroyed after the SDK has shut down: install `O11y`
   first.
 
+### An SDK you already start
+
+When the SDK starts before the application, such as from a file loaded with `node --import ./instrumentation.mjs`, install
+the feature without `o.sdk(...)`:
+
+```ts
+app.install(O11y()).use(o11y())
+```
+
+It records through the providers and the context manager that SDK registered. The SDK stays yours to shut down.
+
+### Context manager
+
+A request's span is made active through the context manager registered with the OpenTelemetry API, whichever it is.
+`NodeSDK` registers one by default. To use your own:
+
+- with `o.sdk(...)`, pass it to the SDK: `new NodeSDK({ contextManager })`;
+- without, register it before the application starts: `context.setGlobalContextManager(contextManager)`.
+
+OpenTelemetry holds one per process, so applications in the same process share it.
+
 ### Providers without an SDK
 
-To use providers you build yourself, pass them to the builder and register the feature's context manager:
+To use providers you build yourself, pass them to the builder and register a context manager, here the one of
+`@opentelemetry/context-async-hooks`:
 
 ```ts
 import { context } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 
-app.install(
-  O11y(o => {
-    context.setGlobalContextManager(o.contextManager)
-    o.tracerProvider(tracerProvider).meterProvider(meterProvider)
-  }),
-)
+context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+
+app.install(O11y(o => o.tracerProvider(tracerProvider).meterProvider(meterProvider)))
 ```
 
 ## `Telemetry`
@@ -106,8 +120,8 @@ import { o11y } from '@caffeinejs/o11y/http'
 app.install(O11y(o => o.sdk(sdk))).use(o11y())
 ```
 
-`o11y()` records each request of the scope it is used in. Use it first among the plugins, so the span covers the plugins
-after it. On a server it also covers requests no route matched; each listener needs its own `.use(o11y())`. Of two
+`o11y()` records each request of the scope it is used in. Its span covers the request from `onRequest` on, the hooks of
+plugins registered before it included. On a server it also covers requests no route matched; each listener needs its own `.use(o11y())`. Of two
 `o11y()` over one route, such as one on the server and one on a router, or two on one server for a request no route
 matched, the first registered records it.
 
@@ -149,11 +163,11 @@ interval when both are this plugin's, so the time an exporter spends on the span
 `o.meterProvider(...)`, a meter provider registered with the OpenTelemetry API after start-up is picked up by the next
 measured request.
 
-The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
-answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
-trace, unless it made a span context active itself. An incoming `traceparent` is continued through the propagator the
-SDK registered. A context active where the server was called, such as around `app.request()` or where it started
-listening, is not: only an SDK instrumentation's server span is.
+The span is the active one in the whole request: every plugin's hooks from `onRequest` on, the handler and everything it
+awaits, a streamed body, trailers and the teardown of the request scope. Work the request started stays in its trace after the
+answer has gone. An incoming `traceparent` is continued through the propagator the SDK registered. A context active where
+the server was called, such as around `app.request()` or where it started listening, is not: only an SDK instrumentation's
+server span is. A route that is not traced runs in whatever context was active there.
 
 ### Switches
 
@@ -455,25 +469,24 @@ Each measurement carries these attributes. An attribute of either name in the op
 
 ## Start-up refusals
 
-| Error                                                                                                                                                 | Fix                                                                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ErrFeatureNotInstalled`: `Cannot use feature "o11y": it is not installed`                                                                            | Install `O11y(...)` on the application before using `o11y()`                                                                                                                                                              |
-| `ErrConfiguration`: `Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's`                                  | Build the SDK with `contextManager: o.contextManager`; or turn tracing off with `o11y(o => o.tracing(false))`                                                                                                             |
-| `ErrConfiguration`: `Cannot trace HTTP requests: no OpenTelemetry context manager is registered, ...`                                                 | Build the SDK with `contextManager: o.contextManager`; with providers you built, call `context.setGlobalContextManager(o.contextManager)`; or turn tracing off with `o11y(o => o.tracing(false))`                         |
-| `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Call `o.manageLifecycle()` on the `O11y` of the application that started the other SDK, and close it first; or shut that SDK down and clear the OpenTelemetry API yourself; or give that SDK to `O11y((o) => o.sdk(...))` |
-| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                                                |
-| `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `.config({ telemetry: false })`, or `@RouteTelemetry(false)` on a controller or a method                                                                                                                            |
-| `ErrConfiguration`: `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries ...`                            | Pass finite, non-negative durations in ascending order                                                                                                                                                                    |
-| `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                                              |
-| `ErrInvalidDecorator`: `Cannot trace "m": it already carries @Traced`                                                                                 | Keep one `@Traced()` on the method                                                                                                                                                                                        |
-| `ErrInvalidDecorator`: `Cannot trace "m": its span name is empty`                                                                                     | Pass a name that is not empty, or leave it out                                                                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot count "m": @Counted is on a static method, which is never woven`                                                       | Move `@Counted(...)` to a public instance method                                                                                                                                                                          |
-| `ErrInvalidDecorator`: `Cannot count "m": "1st" is not a counter name`                                                                                | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot count "m": it already carries @Counted`                                                                                | Keep one `@Counted(...)` on the method                                                                                                                                                                                    |
-| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": @InFlightCounted is on a static method, which is never woven`                        | Move `@InFlightCounted(...)` to a public instance method                                                                                                                                                                  |
-| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": "1st" is not a counter name`                                                         | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": it already carries @InFlightCounted`                                                 | Keep one `@InFlightCounted(...)` on the method                                                                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot time "m": @Timed is on a static method, which is never woven`                                                          | Move `@Timed(...)` to a public instance method                                                                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot time "m": "1st" is not a histogram name`                                                                               | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                            |
-| `ErrInvalidDecorator`: `Cannot time "m": durationBuckets takes finite, non-negative boundaries ...`                                                   | Pass finite, non-negative durations in ascending order                                                                                                                                                                    |
-| `ErrInvalidDecorator`: `Cannot time "m": it already carries @Timed`                                                                                   | Keep one `@Timed(...)` on the method                                                                                                                                                                                      |
+| Error                                                                                                                                                 | Fix                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ErrFeatureNotInstalled`: `Cannot use feature "o11y": it is not installed`                                                                            | Install `O11y(...)` on the application before using `o11y()`                                                                                                                                                                                                                                      |
+| `ErrConfiguration`: `Cannot trace HTTP requests: no OpenTelemetry context manager is registered, ...`                                                 | Register one before the application starts (see [Context manager](#context-manager)); or turn tracing off with `o11y(o => o.tracing(false))`                                                                                                                                                      |
+| `ErrTelemetrySDKRegistered`: `Cannot start the OpenTelemetry SDK: a tracer provider, a meter provider or a context manager is already registered ...` | Leave out `o.sdk(...)` to record through the SDK already registered; or call `o.manageLifecycle()` on the `O11y` of the application that started the other SDK, and close it first; or shut that SDK down and clear the OpenTelemetry API yourself; or give that SDK to `O11y((o) => o.sdk(...))` |
+| `ErrConfiguration`: `Cannot serve "GET /x": "spans" is not a telemetry setting`                                                                       | Use `tracing` or `metrics`                                                                                                                                                                                                                                                                        |
+| `ErrConfiguration`: `Cannot serve "GET /x": its telemetry setting must be a boolean or an object of ...`                                              | Write `.config({ telemetry: false })`, or `@RouteTelemetry(false)` on a controller or a method                                                                                                                                                                                                    |
+| `ErrConfiguration`: `Cannot record HTTP request durations: durationBuckets(...) takes finite, non-negative boundaries ...`                            | Pass finite, non-negative durations in ascending order                                                                                                                                                                                                                                            |
+| `ErrInvalidDecorator`: `Cannot trace "m": @Traced is on a static method, which is never woven`                                                        | Move `@Traced()` to a public instance method                                                                                                                                                                                                                                                      |
+| `ErrInvalidDecorator`: `Cannot trace "m": it already carries @Traced`                                                                                 | Keep one `@Traced()` on the method                                                                                                                                                                                                                                                                |
+| `ErrInvalidDecorator`: `Cannot trace "m": its span name is empty`                                                                                     | Pass a name that is not empty, or leave it out                                                                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot count "m": @Counted is on a static method, which is never woven`                                                       | Move `@Counted(...)` to a public instance method                                                                                                                                                                                                                                                  |
+| `ErrInvalidDecorator`: `Cannot count "m": "1st" is not a counter name`                                                                                | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot count "m": it already carries @Counted`                                                                                | Keep one `@Counted(...)` on the method                                                                                                                                                                                                                                                            |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": @InFlightCounted is on a static method, which is never woven`                        | Move `@InFlightCounted(...)` to a public instance method                                                                                                                                                                                                                                          |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": "1st" is not a counter name`                                                         | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot count the in-flight calls of "m": it already carries @InFlightCounted`                                                 | Keep one `@InFlightCounted(...)` on the method                                                                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot time "m": @Timed is on a static method, which is never woven`                                                          | Move `@Timed(...)` to a public instance method                                                                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot time "m": "1st" is not a histogram name`                                                                               | Start the name with a letter; use letters, digits, `_`, `.`, `-` and `/`, up to 255 characters                                                                                                                                                                                                    |
+| `ErrInvalidDecorator`: `Cannot time "m": durationBuckets takes finite, non-negative boundaries ...`                                                   | Pass finite, non-negative durations in ascending order                                                                                                                                                                                                                                            |
+| `ErrInvalidDecorator`: `Cannot time "m": it already carries @Timed`                                                                                   | Keep one `@Timed(...)` on the method                                                                                                                                                                                                                                                              |

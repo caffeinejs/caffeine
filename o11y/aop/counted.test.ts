@@ -23,7 +23,7 @@ describe('@Counted', () => {
     container.bind(cls, t => t.toSelf())
     app = createApplication({ container, logger: false }).install(
       O11y(o => {
-        h.register(o.contextManager)
+        h.register()
         configure(o)
       }),
     )

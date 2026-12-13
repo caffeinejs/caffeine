@@ -1,6 +1,5 @@
 import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { metrics, trace } from '@opentelemetry/api'
-import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { telemetryHarness, type TelemetryHarness } from './otel.testkit.js'
@@ -41,7 +40,7 @@ describe('Telemetry', () => {
   })
 
   it("traceID() is the active span's trace id", () => {
-    h.register(new AsyncLocalStorageContextManager().enable())
+    h.register()
     const telemetry = new Telemetry(h.tracerProvider)
 
     const [seen, expected] = telemetry.tracer('t').startActiveSpan('s', span => {

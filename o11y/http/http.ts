@@ -1,4 +1,5 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
+import { contextKey, ContextStorage, type ExecutionContext } from '@caffeinejs/di'
 import {
   ErrConfiguration,
   RouteOptions,
@@ -13,6 +14,7 @@ import { formatDuration, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import {
   context as otelContext,
+  createContextKey,
   diag,
   isSpanContextValid,
   propagation,
@@ -29,11 +31,11 @@ import {
 } from '@opentelemetry/api'
 import { getRPCMetadata, isTracingSuppressed, RPCType } from '@opentelemetry/core'
 
-import { FrameContextManager, kAddAmbient, probeManager } from '../context_manager.js'
 import { ServerOwners } from '../server_owners.js'
 import {
   activeTraceID,
   ascendingBoundaries,
+  carriesContext,
   DURATION_BUCKETS,
   errorType,
   instrument,
@@ -51,8 +53,8 @@ declare module '@caffeinejs/http' {
   interface ContextVariableMap {
     /** Written by `o11y()`: what the registration recording this request measures it with. */
     [kRequestState]?: RequestState
-    /** Written by `o11y()` in `onContext`: the OpenTelemetry context active where the server was called. */
-    [kArrival]?: Context
+    /** Written by `o11y()`: the OpenTelemetry context the request runs in, recorded or not. */
+    [kRequestContext]?: Context
   }
 }
 
@@ -66,8 +68,13 @@ export interface TelemetryRouteConfig {
 
 const kPolicy: unique symbol = Symbol('caffeine.o11y.http.policy')
 const kRequestState: unique symbol = Symbol('caffeine.o11y.http.request')
-const kArrival: unique symbol = Symbol('caffeine.o11y.http.arrival')
 const kBuild: unique symbol = Symbol('caffeine.o11y.http.build')
+const kRequestContext: unique symbol = Symbol('caffeine.o11y.http.context')
+/** In the OpenTelemetry context of a request, and so in each one derived from it: what tells that request from others. */
+const kRequestMark = createContextKey('caffeine.o11y.http.request')
+/** In each frame of a request: the context it runs in. The server empties the request from its frames, not this. */
+const kFrameContext = contextKey<Context>('@caffeinejs/o11y:context')
+const kUnwrap: unique symbol = Symbol('caffeine.o11y.http.unwrap')
 const METHODS: ReadonlySet<string> = new Set([
   'CONNECT',
   'DELETE',
@@ -81,8 +88,6 @@ const METHODS: ReadonlySet<string> = new Set([
   'TRACE',
 ])
 const MEMBERS: ReadonlySet<string> = new Set(['tracing', 'metrics'])
-const PASS_TO_SDK =
-  'Pass it to the SDK: new NodeSDK({ contextManager: o.contextManager }) inside O11y((o) => o.sdk(...))'
 const TURN_OFF = 'Turn request tracing off with o11y(o => o.tracing(false))'
 
 const HEADERS: TextMapGetter<IRequest> = {
@@ -112,7 +117,6 @@ interface RequestState {
   /** The route template with the base path; `undefined` for a request no route matched. */
   readonly route: string | undefined
   span: Span | undefined
-  context: Context | undefined
   error: Error | undefined
   /** The SDK's instrumentation started this request's server span and records its duration. */
   readonly sdkServer: boolean
@@ -196,6 +200,98 @@ function guarded<T>(point: string, fn: (ctx: IContext, arg: T) => void): (ctx: I
   }
 }
 
+// Entering a frame of a request also makes that request's OpenTelemetry context the active one, through whichever context
+// manager is registered. A context that derives from it, such as a nested span's, stays active. The frame alone does not
+// tell: an SDK instrumentation runs the events of the response in its own context, whatever the frame. Returns what stops
+// it: the storage may outlive the application.
+function traceFrames(storage: ContextStorage, contextOf: (frame: ExecutionContext) => Context | undefined): () => void {
+  const before = Object.getOwnPropertyDescriptor(storage, 'run')
+  const enter = storage.run.bind(storage) as <A extends unknown[], R>(
+    frame: ExecutionContext | undefined,
+    fn: (...args: A) => R,
+    ...args: A
+  ) => R
+  let contextIn: typeof contextOf | undefined = contextOf
+
+  // An `AsyncLocalStorage` hands its callback the arguments after it, and its `exit()` enters no frame.
+  const traced = <A extends unknown[], R>(
+    frame: ExecutionContext | undefined,
+    fn: (...args: A) => R,
+    ...args: A
+  ): R => {
+    const held = frame?.get(kFrameContext)
+    const own = held ?? (frame === undefined ? undefined : contextIn?.(frame))
+    const entering = own === undefined || held !== undefined ? frame : frame?.with(kFrameContext, own)
+    const run = (): R => enter(entering, fn, ...args)
+    if (own === undefined || derivesFrom(own)) {
+      return run()
+    }
+
+    let entered = false
+    try {
+      return otelContext.with(own, () => {
+        entered = true
+        return run()
+      })
+    } catch (error) {
+      if (entered) {
+        throw error
+      }
+      // A context manager that fails before it runs the work costs the context, never the work.
+      report('context', error)
+      return run()
+    }
+  }
+  // Removes this wrapper, once it is stopped and the outermost one. Whether it did.
+  const unwrap = (): boolean => {
+    if (contextIn !== undefined) {
+      return false
+    }
+    if (before === undefined) {
+      Reflect.deleteProperty(storage, 'run')
+    } else {
+      Object.defineProperty(storage, 'run', before)
+    }
+    return true
+  }
+  storage.run = Object.assign(traced, { [kUnwrap]: unwrap })
+
+  return () => {
+    contextIn = undefined
+    // Registrations stop in any order: the last one also removes those it wraps.
+    const wrapped = storage as { readonly run: { readonly [kUnwrap]?: () => boolean } }
+    while (wrapped.run[kUnwrap]?.() === true) {
+      // Each turn removes one.
+    }
+  }
+}
+
+// Whether the active context is `own` or derives from it. One that cannot be read is replaced.
+function derivesFrom(own: Context): boolean {
+  try {
+    return otelContext.active().getValue(kRequestMark) === own.getValue(kRequestMark)
+  } catch {
+    return false
+  }
+}
+
+// Makes `active` the context `ctx` runs in, told from every other request's.
+function runsIn(ctx: IContext, active: Context): Context {
+  const own = active.setValue(kRequestMark, {})
+  ctx.vars.set(kRequestContext, own)
+  return own
+}
+
+// A context manager that fails to give the active context costs the context, never the request.
+function activeContext(point: string): Context {
+  try {
+    return otelContext.active()
+  } catch (error) {
+    report(point, error)
+    return ROOT_CONTEXT
+  }
+}
+
 /** What a request arrived with, as an SDK instrumentation of the runtime's server left it. */
 interface Arrival {
   /** The OpenTelemetry context active where the server was called. */
@@ -212,7 +308,7 @@ interface Arrival {
 // active on arrival is that instrumentation's for this request. Its suppression wins. The instrumentation takes the
 // route, when there is one.
 function arrivalOf(ctx: IContext, route: string | undefined): Arrival {
-  const context = ctx.vars[kArrival] ?? ROOT_CONTEXT
+  const context = activeContext('onContext')
   if (ctx.platform.name !== 'node') {
     return { context, sdkServer: false, continued: false, kind: SpanKind.SERVER }
   }
@@ -277,10 +373,8 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   }
 
   const telemetry = context.container.get(Telemetry)
-  const manager = context.container.get(FrameContextManager)
   const owners = context.container.get(ServerOwners)
   const key = context.server.contextKey
-  // Read here: a hook that captured `context` would keep the whole application reachable from the context manager.
   const serverName = context.server.name
   const tracer = telemetry.tracer(SCOPE)
   const options: MetricOptions = {
@@ -303,14 +397,8 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   }
   const recordsOwn = own.tracing || own.metrics
 
-  // The server span is the active context of every continuation its request's frame carries.
-  manager[kAddAmbient](frame => {
-    const ctx = frame.get(key)
-    return ctx === undefined ? undefined : stateIn(ctx)?.context
-  })
-
-  // A registered manager that carries the probe while the feature's does not see it is another manager. With none
-  // registered the API carries nothing: that passes only while nothing records, as a `ProxyTracer` does not.
+  // With no context manager registered the API carries nothing: that passes only while nothing records, as a
+  // `ProxyTracer` does not.
   let checked = false
   const requireManager = (): void => {
     if (checked) {
@@ -318,19 +406,10 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
     }
     checked = true
 
-    const { carried, ours } = probeManager(manager)
-    if (carried && !ours) {
-      throw refusal(
-        "Cannot trace HTTP requests: the OpenTelemetry context manager in use is not the O11y feature's",
-        PASS_TO_SDK,
-        TURN_OFF,
-      )
-    }
-    if (!carried && !(tracer instanceof ProxyTracer)) {
+    if (!carriesContext() && !(tracer instanceof ProxyTracer)) {
       throw refusal(
         "Cannot trace HTTP requests: no OpenTelemetry context manager is registered, so a request's span is not the active one in its handler",
-        PASS_TO_SDK,
-        'With providers you built, register it: context.setGlobalContextManager(o.contextManager)',
+        'Register one before the application starts: context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable()), from @opentelemetry/context-async-hooks',
         TURN_OFF,
       )
     }
@@ -367,7 +446,7 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   const ownPolicy: RoutePolicy = { ...own, route: undefined, owner }
   const policyOf = (ctx: IContext): RoutePolicy => ctx.options[kPolicy] ?? ownPolicy
 
-  const begin = (ctx: IContext, policy: RoutePolicy): RequestState => {
+  const begin = (ctx: IContext, policy: RoutePolicy): void => {
     const sent = ctx.req.method
     const method = METHODS.has(sent) ? sent : '_OTHER'
     // A request that came without the base path has `''` there, so the route agrees with `url.path`.
@@ -380,7 +459,6 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
       method,
       route,
       span: undefined,
-      context: undefined,
       error: undefined,
       sdkServer: arrival.sdkServer,
     }
@@ -410,38 +488,31 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
         },
         parent,
       )
-      state.context = trace.setSpan(parent, state.span)
-    } else if (arrival.continued) {
-      // A route that traces nothing still runs its handler under the SDK's span, or its suppression.
-      state.context = arrival.context
+      runsIn(ctx, trace.setSpan(parent, state.span))
+    } else {
+      runsIn(ctx, arrival.context)
     }
-
-    // The state lives as long as the request: work of the request reads its trace until the request is released.
-    return state
   }
 
-  // A request refused before its hooks ran skips `onRequest` and reaches `onError` first, which begins it.
-  const stateOf = (ctx: IContext): RequestState | undefined => {
+  // A request this registration does not record has no state.
+  const beginOwned = (ctx: IContext): void => {
     const policy = policyOf(ctx)
     if (policy.owner !== owner) {
-      return undefined
+      return
     }
     // A request no route matched has no route to elect its owner: the first registration on the server owns it, as it
     // would a route, even when it records nothing.
     if (policy === ownPolicy && !owners.claim(serverName, owner)) {
-      return undefined
+      return
     }
-    if (!policy.tracing && !policy.metrics) {
-      return undefined
+    if (policy.tracing || policy.metrics) {
+      begin(ctx, policy)
     }
-    return stateIn(ctx) ?? begin(ctx, policy)
   }
 
   // Both signals cover the same interval, taken before either is recorded, and neither one's failure costs the other.
-  // An aborted request may end before its `onRequest` began it. Its state comes first: the SDK discards a negative
-  // duration.
   const finish = (ctx: IContext, aborted: boolean): void => {
-    const state = aborted ? stateOf(ctx) : stateIn(ctx)
+    const state = stateIn(ctx)
     if (state === undefined) {
       return
     }
@@ -513,26 +584,20 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
   const done = guarded('onResponse', (ctx: IContext) => finish(ctx, false))
   const gone = guarded('onRequestAborted', (ctx: IContext) => finish(ctx, true))
 
-  // Before the request's frame opens: the context active where the server was called, such as the SDK's span. Only for
-  // a request this registration records.
-  context.server.onContext(
-    guarded('onContext', (ctx: IContext) => {
-      const policy = policyOf(ctx)
-      if (policy.owner === owner && (policy.tracing || policy.metrics)) {
-        ctx.vars.set(kArrival, otelContext.active())
-      }
-    }),
-  )
-  // Server-wide whatever the settings: the span starts ahead of the guards, and a request refused before its hooks ran
-  // begins in `onError`.
-  context.server.onRequest(
-    guarded('onRequest', (ctx: IContext) => {
-      stateOf(ctx)
-    }),
-  )
+  // The server span is the active context of everything that runs in its request's frame. A request nothing traces keeps
+  // the context it arrived in: the one active as its frame is first entered.
+  const stopTracing = traceFrames(context.container.get(ContextStorage), frame => {
+    const ctx = frame.get(key)
+    return ctx === undefined ? undefined : (ctx.vars[kRequestContext] ?? runsIn(ctx, activeContext('context')))
+  })
+  context.server.onClose(stopTracing)
+
+  // Before the request's frame opens, so all of the request runs under its span: guards, other plugins' hooks, and the
+  // error handlers of a request refused before its hooks ran. Server-wide whatever the settings.
+  context.server.onContext(guarded('onContext', beginOwned))
   context.server.onError(
     guarded('onError', (ctx: IContext, err: Error) => {
-      const state = stateOf(ctx)
+      const state = stateIn(ctx)
       if (state !== undefined) {
         state.error = err
       }
@@ -562,23 +627,21 @@ function register({ own, durationBuckets }: HTTPSettings, context: HTTPSetupCont
  * measurement cover the same interval when both are this plugin's. The measurement carries the method, the
  * route, the scheme and the status. The query string, headers and bodies are never recorded.
  *
- * The span is the active one inside the handler, in everything it awaits, and in all work the request started until its
- * answer has gone and every `ctx.server.waitUntil(...)` task has settled. Work still running after that starts a new
- * trace, unless it made a span context active itself. An incoming trace context is continued through the propagator
+ * The span is the active one in the whole request, from `onRequest` on, the hooks of plugins registered before this one
+ * included, and in all work the request started, after its answer has gone too. An incoming trace context is continued through the propagator
  * the SDK registered. A context active where the server was called, such as around `app.request()` or where it started
- * listening, is not: only an SDK instrumentation's server span is. A 5xx sets status `ERROR`, records `error.type`
- * and the error thrown; a 4xx does not. A traced answer carries a `traceresponse` header.
+ * listening, is not: only an SDK instrumentation's server span is. A route that is not traced runs in whatever context was active there. A 5xx sets status `ERROR`, records `error.type` and the error thrown; a 4xx does not.
+ * A traced answer carries a `traceresponse` header.
  *
  * A request aborted before its answer left whole is recorded with `error.type` `aborted`, and with the status only when
  * it had been answered; its span status stays unset.
  *
  * On a server it also covers requests no route matched. Each listener needs its own `.use(o11y())`. Of two over one
- * route, or two on one server for a request no route matched, the first registered records it. Register it first, so
- * the span covers the plugins after it.
+ * route, or two on one server for a request no route matched, the first registered records it.
  *
  * @throws ErrFeatureNotInstalled at start-up without the `O11y` feature.
- * @throws ErrConfiguration at start-up when tracing is on and another context manager is registered, or none is while a
- * tracer provider records, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
+ * @throws ErrConfiguration at start-up when tracing is on and a tracer provider records while no OpenTelemetry context
+ * manager is registered, for a route whose `telemetry` setting is not one, and for `durationBuckets(...)` it refuses.
  */
 export function o11y<C = unknown>(configure?: HTTPPluginConfigurer<O11yHTTPBuilder, C>): HTTPPlugin<C> {
   return context => {

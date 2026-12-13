@@ -7,7 +7,6 @@ import { O11y, type TelemetrySDK } from '@caffeinejs/o11y'
 import { o11y } from '@caffeinejs/o11y/http'
 import { Resilience } from '@caffeinejs/resilience/aop'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import type { ContextManager } from '@opentelemetry/api'
 
 import { type Config, configuration, WIN_NOTICE } from './app.config.js'
 import { createLogger } from './app.log.js'
@@ -21,7 +20,7 @@ export interface BuildAppOptions {
   /** The configuration to start with. Tests add a source of their own, which lists the fake DSPs they start. */
   config?: ConfigDefinition<Config>
   /** The SDK to run on instead of the configured one. Tests pass one that exports in memory. */
-  telemetry?: (contextManager: ContextManager) => TelemetrySDK
+  telemetry?: () => TelemetrySDK
 }
 
 /**
@@ -52,9 +51,9 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(
         O11y((o, { config }) => {
           if (options.telemetry !== undefined) {
-            o.sdk(options.telemetry(o.contextManager)).manageLifecycle()
+            o.sdk(options.telemetry()).manageLifecycle()
           } else if (config.telemetry.enabled) {
-            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager)).manageLifecycle()
+            o.sdk(createTelemetrySDK(config.telemetry)).manageLifecycle()
           }
         }),
       )

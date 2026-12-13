@@ -1,5 +1,4 @@
 import { Second } from '@caffeinejs/std/duration'
-import type { ContextManager } from '@opentelemetry/api'
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
@@ -18,10 +17,9 @@ function signalURL(endpoint: string, path: string): string {
  * The OpenTelemetry SDK the application runs on: traces and metrics as OTLP over HTTP, to the collector the
  * configuration names. It exports no logs.
  */
-export function createTelemetrySDK(config: Config['telemetry'], contextManager: ContextManager): NodeSDK {
+export function createTelemetrySDK(config: Config['telemetry']): NodeSDK {
   return new NodeSDK({
     serviceName: config.serviceName,
-    contextManager,
     spanProcessors: [
       new BatchSpanProcessor({
         exporter: new OTLPTraceExporter({ url: signalURL(config.endpoint, 'v1/traces') }),

@@ -21,7 +21,6 @@ import { o11y, traceCorrelationID } from '@caffeinejs/o11y/http'
 import { OpenAPI, openapi } from '@caffeinejs/openapi'
 import { staticFiles } from '@caffeinejs/static'
 import { Second } from '@caffeinejs/std/duration'
-import type { ContextManager } from '@opentelemetry/api'
 
 import { GITHUB_SESSION_COOKIE, GITHUB_STATE_COOKIE, configuration } from './app.config.js'
 import { createLogger } from './app.log.js'
@@ -38,7 +37,7 @@ export interface BuildAppOptions {
   /** The application logger, or `false` for a silent one. Tests pass `false`. */
   logger?: Logger | false
   /** The SDK to run on instead of the configured one. Tests pass one that exports in memory. */
-  telemetry?: (contextManager: ContextManager) => TelemetrySDK
+  telemetry?: () => TelemetrySDK
 }
 
 /**
@@ -88,9 +87,9 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(
         O11y((o, { config }) => {
           if (options.telemetry !== undefined) {
-            o.sdk(options.telemetry(o.contextManager)).manageLifecycle()
+            o.sdk(options.telemetry()).manageLifecycle()
           } else if (config.telemetry.enabled) {
-            o.sdk(createTelemetrySDK(config.telemetry, o.contextManager)).manageLifecycle()
+            o.sdk(createTelemetrySDK(config.telemetry)).manageLifecycle()
           }
         }),
       )

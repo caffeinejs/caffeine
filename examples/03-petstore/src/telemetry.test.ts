@@ -108,7 +108,7 @@ function petstore(latch: SpanProcessor, reader: PeriodicExportingMetricReader): 
 
   return buildApp(container, {
     logger: false,
-    telemetry: contextManager => new NodeSDK({ contextManager, spanProcessors: [latch], metricReaders: [reader] }),
+    telemetry: () => new NodeSDK({ spanProcessors: [latch], metricReaders: [reader] }),
   })
 }
 

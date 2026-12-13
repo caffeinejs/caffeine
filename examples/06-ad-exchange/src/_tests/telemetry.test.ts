@@ -33,9 +33,8 @@ async function start(): Promise<{ a: FakeDSP; b: FakeDSP; running: Exchange }> {
       { id: 'dsp-b', dsp: b },
     ],
     {},
-    contextManager =>
+    () =>
       new NodeSDK({
-        contextManager,
         metricReaders: [reader],
         spanProcessors: [processor],
         logRecordProcessors: [],
