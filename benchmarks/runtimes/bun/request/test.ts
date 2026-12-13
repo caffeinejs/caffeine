@@ -37,10 +37,23 @@ const servers: ServerConfig[] = [
     port: 3021,
   },
   {
+    name: 'hono (AsyncLocalStorage)',
+    cmd: 'bun',
+    args: [resolve(__dirname, 'hono-async-local-storage', 'hono.ts')],
+    port: 3037,
+  },
+  {
     name: 'nestjs',
     cmd: 'bun',
     args: [resolve(benchmarksRoot, 'dist', 'request', 'nestjs', 'nestjs.js')],
     port: 3022,
+    requiresBuild: true,
+  },
+  {
+    name: 'nestjs (request scoped)',
+    cmd: 'bun',
+    args: [resolve(benchmarksRoot, 'dist', 'request', 'nestjs-request-scope', 'nestjs.js')],
+    port: 3029,
     requiresBuild: true,
   },
   {
@@ -55,6 +68,12 @@ const servers: ServerConfig[] = [
     cmd: 'bun',
     args: [resolve(__dirname, 'elysia', 'elysia.ts')],
     port: 3024,
+  },
+  {
+    name: 'elysia (AsyncLocalStorage)',
+    cmd: 'bun',
+    args: [resolve(__dirname, 'elysia-async-local-storage', 'elysia.ts')],
+    port: 3039,
   },
 ]
 

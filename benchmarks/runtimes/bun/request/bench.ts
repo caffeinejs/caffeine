@@ -21,9 +21,27 @@ const servers: ServerConfig[] = [
     args: [resolve(benchmarksRoot, 'request', 'fastify-request-context', 'fastify.ts')],
   },
   { name: 'hono', cmd: 'bun', port: 3021, args: [resolve(__dirname, 'hono', 'hono.ts')] },
+  {
+    name: 'hono (AsyncLocalStorage)',
+    cmd: 'bun',
+    port: 3037,
+    args: [resolve(__dirname, 'hono-async-local-storage', 'hono.ts')],
+  },
   { name: 'nestjs', cmd: 'bun', port: 3022, ...built('request', 'nestjs', 'nestjs.js') },
+  {
+    name: 'nestjs (request scoped)',
+    cmd: 'bun',
+    port: 3029,
+    ...built('request', 'nestjs-request-scope', 'nestjs.js'),
+  },
   { name: 'caffeine', cmd: 'bun', port: 3023, ...built('runtimes', 'bun', 'request', 'caffeine', 'caffeine.js') },
   { name: 'elysia', cmd: 'bun', port: 3024, args: [resolve(__dirname, 'elysia', 'elysia.ts')] },
+  {
+    name: 'elysia (AsyncLocalStorage)',
+    cmd: 'bun',
+    port: 3039,
+    args: [resolve(__dirname, 'elysia-async-local-storage', 'elysia.ts')],
+  },
 ]
 
 try {

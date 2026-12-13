@@ -82,6 +82,11 @@ A fixture added to a load benchmark does the same work as its neighbours: the sa
 response schema, the same hooks. `npm run test:fixtures -w @caffeinejs/benchmarks` checks that each one answers
 correctly; CI runs it before any benchmark.
 
+In `request` and `request:bun`, an `(AsyncLocalStorage)` row does the work of its plain row and also keeps the request
+id in AsyncLocalStorage, where the handler reads it back. Caffeine has no such row because every request it serves
+already runs in AsyncLocalStorage. NestJS has a `request scoped` row instead: it builds the controller and one
+dependency on every request, and uses no AsyncLocalStorage of its own.
+
 In `caching`, the three caches are not the same work by design: NestJS's interceptor stores the handler's return
 value and serializes it again on every hit, with no `Cache-Control`, `ETag` or `Age`; Caffeine stores the
 serialized bytes and replays them with those headers; Hono's middleware stores the whole response in the Web

@@ -14,6 +14,7 @@ const servers: ServerConfig[] = [
   { name: 'fastify', port: 3020, ...built('fastify', 'fastify.js') },
   { name: 'fastify (AsyncLocalStorage)', port: 3036, ...built('fastify-request-context', 'fastify.js') },
   { name: 'hono', port: 3021, ...built('hono', 'hono.js') },
+  { name: 'hono (AsyncLocalStorage)', port: 3037, ...built('hono-async-local-storage', 'hono.js') },
   { name: 'nestjs (fastify)', port: 3022, ...built('nestjs', 'nestjs.js') },
   { name: 'nestjs (express)', port: 3028, ...built('nestjs-express', 'nestjs.js') },
   { name: 'nestjs (node)', port: 3019, ...built('nestjs-node', 'nestjs.js') },
@@ -21,9 +22,11 @@ const servers: ServerConfig[] = [
   { name: 'nestjs (fastify, resilience)', port: 3034, ...built('nestjs-resilience', 'nestjs.js') },
   { name: 'nestjs (node, observe)', port: 3035, ...built('nestjs-observe', 'nestjs.js') },
   { name: 'express', port: 3027, ...built('express', 'express.js') },
+  { name: 'express (AsyncLocalStorage)', port: 3038, ...built('express-async-local-storage', 'express.js') },
   { name: 'caffeine', port: 3023, ...built('caffeine', 'caffeine.js') },
   { name: 'caffeine (router)', port: 3026, ...built('caffeine-router', 'caffeine.js') },
   { name: 'elysia', port: 3024, ...built('elysia', 'elysia.js') },
+  { name: 'elysia (AsyncLocalStorage)', port: 3039, ...built('elysia-async-local-storage', 'elysia.js') },
 ]
 
 await runLoadBenchmark({

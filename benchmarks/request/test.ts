@@ -39,6 +39,13 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
+    name: 'hono (AsyncLocalStorage)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'hono-async-local-storage', 'hono.js')],
+    port: 3037,
+    requiresBuild: true,
+  },
+  {
     name: 'nestjs (fastify)',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'nestjs', 'nestjs.js')],
@@ -88,6 +95,13 @@ const servers: ServerConfig[] = [
     requiresBuild: true,
   },
   {
+    name: 'express (AsyncLocalStorage)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'express-async-local-storage', 'express.js')],
+    port: 3038,
+    requiresBuild: true,
+  },
+  {
     name: 'caffeine',
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'caffeine', 'caffeine.js')],
@@ -106,6 +120,13 @@ const servers: ServerConfig[] = [
     cmd: 'node',
     args: [resolve(__dirname, '..', 'dist', 'request', 'elysia', 'elysia.js')],
     port: 3024,
+    requiresBuild: true,
+  },
+  {
+    name: 'elysia (AsyncLocalStorage)',
+    cmd: 'node',
+    args: [resolve(__dirname, '..', 'dist', 'request', 'elysia-async-local-storage', 'elysia.js')],
+    port: 3039,
     requiresBuild: true,
   },
 ]
