@@ -155,8 +155,14 @@ export class BunHostedServer implements HostedServer<BunServer | undefined, BunL
 
   async teardown(): Promise<void> {
     try {
-      // The engine first: it answers 503 from now on, and resolves once what is in flight has been answered.
-      await Promise.all([this.#inProcess.teardown(), this.#server?.stop(false)])
+      // The engine first: it answers as `return503OnClosing` says from now on, and resolves once what is in flight has
+      // been answered.
+      const outcomes = await Promise.allSettled([this.#inProcess.teardown(), this.#server?.stop(false)])
+      // A failure is reported only once both are over: until then the budget can still cut what is open.
+      const failed = outcomes.find(outcome => outcome.status === 'rejected')
+      if (failed !== undefined) {
+        throw failed.reason
+      }
     } finally {
       this.#stopped = true
     }

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { connect, type Socket } from 'node:net'
 
 import { CaffeineIoC, ContextStorage, ExecutionContext, type Ctor } from '@caffeinejs/di'
@@ -11,6 +12,7 @@ import {
   OnResponse,
   Router,
   type AnyRouter,
+  type ContextPlatform,
   type HTTPPluginConfigurer,
   type WebApplication,
 } from '@caffeinejs/http'
@@ -22,17 +24,20 @@ import {
   DiagLogLevel,
   metrics,
   propagation,
+  ROOT_CONTEXT,
   SpanKind,
   SpanStatusCode,
   trace,
+  type ContextManager,
   type DiagLogger,
   type Tracer,
   type TracerProvider,
 } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-import { hrTimeToMilliseconds } from '@opentelemetry/core'
+import { hrTimeToMilliseconds, RPCType, setRPCMetadata } from '@opentelemetry/core'
+import { HttpInstrumentation, type HttpInstrumentationConfig } from '@opentelemetry/instrumentation-http'
 import { TracerProvider as SDKTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { O11y, type O11yConfigurer } from '../o11y.js'
 import { telemetryHarness, type TelemetryHarness } from '../otel.testkit.js'
@@ -1629,6 +1634,57 @@ describe('o11y()', () => {
     }
   })
 
+  // Capturing what was active on arrival is instrumentation too: its failure costs the capture, never the request.
+  it('answers the request and still measures it when reading the arrival context throws', async () => {
+    const logger: DiagLogger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn(), verbose: vi.fn() }
+    diag.setLogger(logger, DiagLogLevel.ERROR)
+    const throwing: ContextManager = {
+      active: () => {
+        throw new Error('context down')
+      },
+      with: (_ctx, fn, thisArg, ...args) => fn.apply(thisArg, args),
+      bind: (_ctx, target) => target,
+      enable() {
+        return this
+      },
+      disable() {
+        return this
+      },
+    }
+    const { left, resolve } = leaving()
+
+    try {
+      const booted = build({
+        feature: o => {
+          context.setGlobalContextManager(throwing)
+          o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+        },
+        plugin: o => {
+          o.tracing(false)
+        },
+        routers: [
+          new Router('/x')
+            .get('/')
+            .onResponse(resolve)
+            .handler(() => 'body'),
+        ],
+      })
+      await booted.bootstrap()
+
+      const res = await booted.request('/x')
+      await left.promise
+
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('body')
+      expect(logger.error).toHaveBeenCalledTimes(1)
+      expect((await h.points('http.server.request.duration')).length).toBe(1)
+    } finally {
+      diag.disable()
+      // Closing the application reads the context API too.
+      context.disable()
+    }
+  })
+
   it('records the status an onSend hook set, once the answer has left', async () => {
     const booted = build({
       routers: [
@@ -1646,5 +1702,434 @@ describe('o11y()', () => {
 
     const [span] = await h.spans(1)
     expect(span?.attributes['http.response.status_code']).toBe(202)
+  })
+
+  describe('beside the SDK HTTP instrumentation', () => {
+    const O11Y_SCOPE = '@caffeinejs/o11y'
+    const DURATION = 'http.server.request.duration'
+    // One instance for the file: `require-in-the-middle` hands `node:http` to the first instance only.
+    let inst: HttpInstrumentation
+
+    beforeAll(() => {
+      inst = new HttpInstrumentation({ enabled: false })
+      inst.enable()
+      createRequire(import.meta.url)('node:http')
+      inst.disable()
+    })
+
+    function instrument(config: HttpInstrumentationConfig = {}): void {
+      inst.setConfig({ ...config, enabled: false })
+      inst.setTracerProvider(h.tracerProvider)
+      inst.setMeterProvider(h.meterProvider)
+      inst.enable()
+      onTestFinished(() => inst.disable())
+    }
+
+    // Resolves once the SDK has recorded the request: a listener added after the SDK's runs after it.
+    function sdkDone(): { customize: (a: TestApp) => TestApp; done: Promise<void> } {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      let armed = false
+      const arm = (platform: ContextPlatform): void => {
+        if (!armed && platform.name === 'node') {
+          armed = true
+          platform.outgoing.on('close', () => resolve())
+        }
+      }
+      return {
+        customize: a => a.onRequest(ctx => arm(ctx.platform)).onError(ctx => arm(ctx.platform)) as TestApp,
+        done: promise,
+      }
+    }
+
+    async function send(booted: TestApp, path: string, headers?: Record<string, string>): Promise<Response> {
+      const { address } = await booted.run({ host: '127.0.0.1', port: 0 })
+      const res = await fetch(`http://127.0.0.1:${address.port}${path}`, { headers })
+      await res.text()
+      return res
+    }
+
+    const ours = (spans: readonly ReadableSpan[]): ReadableSpan | undefined =>
+      spans.find(span => span.instrumentationScope.name === O11Y_SCOPE)
+    const theirs = (spans: readonly ReadableSpan[]): ReadableSpan | undefined =>
+      spans.find(span => span.instrumentationScope.name !== O11Y_SCOPE && span.kind === SpanKind.SERVER)
+
+    it('makes its span an INTERNAL child of the SDK server span, in one trace, named in traceresponse', async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      const res = await send(booted, '/pets/7')
+
+      const spans = await h.spans(2)
+      expect(spans.filter(span => span.kind === SpanKind.SERVER)).toHaveLength(1)
+      const server = theirs(spans)
+      const own = ours(spans)
+      expect(own?.kind).toBe(SpanKind.INTERNAL)
+      expect(own?.parentSpanContext?.spanId).toBe(server?.spanContext().spanId)
+      expect(own?.spanContext().traceId).toBe(server?.spanContext().traceId)
+      expect(res.headers.get('traceresponse')).toBe(`00-${own?.spanContext().traceId}-${own?.spanContext().spanId}-01`)
+    })
+
+    it('names and routes the SDK server span', async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      await send(booted, '/pets/7')
+      await sdk.done
+
+      const server = theirs(await h.spans(2))
+      expect(server?.name).toBe('GET /pets/:id')
+      expect(server?.attributes['http.route']).toBe('/pets/:id')
+    })
+
+    it("leaves the request's duration to the SDK, routed", async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      await send(booted, '/pets/7')
+      await sdk.done
+      await h.spans(2)
+
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['http.route']).toBe('/pets/:id')
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    it('leaves the SDK server span unrouted for a request no route matched, and still cooperates', async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      const res = await send(booted, '/missing')
+      await sdk.done
+
+      expect(res.status).toBe(404)
+      const spans = await h.spans(2)
+      const server = theirs(spans)
+      expect(server?.name).toBe('GET')
+      expect(server?.attributes['http.route']).toBe(undefined)
+      expect(ours(spans)?.kind).toBe(SpanKind.INTERNAL)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    it('makes its span the active one in the handler', async () => {
+      instrument()
+      let tracer!: Tracer
+      const booted = build({
+        routers: [
+          new Router('/x').get('/', () => {
+            tracer.startActiveSpan('inner', s => s.end())
+            return 'ok'
+          }),
+        ],
+      })
+      await booted.bootstrap()
+      tracer = booted.container.get(Telemetry).tracer('t')
+
+      await send(booted, '/x')
+
+      const spans = await h.spans(3)
+      const inner = spans.find(span => span.name === 'inner')
+      expect(inner?.parentSpanContext?.spanId).toBe(ours(spans)?.spanContext().spanId)
+    })
+
+    it('traces nothing for a request the SDK ignores, and measures it', async () => {
+      instrument({ ignoreIncomingRequestHook: () => true })
+      const sdk = sdkDone()
+      const ended = Promise.withResolvers<void>()
+      const booted = build({
+        routers: [
+          new Router('/s')
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => 'ok'),
+        ],
+        customize: sdk.customize,
+      })
+
+      await send(booted, '/s')
+      await Promise.all([sdk.done, ended.promise])
+
+      expect(h.ended).toHaveLength(0)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe(undefined)
+    })
+
+    it('leaves the duration to the SDK beside another context manager, with tracing off', async () => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({
+        feature: o => {
+          o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+        },
+        plugin: o => {
+          o.tracing(false)
+        },
+        routers: [pets()],
+        customize: sdk.customize,
+      })
+
+      await send(booted, '/pets/7')
+      await sdk.done
+      await h.spans(1)
+
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['http.route']).toBe('/pets/:id')
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    it('keeps the SDK span active in the handler of a route that only measures', async () => {
+      instrument()
+      const sdk = sdkDone()
+      let tracer!: Tracer
+      const booted = build({
+        routers: [
+          new Router('/x').config({ telemetry: { tracing: false } }).get('/', () => {
+            tracer.startActiveSpan('inner', s => s.end())
+            return 'ok'
+          }),
+        ],
+        customize: sdk.customize,
+      })
+      await booted.bootstrap()
+      tracer = booted.container.get(Telemetry).tracer('t')
+
+      await send(booted, '/x')
+      await sdk.done
+
+      const spans = await h.spans(2)
+      const inner = spans.find(span => span.name === 'inner')
+      expect(inner?.parentSpanContext?.spanId).toBe(theirs(spans)?.spanContext().spanId)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    it('keeps tracing suppressed in the handler of a route that only measures, for a request the SDK ignores', async () => {
+      instrument({ ignoreIncomingRequestHook: () => true })
+      const sdk = sdkDone()
+      const ended = Promise.withResolvers<void>()
+      let tracer!: Tracer
+      const booted = build({
+        routers: [
+          new Router('/x')
+            .config({ telemetry: { tracing: false } })
+            .get('/')
+            .onRequestEnd(() => ended.resolve())
+            .handler(() => {
+              tracer.startActiveSpan('inner', s => s.end())
+              return 'ok'
+            }),
+        ],
+        customize: sdk.customize,
+      })
+      await booted.bootstrap()
+      tracer = booted.container.get(Telemetry).tracer('t')
+
+      await send(booted, '/x')
+      await Promise.all([sdk.done, ended.promise])
+
+      expect(h.ended).toHaveLength(0)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe(undefined)
+    })
+
+    it('records the server span itself when the SDK requires a parent and the request brings none', async () => {
+      instrument({ requireParentforIncomingSpans: true })
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      await send(booted, '/pets/7')
+      await sdk.done
+
+      const [span] = await h.spans(1)
+      expect(span?.instrumentationScope.name).toBe(O11Y_SCOPE)
+      expect(span?.kind).toBe(SpanKind.SERVER)
+      expect(span?.parentSpanContext).toBe(undefined)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    it('records the server span as the remote parent child when the SDK requires a parent and reuses it', async () => {
+      instrument({ requireParentforIncomingSpans: true })
+      const sdk = sdkDone()
+      const booted = build({ routers: [pets()], customize: sdk.customize })
+
+      await send(booted, '/pets/7', { traceparent: TRACEPARENT })
+      await sdk.done
+
+      const [span] = await h.spans(1)
+      expect(span?.kind).toBe(SpanKind.SERVER)
+      expect(span?.spanContext().traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+      expect(span?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['network.protocol.version']).toBe('1.1')
+    })
+
+    // The hooks the server runs as the answer leaves re-enter the request's frame, whatever the SDK bound.
+    it('keeps its span active in an onResponse hook', async () => {
+      instrument()
+      let active: string | undefined
+      const booted = build({
+        routers: [pets()],
+        customize: a =>
+          a.onResponse(() => {
+            active = trace.getActiveSpan()?.spanContext().spanId
+          }) as TestApp,
+      })
+
+      await send(booted, '/pets/7')
+
+      const spans = await h.spans(2)
+      expect(active).toBe(ours(spans)?.spanContext().spanId)
+    })
+
+    // The other onContext hooks still run after one throws, so the capture an earlier hook's failure would skip is made.
+    it('cooperates when an onContext hook registered before it throws', async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({
+        routers: [pets()],
+        customize: a =>
+          sdk.customize(a).onContext(() => {
+            throw new Error('x')
+          }) as TestApp,
+      })
+
+      const res = await send(booted, '/pets/7')
+      await sdk.done
+
+      expect(res.status).toBe(500)
+      const spans = await h.spans(2)
+      expect(spans.filter(span => span.kind === SpanKind.SERVER)).toHaveLength(1)
+      expect(ours(spans)?.kind).toBe(SpanKind.INTERNAL)
+      expect(await h.points(DURATION)).toHaveLength(1)
+    })
+
+    it('leaves the SDK alone on a route that records nothing', async () => {
+      instrument()
+      const sdk = sdkDone()
+      const booted = build({
+        routers: [new Router('/x').config({ telemetry: false }).get('/', () => 'ok')],
+        customize: sdk.customize,
+      })
+
+      await send(booted, '/x')
+      await sdk.done
+      await h.spans(1)
+
+      expect(h.ended).toHaveLength(1)
+      expect(h.ended[0]?.name).toBe('GET')
+      expect(h.ended[0]?.attributes['http.route']).toBe(undefined)
+      const points = await h.points(DURATION)
+      expect(points).toHaveLength(1)
+      expect(points[0]?.attributes['http.route']).toBe(undefined)
+    })
+  })
+
+  // In-process requests never pass through the SDK: HTTP metadata around one belongs to someone else's request.
+  it('neither routes nor defers to HTTP metadata active around an in-process request', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+    const outer = h.tracerProvider.getTracer('sdk').startSpan('outer', { kind: SpanKind.SERVER })
+    const meta = { type: RPCType.HTTP, span: outer } as const
+
+    await context.with(setRPCMetadata(trace.setSpan(ROOT_CONTEXT, outer), meta), () => booted.request('/pets/7'))
+
+    const [span] = await h.spans(1)
+    expect(span?.kind).toBe(SpanKind.SERVER)
+    expect(span?.parentSpanContext).toBe(undefined)
+    expect((meta as { route?: string }).route).toBe(undefined)
+    expect(await h.points('http.server.request.duration')).toHaveLength(1)
+    outer.end()
+  })
+
+  // Only the HTTP metadata of the span active on arrival is an SDK's for that request.
+  it('defers to no HTTP metadata on a native request whose span is not the active one', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+    const sdk = h.tracerProvider.getTracer('sdk')
+    const described = sdk.startSpan('described', { kind: SpanKind.SERVER })
+    const active = sdk.startSpan('active')
+    const meta = { type: RPCType.HTTP, span: described } as const
+    let port = 0
+    await context.with(trace.setSpan(setRPCMetadata(ROOT_CONTEXT, meta), active), async () => {
+      port = (await booted.run({ host: '127.0.0.1', port: 0 })).address.port
+    })
+
+    await (await fetch(`http://127.0.0.1:${port}/pets/7`, { headers: { traceparent: TRACEPARENT } })).text()
+
+    const [span] = await h.spans(1)
+    expect(span?.kind).toBe(SpanKind.SERVER)
+    expect(span?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
+    expect((meta as { route?: string }).route).toBe(undefined)
+    expect(await h.points('http.server.request.duration')).toHaveLength(1)
+    described.end()
+    active.end()
+  })
+
+  // A listening server's requests arrive in the continuation it started listening in.
+  it('parents no request under a span the server started listening in, and continues an incoming traceparent', async () => {
+    const booted = build({ routers: [pets()] })
+    await booted.bootstrap()
+    const tracer = booted.container.get(Telemetry).tracer('t')
+    let port = 0
+    await tracer.startActiveSpan('boot', async s => {
+      port = (await booted.run({ host: '127.0.0.1', port: 0 })).address.port
+      s.end()
+    })
+
+    await (await fetch(`http://127.0.0.1:${port}/pets/1`)).text()
+    await (await fetch(`http://127.0.0.1:${port}/pets/2`, { headers: { traceparent: TRACEPARENT } })).text()
+
+    const spans = await h.spans(3)
+    const boot = spans.find(span => span.name === 'boot')
+    const plain = spans.find(span => span.attributes['url.path'] === '/pets/1')
+    const continued = spans.find(span => span.attributes['url.path'] === '/pets/2')
+    expect(plain?.parentSpanContext).toBe(undefined)
+    expect(plain?.spanContext().traceId).not.toBe(boot?.spanContext().traceId)
+    expect(continued?.parentSpanContext?.spanId).toBe('b7ad6b7169203331')
+  })
+
+  it("records only its router's routes when used on a router", async () => {
+    const ended = Promise.withResolvers<void>()
+    const booted = createWebApplication({
+      adapter: node(),
+      container: new CaffeineIoC({ decorators: false }),
+      logger: false,
+    })
+      .install(
+        O11y(o => {
+          h.register(o.contextManager)
+          o.tracerProvider(h.tracerProvider).meterProvider(h.meterProvider)
+        }),
+      )
+      .mount(
+        new Router('/a').use(o11y()).get('/x', () => 'a'),
+        new Router('/b')
+          .get('/x')
+          .onRequestEnd(() => ended.resolve())
+          .handler(() => 'b'),
+      ) as TestApp
+    app = booted
+    await booted.bootstrap()
+
+    await booted.request('/a/x')
+    await h.spans(1)
+    await booted.request('/b/x')
+    await ended.promise
+
+    expect(h.ended).toHaveLength(1)
   })
 })

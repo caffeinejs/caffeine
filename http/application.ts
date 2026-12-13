@@ -202,7 +202,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Sends `request` to the application's own server, as {@link IServer.request} describes. Bound to the application,
    * so it can be handed on alone.
    *
-   * While {@link close} drains, it is answered 503; once the server is torn down, it rejects.
+   * While {@link close} drains, it is answered 503, unless `return503OnClosing` is `false`; once the server is torn
+   * down, it rejects.
    *
    * @throws ErrApplicationNotReady before {@link ready} has built the server.
    * @throws ErrApplicationClosed once {@link close} has torn the server down.
@@ -255,8 +256,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   /**
    * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
    * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
-   * request hook covers every route the server serves, and a server hook runs at its point, `onRoute` once for each
-   * route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
+   * request hook covers every route the server serves, and a server hook runs at its point, `onContext` for every
+   * request as soon as its context exists, `onRoute` once for each route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
    * runs at its point, answers with `ctx.body(...)`, and fails by throwing.
    *
    * ```ts
@@ -339,6 +340,16 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    */
   onRoute(fn: HookFn<'onRoute', C>): this {
     return this.#hook('onRoute', fn)
+  }
+
+  /**
+   * Adds a synchronous hook to the application's own server that runs for every request as soon as its context exists,
+   * before guards and before its frame and request scope open. See {@link ServerHookMethods.onContext}.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onContext(fn: HookFn<'onContext', C>): this {
+    return this.#hook('onContext', fn)
   }
 
   /**

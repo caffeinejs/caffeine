@@ -55,7 +55,7 @@ describe('resolveNodeServerSettings', () => {
 
   it('names the Node application and its sections when refusing an unknown setting', () => {
     expect(() => resolveNodeServerSettings({ port: 3000 })).toThrow(
-      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, schemaCompiler, listen, http, https, http2 from ".server(...)"',
+      'Return only handlerTimeout, matcher, constraints, trustProxy, requestIDHeader, bodyLimit, return503OnClosing, schemaCompiler, listen, http, https, http2 from ".server(...)"',
     )
   })
 

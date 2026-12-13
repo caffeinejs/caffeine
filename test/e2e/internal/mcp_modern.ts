@@ -1,5 +1,5 @@
 import { type IContext, Router, SSE } from '@caffeinejs/http'
-import { Millisecond } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 
 import { startApp } from './app.js'
 import { Gate } from './gate.js'
@@ -164,6 +164,7 @@ export async function startModernMCP(): Promise<MCPFixture> {
 
   const running = await startApp(app => {
     refuseForeignOrigin(app, () => origin)
+    app.shutdown(s => s.shutdownTimeout(1 * Second))
     app.mount(new Router().post('/mcp', post).get('/mcp', notAllowed).delete('/mcp', notAllowed))
   })
   origin = running.origin

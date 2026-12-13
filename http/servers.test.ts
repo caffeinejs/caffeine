@@ -1,4 +1,4 @@
-import { kFeatureConfigure, kFeatureName, type Feature } from '@caffeinejs/application'
+import { ErrApplicationClosed, kFeatureConfigure, kFeatureName, type Feature } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
@@ -8,6 +8,7 @@ import { createWebApplication, type WebApplication } from './application.js'
 import { findMyWayMatcher } from './core/matcher/find_my_way.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import { Router } from './core/routing/programmatic/programmatic.js'
+import { type FetchAdapter, fetchAdapter, kHosting } from './core/server/hosting.js'
 import { adapter } from './platform/adapter.testkit.js'
 import { type HTTPPlugin, type HTTPSetupContext } from './plugin.js'
 import { ServerDefinition } from './server_definition.js'
@@ -202,6 +203,73 @@ describe('ServerSet teardown', () => {
     await app.close()
 
     expect([(err as Error).message, closed]).toEqual(['register failed', ['self']])
+  })
+
+  // An adapter may resolve a forced stop only once its transport is gone: the other servers do not wait for that.
+  it('forces every server at the budget, even when the first forced stop never settles', async () => {
+    const forced: string[] = []
+    const hanging: FetchAdapter = {
+      [kHosting](settings) {
+        const hosting = fetchAdapter[kHosting](settings)
+        return {
+          ...hosting,
+          async serve(engine, context, customize) {
+            const server = await hosting.serve(engine, context, customize)
+            server.forceTeardown = () => {
+              forced.push(context.server.name ?? 'own')
+              return new Promise(() => undefined)
+            }
+            return server
+          },
+        }
+      },
+    }
+    const app = createWebApplication({ adapter: hanging })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .listener('admin', l => l.mount(new Router('/admin').get('/', () => 'admin')))
+      .onClose(() => new Promise(() => undefined))
+    await app.bootstrap()
+
+    await expect(app.close()).resolves.toBeUndefined()
+
+    expect(forced.sort()).toEqual(['admin', 'own'])
+  })
+
+  // The first server's start outlasts the budget: the listener after it must not open on an application already closed.
+  it('starts no listener once the budget is spent, and run() rejects', async () => {
+    const started: string[] = []
+    const starting = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const slow: FetchAdapter = {
+      [kHosting](settings) {
+        const hosting = fetchAdapter[kHosting](settings)
+        return {
+          ...hosting,
+          async serve(engine, context, customize) {
+            const server = await hosting.serve(engine, context, customize)
+            server.run = () => {
+              started.push(context.server.name ?? 'own')
+              starting.resolve()
+              return held.promise
+            }
+            return server
+          },
+        }
+      },
+    }
+    const app = createWebApplication({ adapter: slow })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .listener('admin', l => l.mount(new Router('/admin').get('/', () => 'admin')))
+    const running = app.run().catch((err: unknown) => err)
+    await starting.promise
+
+    await expect(app.close()).resolves.toBeUndefined()
+    held.resolve()
+
+    expect(await running).toBeInstanceOf(ErrApplicationClosed)
+    expect(started).toEqual(['own'])
   })
 
   // Every close that fails is reported, not the first alone: a failed start-up's close logs what its teardown hit.

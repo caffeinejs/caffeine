@@ -7,6 +7,7 @@ import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 
 import { stripBasePath } from '../../base_path.js'
 import { ErrWaitUntilClosed, type ServerContext, type TrailerValue } from '../../context.js'
+import type { HTTPSetupContext } from '../../plugin.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
@@ -26,6 +27,7 @@ import {
   runHooks,
   runSendHooks,
   type SendPayload,
+  type ServerHooks,
 } from '../lifecycle/lifecycle.js'
 import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
@@ -48,6 +50,7 @@ import {
   type SerializerLookup,
 } from './answer.js'
 import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
+import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readInput, type RouteInput } from './input.js'
@@ -75,6 +78,14 @@ export interface RouteStore {
   readonly input: RouteInput | undefined
   /** The serializer an answer of a status is written with, when the route's response schema declares one. */
   readonly serializerFor: SerializerLookup
+  /** The `onContext` hooks a request to this route runs: the root's, then each scope's of its mount chain. */
+  readonly onContext: readonly ContextHook[]
+}
+
+/** An `onContext` hook, with the kit of the plugin or application that added it. */
+interface ContextHook {
+  readonly fn: ServerHooks['onContext']
+  readonly kit: HTTPSetupContext
 }
 
 export interface HTTPServerInput {
@@ -130,25 +141,10 @@ export class HTTPServer {
   /** Every batch whose server hooks run on this server: the root's, then each scope's, in the order they registered. */
   readonly #batches = new Set<HookBatch>()
 
-  /** Each request still in flight, to cut: abort its handler, or its answer once it has one. */
-  readonly #inFlight = new Set<InFlight>()
-  /** Injected answers handed to the caller whose bodies may still need cancelling during shutdown. */
-  readonly #unread = new Set<InFlight>()
-  /** Stops counting one request toward the drain. */
-  readonly #uncountOne = (): void => {
-    this.#count--
-    this.#settleDrain()
-  }
-  readonly #settle = (): void => this.#settleDrain()
+  readonly #drain = new Drain()
+  readonly #return503OnClosing: boolean
   #ids = 0
-  #count = 0
-  #pendingWork = 0
-  #closing = false
-  readonly #closingStarted = new AbortController()
-  #closed = false
-  #cutting = false
   #closedOnce: Promise<void> | undefined
-  #resolveDrained: (() => void) | undefined
 
   /**
    * @throws ErrConfiguration for a route the engine cannot serve yet.
@@ -174,8 +170,9 @@ export class HTTPServer {
       bodyLimit: settings.bodyLimit,
       cookies: cookieSettings.enabled ? ServerCookies.resolve(cookieSettings, container, writeCookies) : undefined,
       storage,
-      responderKit: Object.freeze({ container, closing: this.#closingStarted.signal }),
+      responderKit: Object.freeze({ container, closing: this.#drain.signal }),
     }
+    this.#return503OnClosing = settings.return503OnClosing
     this.#basePath = input.basePath
     this.#container = container
     this.#contextKey = input.contextKey
@@ -205,24 +202,20 @@ export class HTTPServer {
       twin: false,
       input: undefined,
       serializerFor: NO_SERIALIZER,
+      onContext: contextHooks(input.levels.root),
     }
     this.routes = this.#register(input.routeGroups, settings)
   }
 
-  /**
-   * Serves one request on `platform`.
-   *
-   * @param drainAtRespond - Stop counting the request toward {@link close} once its answer is handed back, rather than
-   *   when it has left: `request()`'s, whose body a test may never read.
-   */
-  serve<N, R>(
-    platform: ServerPlatform<N, ContextPlatform, R>,
-    native: N,
-    extra: unknown,
-    drainAtRespond = false,
-  ): R | Promise<R> {
+  /** Serves one request on `platform`. */
+  serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R> {
+    const closing = this.#drain.signal.aborted
+    if (closing) {
+      platform.closeConnection?.(native)
+    }
+
     // The container may be disposed by now: answer without it.
-    if (this.#closed) {
+    if (this.#drain.closed) {
       return platform.respond(
         native,
         {
@@ -234,18 +227,9 @@ export class HTTPServer {
       )
     }
 
-    this.#count++
     const id = ++this.#ids
-
-    const flight = new InFlight(
-      this.#inFlight,
-      this.#uncountOne,
-      this.#settle,
-      drainAtRespond ? this.#unread : undefined,
-      this.#storage,
-      this.#contextKey,
-    )
-    this.#inFlight.add(flight)
+    const flight = new InFlight(this.#drain, this.#storage, this.#contextKey)
+    this.#drain.admit(flight)
 
     try {
       const method = platform.method(native)
@@ -262,9 +246,14 @@ export class HTTPServer {
 
       try {
         path = decodedPath(path)
-        if (this.#closing) {
+      } catch (err) {
+        failure = asError(err)
+      }
+      try {
+        // Refused whatever its path: one that cannot be decoded stays as sent.
+        if (closing && this.#return503OnClosing) {
           failure = new ErrHTTPServiceUnavailable('The server is closing')
-        } else {
+        } else if (failure === undefined) {
           match = this.#matcher.match(
             method,
             path,
@@ -292,11 +281,16 @@ export class HTTPServer {
         queryAfter(url, end),
         store,
         flight,
-        !this.#closing,
+        !closing,
       )
       flight.ctx = current
       const hooks = store.hooks
       flight.hooks = hooks
+
+      // Before the request's frame opens: a hook reads the continuation that handed the server the request.
+      if (store.onContext.length > 0) {
+        failure = runContextHooks(store.onContext, current, failure)
+      }
 
       const pipeline = new Pipeline<N, R>(this.#shared, platform, native, current, store, flight, method === 'HEAD')
 
@@ -331,22 +325,19 @@ export class HTTPServer {
   }
 
   /**
-   * Answers 503 from now on; resolves once every request in flight has been answered and, on `fetch`, its body has
-   * been sent, registered work has settled, and every `onClose` has run. Every `onClose` runs; the first that failed rejects.
+   * Until what is in flight has drained, refuses a request that arrives with a 503 through the error handlers, or serves
+   * it when `return503OnClosing` is `false`; from then on, `onClose` included, answers it with a plain 503. Resolves once
+   * every request in flight has been answered, its answer has left and its request scope is torn down, registered work
+   * has settled, and every `onClose` has run. A streamed body `request()` handed over is its caller's, and is not waited
+   * for. Every `onClose` runs; the first that failed rejects.
    */
   close(): Promise<void> {
     // A second call waits for what the first started, `onClose` included.
-    if (this.#closedOnce !== undefined || this.#closed) {
-      return this.#closedOnce ?? Promise.resolve()
+    if (this.#closedOnce !== undefined) {
+      return this.#closedOnce
     }
-
-    this.#closing = true
-    const drained = new Promise<void>(resolve => {
-      this.#resolveDrained = resolve
-    })
-    this.#closedOnce = drained.then(() => this.#runOnClose())
-    this.#closingStarted.abort()
-    this.#settleDrain()
+    this.#closedOnce = this.#drain.drained.then(() => this.#runOnClose())
+    this.#drain.close()
     return this.#closedOnce
   }
 
@@ -374,32 +365,12 @@ export class HTTPServer {
    * aborts its handler's signal; settles {@link close}; and answers the plain 503 from then on.
    */
   forceClose(): void {
-    this.#closing = true
-    this.#closed = true
-    this.#closingStarted.abort()
-
-    const reason = new ErrHTTPServiceUnavailable('The server was closed')
-    for (const flight of [...this.#inFlight]) {
-      flight.cut(reason)
-    }
-
-    this.#resolveDrained?.()
+    this.#drain.force()
   }
 
   // What observes `work`, the one subscription to it: settles once `work` has, and never rejects.
   #trackWork(work: Promise<unknown>, reqId: string, open: boolean, host?: ServerContext['waitUntil']): Promise<void> {
-    let reserved = open && !this.#closed
-    if (reserved) {
-      this.#pendingWork++
-    }
-
-    const release = (): void => {
-      if (reserved) {
-        reserved = false
-        this.#pendingWork--
-        this.#settleDrain()
-      }
-    }
+    const release = open ? this.#drain.holdWork() : undefined
     // Subscribed to here, in the frame that registered it: a task that starts as it is subscribed to finds its request.
     const task = Promise.resolve(work)
     const observed = this.#outsideRequest(async () => {
@@ -408,11 +379,11 @@ export class HTTPServer {
       } catch (err) {
         this.#logWorkError(reqId, err, 'Background work failed')
       } finally {
-        release()
+        release?.()
       }
     })
 
-    if (!reserved) {
+    if (release === undefined) {
       throw new ErrWaitUntilClosed()
     }
     try {
@@ -444,34 +415,6 @@ export class HTTPServer {
       this.#shared.logger.error({ reqId, err }, message)
     } catch {
       // A failing log transport must not produce an unhandled rejection from the observer.
-    }
-  }
-
-  // Cut unread in-process bodies as soon as the counted requests finish, even while background work is pending.
-  #settleDrain(): void {
-    if (!this.#closing || this.#count > 0) {
-      return
-    }
-
-    if (this.#inFlight.size === 0) {
-      if (this.#pendingWork === 0) {
-        // Stop admitting requests before another promise callback can enter the closing 503 pipeline.
-        this.#closed = true
-        this.#resolveDrained?.()
-      }
-      return
-    }
-
-    if (this.#unread.size > 0 && !this.#cutting) {
-      this.#cutting = true
-      try {
-        const reason = new ErrHTTPServiceUnavailable('The server was closed')
-        for (const flight of this.#unread) {
-          flight.cut(reason)
-        }
-      } finally {
-        this.#cutting = false
-      }
     }
   }
 
@@ -602,6 +545,7 @@ export class HTTPServer {
       }),
       definition: open.definition as RouteDefinition,
       twin: false,
+      onContext: contextHooks(batches.flat()),
     }
   }
 
@@ -640,7 +584,7 @@ function failed(shared: ServerShared, flight: InFlight, err: unknown): void {
 }
 
 /** One request in flight: what a forced close cuts, and what releases it once its answer has left. */
-class InFlight implements SendHooks, WorkKeeper {
+class InFlight implements SendHooks, WorkKeeper, Drainable {
   ctx: Context | undefined
   /** Ends the request scope: set as the request enters it. */
   scope: (() => void | Promise<void>) | undefined
@@ -652,17 +596,13 @@ class InFlight implements SendHooks, WorkKeeper {
   hooks: StoreHooks | undefined
   fail: ((reason: Error) => void) | undefined
 
-  readonly #flights: Set<InFlight>
-  readonly #uncountOne: () => void
-  readonly #settle: () => void
-  readonly #unread: Set<InFlight> | undefined
+  readonly #drain: Drain
   #cancel: ((reason: Error) => void) | undefined
   #finished = false
   #cutReason: Error | undefined
   #leaving: Promise<void> | undefined
   #unwatch: (() => void) | undefined
   #unkeep: (() => void) | undefined
-  #uncounted = false
   /** The `waitUntil` tasks still running: the request stays in its frame until the last one settles. */
   #kept = 0
   /** The answer has gone, and the end hooks and the request scope are over. */
@@ -671,20 +611,10 @@ class InFlight implements SendHooks, WorkKeeper {
   readonly #storage: ContextStorage | undefined
   readonly #contextKey: ContextKey<Context>
 
-  constructor(
-    flights: Set<InFlight>,
-    uncountOne: () => void,
-    settle: () => void,
-    unread: Set<InFlight> | undefined,
-    storage: ContextStorage | undefined,
-    contextKey: ContextKey<Context>,
-  ) {
+  constructor(drain: Drain, storage: ContextStorage | undefined, contextKey: ContextKey<Context>) {
     this.#storage = storage
     this.#contextKey = contextKey
-    this.#flights = flights
-    this.#uncountOne = uncountOne
-    this.#settle = settle
-    this.#unread = unread
+    this.#drain = drain
   }
 
   /** Runs `onRequestAborted` as soon as the client of `ctx` leaves. */
@@ -693,7 +623,7 @@ class InFlight implements SendHooks, WorkKeeper {
   }
 
   /**
-   * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain count,
+   * Runs `onResponse` or `onRequestAborted`, then `onRequestEnd`, then releases the request scope and the drain,
    * once. An arrow: a platform may call it detached.
    */
   readonly sent = (whole: boolean): void => {
@@ -704,7 +634,6 @@ class InFlight implements SendHooks, WorkKeeper {
     this.#finished = true
     this.#unwatch?.()
     this.ctx?.[kUnlinkClient]()
-    this.#unread?.delete(this)
     this.ctx?.markResponded()
 
     const gone = !whole || this.#leaving !== undefined || this.#cutReason !== undefined
@@ -773,12 +702,6 @@ class InFlight implements SendHooks, WorkKeeper {
   #release(): void {
     this.ctx?.markScopeEnded()
     const ended = this.#endScope()
-    this.#flights.delete(this)
-
-    // Uncounting settles the drain; a request `request()` already uncounted still leaves the in-flight set.
-    if (!this.#uncount()) {
-      this.#settle()
-    }
 
     // Once the scope's teardown is over, so its destroy hooks still find the request.
     if (isThenable(ended)) {
@@ -790,6 +713,8 @@ class InFlight implements SendHooks, WorkKeeper {
   }
 
   #over(): void {
+    // Leaves the drain once the scope's teardown has settled: `close()` and `onClose` wait for destroy hooks.
+    this.#drain.release(this)
     this.#released = true
     if (this.#kept === 0) {
       this.#letGo()
@@ -824,19 +749,10 @@ class InFlight implements SendHooks, WorkKeeper {
       return
     }
     this.#cancel = cancel
-    if (this.#unread !== undefined) {
-      this.#unread.add(this)
-      if (this.#uncounted) {
-        this.#settle()
-      }
-    }
   }
 
-  /** For `request()`: stops counting toward `close()` at respond. A no-op otherwise. */
-  uncountEarly(): void {
-    if (this.#unread !== undefined) {
-      this.#uncount()
-    }
+  handedOver(): void {
+    this.#drain.release(this)
   }
 
   // A forced close cuts the request: an answer being sent fails its reader, and a
@@ -847,7 +763,6 @@ class InFlight implements SendHooks, WorkKeeper {
       return
     }
     this.#cutReason = reason
-    this.#unread?.delete(this)
     // Not heard as the client leaving: `sent` runs the hooks of the leave once.
     this.#unwatch?.()
     this.#unwatch = undefined
@@ -864,17 +779,6 @@ class InFlight implements SendHooks, WorkKeeper {
     this.ctx?.abort(reason)
     this.ctx?.[kAbandon](reason)
     this.fail?.(reason)
-  }
-
-  // Whether this call stopped the count.
-  #uncount(): boolean {
-    if (this.#uncounted) {
-      return false
-    }
-
-    this.#uncounted = true
-    this.#uncountOne()
-    return true
   }
 
   // A destroy hook that fails is logged: the answer has left by now. What it returns never rejects.
@@ -1401,8 +1305,6 @@ class Pipeline<N, R> {
       throw err
     }
 
-    hooks.uncountEarly()
-
     return sent
   }
 }
@@ -1485,8 +1387,52 @@ function queryAfter(url: string, end: number): string {
   return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
 }
 
+// The `onContext` hooks of these batches, in order, each with the kit it was added with.
+function contextHooks(batches: Iterable<HookBatch>): readonly ContextHook[] {
+  const hooks: ContextHook[] = []
+  for (const batch of batches) {
+    for (const fn of batch.onContext) {
+      hooks.push({ fn, kit: batch.kit })
+    }
+  }
+  return hooks
+}
+
+// Runs every hook. The first failure wins: one set before them, then a throw, a returned promise, an answer. An answer
+// is dropped and taken back whatever else the hook did, so the error handler answers instead.
+function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: Error | undefined): Error | undefined {
+  const status = ctx.statusCode
+  let first = failure
+  for (const { fn, kit } of hooks) {
+    let refused: Error | undefined
+    try {
+      const result: unknown = fn(ctx, kit)
+      if (isThenable(result)) {
+        // Observed, so a rejection the hook may still make is not reported as unhandled.
+        Promise.resolve(result).catch(() => undefined)
+        refused = configurationError(
+          'Cannot run an onContext hook: it returned a promise',
+          'Make onContext synchronous: it runs before the request frame opens',
+        )
+      }
+    } catch (err) {
+      refused = asError(err)
+    }
+    if (ctx.sent) {
+      dropped(ctx.payload)
+      ctx.reopen(status)
+      refused ??= configurationError(
+        'Cannot run an onContext hook: it answered the request',
+        'Answer from onRequest or the handler: onContext reads the arrival and sets ctx.vars',
+      )
+    }
+    first ??= refused
+  }
+  return first
+}
+
 // A body that will not go out: a stream is cancelled, so its source stops.
-function dropped(payload: Outgoing): null {
+function dropped(payload: Outgoing | undefined): null {
   if (payload instanceof ReadableStream) {
     void payload.cancel().catch(() => undefined)
   } else if (payload instanceof HeldStream) {

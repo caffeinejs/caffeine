@@ -275,7 +275,8 @@ export class FetchServer implements HostedServer<undefined, never> {
   }
 
   teardown(): Promise<void> {
-    return this.#server.close().then(() => {
+    // A close that rejects, as an `onClose` hook failing does, has torn the server down all the same.
+    return this.#server.close().finally(() => {
       this.#closed = true
     })
   }

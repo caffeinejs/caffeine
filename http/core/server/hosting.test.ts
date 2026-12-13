@@ -74,6 +74,23 @@ describe('the fetch application', () => {
 
     await expect(app.request('/x')).rejects.toBeInstanceOf(ErrApplicationClosed)
   })
+
+  it('rejects request() with ErrApplicationClosed once a close whose onClose hook failed has torn the server down', async () => {
+    const failure = new Error('onClose failed')
+    const failing = createWebApplication()
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+      .onClose(() => {
+        throw failure
+      })
+    await failing.run()
+
+    const closing = await failing.close().catch((err: unknown) => err)
+
+    expect(closing).toBeInstanceOf(AggregateError)
+    expect((closing as AggregateError).errors).toHaveLength(1)
+    expect((closing as AggregateError).errors[0]).toBe(failure)
+    await expect(failing.request('/x')).rejects.toBeInstanceOf(ErrApplicationClosed)
+  })
 })
 
 describe('Fetch host background work', () => {

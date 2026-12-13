@@ -3,7 +3,6 @@ import { createServer } from 'node:net'
 
 import { ErrApplicationNotReady } from '@caffeinejs/application'
 import { newNoopLogger, type LogFn, type Logger } from '@caffeinejs/application/logger'
-import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -228,11 +227,50 @@ describe('the lifecycle of a listener', () => {
 
     const error = await app.close().catch((error: unknown) => error)
 
-    expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+    expect(error).toBeUndefined()
     expect(await accepts(origin)).toBe(false)
     expect(await request).toBeInstanceOf(Error)
 
     release()
+    app = undefined
+  })
+
+  it("runs a listener's onClose once when the application's own server spent the whole shutdown budget", async () => {
+    const events: string[] = []
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const adminClosed = Promise.withResolvers<void>()
+
+    app = createWebApplication({ adapter: adapter() })
+      .listener('admin', l =>
+        l
+          .server(() => ({ listen: listener }))
+          .onClose(() => {
+            events.push('admin closed')
+            adminClosed.resolve()
+          }),
+      )
+      .server(() => ({ listen: listener }))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(200))
+      .onClose(() => void events.push('main closed'))
+      .mount(
+        new Router('/slow').get('/', async () => {
+          started.resolve()
+          await held.promise
+          return { ok: true }
+        }),
+      ) as WebApplication<never, never, unknown, NodeAdapter>
+
+    await app.run()
+    const request = fetch(`${app.address!.origin}/slow`).catch(() => undefined)
+    await started.promise
+
+    await expect(app.close()).resolves.toBeUndefined()
+    await adminClosed.promise
+
+    expect(events).toEqual(['main closed', 'admin closed'])
+    held.resolve()
+    await request
     app = undefined
   })
 

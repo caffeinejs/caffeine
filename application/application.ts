@@ -33,7 +33,6 @@ import { defaultHealthRegistryOptions, kHealthRegistryOptions } from './health/o
 import { HealthRegistry } from './health/registry.js'
 import { Log, LoggerBuilder, type Logger } from './logger/index.js'
 import { $t } from './schema/t.js'
-import { ErrShutdownTimeout } from './shutdown/errors.js'
 import { GracefulShutdown } from './shutdown/shutdown.js'
 import { ShutdownBuilder } from './shutdown/shutdown_builder.js'
 import { type ShutdownOptions, defaultShutdownOptions, kShutdownPolicy } from './shutdown/shutdown_options.js'
@@ -687,8 +686,14 @@ export class Application<TConfig = unknown> {
    * up and logs, rather than throws, what that teardown hits: `bootstrap()` already reported the failure, and in a
    * `finally` a second error would replace it.
    *
-   * @throws AggregateError when teardown fails or overruns its budget, `ErrShutdownTimeout` first — to the call
-   * that started the shutdown only. Every other call waits for the same shutdown and resolves.
+   * Never waits for the teardown past its budget. Once the budget is spent, a warning is logged, whatever the platform
+   * still waits on, such as an open connection, is cut, and the call resolves: what failed, before the budget ran out
+   * or after, is logged, not thrown. A shutdown hook still running cannot be stopped: it goes on in the background, and
+   * the hooks after it run once it ends. Reaching the budget does not end the process: work a hook left open keeps it
+   * alive.
+   *
+   * @throws AggregateError when teardown fails within its budget, to the call that started the shutdown only. Every
+   * other call waits for the same shutdown and resolves.
    */
   close(): Promise<void> {
     // An orchestrator re-sends SIGTERM, and a host may close what it already closed: a later call joins the
@@ -779,12 +784,20 @@ export class Application<TConfig = unknown> {
    * `drainDelay + shutdownTimeout`, so a full budget for disposal on top of one for the platform would put
    * `SIGKILL` inside the window that check promised. A budget of `0` waits indefinitely.
    *
-   * On expiry {@link forceStop} cuts whatever the platform is still waiting on, and the teardown is then awaited
-   * so the logs describing the overrun get out — the alternative at that point is `SIGKILL`, which truncates
-   * them. The timeout leads the errors because it is the cause; anything the forced teardown then threw follows.
+   * On expiry the overrun and every failure are logged, not thrown, and {@link forceStop} cuts whatever the platform is
+   * still waiting on. What is left of the teardown is not awaited: it goes on in the background, and logs what it hits.
    */
   async #teardown(budget: Duration): Promise<unknown[]> {
     const errors: unknown[] = []
+    let overran = false
+
+    const failed = (error: unknown): void => {
+      if (overran) {
+        this.log.error({ err: error }, 'Cannot finish a shutdown step')
+      } else {
+        errors.push(error)
+      }
+    }
 
     // Never rejects: both phases are caught, so the race below needs no rejection handler and disposal still
     // runs when `stop()` throws.
@@ -796,13 +809,13 @@ export class Application<TConfig = unknown> {
       try {
         await this.stop()
       } catch (error) {
-        errors.push(error)
+        failed(error)
       }
 
       try {
         await this.#container.dispose()
       } catch (error) {
-        errors.push(error)
+        failed(error)
       }
     })()
 
@@ -813,8 +826,8 @@ export class Application<TConfig = unknown> {
 
     let timer: ReturnType<typeof setTimeout> | undefined
     const expired = new Promise<'expired'>(resolve => {
+      // Keeps the process alive: a teardown waiting on a promise alone would let it exit with the hooks still to run.
       timer = setTimeout(() => resolve('expired'), budget)
-      timer.unref?.()
     })
 
     try {
@@ -822,11 +835,13 @@ export class Application<TConfig = unknown> {
         return errors
       }
 
-      await this.forceStop()
-      await finished
+      overran = true
+      // Started, never waited for.
+      void (async () => this.forceStop())().catch(failed)
+      this.log.warn({ budgetMs: budget }, 'Cannot finish the graceful shutdown within its budget: forcing it')
+      errors.forEach(failed)
 
-      errors.unshift(new ErrShutdownTimeout(budget))
-      return errors
+      return []
     } finally {
       clearTimeout(timer)
     }
@@ -839,7 +854,8 @@ export class Application<TConfig = unknown> {
 
   /**
    * Abandons whatever {@link stop} is still waiting on, once the teardown budget is spent. Called only then, at
-   * which point the orchestrator's `SIGKILL` is the alternative.
+   * which point the orchestrator's `SIGKILL` is the alternative. {@link close} does not wait for it, and a failure of it
+   * is logged.
    */
   protected forceStop(): void | Promise<void> {
     // Nothing in flight in a bare application.
@@ -943,8 +959,7 @@ export function createApplication<TConfig = unknown>(options?: ApplicationOption
 
 function delay(span: Duration): Promise<void> {
   return new Promise(resolve => {
-    // Unreferenced where the runtime supports it, so the wait cannot be the only thing keeping alive a process
-    // that is trying to exit.
-    setTimeout(resolve, span).unref?.()
+    // Keeps the process alive: with nothing else to do it would exit here, before the teardown runs.
+    setTimeout(resolve, span)
   })
 }

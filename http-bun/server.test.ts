@@ -1,3 +1,4 @@
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import {
   createWebApplication,
   ErrConfiguration,
@@ -86,6 +87,18 @@ describe('BunHostedServer', () => {
     await app.close().catch(() => undefined)
 
     expect(app.address).toBe(undefined)
+  })
+
+  it('reports why Bun failed to stop to the caller of close()', async () => {
+    const failure = new Error('Cannot stop Bun')
+    const app = await running()
+    stop = () => Promise.reject(failure)
+
+    const closing = await app.close().catch((err: unknown) => err)
+
+    expect(closing).toBeInstanceOf(AggregateError)
+    expect((closing as AggregateError).errors).toHaveLength(1)
+    expect((closing as AggregateError).errors[0]).toBe(failure)
   })
 
   it('passes http2 and http1 to Bun.serve', async () => {
@@ -215,6 +228,70 @@ describe('BunHostedServer', () => {
     expect(stopped).not.toBe(-1)
     expect(stopped).toBeLessThan(events.indexOf('rejected'))
     expect(events).not.toContain('fulfilled')
+  })
+
+  it('cuts the connections Bun still waits on at the budget when an onClose hook failed before it, and logs the hook', async () => {
+    const failure = new Error('Cannot close the pool')
+    const logged: Array<{ err: unknown }> = []
+    const app = createWebApplication({ adapter: bun() })
+      .logger(l =>
+        l.use({ ...newNoopLogger(), error: (fields: unknown) => void logged.push(fields as { err: unknown }) }),
+      )
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond))
+      .onClose(() => {
+        throw failure
+      })
+    await app.run()
+    // Bun's graceful stop settles once the last connection is gone: here, when the forced one cuts it.
+    const cut = Promise.withResolvers<void>()
+    let forced = false
+    stop = closeActiveConnections => {
+      if (closeActiveConnections === true) {
+        forced = true
+        cut.resolve()
+      }
+      return cut.promise
+    }
+
+    await expect(app.close()).resolves.toBeUndefined()
+
+    expect(logged[0]?.err).toBe(failure)
+    expect(forced).toBe(true)
+  })
+
+  it('answers a request arriving while closing 503, and leaves its connection to Bun', async () => {
+    const held = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<void>()
+    const router = new Router('/c')
+    router.get('/held').handler(async () => {
+      await held.promise
+      return 'held'
+    })
+    router.get('/hi').handler(() => 'hi')
+    const app = createWebApplication({ adapter: bun() })
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .shutdown(s => s.drainDelay(0))
+      .mount(router)
+    await app.run()
+    stop = () => {
+      stopping.resolve()
+      return Promise.resolve()
+    }
+
+    const pending = fake.options().fetch(new Request('http://127.0.0.1:4000/c/held'), fake.server)
+    const closing = app.close()
+    try {
+      await stopping.promise
+
+      const refused = await fake.options().fetch(new Request('http://127.0.0.1:4000/c/hi'), fake.server)
+      expect(refused.status).toBe(503)
+      expect(refused.headers.get('connection')).toBe(null)
+    } finally {
+      held.resolve()
+      await pending
+      await closing
+    }
   })
 
   describe('a refused body', () => {

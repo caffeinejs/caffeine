@@ -1,7 +1,6 @@
 import { request, type ClientRequest, type IncomingMessage } from 'node:http'
 import { connect, type Socket } from 'node:net'
 
-import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -437,8 +436,7 @@ describe('SSE over an HTTP/1.1 socket', () => {
     // Node emits `aborted` and then `error` for a connection cut mid-body: either says it was cut, `end` never does.
     expect(body.outcomes.length).toBeGreaterThan(0)
     expect(body.outcomes.filter(outcome => outcome !== 'aborted' && outcome !== 'error')).toEqual([])
-    expect(error).toBeInstanceOf(AggregateError)
-    expect((error as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+    expect(error).toBeUndefined()
   })
 
   it('answers HEAD with the head alone', async () => {

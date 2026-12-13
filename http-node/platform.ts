@@ -118,6 +118,12 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
+    // A request with a body keeps its connection: closed under a client still sending, it would be reset.
+    closeConnection: x => {
+      if (!(x.res instanceof Http2ServerResponse) && x.body === undefined) {
+        x.res.setHeader('connection', 'close')
+      }
+    },
     holdBodyTo: (x, limit) => {
       if (x.body !== undefined) {
         x.body.limit = limit

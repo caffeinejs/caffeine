@@ -26,10 +26,10 @@ function countedFile(size: number) {
   return { file, read: () => read }
 }
 
-async function drain(body: AsyncIterable<Uint8Array>): Promise<number> {
+async function drain(body: Blob): Promise<number> {
   let bytes = 0
 
-  for await (const chunk of body) {
+  for await (const chunk of body.stream()) {
     bytes += chunk.byteLength
   }
 

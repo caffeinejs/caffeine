@@ -92,6 +92,21 @@ describe('fetchPlatform', () => {
     expect(fetchPlatform.header(request, ':path')).toBe(undefined)
   })
 
+  // A field that repeats keeps every value, and the single-valued fields beside it still go out.
+  it('sends every value of a repeated response header beside the single-valued ones', async () => {
+    const served = await serve(
+      new Router('/h').get('/').handler(ctx => {
+        ctx.header('x-one', '1').header('vary', 'accept').header('vary', 'origin', { append: true })
+        return 'ok'
+      }),
+    )
+
+    const res = await served.fetch(new Request('http://x/h'))
+
+    expect(res.headers.get('x-one')).toBe('1')
+    expect(res.headers.get('vary')).toBe('accept, origin')
+  })
+
   it('gives ctx.req.raw the very Request handed to fetch', async () => {
     let raw: unknown
     const served = await serve(

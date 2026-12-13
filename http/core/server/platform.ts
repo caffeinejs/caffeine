@@ -43,6 +43,8 @@ export interface SendHooks {
   readonly sent: (whole: boolean) => void
   /** Registers how to cut a streamed answer still being sent, for a forced close. */
   cancelWith(cancel: (reason: Error) => void): void
+  /** The caller holds the streamed answer: the server's close no longer waits for it. */
+  handedOver?(): void
 }
 
 /**
@@ -99,6 +101,12 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    * connections leaves it out.
    */
   refuseBody?(native: N): void
+  /**
+   * Asks for the connection to close once the answer has gone, where the platform can close it then: called as a
+   * request arrives, for every one that does once the server has begun closing. A platform that keeps no connections
+   * leaves it out.
+   */
+  closeConnection?(native: N): void
   /**
    * Calls `onLeave` once when the client leaves, at once if it already has, with the runtime's reason where it gives
    * one. Returns what stops watching.

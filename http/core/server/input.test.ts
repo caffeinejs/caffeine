@@ -542,7 +542,8 @@ describe('a body that names no Content-Type', () => {
         statusLine.resolve(answer.slice(0, answer.indexOf('\r\n')))
       }
     })
-    const closed = once(socket, 'close')
+    // Not `once`, which rejects on an error: a body that reaches a connection the answer closed resets it, after the answer.
+    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()))
     socket.write(`POST /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n${headers}\r\n`)
     return { socket, answered: statusLine.promise.then(line => line.split(' ')[1]), closed, answer: () => answer }
   }

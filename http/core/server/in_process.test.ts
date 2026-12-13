@@ -220,31 +220,39 @@ describe('requestInProcess', () => {
     expect(teardowns).toEqual([1])
   })
 
-  // The container is disposed after close(): a body nobody read must not keep its request scope past it.
-  it('lets close() finish with an in-process body left unread, and releases its request scope', async () => {
+  it('lets close() finish with an in-process body left unread, which stays readable and then releases its request scope', async () => {
     const destroyed: string[] = []
+    const released = Promise.withResolvers<void>()
     class Session {}
     const container = new CaffeineIoC()
     container.bind(Session, t =>
       t
         .toSelf()
         .lifetime(Scopes.REQUEST)
-        .preDestroy(() => void destroyed.push('session')),
+        .preDestroy(() => {
+          destroyed.push('session')
+          released.resolve()
+        }),
     )
+    const { stream, release } = latched('pi', 'ng')
     const router = new Router('/s')
     router
       .get('/')
       .inject(i => ({ session: i.provide(Session) }))
       .handler((_ctx, deps) => {
         deps.session.get()
-        return new ReadableStream<Uint8Array>()
+        return stream
       })
     const served = await serve(router, container)
 
-    await served.request('/s')
+    const res = await served.request('/s')
     await served.close()
     app = undefined
+    expect(destroyed).toEqual([])
 
+    release()
+    expect(await res.text()).toBe('ping')
+    await released.promise
     expect(destroyed).toEqual(['session'])
   })
 

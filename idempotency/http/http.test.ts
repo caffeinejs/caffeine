@@ -3,7 +3,6 @@ import { Readable } from 'node:stream'
 
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
-import { ErrShutdownTimeout } from '@caffeinejs/application/shutdown'
 import { $i, CaffeineIoC, Profile, Scopes, type Provider } from '@caffeinejs/di'
 import {
   Body,
@@ -1467,8 +1466,7 @@ describe('idempotency()', () => {
     await vi.advanceTimersByTimeAsync(lockTTL)
     const taken = await post(second.app, '/payments', {}, { 'idempotency-key': 'k1' })
 
-    expect(closed).toBeInstanceOf(AggregateError)
-    expect((closed as AggregateError).errors[0]).toBeInstanceOf(ErrShutdownTimeout)
+    expect(closed).toBeUndefined()
     expect(inFlight.status).toBe(409)
     expect(taken.status).toBe(201)
     expect(counter.runs).toBe(2)

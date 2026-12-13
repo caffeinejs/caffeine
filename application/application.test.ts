@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 
 import { CaffeineIoC, Injectable, Profile, Scopes, token } from '@caffeinejs/di'
 import type { OnBootstrap, OnDestroy } from '@caffeinejs/di'
@@ -42,7 +44,7 @@ import {
 import { ConsoleLogger } from './logger/console/index.js'
 import { Log, newNoopLogger, type Logger } from './logger/index.js'
 import { $t } from './schema/t.js'
-import { ErrShutdownTimeout, type ShutdownSignal, type SignalDispatcher } from './shutdown/index.js'
+import type { ShutdownSignal, SignalDispatcher } from './shutdown/index.js'
 
 // The framework's own block, declared as the application root so a source can be registered against it.
 const caffeineSchema = $t.Object({
@@ -860,6 +862,7 @@ describe('profile-segregated config files', () => {
   })
 })
 
+const execFileAsync = promisify(execFile)
 const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
 /** Records signal wiring without touching the real process. */
@@ -977,26 +980,217 @@ describe('headless application shutdown', () => {
     await app.close()
   })
 
-  // The teardown budget used to be the HTTP application's alone, so a headless consumer whose destroy hook hung
-  // rode straight past the termination grace period into SIGKILL with nothing said about it.
-  it('reports a destroy hook that overruns the teardown budget', async () => {
-    class Slow implements OnDestroy {
+  it('stops waiting for a destroy hook at exactly the teardown budget, warns of it, and close() resolves', async () => {
+    const warnings: unknown[] = []
+    const logger: Logger = { ...newNoopLogger(), warn: (fields: unknown) => void warnings.push(fields) }
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    class Hanging implements OnDestroy {
       async onDestroy() {
-        await sleep(400)
+        started.resolve()
+        await held.promise
       }
     }
 
     const container = new CaffeineIoC({ decorators: false })
-    container.bind(Slow, t => t.toSelf())
+    container.bind(Hanging, t => t.toSelf())
 
-    const app = createApplication({ container }).shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+    const app = createApplication({ container, logger }).shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
     await app.run()
 
-    const error = (await app.close().catch((error: unknown) => error)) as AggregateError
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = app.close().finally(() => (settled = true))
+      await started.promise
 
-    expect(error).toBeInstanceOf(AggregateError)
-    expect(error.errors[0]).toBeInstanceOf(ErrShutdownTimeout)
-    expect((error.errors[0] as ErrShutdownTimeout).timeout).toBe(100)
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
+      expect(settled).toBe(false)
+      expect(warnings).toEqual([])
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(closing).resolves.toBeUndefined()
+      expect(warnings).toEqual([{ budgetMs: 20_000 }])
+      expect(app.availability.live).toBe('broken')
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
+  })
+
+  it('resolves at the teardown budget when the forced stop itself never settles', async () => {
+    let forced = 0
+    const stopping = Promise.withResolvers<void>()
+    class Stuck extends Application {
+      protected override stop(): Promise<void> {
+        stopping.resolve()
+        return new Promise(() => undefined)
+      }
+
+      protected override forceStop(): Promise<void> {
+        forced++
+        return new Promise(() => undefined)
+      }
+    }
+
+    const app = new Stuck().logger(l => l.disable()).shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = app.close().finally(() => (settled = true))
+      await stopping.promise
+
+      await vi.advanceTimersByTimeAsync(100)
+      expect(settled).toBe(true)
+      expect(forced).toBe(1)
+      await expect(closing).resolves.toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // Nothing waits for the forced stop, so a failure of it reaches nobody but the log.
+  it.each<[string, (failure: Error) => Promise<void>]>([
+    ['rejects', failure => Promise.reject(failure)],
+    [
+      'throws',
+      failure => {
+        throw failure
+      },
+    ],
+  ])('logs the failure of a forced stop that %s, and close() resolves', async (_name, fail) => {
+    const failure = new Error('Cannot cut the connections')
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err: unknown }).err),
+    }
+    const stopping = Promise.withResolvers<void>()
+    class Stuck extends Application {
+      protected override stop(): Promise<void> {
+        stopping.resolve()
+        return new Promise(() => undefined)
+      }
+
+      protected override forceStop(): Promise<void> {
+        return fail(failure)
+      }
+    }
+    const app = new Stuck({ logger }).shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = app.close()
+      await stopping.promise
+
+      await vi.advanceTimersByTimeAsync(100)
+      await expect(closing).resolves.toBeUndefined()
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toBe(failure)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // `close()` has settled by then, so the log is the only place left that can tell of it.
+  it('logs a destroy hook that fails once the teardown budget is spent', async () => {
+    const logged = Promise.withResolvers<{ err: unknown }>()
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => logged.resolve(fields as { err: unknown }),
+    }
+    const held = Promise.withResolvers<void>()
+    const failure = new Error('Cannot flush the buffer')
+    class Failing implements OnDestroy {
+      async onDestroy() {
+        await held.promise
+        throw failure
+      }
+    }
+
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Failing, t => t.toSelf())
+
+    const app = createApplication({ container, logger }).shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+    await app.run()
+    await expect(app.close()).resolves.toBeUndefined()
+
+    held.resolve()
+
+    // The container reports the hooks that failed together, as one failure of the teardown.
+    const { err } = await logged.promise
+    expect(err).toBeInstanceOf(AggregateError)
+    expect((err as AggregateError).errors).toHaveLength(1)
+    expect((err as AggregateError).errors[0]).toBe(failure)
+  })
+
+  it('resolves at the teardown budget when the platform had already failed to stop, and logs that failure', async () => {
+    const failure = new Error('Cannot stop the server')
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err: unknown }).err),
+    }
+    const held = Promise.withResolvers<void>()
+    class Hanging implements OnDestroy {
+      onDestroy() {
+        return held.promise
+      }
+    }
+    class Failing extends Application {
+      protected override stop(): Promise<void> {
+        return Promise.reject(failure)
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Hanging, t => t.toSelf())
+    const app = new Failing({ container, logger }).shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+    await app.run()
+
+    try {
+      await expect(app.close()).resolves.toBeUndefined()
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toBe(failure)
+    } finally {
+      held.resolve()
+    }
+  })
+
+  // A pending promise keeps no process alive, so only a child process shows what does. It runs the package's build, as
+  // an application does.
+  it.each([
+    ['the drain delay', 50, 5_000, 'undefined'],
+    ['the teardown budget', 0, 50, 'new Promise(() => {})'],
+  ])('keeps a process with nothing else to do alive through %s', async (_name, drainDelay, budget, hook) => {
+    const script = `
+      import { createApplication } from '@caffeinejs/application'
+      import { CaffeineIoC } from '@caffeinejs/di'
+
+      class Hooked {
+        onDestroy() {
+          console.log('destroyed')
+          return ${hook}
+        }
+      }
+      const container = new CaffeineIoC({ decorators: false })
+      container.bind(Hooked, t => t.toSelf())
+      const app = createApplication({ container })
+        .logger(l => l.disable())
+        .shutdown(s => s.drainDelay(${drainDelay}).shutdownTimeout(${budget}).signals(false))
+      await app.run()
+      console.log('closing')
+      await app.close()
+      console.log('closed')
+    `
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '--eval', script], {
+      cwd: import.meta.dirname,
+    })
+
+    expect(stdout.trim().split('\n').slice(-3)).toEqual(['closing', 'destroyed', 'closed'])
   })
 
   // A budget of 0 is no budget: the teardown runs to its end however long it takes, and nothing is cut.
