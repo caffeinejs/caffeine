@@ -134,16 +134,3 @@ export interface ServerPlatform<N, P extends ContextPlatform, R> {
    */
   respondStream?(native: N, head: ResponseHead, stream: object, hooks: SendHooks): R
 }
-
-/**
- * A platform that sends its answers itself, as Node's does: serving a request returns nothing to it, and a failure that
- * comes once the request has to wait is told to {@link failed}.
- */
-export interface ReportingPlatform<N, P extends ContextPlatform> extends ServerPlatform<N, P, void> {
-  /**
-   * The request failed and no answer of it went out whole: `err` is an `ErrHTTPServiceUnavailable` when a forced close
-   * cut it. Called at most once per request, possibly before the engine returns from serving it, and never for a request
-   * whose serving throws. Must not throw.
-   */
-  failed(native: N, err: unknown): void
-}

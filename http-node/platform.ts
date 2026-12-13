@@ -27,10 +27,10 @@ import {
   declaredOver,
   type HTTPServer,
   isThenable,
-  type ReportingPlatform,
   type ResponseHead,
   type ResponseTrailers,
   type SendHooks,
+  type ServerPlatform,
 } from '@caffeinejs/http/platform'
 import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
 import { Second, type Duration } from '@caffeinejs/std/duration'
@@ -39,7 +39,7 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 export type NodeResponse = NodeContextPlatform['outgoing']
 
 /** The Node adapter's platform: what serves each request a Node server received. */
-export interface NodePlatform extends ReportingPlatform<NodeExchange, NodeContextPlatform> {
+export interface NodePlatform extends ServerPlatform<NodeExchange, NodeContextPlatform, void> {
   /** The sockets of this server's connections closing after a refused body ({@link linger}): they serve no request after it. */
   readonly lingering: WeakSet<Socket>
   /** The responses of requests that expect a 100 Continue: their 100 goes out when the body is first read. */
@@ -120,14 +120,6 @@ export function createNodePlatform(logger: Logger): NodePlatform {
     bodyConsumed: x => consumed(x.res.req) || decoded(x.res.req),
     readBody,
     refuseBody: stop,
-    // A forced close fails what it cuts with a 503 error: the response is destroyed, as its socket is, not answered.
-    failed: (x, err) => {
-      if (err instanceof ErrHTTPServiceUnavailable) {
-        destroy(x.res)
-      } else {
-        fail(x.res)
-      }
-    },
     // A request with a body keeps its connection: closed under a client still sending, it would be reset.
     closeConnection: x => {
       if (!(x.res instanceof Http2ServerResponse) && x.body === undefined) {
@@ -354,10 +346,23 @@ export function serveNode(engine: HTTPServer, platform: NodePlatform, res: NodeR
     armContinue(res, exchange.body)
   }
 
+  let answer: void | Promise<void>
   try {
-    engine.serve(platform, exchange, undefined)
+    answer = engine.serve(platform, exchange, undefined)
   } catch {
     fail(res)
+    return
+  }
+
+  if (isThenable(answer)) {
+    // A forced close fails what it cuts with a 503 error: the response is destroyed, as its socket is, not answered.
+    answer.then(undefined, (err: unknown) => {
+      if (err instanceof ErrHTTPServiceUnavailable) {
+        destroy(res)
+      } else {
+        fail(res)
+      }
+    })
   }
 }
 

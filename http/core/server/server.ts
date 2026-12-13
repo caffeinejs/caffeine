@@ -56,14 +56,7 @@ import { answerError, configurationError, defaultProblem, sendProblem } from './
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
 import { compileRouteInput, readBody, validate, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
-import type {
-  ContextPlatform,
-  ReportingPlatform,
-  ResponseHead,
-  ResponseTrailers,
-  SendHooks,
-  ServerPlatform,
-} from './platform.js'
+import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
 
 /** What one route resolves to in the matcher. A miss resolves to the server's not-found store. */
@@ -126,10 +119,6 @@ const CLOSED_BODY = 'Service Unavailable'
 const NO_HOOKS: SendHooks = { sent: () => undefined, cancelWith: () => undefined }
 // RFC 9110 §5.5 `field-value`: visible characters and obs-text, with spaces and tabs only between them.
 const TRAILER_VALUE = /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\x7e\x80-\xff])?)?$/
-
-/** A platform as the pipeline takes it: one with `failed` is a {@link ReportingPlatform}. */
-type EnginePlatform<N, R> = ServerPlatform<N, ContextPlatform, R> &
-  Partial<Pick<ReportingPlatform<N, ContextPlatform>, 'failed'>>
 
 /** One server of the engine: its routes, and the pipeline every request of every platform goes through. */
 export class HTTPServer {
@@ -221,11 +210,9 @@ export class HTTPServer {
 
   /**
    * Serves one request on `platform`. A failure no answer could be sent for is thrown; once the request has to wait, it
-   * rejects the promise returned, or is told to the `failed` of a {@link ReportingPlatform}, which gets no promise.
+   * rejects the promise returned.
    */
-  serve<N>(platform: ReportingPlatform<N, ContextPlatform>, native: N, extra: unknown): void
-  serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R>
-  serve<N, R>(platform: EnginePlatform<N, R>, native: N, extra: unknown): R | Promise<R> {
+  serve<N, R>(platform: ServerPlatform<N, ContextPlatform, R>, native: N, extra: unknown): R | Promise<R> {
     const closing = this.#drain.signal.aborted
     if (closing) {
       platform.closeConnection?.(native)
@@ -233,7 +220,7 @@ export class HTTPServer {
 
     // The container may be disposed by now: answer without it.
     if (this.#drain.closed) {
-      const refused = platform.respond(
+      return platform.respond(
         native,
         {
           status: 503,
@@ -242,13 +229,6 @@ export class HTTPServer {
         CLOSED_BODY,
         NO_HOOKS,
       )
-      if (platform.failed === undefined) {
-        return refused
-      }
-      if (isThenable(refused)) {
-        refused.then(undefined, (err: unknown) => platform.failed!(native, err))
-      }
-      return undefined as R
     }
 
     const id = ++this.#ids
@@ -321,8 +301,7 @@ export class HTTPServer {
       // One frame per request, holding its context and its request scope, built from the root so no slot of the caller
       // leaks into it. A request served inside an open request scope is still refused. The scope ends in `sent`, once
       // the answer has left, and the request is emptied from the frame once it is over.
-      // A promise only when the work turned asynchronous, on a platform that is told of no failure: the pipeline's
-      // completion, which a forced close rejects.
+      // A promise only when the work turned asynchronous: the pipeline's completion, which a forced close rejects.
       return this.#container.requestScopeManager.enter(
         end => {
           flight.scope = end
@@ -828,7 +807,7 @@ class InFlight implements SendHooks, WorkKeeper, Drainable {
 /** One request through the engine: hooks, handler and answer, then respond, with no `async` function on the way. */
 class Pipeline<N, R> {
   readonly #shared: ServerShared
-  readonly #platform: EnginePlatform<N, R>
+  readonly #platform: ServerPlatform<N, ContextPlatform, R>
   readonly #native: N
   readonly #ctx: Context
   readonly #store: RouteStore
@@ -843,14 +822,12 @@ class Pipeline<N, R> {
   #done = false
   #timedOut = false
   #timer: ReturnType<typeof setTimeout> | undefined
-  /** The caller was given the answer, or told of the failure: it hears of one. */
-  #settled = false
   #resolve: ((result: R) => void) | undefined
   #reject: ((reason: unknown) => void) | undefined
 
   constructor(
     shared: ServerShared,
-    platform: EnginePlatform<N, R>,
+    platform: ServerPlatform<N, ContextPlatform, R>,
     native: N,
     ctx: Context,
     store: RouteStore,
@@ -886,7 +863,7 @@ class Pipeline<N, R> {
   // completion, which a forced close fails.
   #rejectable(result: R | Promise<R>): R | Promise<R> {
     if (!isThenable(result)) {
-      return this.#platform.failed === undefined ? result : (undefined as R)
+      return result
     }
 
     const completion = this.#completion()
@@ -895,12 +872,8 @@ class Pipeline<N, R> {
   }
 
   // What serving a request that waits returns. From here on a forced close fails the request through `fail`.
-  #completion(): R | Promise<R> {
+  #completion(): Promise<R> {
     this.#hooks.pipeline = this
-
-    if (this.#platform.failed !== undefined) {
-      return undefined as R
-    }
 
     return new Promise<R>((resolve, reject) => {
       this.#resolve = resolve
@@ -916,7 +889,6 @@ class Pipeline<N, R> {
   }
 
   #succeed(result: R): void {
-    this.#settled = true
     this.#resolve?.(result)
   }
 
@@ -930,15 +902,8 @@ class Pipeline<N, R> {
       clearTimeout(this.#timer)
     }
 
-    const settled = this.#settled
-    this.#settled = true
-    if (!settled) {
-      this.#reject?.(err)
-    }
+    this.#reject?.(err)
     failed(this.#shared, this.#hooks, err)
-    if (!settled) {
-      this.#platform.failed?.(this.#native, err)
-    }
   }
 
   // Goes on with `next` once `pending` settles. A step returns whether the request waits, as this does.
@@ -1062,7 +1027,7 @@ class Pipeline<N, R> {
    * Settles with the first of: the answer through `ctx`, the work settling, the timer. What comes after is logged and
    * dropped.
    */
-  #settle(): R | Promise<R> {
+  #settle(): Promise<R> {
     const ctx = this.#ctx
     const timeout = this.#store.timeout
     const completion = this.#completion()

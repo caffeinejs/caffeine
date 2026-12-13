@@ -30,7 +30,7 @@ import { Router } from '../routing/programmatic/programmatic.js'
 import { Context } from './context.js'
 import { fetchPlatform } from './fetch.js'
 import { type FetchAdapter, fetchAdapter, kHosting } from './hosting.js'
-import type { ContextPlatform, ReportingPlatform, ResponseHead, SendHooks } from './platform.js'
+import type { ContextPlatform, ResponseHead, SendHooks, ServerPlatform } from './platform.js'
 import type { HTTPServer } from './server.js'
 
 // Any router and any fetch application, as `mount` takes them: the route types each carries are not under test here.
@@ -3235,52 +3235,28 @@ describe('HTTPServer completion', () => {
   })
 
   describe('on a platform that sends its answers itself', () => {
-    // Keeps the status of each answer it is handed, and each failure it is told of.
+    // Keeps the status of each answer it is handed. `send` serves a request on it, and keeps the rejection of the promise
+    // serving returns.
     function reporting() {
       const statuses: number[] = []
       const failures: unknown[] = []
-      const platform: ReportingPlatform<Request, ContextPlatform> = {
+      const platform: ServerPlatform<Request, ContextPlatform, void> = {
         ...fetchPlatform,
         respond: (_native, head, _payload, hooks) => {
           statuses.push(head.status)
           hooks.sent(true)
         },
-        failed: (_native, err) => void failures.push(err),
       }
-      return { platform, statuses, failures }
+      const send = (engine: HTTPServer): void => {
+        void Promise.resolve(engine.serve(platform, new Request('http://localhost/s'), [])).then(
+          undefined,
+          (err: unknown) => void failures.push(err),
+        )
+      }
+      return { platform, statuses, failures, send }
     }
 
-    // A `respond` typed to return nothing may still return something: an `async` one does.
-    it('returns nothing, whatever the platform returns from respond', async () => {
-      const engine = await serveEngine(new Router('/s').get('/').handler(() => 'ok'))
-      const { platform, failures } = reporting()
-      const unsendable = new Error('the connection went away')
-      const returning: typeof platform = {
-        ...platform,
-        respond: (_native, _head, _payload, hooks) => {
-          hooks.sent(true)
-          return 1 as unknown as void
-        },
-      }
-      const rejecting: typeof platform = { ...platform, respond: () => Promise.reject(unsendable) }
-
-      expect(engine.serve(returning, new Request('http://localhost/s'), [])).toBe(undefined)
-      expect(engine.serve(rejecting, new Request('http://localhost/s'), [])).toBe(undefined)
-      await tick()
-      expect(failures).toHaveLength(1)
-      expect(failures[0]).toBe(unsendable)
-
-      // Closed, the server answers its plain 503 without a request of its own.
-      await app!.close()
-      app = undefined
-      expect(engine.serve(returning, new Request('http://localhost/s'), [])).toBe(undefined)
-      expect(engine.serve(rejecting, new Request('http://localhost/s'), [])).toBe(undefined)
-      await tick()
-      expect(failures).toHaveLength(2)
-      expect(failures[1]).toBe(unsendable)
-    })
-
-    it('hands the platform a synchronous and an asynchronous answer, and no promise', async () => {
+    it('returns a promise only for a request that has to wait', async () => {
       const router = new Router('/s')
       router.get('/sync').handler(() => 'ok')
       router.get('/async').handler(async ctx => {
@@ -3288,15 +3264,15 @@ describe('HTTPServer completion', () => {
         return 'ok'
       })
       const engine = await serveEngine(router)
-      const { platform, statuses, failures } = reporting()
+      const { platform, statuses } = reporting()
 
       expect(engine.serve(platform, new Request('http://localhost/s/sync'), [])).toBe(undefined)
       expect(statuses).toEqual([200])
-      expect(engine.serve(platform, new Request('http://localhost/s/async'), [])).toBe(undefined)
-      await tick()
+      const waiting = engine.serve(platform, new Request('http://localhost/s/async'), [])
+      expect(waiting).toBeInstanceOf(Promise)
+      await waiting
 
       expect(statuses).toEqual([200, 201])
-      expect(failures).toEqual([])
     })
 
     it.each<[string, (started: () => void) => AnyRouter]>([
@@ -3319,14 +3295,14 @@ describe('HTTPServer completion', () => {
             })
             .handler(() => 'ok'),
       ],
-    ])('tells the platform once of a request a forced close cuts while %s never settles', async (_name, route) => {
+    ])('rejects for a request a forced close cuts while %s never settles', async (_name, route) => {
       const started = latch()
       const engine = await serveEngine(route(started.release), {
         configure: a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
       })
-      const { platform, statuses, failures } = reporting()
+      const { statuses, failures, send } = reporting()
 
-      expect(engine.serve(platform, new Request('http://localhost/s'), [])).toBe(undefined)
+      send(engine)
       await started.promise
       await closedPastBudget(app!)
       app = undefined
@@ -3337,34 +3313,34 @@ describe('HTTPServer completion', () => {
     })
 
     // The platform has the answer, and is still sending it: it is no failure of the request, and it must not answer twice.
-    it('tells the platform nothing when a forced close cuts an answer it was already handed', async () => {
+    it('resolves though a forced close cuts an answer the platform was already handed', async () => {
       const engine = await serveEngine(
         new Router('/s').get('/').handler(async () => 'ok'),
         {
           configure: a => a.shutdown(s => s.drainDelay(0).shutdownTimeout(200 * Millisecond)),
         },
       )
-      const { platform, failures } = reporting()
+      const { platform } = reporting()
       const handed = latch()
       const respond = vi.fn(() => handed.release())
 
-      engine.serve({ ...platform, respond }, new Request('http://localhost/s'), [])
+      const served = Promise.resolve(engine.serve({ ...platform, respond }, new Request('http://localhost/s'), []))
       await handed.promise
       await closedPastBudget(app!)
       app = undefined
 
+      await expect(served).resolves.toBe(undefined)
       expect(respond).toHaveBeenCalledTimes(1)
-      expect(failures).toEqual([])
     })
 
     // Serves one request, cuts it with a forced close once `started`, then lets what held it go on.
     async function cutWhileHeld(
       engine: HTTPServer,
-      platform: ReportingPlatform<Request, ContextPlatform>,
+      send: (engine: HTTPServer) => void,
       started: Promise<void>,
       held: { release: () => void },
     ): Promise<void> {
-      engine.serve(platform, new Request('http://localhost/s'), [])
+      send(engine)
       await started
       await closedPastBudget(app!)
       app = undefined
@@ -3395,9 +3371,9 @@ describe('HTTPServer completion', () => {
         }),
         { configure: a => forced(a.cookie(k => k.signer(new Slow())).onSend(onSend)) },
       )
-      const { platform, statuses, failures } = reporting()
+      const { statuses, failures, send } = reporting()
 
-      await cutWhileHeld(engine, platform, started.promise, held)
+      await cutWhileHeld(engine, send, started.promise, held)
 
       expect(statuses).toEqual([])
       expect(failures).toHaveLength(1)
@@ -3420,9 +3396,9 @@ describe('HTTPServer completion', () => {
           .handler(() => 'ok'),
         { configure: forced },
       )
-      const { platform, statuses, failures } = reporting()
+      const { statuses, failures, send } = reporting()
 
-      await cutWhileHeld(engine, platform, started.promise, held)
+      await cutWhileHeld(engine, send, started.promise, held)
 
       expect(statuses).toEqual([])
       expect(failures).toHaveLength(1)
@@ -3446,31 +3422,49 @@ describe('HTTPServer completion', () => {
         }),
         { configure: a => forced(a.errorHandling(e => e.globalHandlers(Slow))) },
       )
-      const { platform, statuses, failures } = reporting()
+      const { statuses, failures, send } = reporting()
 
-      await cutWhileHeld(engine, platform, started.promise, held)
+      await cutWhileHeld(engine, send, started.promise, held)
 
       expect(statuses).toEqual([])
       expect(failures).toHaveLength(1)
       expect(failures[0]).toBeInstanceOf(ErrHTTPServiceUnavailable)
     })
 
-    it('tells the platform once of an answer that cannot be sent', async () => {
-      const unsendable = new Error('the head was refused')
-      const engine = await serveEngine(new Router('/s').get('/').handler(async () => 'ok'))
-      const { platform, failures } = reporting()
-      const refusing: typeof platform = {
-        ...platform,
-        respond: () => {
+    const unsendable = new Error('the head was refused')
+
+    it.each<[string, ServerPlatform<Request, ContextPlatform, void>['respond']]>([
+      [
+        'throws',
+        () => {
           throw unsendable
         },
+      ],
+      ['rejects', () => Promise.reject(unsendable)],
+    ])('rejects for a waiting request whose answer cannot be sent, as a respond that %s', async (_name, respond) => {
+      const engine = await serveEngine(new Router('/s').get('/').handler(async () => 'ok'))
+      const { platform } = reporting()
+
+      const served = Promise.resolve(engine.serve({ ...platform, respond }, new Request('http://localhost/s'), []))
+
+      await expect(served).rejects.toBe(unsendable)
+    })
+
+    it('throws for an answer that cannot be sent when the request did not wait', async () => {
+      const engine = await serveEngine(new Router('/s').get('/').handler(() => 'ok'))
+      const { platform } = reporting()
+      const respond = (): void => {
+        throw unsendable
+      }
+      let thrown: unknown
+
+      try {
+        void engine.serve({ ...platform, respond }, new Request('http://localhost/s'), [])
+      } catch (err) {
+        thrown = err
       }
 
-      engine.serve(refusing, new Request('http://localhost/s'), [])
-      await tick()
-
-      expect(failures).toHaveLength(1)
-      expect(failures[0]).toBe(unsendable)
+      expect(thrown).toBe(unsendable)
     })
   })
 

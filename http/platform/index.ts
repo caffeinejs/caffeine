@@ -11,14 +11,7 @@ export {
   logListening,
   type HostedServer,
 } from '../core/server/hosting.js'
-export type {
-  BodyDone,
-  ReportingPlatform,
-  ResponseHead,
-  ResponseTrailers,
-  SendHooks,
-  ServerPlatform,
-} from '../core/server/platform.js'
+export type { BodyDone, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from '../core/server/platform.js'
 export type { HTTPServer } from '../core/server/server.js'
 export {
   assertObjectSections,

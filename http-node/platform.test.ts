@@ -25,12 +25,13 @@ import {
   Router,
   type WebApplication,
 } from '@caffeinejs/http'
+import type { HTTPServer } from '@caffeinejs/http/platform'
 import { Byte, KiB, MiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { node, type NodeAdapter } from './node.js'
-import { createNodePlatform } from './platform.js'
+import { createNodePlatform, serveNode } from './platform.js'
 
 @Controller('/peer')
 class Peer {
@@ -1570,13 +1571,16 @@ describe('the Node platform', () => {
     }
   })
 
+  // An engine whose request fails once it has to wait: what serving rejects with.
+  const failing = (failure: unknown): HTTPServer => ({ serve: () => Promise.reject(failure) }) as unknown as HTTPServer
+
   // A forced close destroys the sockets first, so only the platform itself shows what it does with the failure.
   it.each([
     ['sends nothing for a request a forced close cut', new ErrHTTPServiceUnavailable('closed'), ''],
     ['answers 500 for a request that failed otherwise', new Error('unsendable'), 'HTTP/1.1 500'],
   ])('%s', async (_name, failure, start) => {
     const platform = createNodePlatform(newNoopLogger())
-    const server = createServer((_, res) => platform.failed({ res, body: undefined }, failure))
+    const server = createServer((_, res) => serveNode(failing(failure), platform, res))
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as { port: number }
 
@@ -1595,7 +1599,7 @@ describe('the Node platform', () => {
     const platform = createNodePlatform(newNoopLogger())
     const server = createServer((_, res) => {
       res.writeHead(200, { 'content-length': '10' })
-      res.write('part', () => platform.failed({ res, body: undefined }, new Error('the rest failed')))
+      res.write('part', () => serveNode(failing(new Error('the rest failed')), platform, res))
     })
     // Not a `finally`: a connection left open keeps the read below waiting, past the test's own timeout.
     onTestFinished(async () => {
