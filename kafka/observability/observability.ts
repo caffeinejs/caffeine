@@ -9,8 +9,8 @@ import { ErrKafkaNackExhausted, ErrKafkaSend, ErrKafkaStreamEnded } from '../err
  * `send` and `handle` are tracing channels: subscribe with `tracingChannel(name)` and each call publishes `start`,
  * `end`, `asyncStart` and `asyncEnd` around one context object, with `error` before `asyncEnd` when the call rejects.
  * `send` wraps each send of `KafkaTemplate` (so also `KafkaContext.send`, retry-topic forwards and dead letters);
- * `handle` wraps the delivery of one record to its listeners. `failure` publishes a {@link KafkaFailure} and `lag` a
- * {@link KafkaLagMessage}, both on plain channels.
+ * `handle` wraps the delivery of one record, or of one batch of a batch listener, to its listeners. `failure` publishes
+ * a {@link KafkaFailure} and `lag` a {@link KafkaLagMessage}, both on plain channels.
  *
  * Channels are process-wide, so every payload names the instance that published it in `instance`.
  */
@@ -30,6 +30,11 @@ export interface KafkaRecordEvent {
   readonly offset: bigint
   /** Not enumerable, so a logger that prints the payload leaves the key and value out. */
   readonly record: KafkaMessage
+  /**
+   * The records the event is about: `[record]`, unless it is for a batch listener, whose batch it holds in offset order.
+   * `record`, `topic`, `partition` and `offset` are then the first one's. Frozen, and not enumerable, as `record` is.
+   */
+  readonly records: readonly KafkaMessage[]
 }
 
 /**
@@ -40,9 +45,9 @@ export type KafkaDeliveryRunner = <T>(fn: () => T) => T
 
 export interface KafkaHandleContext extends KafkaRecordEvent {
   /**
-   * Runs this record's delivery (every listener, retries, forwards, recovery) inside `runner`. Only while `start` is
-   * published; later calls are ignored. Several runners nest, the first outermost. The record is delivered once
-   * whatever a runner does: one that throws, or returns without calling `fn`, is bypassed.
+   * Runs this record's, or this batch's, delivery (every listener, retries, forwards, recovery) inside `runner`. Only
+   * while `start` is published; later calls are ignored. Several runners nest, the first outermost. The record is
+   * delivered once whatever a runner does: one that throws, or returns without calling `fn`, is bypassed.
    *
    * Everything the delivery starts runs inside the runner: the listeners, in-process retries and their backoffs, sends
    * through `KafkaContext.send` or `KafkaTemplate`, retry-topic forwards, the recoverer and the dead-letter publish.
@@ -150,10 +155,19 @@ export function traced<C extends object, R>(
   return tc.tracePromise(() => fn(ctx), ctx)
 }
 
-export function recordEvent(instance: string, groupId: string, record: KafkaMessage): KafkaRecordEvent {
+export function recordEvent(
+  instance: string,
+  groupId: string,
+  record: KafkaMessage,
+  records: readonly KafkaMessage[] = [record],
+): KafkaRecordEvent {
   const event = { instance, groupId, topic: record.topic, partition: record.partition, offset: record.offset }
 
-  return Object.defineProperty(event, 'record', { value: record, enumerable: false }) as KafkaRecordEvent
+  Object.defineProperty(event, 'record', { value: record, enumerable: false })
+  return Object.defineProperty(event, 'records', {
+    value: Object.freeze([...records]),
+    enumerable: false,
+  }) as KafkaRecordEvent
 }
 
 // The deepest cause `debug` follows: the one after it is left out.

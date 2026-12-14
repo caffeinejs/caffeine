@@ -1,7 +1,9 @@
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+
 import { type Application, createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
 import type { KafkaConsumerEventPayload } from '../../config.js'
@@ -10,6 +12,8 @@ import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
+import { RecordingLogger } from '../../log.testkit.js'
+import { KAFKA_CHANNELS, type KafkaFailure } from '../../observability/observability.js'
 import type { RetryStrategy } from '../../retry/retry.js'
 import { containerKey } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
@@ -411,6 +415,27 @@ async function start(
   return { app, broker, engine, errors, errored: first.promise }
 }
 
+// Watches the three places a record's failure is reported to: `stages` gives the stage of each report, per place.
+function observeReports() {
+  const hook: KafkaFailure[] = []
+  const channel: KafkaFailure[] = []
+  const log = new RecordingLogger()
+  const onMessage = (message: unknown): void => void channel.push(message as KafkaFailure)
+  subscribe(KAFKA_CHANNELS.failure, onMessage)
+  onTestFinished(() => void unsubscribe(KAFKA_CHANNELS.failure, onMessage))
+  return {
+    hook,
+    configure: (k: KafkaBuilder): KafkaBuilder => k.logger(log).onFailure(failure => void hook.push(failure)),
+    stages: () => ({
+      hook: hook.map(failure => failure.stage),
+      channel: channel.map(failure => failure.stage),
+      log: log.records.flatMap(record => ('stage' in record.fields ? [record.fields.stage] : [])),
+    }),
+  }
+}
+
+const UNREPORTED = { hook: [], channel: [], log: [] }
+
 const offsetsOf = (broker: FakeBroker, topic: string, partition = 0): bigint[] =>
   broker.committed.filter(m => m.topic === topic && m.partition === partition).map(m => m.offset)
 
@@ -668,6 +693,115 @@ describe('the pump', () => {
 
     expect(script.handled).toEqual(['x'])
     expect(errors).toEqual([])
+  })
+
+  it.each<[string, string, string, (k: KafkaBuilder) => KafkaBuilder]>([
+    ['in place', 'revoked-retry', 'prr', k => k],
+    [
+      'through a retry topic',
+      'revoked-forward',
+      'pfw',
+      k => k.retryTopics({ attempts: 2, backoff: { type: 'fixed', delay: 100 * Millisecond } }),
+    ],
+    [
+      'with a strategy that invokes it again',
+      'late-invoke',
+      'pli',
+      k =>
+        k.retryStrategy({
+          topics: () => [],
+          async dispatch(delivery) {
+            await delivery.invoke().catch(() => delivery.invoke())
+            await delivery.commitSuccess()
+          },
+        }),
+    ],
+  ])(
+    'reports no retry of a record whose partition a join revoked while its listener ran, %s',
+    async (_name, profile, topic, configure) => {
+      const reports = observeReports()
+      const { broker, errors } = await start(profile, k => configure(reports.configure(k)))
+      const x = script.hold('x')
+      script.fail('x', () => new ErrBoom('again'))
+
+      broker.produce({ topic, value: 'x' })
+      await x.started
+      broker.rejoin(`${profile}-g`, { generationId: 2, assignments: [{ topic, partitions: [1] }] })
+      x.release()
+      broker.produce({ topic, value: 'other', partition: 1 })
+      await script.until(value => value === 'other', 1)
+      await flush()
+
+      expect(script.handled.toSorted()).toEqual(['other', 'x'])
+      expect(reports.stages()).toEqual(UNREPORTED)
+      expect(errors).toEqual([])
+    },
+  )
+
+  it('reports a record that fails while a stop waits for it, and leaves it uncommitted', async () => {
+    const reports = observeReports()
+    const { broker, engine } = await start('revoked-retry', reports.configure)
+    const boom = new ErrBoom('stopping')
+    const x = script.hold('x')
+    script.fail('x', () => boom)
+
+    broker.produce({ topic: 'prr', value: 'x' })
+    await x.started
+    const stopping = engine.stop()
+    x.release()
+    await stopping
+
+    expect(script.handled).toEqual(['x'])
+    expect(reports.stages()).toEqual({ hook: ['retry'], channel: ['retry'], log: ['retry'] })
+    expect(reports.hook[0]!.error).toBe(boom)
+    expect(offsetsOf(broker, 'prr')).toEqual([])
+  })
+
+  it('reports no retry of a record whose listener outlived the drain', async () => {
+    const reports = observeReports()
+    const { broker, engine } = await start('revoked-retry', k => reports.configure(k).drainTimeout(100))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const x = script.hold('x')
+    script.fail('x', () => new ErrBoom('late'))
+
+    broker.produce({ topic: 'prr', value: 'x' })
+    await x.started
+    const stopping = engine.stop()
+    await vi.advanceTimersByTimeAsync(100)
+    await stopping
+    x.release()
+    await script.until(value => value === 'x', 1)
+    await flush()
+
+    expect(reports.stages()).toEqual(UNREPORTED)
+  })
+
+  it('reports no retry of a record whose listener outlived its stream', async () => {
+    const reports = observeReports()
+    const { broker, errored } = await start('revoked-retry', k => reports.configure(k).drainTimeout(100))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let late = false
+    const stale = script.hold('x')
+    script.fail('x', () => (late ? new ErrBoom('late') : undefined))
+
+    broker.produce({ topic: 'prr', value: 'x' })
+    await stale.started
+    broker.failStream('revoked-retry-g', new ErrBoom('read failed'))
+    await errored
+    // The wait for the held record starts once the pump has seen the failure.
+    await flush()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('revoked-retry-g', 2)
+    await script.until(value => value === 'x', 1)
+
+    // The new stream handled the record; the listener of the old one fails now.
+    late = true
+    stale.release()
+    await script.until(value => value === 'x', 2)
+    await flush()
+
+    expect(reports.stages()).toEqual(UNREPORTED)
   })
 
   it('ends the retry wait of a record once a join revoked its partition', async () => {

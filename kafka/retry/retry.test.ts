@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { KafkaMessage } from '../config.js'
 import { ErrKafkaInvalidDuration } from '../errors.js'
 import type { BackOff } from './error_handling.js'
-import { blockingRetry, kRetrying, type RetryDelivery, retryTopics } from './retry.js'
+import { blockingPolicy, blockingRetry, kRetrying, type RetryDelivery, retryTopics } from './retry.js'
 
 class ErrBoom extends Error {
   override name = 'ErrBoom'
@@ -187,6 +187,36 @@ describe('blockingRetry', () => {
     expect(delivery.invocations).toBe(1)
     expect(delivery.recovered).toEqual([])
     expect(delivery.commits).toEqual([])
+  })
+})
+
+describe('blockingPolicy', () => {
+  const policy = { attempts: 3, backoff: { type: 'fixed', delay: 0 } } as const
+
+  it('gives back the policy of a blockingRetry strategy', () => {
+    expect(blockingPolicy(blockingRetry(policy))).toBe(policy)
+  })
+
+  it('gives nothing for retryTopics', () => {
+    expect(blockingPolicy(retryTopics(policy))).toBeUndefined()
+  })
+
+  it('gives nothing for a custom strategy', () => {
+    expect(blockingPolicy({ topics: () => [], dispatch: async () => {} })).toBeUndefined()
+  })
+
+  it('gives nothing for a strategy that copied blockingRetry and replaced its dispatch', () => {
+    expect(blockingPolicy({ ...blockingRetry(policy), dispatch: async () => {} })).toBeUndefined()
+  })
+
+  it('gives nothing for a strategy that copied blockingRetry and declares retry topics', () => {
+    const topics = () => [{ topic: 'orders-retry', delay: 0 }]
+
+    expect(blockingPolicy({ ...blockingRetry(policy), topics })).toBeUndefined()
+  })
+
+  it('gives back the policy of a strategy that copied blockingRetry and names its dead-letter topic', () => {
+    expect(blockingPolicy({ ...blockingRetry(policy), deadLetterTopic: () => 'orders.DLT' })).toBe(policy)
   })
 })
 

@@ -162,7 +162,7 @@ describe('traced', () => {
 })
 
 describe('recordEvent', () => {
-  it('has exactly five own enumerable keys and the record apart from them', () => {
+  it('has exactly five own enumerable keys, with the record and the records apart from them', () => {
     const record = message('v')
 
     const event = recordEvent('default', 'g', record)
@@ -171,6 +171,38 @@ describe('recordEvent', () => {
     expect({ ...event }).toStrictEqual({ instance: 'default', groupId: 'g', topic: 'orders', partition: 3, offset: 7n })
     expect(event.record).toBe(record)
     expect(Object.getOwnPropertyDescriptor(event, 'record')?.enumerable).toBe(false)
+    expect(Object.getOwnPropertyDescriptor(event, 'records')?.enumerable).toBe(false)
+  })
+
+  it('holds the record alone as its records unless given others', () => {
+    const record = message('v')
+
+    expect(recordEvent('default', 'g', record).records).toStrictEqual([record])
+  })
+
+  it('holds the records it is given, first one as the record, in a frozen copy', () => {
+    const first = message('a')
+    const second = { ...message('b'), offset: 8n }
+    const given = [first, second]
+
+    const event = recordEvent('default', 'g', first, given)
+
+    expect(event.records).toStrictEqual([first, second])
+    expect(event.records[1]).toBe(second)
+    expect(event.records).not.toBe(given)
+    expect(Object.isFrozen(event.records)).toBe(true)
+    expect(event.record).toBe(first)
+    expect(event.offset).toBe(7n)
+  })
+
+  it('keeps its records when the array it was given changes afterwards', () => {
+    const first = message('a')
+    const given = [first, message('b')]
+
+    const event = recordEvent('default', 'g', first, given)
+    given.length = 0
+
+    expect(event.records).toHaveLength(2)
   })
 
   it('leaves the record value out of what a logger prints, and the control shows the check can fail', () => {
@@ -178,10 +210,19 @@ describe('recordEvent', () => {
     const record = message(value)
 
     const event = recordEvent('default', 'g', record)
-    const control = { instance: 'default', groupId: 'g', topic: 'orders', partition: 3, offset: 7n, record }
+    const control = {
+      instance: 'default',
+      groupId: 'g',
+      topic: 'orders',
+      partition: 3,
+      offset: 7n,
+      record,
+      records: [record],
+    }
 
     expect(inspect(event, { depth: Infinity })).not.toContain(value)
     expect(JSON.stringify({ ...event, offset: String(event.offset) })).not.toContain(value)
+    expect(JSON.stringify({ ...event, offset: String(event.offset) })).not.toContain('records')
     expect(inspect(control, { depth: Infinity })).toContain(value)
   })
 })

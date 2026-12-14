@@ -53,6 +53,12 @@ class ErrSink extends Error {
   override name = 'ErrSink'
 }
 
+// The `record` and `records` of an event about a record with no headers.
+function bareRecord(): { record: KafkaMessage; records: readonly KafkaMessage[] } {
+  const record = { headers: new Map() } as unknown as KafkaMessage
+  return { record, records: [record] }
+}
+
 const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
 
 // --- handlers (module scope; each test resets the state it uses) -----------------------------------------------
@@ -112,6 +118,13 @@ class FailingConsumer {
     thrown.push(error)
     throw error
   }
+}
+
+@KafkaHandler()
+@Profile('ot-batch')
+class BatchConsumer {
+  @KafkaListener({ topic: 'ot-b', groupId: 'ot-bg', batch: 3 })
+  on(): void {}
 }
 
 // --- harness ---------------------------------------------------------------------------------------------------
@@ -226,6 +239,55 @@ const parentOf = (span: ReadableSpan): string | undefined => span.parentSpanCont
 // --- tests -----------------------------------------------------------------------------------------------------
 
 describe('instrumentKafka', () => {
+  describe('a batch listener', () => {
+    const TRACE = '0af7651916cd43dd8448eb211c80319c'
+    const traceparent = (spanID: string): Record<string, string> => ({ traceparent: `00-${TRACE}-${spanID}-01` })
+
+    // Boots with the records already in the topic, so the batch size alone decides what each call receives.
+    async function backlog(headers: Array<Record<string, string> | undefined>): Promise<void> {
+      const broker = new FakeBroker()
+      for (const [value, own] of headers.entries()) {
+        broker.produce({ topic: 'ot-b', value, headers: own })
+      }
+      const app = createApplication({ profiles: ['ot-batch'] }).install(
+        KafkaWithClients(broker.clients(), k => k.brokers('b')),
+      )
+      apps.push(app)
+      await app.run()
+    }
+
+    it('records one process span for a batch, linked to the send span of every record that carries one', async () => {
+      instrument()
+      await backlog([traceparent('00000000000000a1'), undefined, traceparent('00000000000000a3')])
+
+      const process = one(await spans(1), 'process ot-b')
+
+      expect(process.links.map(link => link.context.spanId)).toEqual(['00000000000000a1', '00000000000000a3'])
+      expect(parentOf(process)).toBeUndefined()
+      expect(process.attributes).toStrictEqual({
+        'messaging.system': 'kafka',
+        'messaging.operation.type': 'process',
+        'messaging.operation.name': 'process',
+        'messaging.destination.name': 'ot-b',
+        'messaging.consumer.group.name': 'ot-bg',
+        'messaging.destination.partition.id': '0',
+        'messaging.batch.message_count': 3,
+      })
+      expect((await points('messaging.client.consumed.messages')).map(point => point.value)).toEqual([3])
+    })
+
+    it('starts the span of the next batch in no other batch, and keeps the parent of a batch of one', async () => {
+      instrument()
+      await backlog([...Array.from({ length: 6 }, () => undefined), traceparent('00000000000000a7')])
+
+      const all = named(await spans(3), 'process ot-b')
+
+      expect(all.map(span => span.attributes['messaging.batch.message_count'])).toEqual([3, 3, undefined])
+      expect(all.map(parentOf)).toEqual([undefined, undefined, '00000000000000a7'])
+      expect(new Set(all.map(span => span.spanContext().traceId)).size).toBe(3)
+    })
+  })
+
   it('records a send span and a process span that is its child through the record headers', async () => {
     instrument()
     const { broker, template } = await boot('ot-basic')
@@ -488,7 +550,7 @@ describe('instrumentKafka', () => {
       topic: 't',
       partition: 0,
       offset: 1n,
-      record: { headers: new Map() } as unknown as KafkaMessage,
+      ...bareRecord(),
       wrap: () => undefined,
     } satisfies KafkaHandleContext
 
@@ -530,7 +592,7 @@ describe('instrumentKafka', () => {
       topic: 'ot-late',
       partition: 0,
       offset: 0n,
-      record: { headers: new Map() } as unknown as KafkaMessage,
+      ...bareRecord(),
       wrap: () => undefined,
     })
     gate.resolve()
@@ -625,7 +687,7 @@ describe('instrumentKafka', () => {
       topic: 't',
       partition: 0,
       offset: 9007199254740993n,
-      record: { headers: new Map() } as unknown as KafkaMessage,
+      ...bareRecord(),
       wrap: () => undefined,
     } satisfies KafkaHandleContext
 
@@ -731,7 +793,7 @@ describe('instrumentKafka', () => {
       topic: 't',
       partition: 0,
       offset: 0n,
-      record: { headers: new Map() } as unknown as KafkaMessage,
+      ...bareRecord(),
       stage: 'recover',
       attempt: 1,
       error: new ErrSink('down'),
@@ -754,7 +816,7 @@ describe('instrumentKafka', () => {
           topic,
           partition: 0,
           offset: 0n,
-          record: { headers: new Map() } as unknown as KafkaMessage,
+          ...bareRecord(),
           wrap: () => undefined,
         })
         .catch(() => undefined)

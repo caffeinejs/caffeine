@@ -4,7 +4,8 @@ import { configureListener } from './registrar.js'
 /**
  * Declares how a `@KafkaListener` method's arguments are extracted from the message. Mirrors HTTP's `@Args`:
  * pass a function that receives the built-in Kafka pickers and returns an ordered array, one entry per
- * argument. Without `@KafkaParams`, the handler receives the whole {@link KafkaMessage}.
+ * argument. Without `@KafkaParams`, the handler receives the whole {@link KafkaMessage}, or, on a batch listener, the
+ * array of records.
  *
  * ```ts
  * @KafkaListener({ topic: 'orders' })

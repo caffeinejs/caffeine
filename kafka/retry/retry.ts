@@ -8,6 +8,12 @@ import { assertBackOff, delayFor, type RetryPolicy, sleep } from './error_handli
 /** Internal: marks the strategy {@link blockingRetry} returns, which never publishes a record. */
 export const kBlocking = Symbol('@caffeinejs/kafka:blocking')
 
+interface BlockingMarker {
+  readonly policy: RetryPolicy
+  readonly dispatch: RetryStrategy['dispatch']
+  readonly topics: RetryStrategy['topics']
+}
+
 /** Internal: the hook a built-in strategy calls when it retries a record whose listener threw, before it waits. */
 export const kRetrying = Symbol('@caffeinejs/kafka:retrying')
 
@@ -114,42 +120,56 @@ export function blockingRetry(policy: RetryPolicy): RetryStrategy {
   assertBackOff(policy.backoff, 'backoff')
   const attempts = Math.max(1, policy.attempts)
 
-  const strategy: RetryStrategy & { [kBlocking]: true } = {
-    [kBlocking]: true,
-    topics: () => [],
-    async dispatch(delivery: RetryDelivery): Promise<void> {
-      for (let attempt = 1; ; attempt++) {
-        delivery.reset(attempt)
+  async function dispatch(delivery: RetryDelivery): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      delivery.reset(attempt)
 
-        try {
-          await delivery.invoke()
-        } catch (error) {
-          if (delivery.classify(error, attempt) && attempt < attempts) {
-            delivery[kRetrying]?.(error)
-            await sleep(delayFor(policy.backoff, attempt), delivery.signal)
-            continue
-          }
-          await delivery.recover(error)
-          await delivery.commitAdvance()
-          return
+      try {
+        await delivery.invoke()
+      } catch (error) {
+        if (delivery.classify(error, attempt) && attempt < attempts) {
+          delivery[kRetrying]?.(error)
+          await sleep(delayFor(policy.backoff, attempt), delivery.signal)
+          continue
         }
-
-        if (delivery.nacked) {
-          if (attempt < attempts) {
-            await sleep(delivery.nackDelay ?? delayFor(policy.backoff, attempt), delivery.signal)
-            continue
-          }
-          await delivery.recover(new ErrKafkaNackExhausted(delivery.sourceTopic, attempt))
-          await delivery.commitAdvance()
-          return
-        }
-
-        await delivery.commitSuccess()
+        await delivery.recover(error)
+        await delivery.commitAdvance()
         return
       }
-    },
+
+      if (delivery.nacked) {
+        if (attempt < attempts) {
+          await sleep(delivery.nackDelay ?? delayFor(policy.backoff, attempt), delivery.signal)
+          continue
+        }
+        await delivery.recover(new ErrKafkaNackExhausted(delivery.sourceTopic, attempt))
+        await delivery.commitAdvance()
+        return
+      }
+
+      await delivery.commitSuccess()
+      return
+    }
+  }
+
+  const topics = (): RetryTopic[] => []
+  const strategy: RetryStrategy & { [kBlocking]: BlockingMarker } = {
+    [kBlocking]: { policy, dispatch, topics },
+    topics,
+    dispatch,
   }
   return strategy
+}
+
+/**
+ * Internal: the policy of a strategy {@link blockingRetry} returned; undefined for any other strategy, a copy of one
+ * that replaced `dispatch` or `topics` included.
+ */
+export function blockingPolicy(strategy: RetryStrategy): RetryPolicy | undefined {
+  const marker = (strategy as { [kBlocking]?: BlockingMarker })[kBlocking]
+  return marker !== undefined && marker.dispatch === strategy.dispatch && marker.topics === strategy.topics
+    ? marker.policy
+    : undefined
 }
 
 /**

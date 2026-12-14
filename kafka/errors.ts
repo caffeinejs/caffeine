@@ -99,8 +99,46 @@ export class ErrKafkaNackExhausted extends ErrKafka {
 }
 
 /**
+ * Thrown by a batch listener to name the record that failed. `index` is its position in the array this call received.
+ *
+ * Every record before it must be fully handled, because the engine commits them, under `manual` too, without an
+ * `ack()`. A listener that handles records in parallel throws any other error instead. Retry classification, the
+ * recoverer and the dead-letter headers see `cause`.
+ *
+ * @example
+ * ```ts
+ * @KafkaListener({ topic: 'orders', batch: true })
+ * async onOrders(messages: KafkaMessage<Order>[]) {
+ *   for (const [index, message] of messages.entries()) {
+ *     try {
+ *       await this.orders.save(message.value)
+ *     } catch (err) {
+ *       throw new ErrKafkaBatchRecord(index, err)
+ *     }
+ *   }
+ * }
+ * ```
+ */
+export class ErrKafkaBatchRecord extends ErrKafka {
+  readonly index: number
+
+  constructor(index: number, cause: unknown) {
+    super(
+      errMessage(`Cannot handle the Kafka batch record at index ${index}`)
+        .reference('@caffeinejs/kafka', ErrKafkaBatchRecord)
+        .build(),
+      'ERR_KAFKA_BATCH_RECORD',
+      { cause },
+    )
+    this.name = 'ErrKafkaBatchRecord'
+    this.index = index
+  }
+}
+
+/**
  * Thrown at start when listeners sharing a group id disagree on `autocommit`, `concurrency` or `maxBuffered`, or set
- * `autocommit` outside `ackMode: 'auto'`. Kafka commits per group, so one listener's setting would change another's
+ * `autocommit` outside `ackMode: 'auto'`, or when a batch listener shares a topic with another listener of its group or
+ * reads one of the group's retry topics. Kafka commits per group, so one listener's setting would change another's
  * delivery.
  */
 export class ErrKafkaGroupConflict extends ErrKafka {

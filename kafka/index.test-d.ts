@@ -112,3 +112,11 @@ expectTypeOf<keyof kafka.KafkaHealthOptions>().toEqualTypeOf<'disconnectGrace'>(
 expectTypeOf<kafka.KafkaContainerStatus>().toEqualTypeOf<
   'idle' | 'starting' | 'running' | 'rebalancing' | 'disconnected' | 'failed' | 'stopped'
 >()
+
+// A batch listener hands the method an array of records: `true` is 100, a number is the most it receives.
+expectTypeOf<kafka.KafkaListenerOptions['batch']>().toEqualTypeOf<boolean | number | undefined>()
+expectTypeOf<keyof kafka.KafkaBatchContext>().toEqualTypeOf<'attempt' | 'ack'>()
+
+// @ts-expect-error — the loop that runs a batch is the package's own.
+// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
+void kafka.deliverBatch

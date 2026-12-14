@@ -335,6 +335,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * Observes every failure of a record, once per failure and at every stage (`KafkaFailureStage`), with the
    * failure channel's payload: for logs and metrics. It gets the original error, whatever `errorDetail` says. It cannot
    * change the outcome, and it is not awaited: what it throws, or a promise it returns rejects with, is ignored.
+   *
+   * A batch that fails as a whole is one call, and `failure.records` holds all its records.
    */
   onFailure(handler: (failure: KafkaFailure) => void): this {
     this.#onFailure = handler
