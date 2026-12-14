@@ -2,6 +2,8 @@ import { defaultHealthRegistryOptions } from '@caffeinejs/application/health'
 import { isKubernetes } from '@caffeinejs/application/shutdown'
 import type { Duration } from '@caffeinejs/std/duration'
 
+import type { RouteOptions } from '../routing/options.js'
+
 interface EnvLike {
   [key: string]: string | undefined
 }
@@ -32,6 +34,8 @@ export interface HealthOptions {
   verbose: boolean
   /** Whether `?exclude=<name>` may skip an indicator. Off by default — it lets a caller make readiness lie. */
   exclude: boolean
+  /** Route options of every probe, merged in order. */
+  routeOptions: ReadonlyArray<Partial<RouteOptions>>
 }
 
 export const DEFAULT_HEALTH_PATHS: HealthPaths = {
@@ -55,6 +59,7 @@ export function defaultHealthOptions(env: EnvLike = hostEnv()): HealthOptions {
     ...defaultHealthRegistryOptions(),
     verbose: false,
     exclude: false,
+    routeOptions: [],
   }
 }
 
@@ -94,5 +99,6 @@ export function mergeHealthConfig(config: HealthConfig, options: { enabledDefaul
     cacheTTL: config.cacheTtl ?? defaults.cacheTTL,
     verbose: config.verbose ?? defaults.verbose,
     exclude: config.exclude ?? defaults.exclude,
+    routeOptions: defaults.routeOptions,
   }
 }

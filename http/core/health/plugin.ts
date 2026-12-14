@@ -79,7 +79,7 @@ function probesPlugin(options: HealthOptions): HTTPPlugin {
     context.server.mount(
       new Router()
         .detail('http', { internal: true })
-        .config(accessControlExempt(), { healthProbe: PROBE })
+        .config(...options.routeOptions, accessControlExempt(), { healthProbe: PROBE })
         .get(live)
         .handler(probe('livez', options, p => health.liveness(p)))
         .get(ready)

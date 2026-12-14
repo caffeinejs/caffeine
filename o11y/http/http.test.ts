@@ -9,6 +9,7 @@ import {
   ErrConfiguration,
   ErrHTTPNotFound,
   Get,
+  healthProbes,
   Keys,
   OnResponse,
   Router,
@@ -1146,6 +1147,33 @@ describe('o11y()', () => {
 
     expect(await res.text()).toBe('true')
     expect(res.headers.has('traceresponse')).toBe(false)
+    expect(h.ended.length).toBe(0)
+    expect(await h.points('http.server.request.duration')).toEqual([])
+  })
+
+  it('records a health probe as any other route when nothing turns it off', async () => {
+    const booted = build({ routers: [], customize: a => a.use(healthProbes()) as TestApp })
+    await booted.bootstrap()
+
+    const res = await booted.request('/livez')
+
+    expect(res.status).toBe(200)
+    expect((await h.spans(1)).map(span => span.name)).toEqual(['GET /livez'])
+    expect((await h.points('http.server.request.duration')).length).toBe(1)
+  })
+
+  it('records nothing for the health probes when their route options turn telemetry off', async () => {
+    const { left, resolve } = leaving()
+    const booted = build({
+      routers: [],
+      customize: a => a.onRequestEnd(resolve).use(healthProbes(p => p.routeOptions({ telemetry: false }))) as TestApp,
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/livez')
+    await left.promise
+
+    expect(res.status).toBe(200)
     expect(h.ended.length).toBe(0)
     expect(await h.points('http.server.request.duration')).toEqual([])
   })

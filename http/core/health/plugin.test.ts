@@ -93,6 +93,43 @@ describe('healthProbes', () => {
     expect((await app.request('/live')).status).toBe(200)
   })
 
+  it('gives every probe the route options it was handed, wherever its path is', async () => {
+    const seen: Array<[string, unknown]> = []
+    const app = track(
+      createWebApplication({ adapter: adapter() })
+        .use(({ server }) => {
+          server.onRoute(route => void seen.push([route.url, route.options.cors]))
+        })
+        .use(healthProbes(h => h.paths({ ready: '/health/ready' }).routeOptions({ cors: false }))),
+    )
+    await app.bootstrap()
+
+    expect(seen).toHaveLength(3)
+    expect(Object.fromEntries(seen)).toEqual({ '/livez': false, '/health/ready': false, '/startupz': false })
+  })
+
+  it('merges the route options of two calls member by member, the later one winning', async () => {
+    const seen: Array<[string, unknown]> = []
+    const app = track(
+      createWebApplication({ adapter: adapter() })
+        .use(({ server }) => {
+          server.onRoute(route => void seen.push([route.url, route.options.cors]))
+        })
+        .use(
+          healthProbes(h =>
+            h
+              .routeOptions({ cors: { credentials: false, origins: ['https://a.example'] } })
+              .routeOptions({ cors: { credentials: true } }),
+          ),
+        ),
+    )
+    await app.bootstrap()
+
+    const merged = { credentials: true, origins: ['https://a.example'] }
+    expect(seen).toHaveLength(3)
+    expect(Object.fromEntries(seen)).toEqual({ '/livez': merged, '/readyz': merged, '/startupz': merged })
+  })
+
   it('mounts nothing when turned off', async () => {
     const app = track(createWebApplication().use(healthProbes(h => h.enabled(false))))
     await app.bootstrap()
@@ -160,6 +197,18 @@ describe('healthProbes', () => {
 
     expect((await app.request('/readyz')).status).toBe(200)
     expect((await app.request('/x')).status).toBe(403)
+  })
+
+  it("leaves the application's global guards off probes handed route options", async () => {
+    const app = track(
+      createWebApplication({ adapter: adapter() })
+        .install(Guards(g => g.global(DenyAll)))
+        .use(healthProbes(h => h.routeOptions({ cors: false }))),
+    )
+    app.container.bind(DenyAll, t => t.toSelf())
+    await app.run()
+
+    expect((await app.request('/readyz')).status).toBe(200)
   })
 
   it("leaves the application's fallback policy off the probes", async () => {

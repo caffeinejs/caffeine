@@ -198,6 +198,12 @@ class HomeController {
 
 With tracing off application-wide, `{ telemetry: { tracing: true } }` traces only the routes that ask.
 
+The health probes of `healthProbes()` are routes too. Leave them out with their route options:
+
+```ts
+app.use(healthProbes(p => p.routeOptions({ telemetry: false })))
+```
+
 ### Duration buckets
 
 `o.durationBuckets(...)` sets the bucket boundaries of `http.server.request.duration`, in ascending order. Unset, they are

@@ -1,5 +1,6 @@
 import { isKubernetes } from '@caffeinejs/application/shutdown'
 
+import type { RouteOptions } from '../routing/options.js'
 import { mergeHealthConfig, type HealthConfig, type HealthOptions, type HealthPaths } from './options.js'
 
 /**
@@ -14,6 +15,7 @@ export class HealthProbesBuilder {
   #k8s = false
   #config: Partial<HealthConfig> | undefined
   readonly #values: HealthConfig = {}
+  readonly #routeOptions: Partial<RouteOptions>[] = []
 
   /**
    * Reads the probe settings from a node of the configuration tree, e.g. `config.app.health` — the same node
@@ -59,13 +61,22 @@ export class HealthProbesBuilder {
     return this
   }
 
+  /**
+   * Sets route options on every probe, such as `{ telemetry: false }`, which `o11y()` of `@caffeinejs/o11y/http` reads.
+   * Calls merge as the inputs of a router's `config(...)` do.
+   */
+  routeOptions(options: Partial<RouteOptions>): this {
+    this.#routeOptions.push(options)
+    return this
+  }
+
   /** Folds the fluent values and the configured block into {@link HealthOptions}. */
   resolve(): HealthOptions {
     // Registering the plugin at all is the opt-in; `.k8s()` is what gates that default on the environment
     // instead. An explicit `enabled` — fluent or configured — always wins over both.
     const enabledDefault = this.#k8s ? isKubernetes() : true
 
-    return mergeHealthConfig(this.#inputs(), { enabledDefault })
+    return { ...mergeHealthConfig(this.#inputs(), { enabledDefault }), routeOptions: [...this.#routeOptions] }
   }
 
   /** What a fluent method set, else what the configuration node carries. The budget keys are the feature's. */
