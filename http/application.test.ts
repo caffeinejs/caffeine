@@ -1,17 +1,25 @@
+import { once } from 'node:events'
+import type { AddressInfo, Server as NetServer } from 'node:net'
+
 import {
   ErrApplicationClosed,
   ErrApplicationNotReady,
+  ErrApplicationRunning,
   ErrApplicationStarted,
   FeatureBuilder,
   kFeatureName,
+  type FeatureConfigureKit,
 } from '@caffeinejs/application'
 import { CaffeineIoC, type OnDestroy } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, expectTypeOf, vi } from 'vitest'
 
 import { type WebApplication, type WebRunInfo, createWebApplication } from './application.js'
+import { listenersOf } from './core/listener/index.js'
+import { type AnyServerAdapter, fetchAdapter, kHosting } from './core/server/hosting.js'
 import { ErrConfiguration, Router } from './index.js'
 import { adapter, type NodeAdapter } from './platform/adapter.testkit.js'
+import { on } from './platform/runtime.testkit.js'
 
 let app: WebApplication | undefined
 
@@ -445,7 +453,8 @@ describe('features beside the server', () => {
     app = web as unknown as WebApplication
     await web.run()
 
-    const answer = fetch(`${web.address!.origin}/held`)
+    // With no socket: a connection kept alive would hold the close after its answer, until the budget ends.
+    const answer = web.request('/held')
     await handling.promise
     const closing = web.close()
     await stopping.promise
@@ -453,5 +462,175 @@ describe('features beside the server', () => {
 
     expect((await answer).status).toBe(200)
     await closing
+  })
+})
+
+describe('runHosted()', () => {
+  const listen = { host: '127.0.0.1', port: 0 }
+  const hi = () => new Router('/hi').get('/', () => ({ ok: true }))
+
+  it.runIf(on('node'))(
+    "runs the features and marks the application started, and opens no port, a listener's included",
+    async () => {
+      const run = vi.fn()
+      const web = createWebApplication({ adapter: adapter() })
+        .server(() => ({ listen }))
+        .listener('admin', l => l.server(() => ({ listen })))
+        .install(new WorkFeature({ run }))
+        .mount(hi())
+      app = web as unknown as WebApplication
+
+      const info = await web.runHosted()
+
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(web.address).toBeUndefined()
+      expect(web.listeners.get('admin')!.address).toBeUndefined()
+      expect('address' in info).toBe(false)
+      expect(web.availability.started).toBe(true)
+      expect(web.availability.ready).toBe('accepting')
+      expect((await web.request('/hi')).status).toBe(200)
+    },
+  )
+
+  it.runIf(on('node'))('opens no port for a listener a feature adds', async () => {
+    class AdminFeature extends FeatureBuilder {
+      readonly [kFeatureName] = 'admin-listener'
+
+      protected override configure(kit: FeatureConfigureKit): void {
+        listenersOf(kit).add('admin', l => l.server(() => ({ listen }) as never))
+      }
+    }
+    const web = createWebApplication({ adapter: adapter() }).install(new AdminFeature())
+    app = web as unknown as WebApplication
+
+    await web.runHosted()
+
+    expect(web.listeners.get('admin')!.address).toBeUndefined()
+  })
+
+  it('prints the banner and installs the signal handlers, as run() does', async () => {
+    const banner = vi.fn(() => '')
+    const handled: string[] = []
+    const web = createWebApplication()
+      .banner(banner)
+      .shutdown(s =>
+        s.signals(['SIGTERM']).dispatcher({
+          on: signal => void handled.push(signal),
+          off: () => undefined,
+          exit: () => undefined,
+          setExitCode: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        }),
+      )
+    app = web as unknown as WebApplication
+
+    await web.runHosted()
+
+    expect(banner).toHaveBeenCalledTimes(1)
+    expect(handled).toEqual(['SIGTERM'])
+  })
+
+  it.runIf(on('node'))('leaves the Node server to its host, and closes it with the application', async () => {
+    const stop = vi.fn()
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(new WorkFeature({ stop }))
+      .mount(hi())
+    app = web as unknown as WebApplication
+    await web.runHosted()
+
+    const server = web.instance as NetServer
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const answer = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/hi`)
+    expect(answer.status).toBe(200)
+    await answer.body?.cancel()
+
+    await web.close()
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(server.listening).toBe(false)
+  })
+
+  it.runIf(on('node'))('keeps the port closed when run() is refused after it', async () => {
+    const release = Promise.withResolvers<void>()
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(new WorkFeature({ run: () => release.promise }))
+    app = web as unknown as WebApplication
+
+    const hosted = web.runHosted()
+    await expect(web.run(listen)).rejects.toBeInstanceOf(ErrApplicationRunning)
+    release.resolve()
+    await hosted
+
+    expect(web.address).toBeUndefined()
+  })
+
+  it('is refused after run(), which still listens', async () => {
+    const release = Promise.withResolvers<void>()
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(new WorkFeature({ run: () => release.promise }))
+    app = web as unknown as WebApplication
+
+    const running = web.run()
+    await expect(web.runHosted()).rejects.toBeInstanceOf(ErrApplicationRunning)
+    release.resolve()
+    await running
+
+    expect(web.address!.port).toBeGreaterThan(0)
+  })
+
+  it('runs under no adapter, answering through fetch', async () => {
+    const run = vi.fn()
+    const web = createWebApplication().install(new WorkFeature({ run })).mount(hi())
+    app = web as unknown as WebApplication
+
+    await web.runHosted()
+
+    expect(run).toHaveBeenCalledTimes(1)
+    expect((await web.fetch(new Request('http://localhost/hi'))).status).toBe(200)
+  })
+
+  // A host would have nothing to serve, and find out from its first client.
+  it.each([undefined, null])('refuses an adapter whose server is %s before it listens', async instance => {
+    const calls: string[] = []
+    const listening: AnyServerAdapter = {
+      [kHosting](settings) {
+        const hosting = fetchAdapter[kHosting](settings)
+        return {
+          ...hosting,
+          async serve(engine, context, customize) {
+            return Object.defineProperty(await hosting.serve(engine, context, customize), 'instance', {
+              value: instance,
+            })
+          },
+        }
+      },
+    }
+    const web = createWebApplication({ adapter: listening }).install(
+      new WorkFeature({ run: () => void calls.push('run'), stop: () => void calls.push('stop') }),
+    )
+    app = web as unknown as WebApplication
+
+    await expect(web.runHosted()).rejects.toBeInstanceOf(ErrConfiguration)
+
+    expect(calls).toEqual(['run', 'stop'])
+    expect(web.availability.started).toBe(false)
+  })
+
+  it.runIf(on('bun'))('refuses bun(), whose server exists only once it listens', async () => {
+    const calls: string[] = []
+    const web = createWebApplication({ adapter: adapter() }).install(
+      new WorkFeature({ run: () => void calls.push('run'), stop: () => void calls.push('stop') }),
+    )
+    app = web as unknown as WebApplication
+
+    await expect(web.runHosted()).rejects.toBeInstanceOf(ErrConfiguration)
+
+    expect(calls).toEqual(['run', 'stop'])
+    expect(web.availability.started).toBe(false)
   })
 })

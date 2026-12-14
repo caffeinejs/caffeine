@@ -72,7 +72,8 @@ export interface WebApplicationOptions<
 /**
  * The HTTP application: an {@link Application} whose lifecycle steps build, start and tear down its servers, on the
  * runtime its adapter serves: `createWebApplication({ adapter: node() })`. Under no adapter it answers through
- * {@link fetch}. `setup()` builds routing and the servers; `start()` starts them; `stop()` tears them down.
+ * {@link fetch}. `setup()` builds routing and the servers; `start()` starts them, unless a host serves the
+ * application; `stop()` tears them down.
  * `Application` handles the container, features, and lifecycle hooks.
  *
  * Configures fluently, and is itself the running instance — there is no separate builder. Features (container
@@ -100,8 +101,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   readonly #adapter: AnyServerAdapter
   /** What `.serverCallback(...)` registered, in call order. */
   readonly #customizers: ServerCustomizer<C, never>[] = []
-  /** What the first `run(options)` was given, read as the application's own server starts. */
-  #run: { readonly options: object | undefined } | undefined
+  /** What the first `run(options)` or `runHosted()` asked for, read as the servers start. */
+  #run: { readonly hosted: boolean; readonly options: object | undefined } | undefined
   /** The slot every engine sets in each request's frame, read by the request-scoped `kHTTPContext` binding. */
   readonly #contextKey: ContextKey<Context>
   /** What the application's own server is built from: what its fluent methods registered. */
@@ -151,8 +152,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
-   * Where the server is listening, or `undefined` until {@link run} has bound a socket. Reports what the
-   * socket actually got, so it is the way to reach an application started on port `0`.
+   * Where the server is listening, or `undefined` until {@link run}, or the host after {@link runHosted}, has bound a
+   * socket. Reports what the socket actually got, so it is the way to reach an application started on port `0`.
    */
   get address(): ServerAddress | undefined {
     return this.#servers?.own?.address
@@ -218,8 +219,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Under an adapter that listens, `fetch` is {@link request}, and rejects as it does once the server is torn down.
    * Under no adapter it keeps answering 503.
    *
-   * Features that take in work, such as Kafka, start only when {@link run} is called. Under no adapter `run()` opens
-   * no socket: call it before handing `fetch` to the runtime.
+   * Features that take in work, such as Kafka, start only when {@link run} or {@link runHosted} is called. Under no
+   * adapter `run()` opens no socket: call it before handing `fetch` to the runtime.
    *
    * @throws ErrApplicationNotReady before {@link bootstrap} has built the server.
    * @throws ErrApplicationClosed under an adapter that listens, once {@link close} has torn the server down.
@@ -588,15 +589,45 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    *
    * Runs once: a second call is refused rather than joined, since it would otherwise lose its listen options.
    *
-   * @throws ErrApplicationRunning when `run()` has already been called, whatever became of that call.
+   * @throws ErrApplicationRunning when `run()` or {@link runHosted} has already been called, whatever became of that
+   *   call.
    * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting or
    *   running the features.
    */
   override run(options?: AdapterListen<A>): Promise<RunInfoOf<A>> {
     // The first call's: a second one is refused, and must not change what the first listens with while it boots.
-    this.#run ??= { options: options as object | undefined }
+    this.#run ??= { hosted: false, options: options as object | undefined }
     // runInfo() is overridden, so what base run() resolves to carries the address of a server that listens.
     return super.run() as Promise<RunInfoOf<A>>
+  }
+
+  /**
+   * Runs the application without listening, for one its host serves, such as Watt in factory mode: the rest is what
+   * {@link run} does. Features such as Kafka take in work, and the application is marked started and accepting traffic.
+   *
+   * It opens no socket: the host serves {@link instance}, by listening on it or by handing it requests in process. A
+   * host that cannot calls {@link close}, since the features already run. No {@link listener} opens its port, one a
+   * feature added included. Under no adapter, it is `run()`.
+   *
+   * ```ts
+   * export async function create() {
+   *   await app.runHosted()
+   *   return app.instance
+   * }
+   * ```
+   *
+   * Runs once, and in place of `run()`.
+   *
+   * @throws ErrConfiguration under an adapter that has no server before it listens, such as `bun()`. Leave the adapter
+   *   out, and hand {@link fetch} to the runtime.
+   * @throws ErrApplicationRunning when `run()` or `runHosted()` has already been called, whatever became of that call.
+   * @throws ErrApplicationClosed once {@link close} has been called, including while it was still booting or running the
+   *   features.
+   */
+  runHosted(): Promise<RunInfo> {
+    // The first call's, as in run(): a refused second call must not open or keep closed what the first asked for.
+    this.#run ??= { hosted: true, options: undefined }
+    return super.run()
   }
 
   protected override async setup(): Promise<void> {
@@ -640,6 +671,17 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   protected override async start(): Promise<void> {
+    if (this.#run?.hosted === true) {
+      if (this.#adapter !== fetchAdapter && this.instance == null) {
+        throw configurationError(
+          'Cannot run the application for its host: the adapter has no server to hand over before it listens',
+          'Call run() instead, and let the adapter listen',
+          'Leave adapter out and hand app.fetch to the runtime',
+        )
+      }
+      return
+    }
+
     // The application's own server first: under Watt, the first listen to complete is the one it takes over.
     await this.#servers?.run(this.#run?.options)
   }
@@ -700,8 +742,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
  * ```
  *
  * Under no adapter it has no socket of its own: hand `app.fetch` to the runtime once it is ready, as
- * `export default { fetch: app.fetch }`. Features that take in work, such as Kafka, start only when `run()` is called,
- * which opens no socket without an adapter. A setting only a listening adapter takes is refused at start-up.
+ * `export default { fetch: app.fetch }`. Features that take in work, such as Kafka, start only when `run()` or
+ * `runHosted()` is called; without an adapter, `run()` opens no socket. A setting only a listening adapter takes is refused at start-up.
  *
  * The adapter's type is inferred from `adapter`. Naming `TConfig` alone turns that inference off, as naming any type
  * argument does: the application then takes any adapter's settings and types `app.instance` as `unknown`. Name the

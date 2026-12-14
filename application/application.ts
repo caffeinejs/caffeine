@@ -149,11 +149,11 @@ export class ErrApplicationClosed extends ErrCaffeine {
   }
 }
 
-/** Thrown when {@link Application.run} is called a second time. */
+/** Thrown when an application is run a second time. */
 export class ErrApplicationRunning extends ErrCaffeine {
   constructor() {
     super(
-      errMessage('Cannot run the application: run() has already been called')
+      errMessage('Cannot run the application: it has already been run')
         .reference('@caffeinejs/application', ErrApplicationRunning)
         .build(),
       'ERR_APPLICATION_RUNNING',

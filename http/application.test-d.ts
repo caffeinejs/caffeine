@@ -76,6 +76,12 @@ app.server(() => ({ trustProxy: 'loopback' }))
 // @ts-expect-error No adapter builds no server to hand over.
 app.serverCallback(() => undefined)
 
+// The host listens, so the result has no address, under an adapter that listens too.
+const hosted = createWebApplication({ adapter: adapter() })
+expectTypeOf<Parameters<typeof hosted.runHosted>>().toEqualTypeOf<[]>()
+expectTypeOf(hosted.runHosted()).resolves.toEqualTypeOf<RunInfo>()
+expectTypeOf(hosted.runHosted()).resolves.not.toHaveProperty('address')
+
 // A bare WebApplication takes an application on any adapter.
 const anyApp: WebApplication[] = [app, createWebApplication({ adapter: adapter() })]
 void anyApp

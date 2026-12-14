@@ -67,8 +67,8 @@ function verdict(probe: string, result: ProbeResult): WattCheckResult {
 }
 ```
 
-- **Register after `bootstrap()` and before `run()`.** `app.health` fails until `bootstrap()` has run, and until `run()`
-  readiness refuses, so Watt never sees the application ready before it serves.
+- **Register after `bootstrap()` and before `run()` or `runHosted()`.** `app.health` fails until `bootstrap()` has run,
+  and readiness refuses until one of the other two has, so Watt never sees the application ready before its features run.
 - **Guard with `hasField`.** The setters throw wherever the global lacks their field: outside Watt, and under a
   runtime older than 3.56, which registers its global without the fields they look up. The guard makes the same code
   a no-op under plain Node, and says so under an older Watt instead of serving with no checks. Reading
@@ -93,9 +93,9 @@ returns: factory mode. Otherwise the module is expected to start itself: script 
 
 |                        | Script mode                                                | Factory mode                                                                                 |
 | ---------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| The entry              | runs `await app.run()`                                     | exports `create()`, returning `app.instance`                                                 |
+| The entry              | runs `await app.run()`                                     | exports `create()`, which calls `app.runHosted()` and returns `app.instance`                 |
 | Who listens            | `run()`, with Watt choosing the entrypoint's host and port | Watt, on the entrypoint only; an internal application gets no port, and Watt injects into it |
-| Marked started         | by `run()`                                                 | by you, before returning — `run()` never runs                                                |
+| Marked started         | by `run()`                                                 | by `runHosted()`                                                                             |
 | Same file outside Watt | starts as usual                                            | nothing calls `create()`                                                                     |
 
 Use script mode for the entrypoint, so one entry file runs under Watt and under plain Node, and factory mode for
@@ -128,7 +128,7 @@ const app = createWebApplication({ adapter: node() })
 export async function create(): Promise<NodeHTTPServer> {
   await app.bootstrap()
   registerWattChecks(app)
-  app.availability.markStarted().acceptTraffic()
+  await app.runHosted()
 
   return app.instance
 }
@@ -142,11 +142,9 @@ export async function close(): Promise<void> {
 `@caffeinejs/http-node` exports beside `node`. Watt serves it through its request listener, listening on it for the
 entrypoint and sending it requests in process otherwise.
 
-`markStarted().acceptTraffic()` is not optional. Without it the application stays "starting", readiness never
+`runHosted()` does everything `run()` does except listen, which is Watt's part here. It starts the features that take in
+work, such as a Kafka consumer, and marks the application started. Without it no feature starts and readiness never
 passes, and since `/status` fails with readiness, an orchestrator restarts the pod in a loop.
-
-`run()` never runs in factory mode, so a feature that takes in work, such as a Kafka consumer, never starts: use script
-mode for an application that installs one.
 
 Do not export an unrelated `build` or `create`, and do not give the entry module a default export: Watt looks for
 the factory on the default export when there is one.
@@ -158,7 +156,8 @@ A listener, `.listener(...)`, binds in `run()`, after the application's own serv
 
 - In script mode Watt takes over the first listen to complete, which is the application's own, so a listener binds
   the port it names: a real port, in every worker.
-- In factory mode `run()` never runs, so no listener ever binds.
+- In factory mode no listener ever binds, one a feature adds included: `runHosted()` opens no port, and Watt serves only
+  what `create()` returns. Use script mode for an application that needs one.
 - A listener on a fixed port collides as soon as an application runs more than one worker.
 
 Under Watt, answer health through Watt's own checks, as below, rather than probes on a listener.
@@ -251,7 +250,7 @@ export async function create(): Promise<NodeHTTPServer> {
   await app.bootstrap()
   registerWattChecks(app)
   setOpenapiSchema(app.container.get(OpenAPIProvider).docs())
-  app.availability.markStarted().acceptTraffic()
+  await app.runHosted()
 
   return app.instance
 }
@@ -265,15 +264,6 @@ Leave them on to serve it from the application too. With several documents, name
 
 What an application under Watt still writes by hand, or cannot do at all, and where each fix belongs. Unlike the
 rest of this page, the Watt side of it was read from the 3.70.0 source rather than run.
-
-### In Caffeine itself
-
-A package on top cannot close these.
-
-- **Starting without listening.** `run()` is the only step that marks an application started and accepting traffic,
-  and `run()` listens. In factory mode Watt does the listening, so `create()` calls
-  `app.availability.markStarted().acceptTraffic()` by hand, and an application that forgets never passes readiness.
-  Missing: a step that does what `run()` does except listen, under the same rules: once, and never after `close()`.
 
 ### For a package on top
 
@@ -319,9 +309,8 @@ No such package exists. This is what one could offer, built on what Watt 3.70 ha
 
 - **`.install(Watt())`.** A feature whose bootstrap hook registers both checks from `ApplicationHealth` once the
   container has initialized. There is no ordering to get wrong, and outside Watt it does nothing.
-- **An entry helper.** It builds the `create()` and `close()` exports: it readies the application, marks it started
-  and hands Watt the server. It would move onto Caffeine's own step for starting without listening, once
-  there is one.
+- **An entry helper.** It builds the `create()` and `close()` exports: it readies the application, calls
+  `runHosted()` and hands Watt the server.
 - **Settings read from Watt:**
   - a drain delay of 0 for every application but the entrypoint, from `isEntrypoint`, which Watt sets before the
     entry module loads;
