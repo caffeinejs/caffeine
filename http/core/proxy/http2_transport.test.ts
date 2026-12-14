@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { createSecureServer, type Http2ServerRequest, type Http2ServerResponse } from 'node:http2'
-import { connect, type AddressInfo } from 'node:net'
+import { connect, createServer, Socket, type AddressInfo } from 'node:net'
 import type { Readable } from 'node:stream'
 
 import { MiB } from '@caffeinejs/std/bytes'
@@ -411,6 +411,61 @@ describe('http2Transport', () => {
 
       expect(await reading).toBeInstanceOf(Error)
       expect(received).toEqual(['abc'])
+    })
+
+    it.each([
+      ['nothing left on it', 0],
+      ['a request still on it', 1],
+    ])('closes a retired connection whose upstream never does, with %s', async (_when, left) => {
+      const peers: Socket[] = []
+      const mute = createServer({ allowHalfOpen: true }, socket => {
+        peers.push(socket)
+        socket.on('error', () => undefined)
+        socket.resume()
+      })
+      await new Promise<void>(resolve => mute.listen(0, '127.0.0.1', resolve))
+      onTestFinished(() => {
+        peers.forEach(socket => socket.destroy())
+        mute.close()
+      })
+      const origin = `http://127.0.0.1:${(mute.address() as AddressInfo).port}/`
+      const connected = Promise.withResolvers<void>()
+      let socket: Socket | undefined
+      const transport = http2Transport({
+        session: {
+          createConnection: authority => {
+            socket = connect(Number(authority.port), authority.hostname, () => setImmediate(connected.resolve))
+            return socket
+          },
+        },
+      })
+      const abort = new AbortController()
+
+      const late = rejection(transport.send(requestTo(origin, { signal: abort.signal })))
+      const held = Array.from({ length: left }, () => rejection(transport.send(requestTo(origin))))
+      await connected.promise
+      abort.abort(new ErrHTTPGatewayTimeout())
+      await late
+      await transport.close?.()
+
+      expect(socket!.destroyed).toBe(true)
+      expect(await Promise.all(held)).toEqual(Array.from({ length: left }, () => expect.any(Error)))
+    })
+
+    it('settles while a connection is still opening, and rejects the request that opened it', async () => {
+      const opening = new Socket()
+      onTestFinished(() => void opening.destroy())
+      const transport = http2Transport({
+        session: {
+          // Its name is never looked up to the end.
+          createConnection: () => opening.connect({ host: 'upstream.test', port: 80, lookup: () => undefined }),
+        },
+      })
+
+      const sending = rejection(transport.send(requestTo('http://upstream.test/')))
+      await transport.close?.()
+
+      expect(await sending).toBeInstanceOf(Error)
     })
 
     it('settles with a request that has no answer yet, and rejects it', async () => {

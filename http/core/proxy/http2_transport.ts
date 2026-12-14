@@ -1,4 +1,5 @@
 import * as http2 from 'node:http2'
+import type { Socket } from 'node:net'
 import { pipeline, Transform, type Readable } from 'node:stream'
 
 import { MiB, type ByteSize } from '@caffeinejs/std/bytes'
@@ -73,8 +74,8 @@ export function http2Transport(options: HTTP2TransportOptions = {}): ProxyTransp
 
   // The session new requests to an origin go out on.
   const current = new Map<string, http2.ClientHttp2Session>()
-  // Every session still open, those that only finish what they carry included.
-  const open = new Set<http2.ClientHttp2Session>()
+  // Every session still open, those that only finish what they carry included, with its socket once it has connected.
+  const open = new Map<http2.ClientHttp2Session, Socket | undefined>()
 
   // Takes no new request, and closes once the ones it carries have ended.
   const retire = (origin: string, session: http2.ClientHttp2Session): void => {
@@ -98,16 +99,17 @@ export function http2Transport(options: HTTP2TransportOptions = {}): ProxyTransp
       settings: { ...given?.settings, initialWindowSize: given?.settings?.initialWindowSize ?? STREAM_WINDOW },
     })
     current.set(origin, session)
-    open.add(session)
+    open.set(session, undefined)
     // An idle connection never keeps the process alive: the server's requests do.
     session.unref()
     // Each request it carried fails on its own.
     session.on('error', () => retire(origin, session))
     session.on('goaway', () => retire(origin, session))
     session.setTimeout(idle, () => retire(origin, session))
-    session.once('connect', () => {
+    session.once('connect', (_session, socket) => {
       // Closing the transport may have destroyed it since it connected.
       if (!session.destroyed) {
+        open.set(session, socket)
         session.setLocalWindowSize(connectionWindow)
       }
     })
@@ -132,15 +134,21 @@ export function http2Transport(options: HTTP2TransportOptions = {}): ProxyTransp
       current.clear()
       await Promise.all(
         closing.map(
-          session =>
+          ([session, socket]) =>
             new Promise<void>(resolve => {
-              if (session.destroyed) {
+              if (socket === undefined) {
+                // Still connecting, which may take minutes to fail: it carries nothing to wait for.
                 resolve()
-                return
+              } else {
+                session.once('close', resolve)
               }
-              session.once('close', resolve)
+              const retired = session.closed
               // With an error: without one, an answer it carries ends as if it were whole.
               session.destroy(new Error('The transport was closed'), NGHTTP2_CANCEL)
+              if (retired) {
+                // It would wait for its upstream to close too, which one that went silent never does.
+                socket?.destroy()
+              }
             }),
         ),
       )
