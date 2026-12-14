@@ -309,6 +309,44 @@ describe('consumer lifecycle events + status', () => {
     await app.close()
   })
 
+  it('keeps trying to reopen when a reopen fails and its consumer cannot be closed either', async () => {
+    const cannotReopen = new ErrBoom('cannot reopen')
+    const broker = new FakeBroker({
+      consumeError: (_groupId, attempt) => (attempt === 2 ? cannotReopen : undefined),
+    })
+    const clients = broker.clients()
+    let consumers = 0
+    const { app, engine } = await boot(broker, {
+      clients: {
+        ...clients,
+        createConsumer: (config, groupId) => {
+          const consumer = clients.createConsumer(config, groupId)
+          consumers++
+          return consumers === 2 ? { ...consumer, close: () => Promise.reject(new ErrBoom('cannot close')) } : consumer
+        },
+      },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('stream lost')
+
+    broker.failStream('lc-group', lost)
+    await flush()
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await flush()
+    // The reopen's own error is the one reported.
+    expect(observed.errors.map(payload => payload.error)).toEqual([lost, cannotReopen])
+    expect(engine.status()).toBe('failed')
+
+    await vi.advanceTimersByTimeAsync(2 * Second)
+    await broker.consumesOf('lc-group', 3)
+    await flush()
+    expect(engine.status()).toBe('running')
+
+    vi.useRealTimers()
+    await app.close()
+  })
+
   it('stays failed while a reopened stream fails again', async () => {
     const broker = new FakeBroker()
     const { app, engine } = await boot(broker)

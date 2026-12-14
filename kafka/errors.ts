@@ -46,6 +46,23 @@ export class ErrKafkaMissingGroupID extends ErrKafka {
   }
 }
 
+/**
+ * Thrown at start when the callback of a `@KafkaListener`, `@KafkaRetry` or `@KafkaDeadLetter` throws. `cause` is
+ * what it threw.
+ */
+export class ErrKafkaListenerConfiguration extends ErrKafka {
+  constructor(listener: string, cause: unknown) {
+    super(
+      errMessage(`Cannot configure Kafka listener "${listener}": the callback of one of its decorators threw`)
+        .reference('@caffeinejs/kafka', ErrKafkaListenerConfiguration)
+        .build(),
+      'ERR_KAFKA_LISTENER_CONFIGURATION',
+      { cause },
+    )
+    this.name = 'ErrKafkaListenerConfiguration'
+  }
+}
+
 /** Thrown when a handler names a kafka instance that was never configured. */
 export class ErrKafkaUnknownInstance extends ErrKafka {
   constructor(handler: string, instance: string, configured: string[]) {

@@ -1,3 +1,5 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
+import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers } from '../config.js'
@@ -8,7 +10,7 @@ export interface KafkaListenerOptions {
   /** A single topic to subscribe to. */
   topic?: string
   /** Multiple topics to subscribe to. */
-  topics?: string[]
+  topics?: readonly string[]
   /** Consumer group id; falls back to the instance's `groupId` when omitted. */
   groupId?: string
   /**
@@ -55,6 +57,31 @@ export interface KafkaListenerOptions {
 }
 
 /**
+ * Writes a listener's options from the application configuration.
+ *
+ * It runs once per application, at start-up. `config` is the start-up snapshot: a later reload does not change
+ * the listener. It must be synchronous. What it throws fails start-up with `ErrKafkaListenerConfiguration`.
+ */
+export type KafkaListenerConfigurer<C = unknown> = (
+  options: KafkaListenerOptions,
+  kit: Pick<FeatureConfigureKit<C>, 'config'>,
+) => void | undefined
+
+// Read field by field, so what a getter answers is kept, and with the topics copied: an options object reused and
+// changed for another class must not change this listener.
+function read(options: KafkaListenerOptions) {
+  return {
+    topics: [...(options.topics ?? (options.topic !== undefined ? [options.topic] : []))],
+    groupId: options.groupId,
+    autocommit: options.autocommit,
+    deserializers: options.deserializers,
+    concurrency: options.concurrency,
+    maxBuffered: options.maxBuffered,
+    batch: options.batch,
+  }
+}
+
+/**
  * Marks a method as a Kafka topic listener — invoked once per message, or once per batch with `batch`, on the
  * subscribed topic(s). The class must be decorated with `@KafkaHandler`.
  *
@@ -62,30 +89,48 @@ export interface KafkaListenerOptions {
  * @KafkaListener({ topic: 'orders', groupId: 'orders-service' })
  * onOrder(message: KafkaMessage) { ... }
  * ```
+ *
+ * Pass a function to take the options from the application configuration. The decorator does not know which
+ * application it runs in, so name the configuration's type.
+ *
+ * ```ts
+ * @KafkaListener<AppConfig>((o, { config }) => {
+ *   o.topic = config.topics.orders
+ * })
+ * onOrder(message: KafkaMessage<Order>) { ... }
+ * ```
  */
-export function KafkaListener(options: KafkaListenerOptions) {
-  const topics = options.topics ?? (options.topic !== undefined ? [options.topic] : [])
-
+export function KafkaListener<C = unknown>(options: KafkaListenerOptions | KafkaListenerConfigurer<C>) {
   return function (_target: Function, context: ClassMethodDecoratorContext): void {
-    configureListener(context, builder => {
-      builder.handler(context.name).topics(topics)
-      if (options.groupId !== undefined) {
-        builder.groupId(options.groupId)
+    const given = typeof options === 'function' ? options : read(options)
+
+    configureListener(context, (builder, config) => {
+      let own: ReturnType<typeof read>
+      if (typeof given === 'function') {
+        const written: KafkaListenerOptions = {}
+        given(written, { config: config as ConfigSnapshot<C> })
+        own = read(written)
+      } else {
+        own = given
       }
-      if (options.autocommit !== undefined) {
-        builder.autocommit(options.autocommit)
+      builder.handler(context.name).topics(own.topics)
+      if (own.groupId !== undefined) {
+        builder.groupId(own.groupId)
       }
-      if (options.deserializers !== undefined) {
-        builder.deserializers(options.deserializers)
+      if (own.autocommit !== undefined) {
+        builder.autocommit(own.autocommit)
       }
-      if (options.concurrency !== undefined) {
-        builder.concurrency(options.concurrency)
+      if (own.deserializers !== undefined) {
+        builder.deserializers(own.deserializers)
       }
-      if (options.maxBuffered !== undefined) {
-        builder.maxBuffered(options.maxBuffered)
+      if (own.concurrency !== undefined) {
+        builder.concurrency(own.concurrency)
       }
-      if (options.batch !== undefined) {
-        builder.batch(options.batch)
+      if (own.maxBuffered !== undefined) {
+        builder.maxBuffered(own.maxBuffered)
+      }
+      if (own.batch !== undefined) {
+        builder.batch(own.batch)
       }
     })
   }

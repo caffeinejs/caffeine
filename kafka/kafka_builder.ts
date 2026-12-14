@@ -401,7 +401,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     const cKey = containerKey(this.#name)
     const hKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${this.#name}`))
 
-    kit.container.bind(hKey, t => t.toClass(Handlers, [$i.just(this.#name), $i.allOf(kHandler)]))
+    kit.container.bind(hKey, t => t.toClass(Handlers, [$i.just(this.#name), $i.just(kit.config), $i.allOf(kHandler)]))
 
     // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
     // carrying cKey as a name alias. Named instances bind under their name key only. The binding stops the engine on
