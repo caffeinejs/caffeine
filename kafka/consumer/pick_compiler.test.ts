@@ -31,6 +31,27 @@ function messageAt(offset: number, value: unknown): KafkaMessage {
   return { ...message(), offset: BigInt(offset), value, key: `k${offset}` }
 }
 
+// Runs an extraction that throws `boom` while `early` is pending, then rejects `early`: what Node reported unhandled.
+async function unhandledAfter(
+  extract: () => unknown,
+  early: PromiseWithResolvers<unknown>,
+  boom: Error,
+): Promise<unknown[]> {
+  const unhandled: unknown[] = []
+  const record = (reason: unknown): void => void unhandled.push(reason)
+  process.on('unhandledRejection', record)
+
+  try {
+    await expect((async () => extract())()).rejects.toBe(boom)
+    early.reject(new Error('late'))
+    // Node reports an unhandled rejection before the next turn of the event loop.
+    await new Promise(resolve => setImmediate(resolve))
+    return unhandled
+  } finally {
+    process.off('unhandledRejection', record)
+  }
+}
+
 describe('compileArgs', () => {
   it('compiles the whole message by default (no params)', async () => {
     const msg = message()
@@ -102,6 +123,22 @@ describe('compileArgs', () => {
   it('supports a custom pick function', async () => {
     const extract = compileArgs([$k.pick(m => `${m.topic}:${m.partition}`)])
     expect(await extract(message(), ctx)).toEqual(['orders:3'])
+  })
+
+  it('leaves no rejection unhandled when a pick throws while one is pending, and still runs the picks after it', async () => {
+    const boom = new Error('thrown')
+    const early = Promise.withResolvers<unknown>()
+    let later = 0
+    const extract = compileArgs([
+      $k.pick(() => early.promise, { async: true }),
+      $k.pick(() => {
+        throw boom
+      }),
+      $k.pick(() => later++),
+    ])
+
+    expect(await unhandledAfter(() => extract(message(), ctx), early, boom)).toEqual([])
+    expect(later).toBe(1)
   })
 
   // A parameter decorator of another integration, such as an HTTP body, has no meaning on a Kafka record.
@@ -206,21 +243,9 @@ describe('compileBatchArgs', () => {
   ])('leaves no rejection unhandled when a pick throws %s while one is pending', async (_name, params) => {
     const boom = new Error('thrown')
     const early = Promise.withResolvers<unknown>()
-    const unhandled: unknown[] = []
-    const record = (reason: unknown): void => void unhandled.push(reason)
-    process.on('unhandledRejection', record)
+    const extract = compileBatchArgs(params(early.promise, boom))
 
-    try {
-      const extracting = (async () => compileBatchArgs(params(early.promise, boom))(records, batchCtx))()
-      await expect(extracting).rejects.toBe(boom)
-      early.reject(new Error('late'))
-      // Node reports an unhandled rejection before the next turn of the event loop.
-      await new Promise(resolve => setImmediate(resolve))
-
-      expect(unhandled).toEqual([])
-    } finally {
-      process.off('unhandledRejection', record)
-    }
+    expect(await unhandledAfter(() => extract(records, batchCtx), early, boom)).toEqual([])
   })
 
   it('decodes a header of every record', async () => {

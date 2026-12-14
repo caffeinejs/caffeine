@@ -1806,16 +1806,17 @@ export class KafkaListenerContainer {
     // one that only invokes again or forwards reports it at that next step; recovery reports it unless it recovers
     // that very error.
     let unreported: { error: unknown; attempt: number } | undefined
-    // Called by a built-in strategy after the attempt that failed, before the next one starts.
-    const reportRetry = (error: unknown): void => {
+    // Called by a built-in strategy after the attempt that failed, before the next one starts. A record whose partition
+    // a join revoked is not tried again here: its new owner handles it.
+    const reportRetry = (error: unknown, attempt = context.attempt): void => {
       unreported = undefined
-      this.#report(w, message, pending, 'retry', context.attempt, error, false)
+      if (this.#acts(w, s, message)) {
+        this.#report(w, message, pending, 'retry', attempt, error, false)
+      }
     }
     const reportUnreported = (): void => {
       if (unreported !== undefined) {
-        const { error, attempt } = unreported
-        unreported = undefined
-        this.#report(w, message, pending, 'retry', attempt, error, false)
+        reportRetry(unreported.error, unreported.attempt)
       }
     }
 

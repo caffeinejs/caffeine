@@ -70,8 +70,9 @@ export function compileArgs(
   const extractors = params.map(buildPicker)
   const hasAsync = params.some(p => p.async === true)
 
+  // Async: a pick that throws at once rejects, so the ones already pending are still awaited.
   return hasAsync
-    ? (message, context) => Promise.all(extractors.map(extract => extract(message, context)))
+    ? (message, context) => Promise.all(extractors.map(async extract => extract(message, context)))
     : (message, context) => extractors.map(extract => extract(message, context))
 }
 
