@@ -7,6 +7,7 @@ import { Profile } from '@caffeinejs/di'
 import {
   type DeserializationErrorRecord,
   ErrKafkaAuthentication,
+  ErrKafkaBatchRecord,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   Kafka,
@@ -18,6 +19,7 @@ import {
   KafkaListener,
   KafkaListenerContainer,
   type KafkaLagMessage,
+  type KafkaMessage,
   type KafkaOutboundMessage,
   type KafkaPartitionLag,
   KafkaParams,
@@ -94,6 +96,8 @@ const LOST_ACK_CONTROL = `caffeine-e2e-lost-ack-control-${RUN}`
 const TRACE = `caffeine-e2e-trace-${RUN}`
 const LAG = `caffeine-e2e-lag-${RUN}`
 const READY = `caffeine-e2e-ready-${RUN}`
+const BATCH_SIZE = `caffeine-e2e-batch-size-${RUN}`
+const BATCH_PARTIAL = `caffeine-e2e-batch-partial-${RUN}`
 const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
 const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
 // The codec id a record batch carries in the low three bits of its attributes.
@@ -428,6 +432,49 @@ class ReadyConsumer {
   onRecord(): void {}
 }
 
+// Keeps the size of each call; its records go to the recorder one by one.
+@KafkaHandler()
+@Profile('kafka-batch-size')
+class BatchSizeConsumer {
+  readonly sizes: number[] = []
+
+  @KafkaListener({ topic: BATCH_SIZE, batch: 10 })
+  async onBatch(messages: KafkaMessage[]): Promise<void> {
+    this.sizes.push(messages.length)
+    for (const message of messages) {
+      await recorder.record(this, BATCH_SIZE, message.value as string)
+    }
+  }
+}
+
+// Fails the record at offset 2 and stays in its backoff until the engine stops.
+@KafkaHandler()
+@Profile('kafka-batch-failing')
+class BatchFailingConsumer {
+  @KafkaListener({ topic: BATCH_PARTIAL, batch: 10 })
+  @KafkaRetry({ attempts: 2, backoff: { type: 'fixed', delay: 30 * Second } })
+  async onBatch(messages: KafkaMessage[]): Promise<void> {
+    for (const [index, message] of messages.entries()) {
+      await recorder.record(this, BATCH_PARTIAL, message.value as string)
+      if (message.offset === 2n) {
+        throw new ErrKafkaBatchRecord(index, new ErrBoom('not yet'))
+      }
+    }
+  }
+}
+
+// Takes over the group of the failing consumer.
+@KafkaHandler()
+@Profile('kafka-batch-replay')
+class BatchReplayConsumer {
+  @KafkaListener({ topic: BATCH_PARTIAL, batch: 10 })
+  async onBatch(messages: KafkaMessage[]): Promise<void> {
+    for (const message of messages) {
+      await recorder.record(this, BATCH_PARTIAL, message.value as string)
+    }
+  }
+}
+
 // Its retry topics need a Create the restricted user does not have.
 @KafkaHandler()
 @Profile('kafka-restricted')
@@ -455,7 +502,7 @@ describe.skipIf(!up)('kafka', () => {
       [SECURE, HEADERS, RESTRICTED, IDEMPOTENT, LOST_ACK, LOST_ACK_CONTROL, ...CODECS.map(codecTopic)],
       1,
     )
-    await createTopics([TRACE, LAG, READY], 1)
+    await createTopics([TRACE, LAG, READY, BATCH_SIZE, BATCH_PARTIAL], 1)
     await app.run()
   })
 
@@ -729,6 +776,44 @@ describe.skipIf(!up)('kafka', () => {
       expect(byFirst).not.toEqual([])
       expect(bySecond).not.toEqual([])
       expect(byFirst.filter(partition => bySecond.includes(partition))).toEqual([])
+    })
+  })
+
+  describe('batch listeners', () => {
+    it('hands over at most the batch size, in order, and commits to the end', async context => {
+      const group = `caffeine-e2e-batch-size-${RUN}`
+      const values = Array.from({ length: 25 }, (_, i) => `n${i}`)
+      await send(BATCH_SIZE, ...values)
+
+      const { app: batching, engine } = await startDelivery(context, group, k => k, 'kafka-batch-size')
+      const handler = batching.container.get(BatchSizeConsumer)
+
+      expect(await recorder.received(handler, BATCH_SIZE, 25)).toEqual(values)
+      await engine.stop()
+      expect(handler.sizes.filter(size => size < 1 || size > 10)).toEqual([])
+      expect(await committedOffset(group, BATCH_SIZE)).toBe(25n)
+    })
+
+    it('commits only what succeeded when part of a batch fails', async context => {
+      const group = `caffeine-e2e-batch-partial-${RUN}`
+      await send(BATCH_PARTIAL, 'q0', 'q1', 'q2', 'q3', 'q4', 'q5')
+
+      const retried = Promise.withResolvers<void>()
+      const first = await startDelivery(
+        context,
+        group,
+        k => k.onFailure(() => retried.resolve()),
+        'kafka-batch-failing',
+      )
+      await retried.promise
+      await first.engine.stop()
+
+      expect(recorder.values(first.app.container.get(BatchFailingConsumer), BATCH_PARTIAL)).toEqual(['q0', 'q1', 'q2'])
+      expect(await committedOffset(group, BATCH_PARTIAL)).toBe(2n)
+
+      const second = await startDelivery(context, group, k => k, 'kafka-batch-replay')
+      const replay = second.app.container.get(BatchReplayConsumer)
+      expect(await recorder.received(replay, BATCH_PARTIAL, 4)).toEqual(['q2', 'q3', 'q4', 'q5'])
     })
   })
 

@@ -52,6 +52,26 @@ describe('@KafkaListener', () => {
     expect([b?.concurrency, b?.maxBuffered]).toEqual([undefined, undefined])
   })
 
+  it('carries batch in the spec as given, and leaves it unset otherwise', () => {
+    @KafkaHandler()
+    class BatchConsumer {
+      @KafkaListener({ topic: 'a', batch: 10 })
+      onA() {}
+
+      @KafkaListener({ topic: 'b', batch: true })
+      onB() {}
+
+      @KafkaListener({ topic: 'c', batch: false })
+      onC() {}
+
+      @KafkaListener({ topic: 'd' })
+      onD() {}
+    }
+
+    const batchOf = (name: string) => getHandlerListeners(BatchConsumer).find(s => s.handlerName === name)?.batch
+    expect([batchOf('onA'), batchOf('onB'), batchOf('onC'), batchOf('onD')]).toEqual([10, true, false, undefined])
+  })
+
   it('returns no specs for an undecorated class', () => {
     class Plain {}
     expect(getHandlerListeners(Plain)).toEqual([])

@@ -5,6 +5,9 @@ import type { KafkaMessage } from '../config.js'
 /**
  * The built-in Kafka parameter pickers, mirroring the HTTP `$p` catalog. Each factory returns a tagged
  * descriptor; `@KafkaParams(k => [...])` records an ordered array of them, one per handler argument.
+ *
+ * On a batch listener every pick but `context()` yields an array, one entry per record; `context()` yields a
+ * `KafkaBatchContext`.
  */
 export interface KafkaPickers {
   /** The deserialized message value (payload). */

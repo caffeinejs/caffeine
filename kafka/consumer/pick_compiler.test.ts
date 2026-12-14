@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { KafkaMessage } from '../config.js'
 import { ErrKafkaInvalidParameter } from '../errors.js'
+import type { KafkaBatchContext } from './batch.js'
 import type { KafkaContext } from './context.js'
-import { compileArgs } from './pick_compiler.js'
+import { compileArgs, compileBatchArgs } from './pick_compiler.js'
 import { $k } from './pickers.js'
 
 const ctx = { marker: 'ctx' } as unknown as KafkaContext
+const batchCtx = { marker: 'batch' } as unknown as KafkaBatchContext
 
 function message(): KafkaMessage {
   return {
@@ -23,6 +25,10 @@ function message(): KafkaMessage {
     commit: () => {},
     toJSON: () => ({}) as never,
   }
+}
+
+function messageAt(offset: number, value: unknown): KafkaMessage {
+  return { ...message(), offset: BigInt(offset), value, key: `k${offset}` }
 }
 
 describe('compileArgs', () => {
@@ -114,5 +120,127 @@ describe('compileArgs', () => {
   it('awaits async custom picks', async () => {
     const extract = compileArgs([$k.pick(m => Promise.resolve(m.value), { async: true })])
     expect(await extract(message(), ctx)).toEqual([{ id: 7 }])
+  })
+
+  it('runs a custom picker even when the descriptor also has the context type', async () => {
+    const extract = compileArgs([{ type: 'kafka:context', picker: m => m.topic }])
+
+    expect(await extract(message(), ctx)).toEqual(['orders'])
+  })
+})
+
+describe('compileBatchArgs', () => {
+  const records = [messageAt(0, 'a'), messageAt(1, 'b'), messageAt(2, 'c')]
+
+  it('hands over a new array of the records without params, and with an empty list', async () => {
+    for (const params of [undefined, []]) {
+      const [got, ...rest] = await compileBatchArgs(params)(records, batchCtx)
+
+      expect(rest).toEqual([])
+      expect(got).toEqual(records)
+      expect(got).not.toBe(records)
+    }
+  })
+
+  it('gives parallel arrays of values, keys and offsets', async () => {
+    const [values, keys, offsets] = await compileBatchArgs([$k.value(), $k.key(), $k.offset()])(records, batchCtx)
+
+    expect(values).toEqual(['a', 'b', 'c'])
+    expect(keys).toEqual(['k0', 'k1', 'k2'])
+    expect(offsets).toEqual([0n, 1n, 2n])
+  })
+
+  it('gives a new array for each pick', async () => {
+    const [first, second] = await compileBatchArgs([$k.message(), $k.message()])(records, batchCtx)
+
+    expect(first).toEqual(records)
+    expect(first).not.toBe(records)
+    expect(first).not.toBe(second)
+  })
+
+  it('gives the batch context itself for $k.context()', async () => {
+    const [got] = await compileBatchArgs([$k.context()])(records, batchCtx)
+
+    expect(got).toBe(batchCtx)
+  })
+
+  it('runs a custom picker even when the descriptor also has the context type', async () => {
+    const [got] = await compileBatchArgs([{ type: 'kafka:context', picker: m => m.topic }])(records, batchCtx)
+
+    expect(got).toEqual(['orders', 'orders', 'orders'])
+  })
+
+  it('resolves an async pick for every record', async () => {
+    const extract = compileBatchArgs([$k.pick(m => Promise.resolve(m.value), { async: true }), $k.key()])
+
+    expect(await extract(records, batchCtx)).toEqual([
+      ['a', 'b', 'c'],
+      ['k0', 'k1', 'k2'],
+    ])
+  })
+
+  it.each([
+    [
+      'for another record',
+      (early: Promise<unknown>, boom: Error) => [
+        $k.pick(
+          m => {
+            if (m.value === 'b') {
+              throw boom
+            }
+            return early
+          },
+          { async: true },
+        ),
+      ],
+    ],
+    [
+      'for another argument',
+      (early: Promise<unknown>, boom: Error) => [
+        $k.pick(() => early, { async: true }),
+        $k.pick(() => {
+          throw boom
+        }),
+      ],
+    ],
+  ])('leaves no rejection unhandled when a pick throws %s while one is pending', async (_name, params) => {
+    const boom = new Error('thrown')
+    const early = Promise.withResolvers<unknown>()
+    const unhandled: unknown[] = []
+    const record = (reason: unknown): void => void unhandled.push(reason)
+    process.on('unhandledRejection', record)
+
+    try {
+      const extracting = (async () => compileBatchArgs(params(early.promise, boom))(records, batchCtx))()
+      await expect(extracting).rejects.toBe(boom)
+      early.reject(new Error('late'))
+      // Node reports an unhandled rejection before the next turn of the event loop.
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', record)
+    }
+  })
+
+  it('decodes a header of every record', async () => {
+    const withHeader = records.map(record => ({
+      ...record,
+      headers: new Map([['trace', Buffer.from(String(record.value))]]),
+    }))
+
+    expect(await compileBatchArgs([$k.header('trace')])(withHeader, batchCtx)).toEqual([['a', 'b', 'c']])
+  })
+
+  it("refuses a parameter type that is not Kafka's", () => {
+    let thrown: unknown
+    try {
+      compileBatchArgs([{ type: 'http:body' }])
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(ErrKafkaInvalidParameter)
+    expect(thrown).toMatchObject({ code: 'ERR_KAFKA_INVALID_PARAMETER' })
   })
 })

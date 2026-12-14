@@ -84,8 +84,9 @@ const headerSetter: TextMapSetter<KafkaSendRecord> = {
  * ends when its send or delivery settles.
  *
  * Spans: `send <topic>` (PRODUCER) around each send, its context injected into every record's headers, and
- * `process <topic>` (CONSUMER) around each record's delivery, the child of the send span its headers carry. Every
- * failure of a record adds a `kafka.failure` event to the active process span.
+ * `process <topic>` (CONSUMER) around each record's, or each batch's, delivery, the child of the send span its headers
+ * carry. A batch's span is instead a child of the active context and links to the send span of every record that
+ * carries one. Every failure of a record adds a `kafka.failure` event to the active process span.
  *
  * Metrics: `messaging.client.operation.duration`, `messaging.client.sent.messages`,
  * `messaging.client.consumed.messages`, `messaging.process.duration` and, for an instance that sets `lagInterval`,
@@ -148,7 +149,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
   })
   const processDuration = meter.createHistogram('messaging.process.duration', {
     unit: 's',
-    description: 'Duration of the delivery of one record to its listeners',
+    description: 'Duration of the delivery of one record, or one batch, to its listeners',
     advice: { explicitBucketBoundaries: DURATION_BUCKETS },
   })
   const lagGauge = meter.createObservableGauge('kafka.consumer.lag', {
@@ -244,11 +245,24 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
   // --- handle -------------------------------------------------------------------------------------------------
 
   on<KafkaHandleContext>(`tracing:${KAFKA_CHANNELS.handle}:start`, ctx => {
-    const extracted = propagation.extract(ROOT_CONTEXT, ctx.record.headers, headerGetter)
-    const remote = trace.getSpanContext(extracted)
-    const linked = remote !== undefined && isSpanContextValid(remote)
-    const parent = linked ? extracted : context.active()
-    const links: Link[] = linked ? [{ context: remote }] : []
+    const batch = ctx.records.length > 1
+    let parent = context.active()
+    const links: Link[] = []
+    if (batch) {
+      for (const record of ctx.records) {
+        const remote = trace.getSpanContext(propagation.extract(ROOT_CONTEXT, record.headers, headerGetter))
+        if (remote !== undefined && isSpanContextValid(remote)) {
+          links.push({ context: remote })
+        }
+      }
+    } else {
+      const extracted = propagation.extract(ROOT_CONTEXT, ctx.record.headers, headerGetter)
+      const remote = trace.getSpanContext(extracted)
+      if (remote !== undefined && isSpanContextValid(remote)) {
+        parent = extracted
+        links.push({ context: remote })
+      }
+    }
     const attributes: Attributes = {
       ...SYSTEM,
       'messaging.operation.type': 'process',
@@ -256,12 +270,15 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       'messaging.destination.name': ctx.topic,
       'messaging.consumer.group.name': ctx.groupId,
       'messaging.destination.partition.id': String(ctx.partition),
-      ...(ctx.offset <= BigInt(Number.MAX_SAFE_INTEGER) ? { 'messaging.kafka.offset': Number(ctx.offset) } : {}),
+      ...(batch ? { 'messaging.batch.message_count': ctx.records.length } : {}),
+      ...(!batch && ctx.offset <= BigInt(Number.MAX_SAFE_INTEGER)
+        ? { 'messaging.kafka.offset': Number(ctx.offset) }
+        : {}),
     }
     const span = tracer.startSpan(`process ${ctx.topic}`, { kind: SpanKind.CONSUMER, links, attributes }, parent)
     open.set(ctx, { span, t0: performance.now() })
     inFlight++
-    consumedMessages.add(1, {
+    consumedMessages.add(ctx.records.length, {
       ...SYSTEM,
       'messaging.operation.name': 'process',
       'messaging.destination.name': ctx.topic,

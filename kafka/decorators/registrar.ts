@@ -48,6 +48,23 @@ export interface ListenerSpec {
    * Every listener of a group must resolve to the same value.
    */
   maxBuffered?: number
+  /**
+   * Hands the method an array of records in place of one record: the records of one partition, in offset order. A
+   * number is the most records a call receives; `true` is 100. It is a maximum: a call receives what the consumer
+   * already read, without waiting for more.
+   *
+   * One batch of a partition is handled at a time. When the method throws, the whole batch is retried, and after the
+   * last attempt every record of it is recovered, those already handled included. When it throws an
+   * `ErrKafkaBatchRecord`, retries start at the record the error names, and after the last attempt only that record is
+   * recovered: the method is then called with the records after it. Without a dead-letter topic or a recoverer, what
+   * would be recovered is logged and skipped.
+   *
+   * Start fails with `ErrKafkaInvalidOption` when it is not a positive integer, exceeds `maxBuffered`, or meets
+   * `concurrency` above 1 or a retry strategy other than blocking retry; with `ErrKafkaGroupConflict` when another
+   * listener of its group, on the same Kafka instance, reads the same topic, or when the topic is one of the group's own
+   * retry topics.
+   */
+  batch?: boolean | number
 }
 
 /**
@@ -67,6 +84,7 @@ export class ListenerBuilder {
   #deserializers?: KafkaDeserializers
   #concurrency?: number
   #maxBuffered?: number
+  #batch?: boolean | number
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -125,6 +143,11 @@ export class ListenerBuilder {
     return this
   }
 
+  batch(batch: boolean | number): this {
+    this.#batch = batch
+    return this
+  }
+
   toListener(): ListenerSpec {
     return {
       handlerName: this.#handlerName ?? '',
@@ -138,6 +161,7 @@ export class ListenerBuilder {
       deserializers: this.#deserializers,
       concurrency: this.#concurrency,
       maxBuffered: this.#maxBuffered,
+      batch: this.#batch,
     }
   }
 }

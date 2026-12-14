@@ -335,3 +335,97 @@ describe('Lanes', () => {
     expect(ownedOnAbort).toBe(false)
   })
 })
+
+describe('Lanes batches', () => {
+  const batches = new Map([['t', 3]])
+
+  // Pushes `count` records of partition `partition`, at offsets 0 to `count` - 1.
+  function pushBatchRecords(lanes: Lanes, count: number, partition = 0): KafkaMessage[] {
+    const records = Array.from({ length: count }, (_, offset) => record(partition, offset))
+    for (const message of records) {
+      lanes.push(message, undefined)
+    }
+    return records
+  }
+
+  it('hands over at most the batch size, in offset order', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 7)
+
+    expect(lanes.batchReady).toBe(true)
+    expect(lanes.takeBatches()).toEqual([records.slice(0, 3)])
+  })
+
+  it('starts nothing more while one record of the batch runs', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 7)
+    lanes.takeBatches()
+
+    expect(lanes.batchReady).toBe(false)
+    expect(lanes.takeBatches()).toEqual([])
+    lanes.settle(records[0], true)
+    lanes.settle(records[1], true)
+    expect(lanes.batchReady).toBe(false)
+    expect(lanes.takeBatches()).toEqual([])
+  })
+
+  it('starts the next batch only once the last record of the batch settled', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 7)
+    lanes.takeBatches()
+    records.slice(0, 3).forEach(message => lanes.settle(message, true))
+
+    expect(lanes.batchReady).toBe(true)
+    expect(lanes.takeBatches()).toEqual([records.slice(3, 6)])
+    records.slice(3, 6).forEach(message => lanes.settle(message, true))
+    expect(lanes.takeBatches()).toEqual([records.slice(6)])
+  })
+
+  it('names the commit of the last record once the whole batch settled', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 3)
+    lanes.takeBatches()
+
+    expect(lanes.settle(records[0], true)).toBe(records[0])
+    expect(lanes.settle(records[1], true)).toBe(records[1])
+    expect(lanes.settle(records[2], true)).toBe(records[2])
+  })
+
+  it('hands over the batches of partitions in parallel', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const first = pushBatchRecords(lanes, 4, 0)
+    const second = pushBatchRecords(lanes, 2, 1)
+
+    expect(lanes.takeBatches()).toEqual([first.slice(0, 3), second])
+  })
+
+  it('never returns a record of a batch topic from take, and leaves a record topic alone', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    pushBatchRecords(lanes, 2)
+    const plain = { ...record(0, 0), topic: 'u' }
+    lanes.push(plain, undefined)
+
+    expect(lanes.take()).toEqual([plain])
+    expect(lanes.takeBatches()).toHaveLength(1)
+    expect(lanes.batchReady).toBe(false)
+  })
+
+  it('is never ready without a batch topic', () => {
+    const lanes = new Lanes(1)
+    pushBatchRecords(lanes, 2)
+
+    expect(lanes.batchReady).toBe(false)
+    expect(lanes.takeBatches()).toEqual([])
+  })
+
+  it('settles the batch of a revoked partition without naming a commit', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 3)
+    lanes.takeBatches()
+
+    lanes.rejoin(2, new Set(['t:1']))
+
+    expect(records.map(message => lanes.settle(message, true))).toEqual([undefined, undefined, undefined])
+    expect(lanes.batchReady).toBe(false)
+  })
+})

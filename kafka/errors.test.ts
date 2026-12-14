@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ErrKafka,
   ErrKafkaAuthentication,
+  ErrKafkaBatchRecord,
   ErrKafkaGroupConflict,
   ErrKafkaIdempotentAcks,
   ErrKafkaInvalidDuration,
@@ -41,6 +42,19 @@ describe('ErrKafkaUnknownHandler', () => {
 
     expect(err.code).toBe('ERR_KAFKA_UNKNOWN_HANDLER')
     expect(err.name).toBe('ErrKafkaUnknownHandler')
+  })
+})
+
+describe('ErrKafkaBatchRecord', () => {
+  it('names the record that failed and keeps the listener error as its cause', () => {
+    const cause = new Error('listener failure')
+    const err = new ErrKafkaBatchRecord(2, cause)
+
+    expect(err).toBeInstanceOf(ErrKafka)
+    expect(err.name).toBe('ErrKafkaBatchRecord')
+    expect(err.code).toBe('ERR_KAFKA_BATCH_RECORD')
+    expect(err.index).toBe(2)
+    expect(err.cause).toBe(cause)
   })
 })
 

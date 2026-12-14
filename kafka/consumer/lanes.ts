@@ -15,6 +15,8 @@ interface Entry {
 }
 
 interface Lane {
+  // The most records of a batch listener's topic handed over at once; undefined for a record listener's topic.
+  readonly batch?: number
   // Records read and not yet passed by the watermark, in offset order.
   readonly entries: Entry[]
   // The highest offset read: a record at or below it is a replay of one already held or handled.
@@ -47,6 +49,7 @@ const laneKey = (message: KafkaMessage): string => `${message.topic}:${message.p
 export class Lanes {
   readonly #concurrency: number
   readonly #parent?: AbortSignal
+  readonly #batches?: ReadonlyMap<string, number>
   readonly #lanes = new Map<string, Lane>()
   // Running records whose partition was revoked: they settle without naming a commit.
   readonly #detached = new Set<KafkaMessage>()
@@ -54,10 +57,14 @@ export class Lanes {
   readonly #since = new Map<string, number>()
   #assigned?: ReadonlySet<string>
 
-  /** `signal`, when given, aborts every partition's signal with it. */
-  constructor(concurrency: number, signal?: AbortSignal) {
+  /**
+   * `signal`, when given, aborts every partition's signal with it. `batches` gives the batch size of each topic read in
+   * batches: its partitions are taken with {@link takeBatches}, never {@link take}.
+   */
+  constructor(concurrency: number, signal?: AbortSignal, batches?: ReadonlyMap<string, number>) {
     this.#concurrency = concurrency
     this.#parent = signal
+    this.#batches = batches
   }
 
   /** Records read and not started, plus records settled while an earlier one of their partition still runs. */
@@ -86,7 +93,15 @@ export class Lanes {
     if (lane === undefined) {
       const abort = new AbortController()
       const signal = this.#parent === undefined ? abort.signal : AbortSignal.any([this.#parent, abort.signal])
-      lane = { entries: [], highest: -1n, committed: -1n, passed: new WeakSet(), abort, signal }
+      lane = {
+        batch: this.#batches?.get(message.topic),
+        entries: [],
+        highest: -1n,
+        committed: -1n,
+        passed: new WeakSet(),
+        abort,
+        signal,
+      }
       this.#lanes.set(id, lane)
     }
     if (message.offset <= lane.highest) {
@@ -100,6 +115,9 @@ export class Lanes {
   take(): KafkaMessage[] {
     const started: KafkaMessage[] = []
     for (const lane of this.#lanes.values()) {
+      if (lane.batch !== undefined) {
+        continue
+      }
       let running = lane.entries.filter(entry => entry.state === 'running').length
       // Keys of records running or waiting ahead: a later record of one of them must wait its turn.
       const seen = new Set<string>()
@@ -131,6 +149,34 @@ export class Lanes {
       }
     }
     return started
+  }
+
+  /** Whether a partition read in batches has records waiting and none running. */
+  get batchReady(): boolean {
+    for (const lane of this.#lanes.values()) {
+      if (lane.batch !== undefined && lane.entries[0]?.state === 'queued') {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** Marks and returns, for each such partition, its next records, up to the batch size, in offset order. */
+  takeBatches(): KafkaMessage[][] {
+    const batches: KafkaMessage[][] = []
+    for (const lane of this.#lanes.values()) {
+      // One batch runs at a time and settles in order, so a running or settled entry is always at the head.
+      if (lane.batch === undefined || lane.entries[0]?.state !== 'queued') {
+        continue
+      }
+      const batch: KafkaMessage[] = []
+      for (const entry of lane.entries.slice(0, lane.batch)) {
+        entry.state = 'running'
+        batch.push(entry.message)
+      }
+      batches.push(batch)
+    }
+    return batches
   }
 
   /** Marks a running record settled; returns the record to commit when the watermark passed one that asked for a commit. */
