@@ -1,5 +1,22 @@
-import { createApplication, FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { type Ctor, Injectable, Interceptor, type OnDestroy, Profile, token } from '@caffeinejs/di'
+import {
+  createApplication,
+  ErrApplicationClosed,
+  FeatureBuilder,
+  kFeatureName,
+  type FeatureConfigureKit,
+} from '@caffeinejs/application'
+import {
+  $i,
+  Injectable,
+  Interceptor,
+  Lazy,
+  type OnBootstrap,
+  type OnDestroy,
+  Profile,
+  type Provider,
+  Scopes,
+  token,
+} from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
@@ -7,7 +24,6 @@ import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
-import { KafkaListenerCoordinator } from './lifecycle.js'
 import { containerKey, kafkaTemplate } from './symbols.js'
 import type { KafkaTemplate } from './template.js'
 
@@ -34,23 +50,37 @@ class TwoConsumer {
   on(): void {}
 }
 
-// A feature whose only binding runs `hook` during `container.init()`, after the components it lists in `after`.
+// A feature whose only binding runs `hook` during `container.init()`.
 class HookFeature extends FeatureBuilder {
   readonly [kFeatureName]: string
   readonly #hook: () => void | Promise<void>
-  readonly #after: Ctor[]
 
-  constructor(name: string, hook: () => void | Promise<void>, after: Ctor[] = []) {
+  constructor(name: string, hook: () => void | Promise<void>) {
     super()
     this[kFeatureName] = name
     this.#hook = hook
-    this.#after = after
   }
 
   protected override configure(kit: FeatureConfigureKit): void {
     kit.container.bind(token<{ name: string }>(Symbol(this[kFeatureName])), t =>
-      t.toFunction(() => ({ name: this[kFeatureName] }), this.#after).bootstrap(() => this.#hook()),
+      t.toFunction(() => ({ name: this[kFeatureName] })).bootstrap(() => this.#hook()),
     )
+  }
+}
+
+// A feature that runs `run` during `Application.run()`, in its install order.
+class RunFeature extends FeatureBuilder {
+  readonly [kFeatureName]: string
+  readonly #run: () => void | Promise<void>
+
+  constructor(name: string, run: () => void | Promise<void>) {
+    super()
+    this[kFeatureName] = name
+    this.#run = run
+  }
+
+  protected override onRun(): void | Promise<void> {
+    return this.#run()
   }
 }
 
@@ -144,6 +174,87 @@ class HeldConsumer {
   }
 }
 
+// The readiness test: a handler of a component whose bootstrap hook waits for another component's.
+let liReadyBroker = new FakeBroker()
+let liReadyConsumersAtLoad: number | undefined
+
+@Injectable()
+@Profile('li-ready')
+class ReadyDatabase implements OnBootstrap {
+  connected = false
+
+  onBootstrap(): void {
+    this.connected = true
+  }
+}
+
+@Injectable([ReadyDatabase])
+@Profile('li-ready')
+class ReadyCache implements OnBootstrap {
+  readonly #database: ReadyDatabase
+
+  constructor(database: ReadyDatabase) {
+    this.#database = database
+  }
+
+  onBootstrap(): void {
+    expect(this.#database.connected).toBe(true)
+    liReadyConsumersAtLoad = liReadyBroker.consumes.length
+  }
+}
+
+@KafkaHandler<[ReadyCache]>({ dependencies: [ReadyCache] })
+@Profile('li-ready')
+class ReadyConsumer {
+  constructor(readonly cache: ReadyCache) {}
+
+  @KafkaListener({ topic: 'li-ready', groupId: 'li-ready' })
+  on(): void {}
+}
+
+// The default instance's handler in the transient-scope test.
+@KafkaHandler()
+@Profile('li-transient')
+class TransientConsumer {
+  @KafkaListener({ topic: 'li-transient', groupId: 'li-transient' })
+  on(): void {}
+}
+
+// The late-component test: a handler whose first record creates the lazy component it uses until the end.
+const liLateStarted = deferred<void>()
+const liLateRelease = deferred<void>()
+let liLateClient: LateClient | undefined
+let liLateOpenAtTheEnd: boolean | undefined
+
+@Injectable()
+@Lazy()
+@Profile('li-late')
+class LateClient implements OnDestroy {
+  open = true
+
+  onDestroy(): void {
+    this.open = false
+  }
+}
+
+@KafkaHandler<[Provider<LateClient>]>({ dependencies: [$i.provide(LateClient)] })
+@Profile('li-late')
+class LateConsumer {
+  readonly #client: Provider<LateClient>
+
+  constructor(client: Provider<LateClient>) {
+    this.#client = client
+  }
+
+  @KafkaListener({ topic: 'li-late', groupId: 'li-late' })
+  async on(): Promise<void> {
+    liLateClient = this.#client.get()
+    liLateStarted.resolve()
+    await liLateRelease.promise
+    liLateOpenAtTheEnd = liLateClient.open
+  }
+}
+
 // The parallel-drain test: a handler of each instance, both held past the start of the close.
 const liParallelStarted = [deferred<void>(), deferred<void>()]
 const liParallelRelease = deferred<void>()
@@ -208,6 +319,24 @@ describe('closing every instance', () => {
     expect(client.open).toBe(false)
   })
 
+  it('keeps a lazy component a record created until Kafka has drained', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-late'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-late-ghost')))
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
+    await app.run()
+
+    broker.produce({ topic: 'li-late', value: 'v' })
+    await liLateStarted.promise
+    const closing = app.close()
+    await broker.pausedOf('li-late')
+    liLateRelease.resolve()
+    await closing
+
+    expect(liLateOpenAtTheEnd).toBe(true)
+    expect(liLateClient!.open).toBe(false)
+  })
+
   it('drains every instance before closing any template, so a late send leaves no producer open', async () => {
     liCloseStarted = deferred()
     liCloseHeld = deferred()
@@ -230,6 +359,27 @@ describe('closing every instance', () => {
     expect(broker.openProducers).toBe(0)
     expect(liCloseOutcome).toBe('sent')
     expect((await broker.sentTo('b-topic', 1))[0]!.value).toBe('late')
+  })
+})
+
+describe('closing while Kafka starts', () => {
+  it('drains the instance that was opening its consumer and never opens the next one', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({ consumeGate: groupId => (groupId === 'li-one' ? gate.promise : undefined) })
+    const app = createApplication({ profiles: ['li-rollback'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-opening-ghost')))
+      .install(KafkaWithClients(broker.clients(), 'li-one', k => k.brokers('b')))
+      .install(KafkaWithClients(broker.clients(), 'li-two', k => k.brokers('b')))
+
+    const running = app.run()
+    await broker.consumesOf('li-one', 1)
+    const closing = app.close()
+    gate.resolve()
+    await expect(running).rejects.toBeInstanceOf(ErrApplicationClosed)
+    await closing
+
+    expect(broker.consumes.map(c => c.groupId)).toEqual(['li-opening-ghost', 'li-one'])
+    expect([...broker.closed].sort()).toEqual(['li-one', 'li-opening-ghost'])
   })
 })
 
@@ -264,6 +414,16 @@ describe('orphan handler detection', () => {
     await expect(app.run()).rejects.toBeInstanceOf(ErrKafkaUnknownInstance)
     expect(broker.consumes).toEqual([])
   })
+
+  it('fails at bootstrap(), without waiting for run()', async () => {
+    const app = createApplication({ profiles: ['li-rollback'] }).install(
+      KafkaWithClients(new FakeBroker().clients(), 'li-one', k => k.brokers('b')),
+    )
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrKafkaUnknownInstance)
+
+    await app.close()
+  })
 })
 
 describe('a handler replaced by an object of another class', () => {
@@ -278,7 +438,21 @@ describe('a handler replaced by an object of another class', () => {
   })
 })
 
-describe('the coordinator', () => {
+describe('when Kafka starts', () => {
+  it('opens no consumer before the bootstrap hook of a component that depends on another one', async () => {
+    liReadyBroker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-ready'] })
+      .install(KafkaWithClients(liReadyBroker.clients(), 'ghost', k => k.brokers('b').groupId('li-ready-ghost')))
+      .install(KafkaWithClients(liReadyBroker.clients(), k => k.brokers('b')))
+
+    await app.run()
+
+    expect(liReadyConsumersAtLoad).toBe(0)
+    expect(liReadyBroker.consumes.map(c => c.groupId)).toContain('li-ready')
+
+    await app.close()
+  })
+
   it('starts consuming after the hook of a component installed after Kafka', async () => {
     const broker = new FakeBroker()
     const app = createApplication({})
@@ -297,6 +471,20 @@ describe('the coordinator', () => {
     await app.close()
   })
 
+  it('consumes nothing in an application that is only readied', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-readied-ghost')),
+    )
+
+    await app.bootstrap()
+
+    expect(broker.consumes).toEqual([])
+    expect(app.container.get(containerKey('ghost')).status()).toBe('idle')
+
+    await app.close()
+  })
+
   it('starts nothing in a container that reads no decorators', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ container: { decorators: false } }).install(
@@ -305,19 +493,32 @@ describe('the coordinator', () => {
 
     await app.run()
 
-    expect(app.container.get(containerKey('default')).status()).toBe('idle')
+    expect(broker.consumes).toEqual([])
+    expect(app.container.get(containerKey('default')).status()).toBe('running')
 
     await app.close()
   })
 
-  it('registers nothing when Kafka is not installed', async () => {
-    const app = createApplication({})
+  // The default applies to what names no scope of its own: Kafka's bindings and its handlers are singletons.
+  it('consumes, reports its health and drains in a container whose default scope is transient', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-transient'], container: { defaultScopeID: Scopes.TRANSIENT } })
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b').health()))
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-transient-ghost').health()))
 
-    await app.bootstrap()
-
-    expect(app.container.has(KafkaListenerCoordinator)).toBe(false)
-
+    await app.run()
+    const readiness = await app.health.readiness()
+    await app.container.get<KafkaTemplate>(kafkaTemplate()).send('li-transient-out', 'v')
+    await app.container.get<KafkaTemplate>(kafkaTemplate('ghost')).send('li-transient-out', 'v')
     await app.close()
+
+    expect(readiness.outcomes.map(o => [o.name, o.status]).sort()).toEqual([
+      ['kafka', 'up'],
+      ['kafka:ghost', 'up'],
+    ])
+    expect(broker.consumes.map(c => c.groupId)).toEqual(['li-transient', 'li-transient-ghost'])
+    expect([...broker.closed].sort()).toEqual(['li-transient', 'li-transient-ghost'])
+    expect(broker.openProducers).toBe(0)
   })
 })
 
@@ -340,30 +541,41 @@ describe('each instance', () => {
     expect(each.status()).toBe('stopped')
   })
 
-  // A failed start-up still drains what the coordinator started.
-  it('stops every engine on close when a hook after the start fails', async () => {
+  it('stops on close an engine started by hand in an application that never ran', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-by-hand-ghost')),
+    )
+    await app.bootstrap()
+    await app.container.get(containerKey('ghost')).start()
+    expect(broker.consumes.map(c => c.groupId)).toEqual(['li-by-hand-ghost'])
+
+    await app.close()
+
+    expect([...broker.closed]).toEqual(['li-by-hand-ghost'])
+  })
+
+  it('stops the instances that run when a feature after them fails to run', async () => {
     const boom = new Error('boom')
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['li-lazy'], container: { lazy: true } })
       .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-lazy-ghost')))
       .install(KafkaWithClients(broker.clients(), 'li-lazy-one', k => k.brokers('b')))
       .install(
-        new HookFeature(
-          'boom',
-          () => {
-            throw boom
-          },
-          [KafkaListenerCoordinator],
-        ),
+        new RunFeature('boom', () => {
+          throw boom
+        }),
       )
       .install(KafkaWithClients(broker.clients(), 'li-lazy-two', k => k.brokers('b')))
 
     await expect(app.run()).rejects.toBe(boom)
-    await app.close()
 
     const opened = broker.consumes.map(c => c.groupId)
-    expect(opened).toContain('li-lazy-two')
+    expect(opened).toContain('li-lazy-one')
+    expect(opened).not.toContain('li-lazy-two')
     expect([...broker.closed].sort()).toEqual([...opened].sort())
+
+    await app.close()
   })
 
   it('stops every engine when one fails to close its consumer, and rejects the close with that failure', async () => {
@@ -386,13 +598,10 @@ describe('each instance', () => {
 
     const error = await app.close().catch((reason: unknown) => reason)
 
-    // The application gathers each failed teardown step; the container, each component that failed to dispose.
+    // The application gathers each failed teardown step.
     expect(error).toBeInstanceOf(AggregateError)
     expect((error as AggregateError).errors).toHaveLength(1)
-    const disposal = (error as AggregateError).errors[0] as AggregateError
-    expect(disposal).toBeInstanceOf(AggregateError)
-    expect(disposal.errors).toHaveLength(1)
-    expect(disposal.errors[0]).toBe(boom)
+    expect((error as AggregateError).errors[0]).toBe(boom)
     expect(engines.map(engine => engine.status())).toEqual(['stopped', 'stopped', 'stopped'])
     expect([...broker.closed].sort()).toEqual(['li-fail-ghost', 'li-two'])
   })
@@ -402,9 +611,7 @@ describe('each instance', () => {
     const app = createApplication({})
     app
       .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-once-ghost')))
-      .install(
-        new HookFeature('stopper', () => app.container.get(containerKey('ghost')).stop(), [KafkaListenerCoordinator]),
-      )
+      .install(new RunFeature('stopper', () => app.container.get(containerKey('ghost')).stop()))
       .install(KafkaWithClients(broker.clients(), 'li-once', k => k.brokers('b').groupId('li-once')))
 
     await app.run()

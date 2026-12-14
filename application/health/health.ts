@@ -34,8 +34,7 @@ export interface ProbeOptions {
  * it once `bootstrap()` has run.
  *
  * Readiness and startup stay failing until the application runs: `run()` is what marks it started and accepting.
- * An application served by something else — a host that listens on its instance instead of calling `run()` —
- * marks that itself with `app.availability.markStarted().acceptTraffic()`.
+ * An application its host serves calls `runHosted()` from `@caffeinejs/http` instead, with the same effect.
  *
  * No method rejects. An indicator that throws or overruns its budget is reported `down`.
  */

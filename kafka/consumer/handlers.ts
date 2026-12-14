@@ -1,6 +1,7 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
 
 import { getHandlerInstance, getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
+import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from '../errors.js'
 
 /** A `@KafkaHandler` object: its listener methods, by name. */
 export type HandlerObject = Record<string | symbol, (...args: unknown[]) => unknown>
@@ -23,5 +24,23 @@ export class Handlers implements Iterable<Handler> {
 
   [Symbol.iterator](): Iterator<Handler> {
     return this.#handlers[Symbol.iterator]()
+  }
+}
+
+/**
+ * Checks every handler against the installed instances.
+ *
+ * @throws ErrKafkaUnknownHandler when a handler's object is not an instance of a `@KafkaHandler` class.
+ * @throws ErrKafkaUnknownInstance when a handler names an instance that is not installed.
+ */
+export function assertHandlersServed(targets: readonly HandlerObject[], instances: readonly string[]): void {
+  for (const { constructor: handler } of targets) {
+    const instance = getHandlerInstance(handler)
+    if (instance === undefined) {
+      throw new ErrKafkaUnknownHandler(handler.name)
+    }
+    if (!instances.includes(instance)) {
+      throw new ErrKafkaUnknownInstance(handler.name, instance, [...instances])
+    }
   }
 }

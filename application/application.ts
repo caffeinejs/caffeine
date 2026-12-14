@@ -21,6 +21,8 @@ import {
   kFeatureBootstrap,
   kFeatureConfigure,
   kFeatureName,
+  kFeatureRun,
+  kFeatureStop,
   type BootstrapKit,
   type Feature,
   type FeatureConfigureKit,
@@ -147,11 +149,11 @@ export class ErrApplicationClosed extends ErrCaffeine {
   }
 }
 
-/** Thrown when {@link Application.run} is called a second time. */
+/** Thrown when an application is run a second time. */
 export class ErrApplicationRunning extends ErrCaffeine {
   constructor() {
     super(
-      errMessage('Cannot run the application: run() has already been called')
+      errMessage('Cannot run the application: it has already been run')
         .reference('@caffeinejs/application', ErrApplicationRunning)
         .build(),
       'ERR_APPLICATION_RUNNING',
@@ -188,7 +190,8 @@ export class ErrConfigNotReady extends ErrCaffeine {
 /**
  * A headless application: owns the DI container, the installed {@link Feature}s, and the lifecycle
  * (bootstrap → run → close), with no serving platform. Bootstrap and destroy hooks live on the container: a class
- * binding that implements `OnBootstrap` / `OnDestroy` runs during `container.init()` / `container.dispose()`.
+ * binding that implements `OnBootstrap` / `OnDestroy` runs during `container.init()` / `container.dispose()`. A
+ * feature that takes in work, such as Kafka, starts it in `run()` and stops it in `close()`, around the platform.
  * The HTTP `WebApplication` extends this and fills the protected `setup`/`start`/`stop` steps.
  *
  * Configures fluently, and is itself the running instance — there is no separate builder:
@@ -230,7 +233,13 @@ export class Application<TConfig = unknown> {
   #boot?: Promise<void>
   #ready = false
   #running = false
-  #starting?: Promise<void>
+  // The features the application configured, subclass ones included, in the order they run.
+  #configured: readonly Feature[] = []
+  // The features whose `onRun` completed and that are not stopped yet.
+  #ran: Feature[] = []
+  // The stop of the features that ran before a failed start, which may outlive `run()`.
+  #rollback?: Promise<void>
+  #starting?: Promise<boolean>
   #shutdown?: GracefulShutdown
   #closing?: Promise<void>
 
@@ -539,6 +548,7 @@ export class Application<TConfig = unknown> {
       }
 
       features = this.configurers()
+      this.#configured = features
 
       // The application's own instance, bound before any feature configures so health (and anything else) can
       // inject it rather than closing over a kit field. The lifecycle writes to this object.
@@ -622,14 +632,20 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Readies the application if needed, starts it, and resolves to its {@link RunInfo}.
+   * Readies the application if needed, runs every feature, starts the platform, and resolves to its {@link RunInfo}.
+   *
+   * Features run one after another in install order, before the platform starts serving. A feature or platform that
+   * fails to start stops the features that ran, waiting at most the shutdown budget, and `run()` rejects with the
+   * original error: an error of that stop is logged.
    *
    * Runs once. A second call is refused, where one to {@link bootstrap} or {@link close} joins the first: a subclass's
    * `run()` takes start options — the HTTP application's listen options — and joining would drop a second call's
    * without a word.
    *
    * @throws ErrApplicationRunning when `run()` has already been called, whatever became of that call.
-   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting.
+   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting. When the
+   *   close arrives while features run, `run()` rejects once {@link close} has settled, with the failure of the feature
+   *   under way when it had one. One that arrives while the platform starts lets it finish, and `run()` resolves.
    */
   async run(): Promise<RunInfo> {
     // Ahead of the first await, so a second call is refused even while the first is still booting.
@@ -657,13 +673,72 @@ export class Application<TConfig = unknown> {
     this.#shutdown = new GracefulShutdown(() => this.close(), options.dispatcher)
     this.#shutdown.install(options.signals)
 
-    // Held so that a close arriving mid-start lets the start finish, and then stops what it opened.
-    this.#starting = this.start()
-    await this.#starting
-
-    this.#availability.markStarted().acceptTraffic()
+    // Held so that a close arriving mid-start lets the step under way finish, and then stops what it opened.
+    this.#starting = this.#startAll()
+    try {
+      if (!(await this.#starting)) {
+        throw new ErrApplicationClosed()
+      }
+    } catch (error) {
+      // Joins a shutdown under way: a rejection nothing handles would end the process in the middle of it.
+      if (this.#closing !== undefined) {
+        await this.close()
+      }
+      throw error
+    }
 
     return this.runInfo()
+  }
+
+  /**
+   * Runs every feature, one after another, then starts the platform. A failure stops the features that ran. Once a close
+   * has begun it starts nothing more, leaves what ran for the teardown to stop, and resolves to `false`.
+   */
+  async #startAll(): Promise<boolean> {
+    try {
+      const kit = this.bootstrapKit()
+      for (const feature of this.#configured) {
+        if (this.#closing !== undefined) {
+          return false
+        }
+        await feature[kFeatureRun]?.(kit)
+        this.#ran.push(feature)
+      }
+      if (this.#closing !== undefined) {
+        return false
+      }
+      await this.start()
+      this.#availability.markStarted().acceptTraffic()
+      return true
+    } catch (error) {
+      // The start failure is the cause: an error stopping must not replace it, nor a stop that hangs hide it.
+      const budget = this.shutdownOptions().shutdownTimeout
+      this.#rollback = this.#stopFeatures(failure => {
+        this.log.error({ err: failure }, 'Cannot stop a feature after a failed start')
+      })
+      if (!(await settledWithin(this.#rollback, budget))) {
+        this.log.warn({ budgetMs: budget }, 'Cannot stop every feature within the shutdown budget after a failed start')
+      }
+      throw error
+    }
+  }
+
+  /** Stops every feature that ran, all at once, and hands each failure to `failed` as it happens. Never rejects. */
+  async #stopFeatures(failed: (error: unknown) => void): Promise<void> {
+    const ran = this.#ran.splice(0)
+    if (ran.length === 0) {
+      return
+    }
+    const kit = this.bootstrapKit()
+    await Promise.all(
+      ran.map(async feature => {
+        try {
+          await feature[kFeatureStop]?.(kit)
+        } catch (error) {
+          failed(error)
+        }
+      }),
+    )
   }
 
   /**
@@ -673,7 +748,8 @@ export class Application<TConfig = unknown> {
    *    correct, because a draining process must be left to finish, not restarted;
    * 2. the drain delay elapses while the application keeps working **normally**. The routing table has not caught
    *    up yet and real traffic is still arriving; rejecting it here is the bug this window exists to avoid;
-   * 3. only then teardown runs — {@link stop}, then `container.dispose()` (which runs every `OnDestroy` hook).
+   * 3. only then teardown runs — every feature's stop hook and {@link stop} together, then `container.dispose()` (which
+   *    runs every `OnDestroy` hook).
    *
    * Step 2 has to precede teardown, which is why it is here and not an `OnDestroy` hook: the container disposes
    * its instances in parallel-safe reverse order with no place to hold a fixed delay ahead of them.
@@ -681,16 +757,16 @@ export class Application<TConfig = unknown> {
    * Safe at any point of the lifecycle, and final: a closed application is not readied or run again. Before
    * {@link bootstrap} it tears nothing down, since nothing was brought up, and the application is closed all the same;
    * during it, it waits for the boot to settle first. An application that never served — readied but never run —
-   * skips step 2, having no routing table to wait for. One still starting when the close arrives finishes starting,
-   * so that what it opened is then closed. After a failed {@link bootstrap}, it tears down what the boot brought
-   * up and logs, rather than throws, what that teardown hits: `bootstrap()` already reported the failure, and in a
-   * `finally` a second error would replace it.
+   * skips step 2, having no routing table to wait for. One still starting when the close arrives finishes the step
+   * under way and starts nothing after it, so that what it opened is then closed. After a failed {@link bootstrap}, it
+   * tears down what the boot brought up and logs, rather than throws, what that teardown hits: `bootstrap()` already
+   * reported the failure, and in a `finally` a second error would replace it.
    *
    * Never waits for the teardown past its budget. Once the budget is spent, a warning is logged, whatever the platform
    * still waits on, such as an open connection, is cut, and the call resolves: what failed, before the budget ran out
-   * or after, is logged, not thrown. A shutdown hook still running cannot be stopped: it goes on in the background, and
-   * the hooks after it run once it ends. Reaching the budget does not end the process: work a hook left open keeps it
-   * alive.
+   * or after, is logged, not thrown. A feature's stop hook or a shutdown hook still running cannot be stopped: it goes
+   * on in the background, and the hooks after it run once it ends. Reaching the budget does not end the process: work a
+   * hook left open keeps it alive.
    *
    * @throws AggregateError when teardown fails within its budget, to the call that started the shutdown only. Every
    * other call waits for the same shutdown and resolves.
@@ -777,11 +853,11 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * Stops the platform and disposes the container, inside one shared budget, and hands back whatever either
-   * step threw.
+   * Stops every feature that ran and the platform together, then disposes the container, inside one shared budget,
+   * and hands back whatever any step threw.
    *
    * One budget rather than one each: what the boot-time check validated against the termination grace period is
-   * `drainDelay + shutdownTimeout`, so a full budget for disposal on top of one for the platform would put
+   * `drainDelay + shutdownTimeout`, so a full budget for disposal on top of one for the stop would put
    * `SIGKILL` inside the window that check promised. A budget of `0` waits indefinitely.
    *
    * On expiry the overrun and every failure are logged, not thrown, and {@link forceStop} cuts whatever the platform is
@@ -799,18 +875,22 @@ export class Application<TConfig = unknown> {
       }
     }
 
-    // Never rejects: both phases are caught, so the race below needs no rejection handler and disposal still
-    // runs when `stop()` throws.
+    // Never rejects: every phase is caught, so the race below needs no rejection handler and disposal still
+    // runs when a stop throws.
     const finished = (async (): Promise<void> => {
       // A start that `run()` has under way finishes first. Stopped mid-start, a platform can open what the stop
       // already closed.
       await this.#starting?.catch(() => undefined)
 
-      try {
-        await this.stop()
-      } catch (error) {
-        failed(error)
+      const stopPlatform = async (): Promise<void> => {
+        try {
+          await this.stop()
+        } catch (error) {
+          failed(error)
+        }
       }
+      // A rollback that ran out of time may still be stopping features: the components outlive it.
+      await Promise.all([this.#rollback, this.#stopFeatures(failed), stopPlatform()])
 
       try {
         await this.#container.dispose()
@@ -819,32 +899,17 @@ export class Application<TConfig = unknown> {
       }
     })()
 
-    if (budget <= 0) {
-      await finished
+    if (await settledWithin(finished, budget)) {
       return errors
     }
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const expired = new Promise<'expired'>(resolve => {
-      // Keeps the process alive: a teardown waiting on a promise alone would let it exit with the hooks still to run.
-      timer = setTimeout(() => resolve('expired'), budget)
-    })
+    overran = true
+    // Started, never waited for.
+    void (async () => this.forceStop())().catch(failed)
+    this.log.warn({ budgetMs: budget }, 'Cannot finish the graceful shutdown within its budget: forcing it')
+    errors.forEach(failed)
 
-    try {
-      if ((await Promise.race([finished.then(() => 'done' as const), expired])) === 'done') {
-        return errors
-      }
-
-      overran = true
-      // Started, never waited for.
-      void (async () => this.forceStop())().catch(failed)
-      this.log.warn({ budgetMs: budget }, 'Cannot finish the graceful shutdown within its budget: forcing it')
-      errors.forEach(failed)
-
-      return []
-    } finally {
-      clearTimeout(timer)
-    }
+    return []
   }
 
   /** Ran once availability has started refusing, before the drain delay. */
@@ -905,7 +970,8 @@ export class Application<TConfig = unknown> {
   }
 
   /**
-   * The kit passed to {@link kFeatureBootstrap}. Binding is closed; the container exposes lookup only.
+   * The kit passed to {@link kFeatureBootstrap}, {@link kFeatureRun} and {@link kFeatureStop}. Binding is closed; the
+   * container exposes lookup only.
    */
   protected bootstrapKit(): BootstrapKit {
     return {
@@ -917,7 +983,7 @@ export class Application<TConfig = unknown> {
     }
   }
 
-  /** The features configured then bootstrapped. Subclasses may prepend framework ones. */
+  /** The features configured, bootstrapped, then run and stopped. Subclasses may prepend framework ones. */
   protected configurers(): Feature[] {
     return [...this.#features]
   }
@@ -931,17 +997,20 @@ export class Application<TConfig = unknown> {
     // Nothing in a headless application.
   }
 
-  /** Ran during `bootstrap()`, after `container.init()`. Subclasses wire their platform here. */
+  /** Ran during `bootstrap()`, after `container.init()`. Subclasses wire their platform here, without serving. */
   protected setup(): Promise<void> {
     return Promise.resolve()
   }
 
-  /** Ran during `run()`. Subclasses start serving here. */
+  /** Ran during `run()`, after every feature has run. Subclasses start serving here. */
   protected start(): Promise<void> {
     return Promise.resolve()
   }
 
-  /** Ran during `close()`, before `container.dispose()`. Subclasses tear down their platform here. */
+  /**
+   * Ran during `close()`, before `container.dispose()`, at the same time as every feature's stop hook. Subclasses tear
+   * down their platform here.
+   */
   protected stop(): Promise<void> {
     return Promise.resolve()
   }
@@ -955,6 +1024,26 @@ export class Application<TConfig = unknown> {
  */
 export function createApplication<TConfig = unknown>(options?: ApplicationOptions<TConfig>): Application<TConfig> {
   return new Application(options)
+}
+
+/** Waits for `work`, which never rejects, up to `budget`; `0` waits indefinitely. Resolves to whether it ended in time. */
+async function settledWithin(work: Promise<void>, budget: Duration): Promise<boolean> {
+  if (budget <= 0) {
+    await work
+    return true
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<'expired'>(resolve => {
+    // Keeps the process alive: a teardown waiting on a promise alone would let it exit with the hooks still to run.
+    timer = setTimeout(() => resolve('expired'), budget)
+  })
+
+  try {
+    return (await Promise.race([work.then(() => 'done' as const), expired])) === 'done'
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function delay(span: Duration): Promise<void> {

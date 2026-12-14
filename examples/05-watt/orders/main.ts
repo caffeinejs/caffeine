@@ -15,14 +15,14 @@ const app = createWebApplication({ adapter: node() })
   .shutdown(s => s.drainDelay(0))
 
 // Factory mode: Watt calls this and serves the node:http server it returns through the server's request listener —
-// listening if this were the entrypoint, injecting into it otherwise, with no port at all. `run()` never runs, so
-// nothing else marks the application started, and without this line its readiness would never pass.
+// listening if this were the entrypoint, injecting into it otherwise, with no port at all. `run()` would listen too:
+// `runHosted()` does the rest of it, and without it no feature would take in work and readiness would never pass.
 export async function create(): Promise<NodeHTTPServer> {
   await app.bootstrap()
   registerWattChecks(app)
   // The document exists once bootstrap() has readied the server.
   setOpenapiSchema(app.container.get(OpenAPIProvider).docs())
-  app.availability.markStarted().acceptTraffic()
+  await app.runHosted()
 
   return app.instance
 }

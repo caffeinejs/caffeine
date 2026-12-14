@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { CONFIG_REFRESH_LABEL, type ConfigSource } from './config/index.js'
 import { InlineConfigSource } from './config/sources/inline/index.js'
-import { kFeatureName } from './feature.js'
+import { kFeatureName, type BootstrapKit, type FeatureConfigureKit } from './feature.js'
 import { FeatureBuilder, type FeatureConfigurer } from './feature_builder.js'
 import { createApplication, newConfiguration } from './index.js'
 import { $t } from './schema/t.js'
@@ -223,5 +223,33 @@ describe('FeatureBuilder', () => {
     expect(app.config.app.gadget.size).toBe(42)
     expect(g.node?.size).toBe(5)
     expect(g.resolved?.size).toBe(5)
+  })
+
+  // Run and stop are handed the same kit as bootstrap, so a feature finds what its `configure` bound in each.
+  it('hands run and stop a kit whose container resolves what configure bound', async () => {
+    const kBound = token<string>(Symbol('gadget.run.bound'))
+    const seen: Array<string | undefined> = []
+
+    class Running extends FeatureBuilder {
+      readonly [kFeatureName] = 'running'
+
+      protected override configure(kit: FeatureConfigureKit): void {
+        kit.container.bind(kBound, t => t.toValue('bound'))
+      }
+
+      protected override onRun(kit: BootstrapKit): void {
+        seen.push(kit.container.get(kBound))
+      }
+
+      protected override onStop(kit: BootstrapKit): void {
+        seen.push(kit.container.get(kBound))
+      }
+    }
+
+    const app = headless().install(new Running())
+    await app.run()
+    await app.close()
+
+    expect(seen).toEqual(['bound', 'bound'])
   })
 })

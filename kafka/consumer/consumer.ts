@@ -299,7 +299,8 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * The engine of one Kafka instance. It groups the instance's `@KafkaListener` methods by group id, opens one
  * consumer per group (plus one isolated consumer per retry topic a strategy declares), and dispatches each
  * message through the route's {@link RetryStrategy}. The default instance's engine is injectable by this class.
- * It starts during `container.init()` and stops during `container.dispose()`.
+ * It starts in `Application.run()`, once every component is ready, and drains in `Application.close()`, before any
+ * component is destroyed.
  */
 export class KafkaListenerContainer {
   readonly #runtime: KafkaRuntime

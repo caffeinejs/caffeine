@@ -36,6 +36,7 @@ import {
   kFeatureBootstrap,
   kFeatureConfigure,
   kFeatureName,
+  kFeatureStop,
   type Feature,
   type RunInfoEntry,
   createApplication,
@@ -1427,6 +1428,581 @@ describe('closing at any point of the lifecycle', () => {
     await Promise.all([app.bootstrap(), app.bootstrap()])
 
     expect(configured).toBe(1)
+    await app.close()
+  })
+})
+
+// A feature that records its bootstrap, run and stop into `calls`, and holds or fails the last two as the test says.
+class RecordingFeature extends FeatureBuilder {
+  readonly [kFeatureName]: string
+  readonly #calls: string[]
+  readonly #hooks: { run?: () => void | Promise<void>; stop?: () => void | Promise<void> }
+
+  constructor(
+    name: string,
+    calls: string[],
+    hooks: { run?: () => void | Promise<void>; stop?: () => void | Promise<void> } = {},
+  ) {
+    super()
+    this[kFeatureName] = name
+    this.#calls = calls
+    this.#hooks = hooks
+  }
+
+  protected override bootstrap(): void {
+    this.#calls.push(`bootstrap:${this[kFeatureName]}`)
+  }
+
+  protected override async onRun(): Promise<void> {
+    this.#calls.push(`run:${this[kFeatureName]}`)
+    await this.#hooks.run?.()
+  }
+
+  protected override async onStop(): Promise<void> {
+    this.#calls.push(`stop:${this[kFeatureName]}`)
+    await this.#hooks.stop?.()
+  }
+}
+
+// A hook that reports it started and then waits for the test to release it.
+function held(): { hook: () => Promise<void>; started: Promise<void>; release: () => void } {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  return {
+    hook: async () => {
+      started.resolve()
+      await release.promise
+    },
+    started: started.promise,
+    release: () => release.resolve(),
+  }
+}
+
+describe('running and stopping features', () => {
+  it('runs the features in install order, after every feature bootstrapped and before the platform starts', async () => {
+    const app = new Platform()
+    const first = held()
+    app.install(new RecordingFeature('a', app.calls, { run: first.hook })).install(new RecordingFeature('b', app.calls))
+    app.listening.resolve()
+
+    const running = app.run()
+    await first.started
+
+    // `b` waits for `a`, whose run is still held.
+    expect(app.calls).toEqual(['bootstrap:a', 'bootstrap:b', 'run:a'])
+
+    first.release()
+    await running
+
+    expect(app.calls).toEqual(['bootstrap:a', 'bootstrap:b', 'run:a', 'run:b', 'start', 'listening'])
+
+    await app.close()
+  })
+
+  it('runs no feature and stops none for an application that is only readied', async () => {
+    const calls: string[] = []
+    const app = createApplication().install(new RecordingFeature('a', calls))
+
+    await app.bootstrap()
+    await app.close()
+
+    expect(calls).toEqual(['bootstrap:a'])
+  })
+
+  it('stops every feature and the platform at the same time, and destroys components after all of them', async () => {
+    const calls: string[] = []
+    const featureA = held()
+    const featureB = held()
+    const platform = held()
+
+    class Recorder implements OnDestroy {
+      onDestroy() {
+        calls.push('destroy')
+      }
+    }
+    class HeldPlatform extends Application {
+      protected override async stop(): Promise<void> {
+        calls.push('stop:platform')
+        await platform.hook()
+        calls.push('end:platform')
+      }
+    }
+
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Recorder, t => t.toSelf())
+    const app = new HeldPlatform({ container })
+      .shutdown(s => s.drainDelay(100))
+      .install(
+        new RecordingFeature('a', calls, {
+          stop: async () => {
+            await featureA.hook()
+            calls.push('end:a')
+          },
+        }),
+      )
+      .install(
+        new RecordingFeature('b', calls, {
+          stop: async () => {
+            await featureB.hook()
+            calls.push('end:b')
+          },
+        }),
+      )
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let closing: Promise<void>
+    try {
+      closing = app.close()
+      // The application works normally through the drain delay: no feature stops before it ends.
+      await vi.advanceTimersByTimeAsync(99)
+      expect(calls.filter(call => call.startsWith('stop:'))).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // Each one began while the others are still held: none waits for another.
+    await Promise.all([featureA.started, featureB.started, platform.started])
+    expect(calls).not.toContain('destroy')
+
+    featureA.release()
+    featureB.release()
+    platform.release()
+    await closing
+
+    expect(calls.at(-1)).toBe('destroy')
+    expect(calls).toContain('end:a')
+    expect(calls).toContain('end:b')
+    expect(calls).toContain('end:platform')
+  })
+
+  it('stops the features that ran when a later one fails to run, and starts nothing after it', async () => {
+    const boom = new Error('cannot run b')
+    const app = new Platform()
+    app
+      .install(new RecordingFeature('a', app.calls))
+      .install(
+        new RecordingFeature('b', app.calls, {
+          run: () => {
+            throw boom
+          },
+        }),
+      )
+      .install(new RecordingFeature('c', app.calls))
+    app.listening.resolve()
+
+    await expect(app.run()).rejects.toBe(boom)
+
+    // `b` failed to run, so it closed what it opened itself and is not stopped; `c` never ran.
+    expect(app.calls).toEqual(['bootstrap:a', 'bootstrap:b', 'bootstrap:c', 'run:a', 'run:b', 'stop:a'])
+
+    await app.close()
+
+    // The close stops the platform only: the features were stopped already.
+    expect(app.calls.filter(call => call.startsWith('stop:'))).toEqual(['stop:a'])
+  })
+
+  it('stops every feature that ran when the platform fails to start, and rejects with that failure', async () => {
+    const boom = new Error('cannot start the platform')
+    class FailingStart extends Application {
+      readonly calls: string[] = []
+
+      protected override start(): Promise<void> {
+        return Promise.reject(boom)
+      }
+    }
+    const app = new FailingStart()
+    app.install(new RecordingFeature('a', app.calls)).install(new RecordingFeature('b', app.calls))
+
+    await expect(app.run()).rejects.toBe(boom)
+
+    expect(app.calls.filter(call => call.startsWith('stop:')).sort()).toEqual(['stop:a', 'stop:b'])
+
+    await app.close()
+
+    expect(app.calls.filter(call => call.startsWith('stop:')).sort()).toEqual(['stop:a', 'stop:b'])
+  })
+
+  it('lets a feature run under way finish when the close arrives, and starts nothing after it', async () => {
+    const app = new Platform()
+    const first = held()
+    app.install(new RecordingFeature('a', app.calls, { run: first.hook })).install(new RecordingFeature('b', app.calls))
+    app.listening.resolve()
+
+    const running = app.run()
+    await first.started
+    const closing = app.close()
+    first.release()
+
+    await expect(running).rejects.toBeInstanceOf(ErrApplicationClosed)
+    await expect(closing).resolves.toBeUndefined()
+
+    expect(app.calls.filter(call => call !== 'stop')).toEqual(['bootstrap:a', 'bootstrap:b', 'run:a', 'stop:a'])
+  })
+
+  it('never starts the platform when the close arrives while the last feature runs', async () => {
+    const app = new Platform()
+    const last = held()
+    app.install(new RecordingFeature('a', app.calls, { run: last.hook }))
+    app.listening.resolve()
+
+    const running = app.run()
+    await last.started
+    const closing = app.close()
+    last.release()
+    await expect(running).rejects.toBeInstanceOf(ErrApplicationClosed)
+    await closing
+
+    expect(app.calls).not.toContain('start')
+    expect(app.calls.filter(call => call === 'stop:a')).toHaveLength(1)
+    expect(app.availability.ready).toBe('refusing')
+    expect(app.availability.started).toBe(false)
+  })
+
+  // A rejection nothing handles ends the process, so it must not come while components are still being destroyed.
+  it('rejects a run() cut short by a close only once the shutdown has ended', async () => {
+    const destroying = held()
+    class Pool implements OnDestroy {
+      onDestroy() {
+        return destroying.hook()
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pool, t => t.toSelf())
+    const first = held()
+    const app = createApplication({ container }).install(new RecordingFeature('a', [], { run: first.hook }))
+
+    const order: string[] = []
+    const running = app.run().catch((error: unknown) => {
+      order.push('run')
+      return error
+    })
+    await first.started
+    const closing = app.close().then(() => order.push('close'))
+    first.release()
+    await destroying.started
+    expect(order).toEqual([])
+
+    destroying.release()
+    expect(await running).toBeInstanceOf(ErrApplicationClosed)
+    await closing
+
+    expect(order).toEqual(['close', 'run'])
+  })
+
+  it('rejects with the failure of a feature that fails while a close waits for it, once the shutdown has ended', async () => {
+    const boom = new Error('cannot run a')
+    const destroying = held()
+    class Pool implements OnDestroy {
+      onDestroy() {
+        return destroying.hook()
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Pool, t => t.toSelf())
+    const first = held()
+    const app = createApplication({ container }).install(
+      new RecordingFeature('a', [], {
+        run: async () => {
+          await first.hook()
+          throw boom
+        },
+      }),
+    )
+
+    const order: string[] = []
+    const running = app.run().catch((error: unknown) => {
+      order.push('run')
+      return error
+    })
+    await first.started
+    const closing = app.close().then(() => order.push('close'))
+    first.release()
+    await destroying.started
+    expect(order).toEqual([])
+
+    destroying.release()
+    expect(await running).toBe(boom)
+    await closing
+
+    expect(order).toEqual(['close', 'run'])
+  })
+
+  it('runs and stops the features a subclass adds to those installed', async () => {
+    const calls: string[] = []
+    class WithFrameworkFeature extends Application {
+      protected override configurers(): Feature[] {
+        return [new RecordingFeature('framework', calls), ...super.configurers()]
+      }
+    }
+    const app = new WithFrameworkFeature().install(new RecordingFeature('a', calls))
+
+    await app.run()
+    await app.close()
+
+    expect(calls.filter(call => call.startsWith('run:'))).toEqual(['run:framework', 'run:a'])
+    expect(calls.filter(call => call.startsWith('stop:')).sort()).toEqual(['stop:a', 'stop:framework'])
+  })
+
+  it('stops the other features and destroys the components when a feature fails to stop', async () => {
+    const boom = new Error('cannot stop a')
+    const calls: string[] = []
+    class Recorder implements OnDestroy {
+      onDestroy() {
+        calls.push('destroy')
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Recorder, t => t.toSelf())
+    const app = createApplication({ container })
+      .install(
+        new RecordingFeature('a', calls, {
+          stop: () => {
+            throw boom
+          },
+        }),
+      )
+      .install(new RecordingFeature('b', calls))
+    await app.run()
+
+    const error = await app.close().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(AggregateError)
+    expect((error as AggregateError).errors).toHaveLength(1)
+    expect((error as AggregateError).errors[0]).toBe(boom)
+    expect(calls).toContain('stop:b')
+    expect(calls).toContain('destroy')
+  })
+
+  it('rejects run() with the start failure, and logs a feature that fails to stop while it rolls back', async () => {
+    const boom = new Error('cannot run b')
+    const stopFailure = new Error('cannot stop a')
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err: unknown }).err),
+    }
+    const calls: string[] = []
+    const app = createApplication({ logger })
+      .install(
+        new RecordingFeature('a', calls, {
+          stop: () => {
+            throw stopFailure
+          },
+        }),
+      )
+      .install(
+        new RecordingFeature('b', calls, {
+          run: () => {
+            throw boom
+          },
+        }),
+      )
+
+    await expect(app.run()).rejects.toBe(boom)
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toBe(stopFailure)
+
+    await app.close()
+  })
+
+  it('resolves close() at the shutdown budget when a feature never stops, and logs the one that failed', async () => {
+    const boom = new Error('cannot stop b')
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err: unknown }).err),
+    }
+    const calls: string[] = []
+    const stuck = held()
+    const app = createApplication({ logger })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .install(new RecordingFeature('a', calls, { stop: stuck.hook }))
+      .install(
+        new RecordingFeature('b', calls, {
+          stop: () => {
+            throw boom
+          },
+        }),
+      )
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = app.close().finally(() => (settled = true))
+      await stuck.started
+
+      await vi.advanceTimersByTimeAsync(99)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(closing).resolves.toBeUndefined()
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toBe(boom)
+    } finally {
+      stuck.release()
+      vi.useRealTimers()
+    }
+  })
+
+  it('logs a feature that fails to stop once the shutdown budget is spent, and then destroys the components', async () => {
+    const boom = new Error('cannot stop a')
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err: unknown }).err),
+    }
+    const destroyed = Promise.withResolvers<void>()
+    class Recorder implements OnDestroy {
+      onDestroy() {
+        destroyed.resolve()
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Recorder, t => t.toSelf())
+    const stuck = held()
+    const app = createApplication({ container, logger })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .install(
+        new RecordingFeature('a', [], {
+          stop: async () => {
+            await stuck.hook()
+            throw boom
+          },
+        }),
+      )
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = app.close()
+      await stuck.started
+      await vi.advanceTimersByTimeAsync(100)
+      await closing
+      expect(logged).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+
+    stuck.release()
+    await destroyed.promise
+
+    expect(logged).toHaveLength(1)
+    expect(logged[0]).toBe(boom)
+  })
+
+  it('keeps the components until a feature has stopped, when the close comes after a rollback that ran out of time', async () => {
+    const boom = new Error('cannot run b')
+    const calls: string[] = []
+    class Recorder implements OnDestroy {
+      onDestroy() {
+        calls.push('destroy')
+      }
+    }
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(Recorder, t => t.toSelf())
+    const stuck = held()
+    const app = createApplication({ container, logger: newNoopLogger() })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .install(
+        new RecordingFeature('a', calls, {
+          stop: async () => {
+            await stuck.hook()
+            calls.push('end:a')
+          },
+        }),
+      )
+      .install(
+        new RecordingFeature('b', calls, {
+          run: () => {
+            throw boom
+          },
+        }),
+      )
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let closing: Promise<void>
+    try {
+      const outcome = app.run().catch((error: unknown) => error)
+      await stuck.started
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await outcome).toBe(boom)
+
+      closing = app.close()
+      await vi.advanceTimersByTimeAsync(99)
+      expect(calls).not.toContain('destroy')
+      stuck.release()
+      await closing
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(calls.slice(-2)).toEqual(['end:a', 'destroy'])
+    expect(calls.filter(call => call === 'stop:a')).toHaveLength(1)
+  })
+
+  it('stops a feature that has only a stop hook', async () => {
+    let stopped = 0
+    const stopOnly: Feature = {
+      [kFeatureName]: 'stop-only',
+      [kFeatureConfigure]() {},
+      [kFeatureStop]() {
+        stopped++
+      },
+    }
+    const app = createApplication().install(stopOnly)
+    await app.run()
+
+    await app.close()
+
+    expect(stopped).toBe(1)
+  })
+
+  it('rejects run() at the shutdown budget when a feature never stops during the rollback', async () => {
+    const boom = new Error('cannot run b')
+    const warned: unknown[] = []
+    const logger: Logger = { ...newNoopLogger(), warn: (fields: unknown) => void warned.push(fields) }
+    const calls: string[] = []
+    const stuck = held()
+    const app = createApplication({ logger })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(100))
+      .install(new RecordingFeature('a', calls, { stop: stuck.hook }))
+      .install(
+        new RecordingFeature('b', calls, {
+          run: () => {
+            throw boom
+          },
+        }),
+      )
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const outcome = app
+        .run()
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        .finally(() => (settled = true))
+      await stuck.started
+
+      await vi.advanceTimersByTimeAsync(99)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      expect(await outcome).toBe(boom)
+      expect(warned).toEqual([{ budgetMs: 100 }])
+    } finally {
+      stuck.release()
+      vi.useRealTimers()
+    }
+
     await app.close()
   })
 })
