@@ -8,6 +8,7 @@ import { originProblem } from '../csrf/origin.js'
 import type { ErrConfiguration } from '../error/common.js'
 import { ErrHTTPNotFound } from '../error/http.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
+import type { RouteOptions } from '../routing/options.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { accessControlExempt } from '../security/exempt.js'
 import { configurationError } from '../server/error.js'
@@ -275,6 +276,11 @@ function corsPolicy(config: CORSConfig): HTTPPlugin {
       }
     })
   }
+}
+
+/** Whether a `cors()` policy answers for the route these options are of: false for one that turned CORS off. */
+export function coversCORS(options: Readonly<Partial<RouteOptions>>): boolean {
+  return (options[kCORSPolicy] ?? null) !== null
 }
 
 function isPreflight(ctx: IContext): boolean {

@@ -1,0 +1,114 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProxyConfigSchema",
+  "type": "object",
+  "properties": {
+    "upstream": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "prefix": {
+      "type": "string"
+    },
+    "stripPrefix": {
+      "type": "boolean"
+    },
+    "methods": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "bodyLimit": {
+      "pattern": "^\\d+(?:[bB]|[kKmMgGtTpP][bB]?)?$",
+      "type": "string"
+    },
+    "timeout": {
+      "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+      "type": "string"
+    },
+    "idleTimeout": {
+      "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+      "type": "string"
+    },
+    "retry": {
+      "type": "object",
+      "properties": {
+        "maxAttempts": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "methods": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "statuses": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "minimum": 200,
+                "maximum": 599,
+                "type": "integer"
+              }
+            }
+          ]
+        },
+        "backoff": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        },
+        "maxDelay": {
+          "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+          "type": "string"
+        }
+      }
+    },
+    "forwarded": {
+      "anyOf": [
+        {
+          "const": "replace",
+          "type": "string"
+        },
+        {
+          "const": "append",
+          "type": "string"
+        }
+      ]
+    },
+    "via": {
+      "type": "string"
+    },
+    "preserveHost": {
+      "type": "boolean"
+    }
+  }
+}

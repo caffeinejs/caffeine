@@ -45,6 +45,7 @@ import {
 } from './answer.js'
 import { contentTooLarge, ErrRequestBodyConsumed, limitStream, refusableBody } from './body.js'
 import { configurationError, kindOf, sendProblem } from './error.js'
+import type { RouteInput } from './input.js'
 import type { BodyDone, ContextPlatform, ServerPlatform } from './platform.js'
 import { Bare, parseQuery } from './query.js'
 import type { RouteStore } from './server.js'
@@ -276,6 +277,11 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   /** The limit the request's body is held to: the route's, or the server's where no route says. */
   get bodyLimit(): ByteSize {
     return this.#store.input?.limit ?? this.#shared.bodyLimit
+  }
+
+  /** How the matched route reads its body; `undefined` when no route matched. */
+  get bodyMode(): RouteInput['body'] | undefined {
+    return this.#store.input?.body
   }
 
   /** Where the request came from. See {@link IContext.platform}. */
@@ -927,6 +933,16 @@ export function pathEnd(url: string): number {
   return end === -1 ? url.length : end
 }
 
+/** The query of the request target `url` whose path ends at `end`: what follows a `?` there, up to a fragment. */
+export function queryAfter(url: string, end: number): string {
+  if (url.charCodeAt(end) !== 63) {
+    return ''
+  }
+
+  const hash = url.indexOf('#', end + 1)
+  return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
+}
+
 /**
  * `ctx.req.path` of the request target `url`, an absolute-form one included: the part before `?` or `#`, decoded
  * but for the escapes of reserved characters and of `%`.
@@ -965,7 +981,11 @@ export function decodedPath(target: string): string {
   }
 }
 
-function pathFromAbsoluteURL(url: string): string | null {
+/**
+ * The path of an absolute-form request target, still encoded: `null` for a malformed one, and `url` as it is for a target
+ * that is not an `http` or `https` URL.
+ */
+export function pathFromAbsoluteURL(url: string): string | null {
   const schemeEnd = url.indexOf('://')
   if (schemeEnd === -1) {
     return url
@@ -1335,20 +1355,21 @@ export class ContextRequest implements IRequest<
     return declared
   }
 
+  /** Whether the peer is a proxy the server trusts (`trustProxy`), so that its forwarding headers are believed. */
+  get peerTrusted(): boolean {
+    // Judged once per request: `host` and `protocol` ask about the same peer.
+    this.#trusted ??= this.#shared.trustProxy?.(this.#platform.remoteAddress(this.#native)) ?? false
+    return this.#trusted
+  }
+
   // The last entry of a forwarding header, read only when the peer is a proxy the server trusts.
   #forwarded(name: string): string | undefined {
-    const trust = this.#shared.trustProxy
-    if (trust === undefined) {
+    if (this.#shared.trustProxy === undefined) {
       return undefined
     }
 
     const value = this.#platform.header(this.#native, name)
-    if (value === undefined) {
-      return undefined
-    }
-
-    // Judged once per request: `host` and `protocol` ask about the same peer.
-    if (!(this.#trusted ??= trust(this.#platform.remoteAddress(this.#native)))) {
+    if (value === undefined || !this.peerTrusted) {
       return undefined
     }
 

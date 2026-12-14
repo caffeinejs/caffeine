@@ -50,7 +50,15 @@ import {
   type SerializerLookup,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
-import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
+import {
+  Context,
+  decodedPath,
+  kAppendCookies,
+  pathEnd,
+  queryAfter,
+  type ServerShared,
+  type WorkKeeper,
+} from './context.js'
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
@@ -1446,16 +1454,6 @@ function lengthOf(payload: Outgoing): number | undefined {
   }
 
   return payload instanceof Uint8Array ? payload.byteLength : undefined
-}
-
-// The query of the request target `url` whose path ends at `end`: what follows a `?` there, up to a fragment.
-function queryAfter(url: string, end: number): string {
-  if (url.charCodeAt(end) !== 63) {
-    return ''
-  }
-
-  const hash = url.indexOf('#', end + 1)
-  return hash === -1 ? url.slice(end + 1) : url.slice(end + 1, hash)
 }
 
 // The `onContext` hooks of these batches, in order, each with the kit it was added with.

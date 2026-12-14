@@ -73,6 +73,8 @@ export default defineConfig({
       'core/multipart/multipart.test.ts',
       'core/multipart/multipart.rfc.test.ts',
       'core/multipart/decorators.test.ts',
+      'core/proxy/proxy.test.ts',
+      'core/proxy/plugin.test.ts',
     ],
     environment: 'node',
     testTimeout: 30000,

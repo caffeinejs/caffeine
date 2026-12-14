@@ -92,6 +92,10 @@
       "types": "./dist/platform/index.d.ts",
       "default": "./dist/platform/index.js"
     },
+    "./proxy": {
+      "types": "./dist/core/proxy/index.d.ts",
+      "default": "./dist/core/proxy/index.js"
+    },
     "./range": {
       "types": "./dist/core/range/index.d.ts",
       "default": "./dist/core/range/index.js"

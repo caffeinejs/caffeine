@@ -167,8 +167,9 @@ function rooted(path: string): string {
   return `/${path.slice(start)}`
 }
 
+/** `path` without the `/`s it ends with. */
 // A loop, not `/\/+$/`: that backtracks quadratically over a long run of slashes followed by anything else.
-function trimTrailingSlashes(path: string): string {
+export function trimTrailingSlashes(path: string): string {
   let end = path.length
   while (end > 0 && path[end - 1] === '/') {
     end--
