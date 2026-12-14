@@ -13,6 +13,8 @@ interface Outcome {
   stderr: string
   /** How many rounds the harness started, from its `[round n/m]` progress lines. */
   rounds: number
+  /** The server each of those lines names, in order. */
+  servers: string[]
   elapsed: number
 }
 
@@ -41,10 +43,12 @@ async function runHarness(env: Record<string, string>): Promise<Outcome> {
   child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
   const code = await new Promise<number | null>(done => child.once('exit', done))
+  const servers = [...stdout.matchAll(/^\[round \d+\/\d+\] (.+)\.\.\.$/gm)].map(line => line[1]!)
   return {
     code,
     stderr,
-    rounds: stdout.match(/^\[round \d+\/\d+\]/gm)?.length ?? 0,
+    rounds: servers.length,
+    servers,
     elapsed: performance.now() - started,
   }
 }
@@ -75,4 +79,41 @@ void test('an explicit round count, warmup or duration wins over the smoke defau
   assert.equal(rounds, 2)
   // Two rounds of 1s warmup and 2s measured load.
   assert.ok(elapsed >= 6_000, `took ${elapsed}ms`)
+})
+
+void test('BENCH_SERVERS runs only the servers it names, and a name may hold a comma', async () => {
+  const { code, servers } = await runHarness({
+    BENCH_SMOKE: '1',
+    HARNESS_SECOND: '1',
+    BENCH_SERVERS: ' harness-server (second, with a comma) ;',
+  })
+  assert.equal(code, 0)
+  assert.deepEqual(servers, ['harness-server (second, with a comma)'])
+})
+
+void test('BENCH_SERVERS runs every server it names, so they can be compared in one run', async () => {
+  const { code, servers } = await runHarness({
+    BENCH_SMOKE: '1',
+    HARNESS_SECOND: '1',
+    BENCH_SERVERS: 'harness-server; harness-server (second, with a comma)',
+  })
+  assert.equal(code, 0)
+  assert.deepEqual(servers, ['harness-server', 'harness-server (second, with a comma)'])
+})
+
+void test('an empty BENCH_SERVERS runs every server, as CI sends it when the input is left blank', async () => {
+  const { code, servers } = await runHarness({ BENCH_SMOKE: '1', HARNESS_SECOND: '1', BENCH_SERVERS: '' })
+  assert.equal(code, 0)
+  assert.deepEqual(servers, ['harness-server', 'harness-server (second, with a comma)'])
+})
+
+void test('a BENCH_SERVERS name the benchmark does not have fails the run before any server starts', async () => {
+  const { code, servers, stderr } = await runHarness({
+    BENCH_SMOKE: '1',
+    BENCH_SERVERS: 'harness-server; missing-server',
+  })
+  assert.equal(code, 1)
+  assert.deepEqual(servers, [])
+  // Any crash before the first round exits 1 too: only the reason tells them apart.
+  assert.match(stderr, /"missing-server"/)
 })

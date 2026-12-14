@@ -55,6 +55,7 @@ Close everything else on the machine before a timing run, and do not run two ben
 | Variable             | Default            | Meaning                                                |
 | -------------------- | ------------------ | ------------------------------------------------------ |
 | `BENCH_SMOKE`        | `0`                | `1` for a smoke run: defaults of 1 round, 0s, 1s       |
+| `BENCH_SERVERS`      | all                | Servers to run, by table name, separated by `;`        |
 | `BENCH_ROUNDS`       | `3`                | Rounds per server                                      |
 | `BENCH_WARMUP`       | `5`                | Seconds of unmeasured load                             |
 | `BENCH_DURATION`     | `10`               | Seconds of measured load                               |
@@ -158,4 +159,8 @@ The Orval client is generated from `fetchy/openapi.yaml` and committed. After ch
 ## CI
 
 `.github/workflows/bench.yml` runs one benchmark on demand. Runners are shared: compare rows within a run, not
-numbers across runs.
+numbers across runs. Different benchmarks run side by side, each on its own runner; starting the same one again on
+the same branch cancels the run in progress.
+
+A load benchmark takes about 50 seconds per server. To run fewer, set the `servers` input, which sets
+`BENCH_SERVERS`, such as `caffeine; fastify; nestjs (node)`. Name every server you want to compare in one run.

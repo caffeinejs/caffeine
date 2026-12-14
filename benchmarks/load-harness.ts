@@ -222,6 +222,25 @@ async function measure(server: ServerConfig, benchmark: LoadBenchmark): Promise<
   }
 }
 
+// Separated by `;` because a server name may hold a comma.
+function selectServers(servers: ServerConfig[]): ServerConfig[] {
+  const names = (process.env.BENCH_SERVERS ?? '')
+    .split(';')
+    .map(name => name.trim())
+    .filter(name => name !== '')
+  if (names.length === 0) {
+    return servers
+  }
+  const unknown = names.find(name => !servers.some(s => s.name === name))
+  if (unknown !== undefined) {
+    throw new Error(
+      `Cannot run the servers in BENCH_SERVERS: this benchmark has no server "${unknown}"\n` +
+        `Servers: ${servers.map(s => s.name).join('; ')}`,
+    )
+  }
+  return servers.filter(s => names.includes(s.name))
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b)
   const mid = sorted.length >> 1
@@ -283,13 +302,13 @@ function printTable(rows: Row[]): void {
 }
 
 /**
- * Runs every server `BENCH_ROUNDS` times and reports the median round.
+ * Runs every server, or those `BENCH_SERVERS` names, `BENCH_ROUNDS` times and reports the median round.
  *
- * Rounds are interleaved, and each one starts a server later in the list than the round before, so no server
- * always runs first, last, or right after the same neighbour.
+ * Rounds are interleaved, and each one starts one server later in the list than the round before, wrapping at its
+ * end.
  */
 export async function runLoadBenchmark(benchmark: LoadBenchmark): Promise<void> {
-  const { servers } = benchmark
+  const servers = selectServers(benchmark.servers)
 
   for (const server of servers) {
     if (server.builtPath) {

@@ -31,9 +31,14 @@ on:
           - request:bun
           - resilience
           - testing
+      servers:
+        description: 'Load benchmarks only: servers to run, separated by ";", as named in the results table (empty: all)'
+        required: false
+        type: string
+        default: ''
 
 concurrency:
-  group: bench-${{ github.ref }}
+  group: bench-${{ github.ref }}-${{ inputs.benchmark }}
   cancel-in-progress: true
 
 permissions:
@@ -84,6 +89,7 @@ jobs:
           BENCH_CONNECTIONS: '32'
           BENCH_PIPELINING: '8'
           BENCH_TIMEOUT: '30'
+          BENCH_SERVERS: ${{ inputs.servers }}
         run: npm run bench:${{ inputs.benchmark }} -w @caffeinejs/benchmarks | tee /tmp/bench-output.txt
 
       - name: Summary
