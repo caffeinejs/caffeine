@@ -20,11 +20,6 @@ export function requestHeaders(ctx: Context, options: ResolvedOptions, call: Res
   const headers = clientHeaders(ctx, call)
   forwardClient(ctx, options, headers)
 
-  const hops = hopsLeft(ctx)
-  if (hops !== undefined) {
-    headers['max-forwards'] = String(hops - 1n)
-  }
-
   if (options.via !== false) {
     const platform = ctx.platform
     const version = platform.name === 'node' ? platform.incoming.httpVersion : '1.1'
@@ -44,14 +39,6 @@ export function requestHeaders(ctx: Context, options: ResolvedOptions, call: Res
   }
 
   return headers
-}
-
-/** How many more times the request may be forwarded; `undefined` when it sets no limit. */
-export function hopsLeft(ctx: Context): bigint | undefined {
-  const { method } = ctx.req
-  // RFC 9110 §7.6.2: the field means nothing on any other method.
-  const limit = method === 'OPTIONS' || method === 'TRACE' ? ctx.req.wireHeader('max-forwards') : undefined
-  return limit !== undefined && /^\d+$/.test(limit) ? BigInt(limit) : undefined
 }
 
 /** The client's headers, without those of its connection, of its exchange with this server, or of a body not sent on. */

@@ -846,33 +846,16 @@ describe('forward()', () => {
     expect(res.headers.get('access-control-allow-credentials')).toBe(null)
   })
 
-  describe('Max-Forwards', () => {
-    it('answers an OPTIONS with no hops left itself, and sends one that has some on with one less', async () => {
-      const transport = scripted(() => reply(200, null))
-      const proxy = proxyOf({ upstream: A, transport })
-      const app = await serve(new Router('/').options('/o', () => proxy.forward()).get('/o', () => proxy.forward()))
+  it('sends an OPTIONS on with the Max-Forwards it came with, and answers none itself', async () => {
+    const transport = scripted(() => reply(200, null))
+    const proxy = proxyOf({ upstream: A, transport })
+    const app = await serve(new Router('/').options('/o', () => proxy.forward()))
 
-      const spent = await app.request('/o', { method: 'OPTIONS', headers: { 'max-forwards': '0' } })
-      expect(spent.status).toBe(204)
-      expect(transport.requests).toEqual([])
+    const spent = await app.request('/o', { method: 'OPTIONS', headers: { 'max-forwards': '0' } })
+    await app.request('/o', { method: 'OPTIONS', headers: { 'max-forwards': '3' } })
 
-      await app.request('/o', { method: 'OPTIONS', headers: { 'max-forwards': '3' } })
-      await app.request('/o', { headers: { 'max-forwards': '3' } })
-      expect(transport.requests.map(request => request.headers['max-forwards'])).toEqual(['2', '3'])
-    })
-
-    it.each([
-      ['10000000000000000', '9999999999999999'],
-      ['1000000000000000000000000', '999999999999999999999999'],
-    ])('takes exactly one off %s', async (limit, left) => {
-      const transport = scripted(() => reply(200, null))
-      const proxy = proxyOf({ upstream: A, transport })
-      const app = await serve(new Router('/').options('/o', () => proxy.forward()))
-
-      await app.request('/o', { method: 'OPTIONS', headers: { 'max-forwards': limit } })
-
-      expect(transport.requests.map(request => request.headers['max-forwards'])).toEqual([left])
-    })
+    expect(spent.status).toBe(200)
+    expect(transport.requests.map(request => request.headers['max-forwards'])).toEqual(['0', '3'])
   })
 
   describe('where it sends the request', () => {

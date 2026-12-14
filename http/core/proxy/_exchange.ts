@@ -12,7 +12,7 @@ import { discardChunk, whenAborted } from '../server/answer.js'
 import type { Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
 import { outgoingBody, relay, watchUpload, type OutgoingBody } from './_body.js'
-import { finishHeaders, hopsLeft, lowerCased, requestHeaders, writeResponseHeaders } from './_headers.js'
+import { finishHeaders, lowerCased, requestHeaders, writeResponseHeaders } from './_headers.js'
 import { isFinalStatus, type ResolvedCall, type ResolvedOptions, type ResolvedRetry } from './_options.js'
 import { joinSegments, mappedLocation, requestTarget, targetURL, type Upstream } from './_target.js'
 import type { ProxyHeaders, ProxyResponse } from './transport.js'
@@ -42,12 +42,6 @@ export async function exchange(
   const expired = ctx.expired
   const signal = ctx.signal
   signal.throwIfAborted()
-
-  // RFC 9110 §7.6.2: a request with no hops left is answered here.
-  if (hopsLeft(ctx) === 0n) {
-    ctx.status(204)
-    return undefined
-  }
 
   const { path, query } = destination(ctx, call)
   const method = call.method ?? ctx.req.method

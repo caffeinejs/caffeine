@@ -207,7 +207,7 @@ describe('the headers of a forwarded request', () => {
     it.each(['replace', 'append'] as const)(
       'is not able to remove what the proxy adds, by listing it in Connection, with forwarded: %s',
       async forwarded => {
-        const { upstream, proxy } = await start(ok, { forwarded })
+        const { upstream, proxy } = await start(ok, { forwarded, via: 'edge' })
         const origin = await serve(proxy)
 
         const answer = await raw(origin, {
@@ -222,7 +222,7 @@ describe('the headers of a forwarded request', () => {
         expect(answer.status).toBe(200)
         const sent = upstream.requests[0]!
         expect(sent.headers['x-forwarded-for']).toBe(PEER)
-        expect(sent.headers.via).toBe('1.1 caffeine')
+        expect(sent.headers.via).toBe('1.1 edge')
         expect(sent.headers['x-custom']).toBe(undefined)
       },
     )
@@ -282,13 +282,17 @@ describe('the headers of a forwarded request', () => {
   })
 
   describe('via', () => {
-    it('names this proxy, with the version the client spoke', async () => {
-      const { upstream, proxy } = await start()
+    it.each<[string, Partial<ProxyOptions>]>([
+      ['by default', {}],
+      ['with via: false', { via: false }],
+    ])('is not added %s, and the client keeps its own', async (_when, options) => {
+      const { upstream, proxy } = await start(ok, options)
       const origin = await serve(proxy)
 
       await get(origin, '/x')
+      await get(origin, '/x', { via: '1.0 fred' })
 
-      expect(upstream.requests[0]!.headers.via).toBe('1.1 caffeine')
+      expect(upstream.requests.map(sent => sent.headers.via)).toEqual([undefined, '1.0 fred'])
     })
 
     it('names the pseudonym it was given', async () => {
@@ -301,22 +305,12 @@ describe('the headers of a forwarded request', () => {
     })
 
     it('is appended to the one the client sent', async () => {
-      const { upstream, proxy } = await start()
+      const { upstream, proxy } = await start(ok, { via: 'edge' })
       const origin = await serve(proxy)
 
       await get(origin, '/x', { via: '1.0 fred' })
 
-      expect(upstream.requests[0]!.headers.via).toBe('1.0 fred, 1.1 caffeine')
-    })
-
-    it('is left out with via: false, and the client keeps its own', async () => {
-      const { upstream, proxy } = await start(ok, { via: false })
-      const origin = await serve(proxy)
-
-      await get(origin, '/x')
-      await get(origin, '/x', { via: '1.0 fred' })
-
-      expect(upstream.requests.map(sent => sent.headers.via)).toEqual([undefined, '1.0 fred'])
+      expect(upstream.requests[0]!.headers.via).toBe('1.0 fred, 1.1 edge')
     })
   })
 
@@ -461,6 +455,7 @@ describe('the headers of a forwarded request', () => {
     it('runs after the proxy and the call, and what it returns is what goes out', async () => {
       let seen: ProxyHeaders = {}
       const { upstream, upstreamHost, proxy } = await start(ok, {
+        via: 'edge',
         rewriteRequestHeaders: headers => {
           seen = { ...headers }
           const rest = { ...headers }
@@ -481,7 +476,7 @@ describe('the headers of a forwarded request', () => {
 
       await get(origin, '/x')
 
-      expect(seen.via).toBe('1.1 caffeine')
+      expect(seen.via).toBe('1.1 edge')
       expect(seen['x-forwarded-for']).toBe(PEER)
       expect(seen['x-order']).toBe('call')
       expect(seen.host).toBe(upstreamHost)

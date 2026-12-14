@@ -80,8 +80,11 @@ export interface ProxyOptions {
    */
   forwarded?: 'replace' | 'append' | false
   /**
-   * The pseudonym added to the `Via` header of the upstream request. Default: `'caffeine'`. `false` adds none. The HTTP
+   * The pseudonym this proxy adds to the `Via` header of the upstream request. Default: `false`, which adds none. The HTTP
    * version beside it is the client's on Node, and `1.1` on a runtime that does not tell it, such as Bun.
+   *
+   * An upstream may treat a request that carries `Via` differently: nginx compresses no answer to one unless its
+   * `gzip_proxied` says so.
    */
   via?: string | false
   /** Sends the client's `Host` to the upstream, not the upstream's own. Default: `false`. */

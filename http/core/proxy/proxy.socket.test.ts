@@ -534,25 +534,6 @@ describe('proxy over a socket', () => {
     })
   })
 
-  it.each(['OPTIONS', 'TRACE'])('answers a %s with no hops left itself, and takes one off any other', async method => {
-    const up = await upstreamOf((req, res) => {
-      req.resume()
-      res.end('reached')
-    })
-    const proxy = proxyOf({ upstream: up.origin })
-    const { origin } = await listen(new Router('/').route([method], '/hops').handler(() => proxy.forward()))
-
-    const spent = await send(origin, '/hops', { method, headers: { 'max-forwards': '0' } })
-    await spent.settled
-    expect(spent.res.statusCode).toBe(204)
-    expect(up.requests).toEqual([])
-
-    const left = await send(origin, '/hops', { method, headers: { 'max-forwards': '1' } })
-    await left.settled
-    expect(left.res.statusCode).toBe(200)
-    expect(up.requests.map(received => [received.method, received.headers['max-forwards']])).toEqual([[method, '0']])
-  })
-
   describe('a request that goes away', () => {
     it('closes the upstream request when the client leaves before the head of the answer', async () => {
       const upstream = holding()

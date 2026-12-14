@@ -91,7 +91,7 @@ export function resolveOptions(options: ProxyOptions): ResolvedOptions {
   const timeout = options.timeout ?? 30 * Second
   const idleTimeout = options.idleTimeout ?? 5 * Minute
   const forwarded = options.forwarded ?? 'replace'
-  const via = options.via ?? 'caffeine'
+  const via = options.via ?? false
   const preserveHost = options.preserveHost ?? false
 
   const upstreams = resolveUpstreams(options.upstream)
