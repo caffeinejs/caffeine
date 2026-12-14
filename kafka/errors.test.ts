@@ -13,6 +13,7 @@ import {
   ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
+  ErrKafkaListenerConfiguration,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   ErrKafkaUnknownHandler,
@@ -54,6 +55,18 @@ describe('ErrKafkaBatchRecord', () => {
     expect(err.name).toBe('ErrKafkaBatchRecord')
     expect(err.code).toBe('ERR_KAFKA_BATCH_RECORD')
     expect(err.index).toBe(2)
+    expect(err.cause).toBe(cause)
+  })
+})
+
+describe('ErrKafkaListenerConfiguration', () => {
+  it('names the error and keeps what the callback threw as its cause', () => {
+    const cause = new Error('callback failure')
+    const err = new ErrKafkaListenerConfiguration('Orders.onOrder', cause)
+
+    expect(err).toBeInstanceOf(ErrKafka)
+    expect(err.name).toBe('ErrKafkaListenerConfiguration')
+    expect(err.code).toBe('ERR_KAFKA_LISTENER_CONFIGURATION')
     expect(err.cause).toBe(cause)
   })
 })

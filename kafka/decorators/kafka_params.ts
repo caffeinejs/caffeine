@@ -21,8 +21,10 @@ export function KafkaParams(arg: Picks | ((k: KafkaPickers) => Picks)) {
   const params = typeof arg === 'function' ? arg($k) : arg
 
   return function (_target: Function, context: ClassMethodDecoratorContext): void {
+    // Copied here: a list reused and changed for another class must not change this listener.
+    const own = [...params]
     configureListener(context, builder => {
-      builder.parameters(params)
+      builder.parameters(own)
     })
   }
 }

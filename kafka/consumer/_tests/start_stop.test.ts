@@ -4,6 +4,7 @@ import { AuthenticationError, NetworkError } from '@platformatic/kafka'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
+import type { KafkaClients } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
@@ -122,6 +123,27 @@ async function boot(
   return { broker, app }
 }
 
+// The broker's clients, with the consumers of `ss-a` closing and then rejecting with what `closeError` returns.
+function clientsWithCloseError(broker: FakeBroker, closeError: () => Error | undefined): KafkaClients {
+  const clients = broker.clients()
+  return {
+    ...clients,
+    createConsumer: (config, groupId) => {
+      const consumer = clients.createConsumer(config, groupId)
+      return {
+        ...consumer,
+        close: async force => {
+          await consumer.close(force)
+          const error = groupId === 'ss-a' ? closeError() : undefined
+          if (error !== undefined) {
+            throw error
+          }
+        },
+      }
+    },
+  }
+}
+
 // The instance's records that report a stop: the only ones with a `drained` field.
 const stopRecords = (log: RecordingLogger) =>
   log.records
@@ -154,6 +176,124 @@ describe('start and stop', () => {
 
     expect([...broker.closed].sort()).toEqual(['ss-a', 'ss-b'])
     expect(engineOf(app).status()).toBe('stopped')
+  })
+
+  it('reports why the start failed, not that a consumer it had opened could not be closed', async () => {
+    const boom = new ErrBoom('cannot open ss-b')
+    const broker = new FakeBroker({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
+    const clients = clientsWithCloseError(broker, () => new ErrBoom('cannot close ss-a'))
+    app = createApplication({}).install(KafkaWithClients(clients, k => k.brokers('b')))
+
+    await expect(app.run()).rejects.toBe(boom)
+
+    expect(broker.closed).toContain('ss-a')
+  })
+
+  it('starts again after a stop that could not close a consumer', async () => {
+    const boom = new ErrBoom('cannot close ss-a')
+    let closeError: Error | undefined
+    const broker = new FakeBroker()
+    app = createApplication({}).install(
+      KafkaWithClients(
+        clientsWithCloseError(broker, () => closeError),
+        k => k.brokers('b'),
+      ),
+    )
+    await app.run()
+    const engine = engineOf(app)
+
+    closeError = boom
+    const stopping = engine.stop().catch((error: unknown) => error)
+    const starting = engine.start()
+    expect(await stopping).toBe(boom)
+    closeError = undefined
+    await starting
+
+    expect(engine.status()).toBe('running')
+  })
+
+  it('stops a start queued behind a stop that failed, without failing for it', async () => {
+    const boom = new ErrBoom('cannot close ss-a')
+    let closeError: Error | undefined
+    const broker = new FakeBroker()
+    app = createApplication({}).install(
+      KafkaWithClients(
+        clientsWithCloseError(broker, () => closeError),
+        k => k.brokers('b'),
+      ),
+    )
+    await app.run()
+    const engine = engineOf(app)
+    const opened = broker.consumes.length
+
+    closeError = boom
+    const first = engine.stop()
+    const queued = engine.start()
+    const second = engine.stop()
+    const outcomes = await Promise.allSettled([first, queued, second])
+    closeError = undefined
+
+    expect(outcomes).toEqual([
+      { status: 'rejected', reason: boom },
+      { status: 'fulfilled', value: undefined },
+      { status: 'fulfilled', value: undefined },
+    ])
+    expect(broker.consumes).toHaveLength(opened)
+    expect(engine.status()).toBe('stopped')
+  })
+
+  it('ends a start that was stopped while a consumer opened, even when the late stream cannot be closed', async () => {
+    const reached = deferred<void>()
+    const gate = deferred<void>()
+    const broker = new FakeBroker({
+      consumeGate: (groupId, attempt) => {
+        if (groupId !== 'ss-a' || attempt !== 2) {
+          return undefined
+        }
+        reached.resolve()
+        return gate.promise
+      },
+    })
+    const clients = broker.clients()
+    let stopped = false
+    let closes = 0
+    app = createApplication({}).install(
+      KafkaWithClients(
+        {
+          ...clients,
+          createConsumer: (config, groupId) => {
+            const consumer = clients.createConsumer(config, groupId)
+            return {
+              ...consumer,
+              consume: async options => {
+                const stream = await consumer.consume(options)
+                if (stopped) {
+                  stream.close = () => {
+                    closes++
+                    return Promise.reject(new ErrBoom('cannot close the late stream'))
+                  }
+                }
+                return stream
+              },
+            }
+          },
+        },
+        k => k.brokers('b'),
+      ),
+    )
+    await app.run()
+    const engine = engineOf(app)
+    await engine.stop()
+
+    const starting = engine.start()
+    await reached.promise
+    const stopping = engine.stop()
+    stopped = true
+    gate.resolve()
+
+    await expect(Promise.all([starting, stopping])).resolves.toEqual([undefined, undefined])
+    expect(closes).toBe(1)
+    expect(engine.status()).toBe('stopped')
   })
 
   it('fails start-up with ErrKafkaAuthentication when the broker refuses the credentials', async () => {

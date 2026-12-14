@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 
+import { ErrKafkaListenerConfiguration } from '../errors.js'
 import { KafkaHandler } from './kafka_handler.js'
-import { KafkaListener } from './kafka_listener.js'
+import { KafkaListener, type KafkaListenerOptions } from './kafka_listener.js'
 import { getHandlerListeners } from './registrar.js'
 
 describe('@KafkaListener', () => {
@@ -12,7 +13,7 @@ describe('@KafkaListener', () => {
       onOrder() {}
     }
 
-    const [spec, ...rest] = getHandlerListeners(OrdersConsumer)
+    const [spec, ...rest] = getHandlerListeners(OrdersConsumer, {})
     expect(rest).toHaveLength(0)
     expect(spec).toMatchObject({ handlerName: 'onOrder', topics: ['orders'], groupId: 'orders-service' })
   })
@@ -27,7 +28,7 @@ describe('@KafkaListener', () => {
       onBC() {}
     }
 
-    const specs = getHandlerListeners(MultiConsumer)
+    const specs = getHandlerListeners(MultiConsumer, {})
     expect(specs).toHaveLength(2)
     expect(specs.find(s => s.handlerName === 'onA')?.topics).toEqual(['a'])
     const bc = specs.find(s => s.handlerName === 'onBC')
@@ -45,7 +46,7 @@ describe('@KafkaListener', () => {
       onB() {}
     }
 
-    const specs = getHandlerListeners(TunedConsumer)
+    const specs = getHandlerListeners(TunedConsumer, {})
     const a = specs.find(s => s.handlerName === 'onA')
     const b = specs.find(s => s.handlerName === 'onB')
     expect([a?.concurrency, a?.maxBuffered]).toEqual([4, 200])
@@ -68,12 +69,152 @@ describe('@KafkaListener', () => {
       onD() {}
     }
 
-    const batchOf = (name: string) => getHandlerListeners(BatchConsumer).find(s => s.handlerName === name)?.batch
+    const batchOf = (name: string) => getHandlerListeners(BatchConsumer, {}).find(s => s.handlerName === name)?.batch
     expect([batchOf('onA'), batchOf('onB'), batchOf('onC'), batchOf('onD')]).toEqual([10, true, false, undefined])
+  })
+
+  it('keeps the options each class was given when the object is reused', () => {
+    const options: KafkaListenerOptions = { topic: 'first' }
+    const topics = ['x']
+
+    @KafkaHandler()
+    class First {
+      @KafkaListener(options)
+      onFirst() {}
+    }
+    options.topic = 'second'
+
+    @KafkaHandler()
+    class Second {
+      @KafkaListener(options)
+      onSecond() {}
+    }
+
+    @KafkaHandler()
+    class Listed {
+      @KafkaListener({ topics })
+      onListed() {}
+    }
+    topics.push('y')
+
+    expect(getHandlerListeners(First, {})[0]?.topics).toEqual(['first'])
+    expect(getHandlerListeners(Second, {})[0]?.topics).toEqual(['second'])
+    expect(getHandlerListeners(Listed, {})[0]?.topics).toEqual(['x'])
+  })
+
+  it('keeps the options each class had when it was decorated, with one decorator applied twice', () => {
+    const options: KafkaListenerOptions = { topic: 'orders', groupId: 'first' }
+    const listen = KafkaListener(options)
+
+    @KafkaHandler()
+    class First {
+      @listen
+      onFirst() {}
+    }
+    options.groupId = 'second'
+
+    @KafkaHandler()
+    class Second {
+      @listen
+      onSecond() {}
+    }
+
+    expect(getHandlerListeners(First, {})[0]?.groupId).toBe('first')
+    expect(getHandlerListeners(Second, {})[0]?.groupId).toBe('second')
+  })
+
+  it('reads the options a class provides through getters', () => {
+    class Options implements KafkaListenerOptions {
+      get topic() {
+        return 'orders'
+      }
+
+      get groupId() {
+        return 'orders-service'
+      }
+    }
+
+    @KafkaHandler()
+    class GetterConsumer {
+      @KafkaListener(new Options())
+      onOrder() {}
+    }
+
+    const [spec] = getHandlerListeners(GetterConsumer, {})
+    expect([spec?.topics, spec?.groupId]).toEqual([['orders'], 'orders-service'])
+  })
+
+  it('takes every option a callback writes', () => {
+    const deserializers = { value: (data?: Buffer) => data }
+
+    @KafkaHandler()
+    class CallbackConsumer {
+      @KafkaListener<{ tuning: { concurrency: number; maxBuffered: number } }>((o, { config }) => {
+        o.topic = 'orders'
+        o.groupId = 'orders-service'
+        o.autocommit = false
+        o.deserializers = deserializers
+        o.concurrency = config.tuning.concurrency
+        o.maxBuffered = config.tuning.maxBuffered
+        o.batch = 10
+      })
+      onOrder() {}
+    }
+
+    const config = { tuning: { concurrency: 4, maxBuffered: 200 } }
+    const [spec] = getHandlerListeners(CallbackConsumer, config)
+    expect(spec).toMatchObject({
+      topics: ['orders'],
+      groupId: 'orders-service',
+      autocommit: false,
+      concurrency: 4,
+      maxBuffered: 200,
+      batch: 10,
+    })
+    expect(spec?.deserializers).toBe(deserializers)
+  })
+
+  it('lets the decorator written first win where two on one method set the same option', () => {
+    @KafkaHandler()
+    class StackedConsumer {
+      @KafkaListener(o => {
+        o.topic = 'from-callback'
+        o.groupId = 'first'
+      })
+      @KafkaListener({ topic: 'from-options', groupId: 'second', concurrency: 2 })
+      onOrder() {}
+    }
+
+    const [spec, ...rest] = getHandlerListeners(StackedConsumer, {})
+    expect(rest).toEqual([])
+    expect(spec?.topics).toEqual(['from-options', 'from-callback'])
+    expect([spec?.groupId, spec?.concurrency]).toEqual(['first', 2])
+  })
+
+  it('reports the callback that threw on a method named by a symbol', () => {
+    const onOrder = Symbol('onOrder')
+    const boom = new Error('the callback failed')
+
+    @KafkaHandler()
+    class SymbolConsumer {
+      @KafkaListener(() => {
+        throw boom
+      })
+      [onOrder]() {}
+    }
+
+    let error: unknown
+    try {
+      getHandlerListeners(SymbolConsumer, {})
+    } catch (thrown) {
+      error = thrown
+    }
+    expect(error).toBeInstanceOf(ErrKafkaListenerConfiguration)
+    expect((error as ErrKafkaListenerConfiguration).cause).toBe(boom)
   })
 
   it('returns no specs for an undecorated class', () => {
     class Plain {}
-    expect(getHandlerListeners(Plain)).toEqual([])
+    expect(getHandlerListeners(Plain, {})).toEqual([])
   })
 })

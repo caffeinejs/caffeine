@@ -1,7 +1,9 @@
+import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
+import { ErrKafkaListenerConfiguration } from '../errors.js'
 import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
 import type { RetryStrategy } from '../retry/retry.js'
 
@@ -91,9 +93,9 @@ export class ListenerBuilder {
     return this
   }
 
-  topics(topics: string | string[]): this {
+  topics(topics: readonly string[]): this {
     this.#topics ??= []
-    this.#topics.push(...(Array.isArray(topics) ? topics : [topics]))
+    this.#topics.push(...topics)
     return this
   }
 
@@ -107,9 +109,9 @@ export class ListenerBuilder {
     return this
   }
 
-  parameters(parameters: ParameterPickOptions<KafkaMessage> | ParameterPickOptions<KafkaMessage>[]): this {
+  parameters(parameters: ParameterPickOptions<KafkaMessage>[]): this {
     this.#parameters ??= []
-    this.#parameters.push(...(Array.isArray(parameters) ? parameters : [parameters]))
+    this.#parameters.push(...parameters)
     return this
   }
 
@@ -166,46 +168,62 @@ export class ListenerBuilder {
   }
 }
 
+/** What one decorator sets on its method's listener, given the configuration of the application it runs in. */
+type ListenerMutation = (builder: ListenerBuilder, config: ConfigSnapshot<unknown>) => void
+
 // Keyed by `context.metadata` (per decorated class), then by method name — the same WeakMap idiom the HTTP
-// package uses so method decorators can accumulate into one builder before the class decorator runs.
-const ListenerRegistry = new WeakMap<object, Map<string | symbol, ListenerBuilder>>()
+// package uses so method decorators can accumulate before the class decorator runs.
+const ListenerRegistry = new WeakMap<object, Map<string | symbol, ListenerMutation[]>>()
 
-// Keyed by the class constructor: what `@KafkaHandler` declared, with the frozen specs harvested when it ran.
-const HandlerRegistry = new WeakMap<Function, { instance: string; listeners: ListenerSpec[] }>()
+// Keyed by the class constructor: what `@KafkaHandler` declared, with the decorators' functions harvested when it ran.
+const HandlerRegistry = new WeakMap<
+  Function,
+  { instance: string; listeners: ReadonlyMap<string | symbol, readonly ListenerMutation[]> }
+>()
 
-/** Records/merges a listener's config for a decorated method. Called by `@KafkaListener`/`@KafkaParams`/… */
-export function configureListener(ctx: ClassMethodDecoratorContext, mut: (builder: ListenerBuilder) => void): void {
+/** Records a decorator's function for a decorated method; runs nothing. Called by `@KafkaListener`/`@KafkaParams`/… */
+export function configureListener(ctx: ClassMethodDecoratorContext, mut: ListenerMutation): void {
   let listeners = ListenerRegistry.get(ctx.metadata)
   if (!listeners) {
-    listeners = new Map<string | symbol, ListenerBuilder>()
+    listeners = new Map<string | symbol, ListenerMutation[]>()
     ListenerRegistry.set(ctx.metadata, listeners)
   }
 
-  let builder = listeners.get(ctx.name)
-  if (!builder) {
-    builder = new ListenerBuilder()
-    listeners.set(ctx.name, builder)
+  let mutations = listeners.get(ctx.name)
+  if (!mutations) {
+    mutations = []
+    listeners.set(ctx.name, mutations)
   }
 
-  mut(builder)
+  mutations.push(mut)
 }
 
 /**
- * Harvests the listener builders accumulated on a class's metadata, freezes each, and keys them by the class
- * constructor, with the Kafka instance the class belongs to. Called by `@KafkaHandler` after the method decorators have
- * run.
+ * Harvests the functions accumulated on a class's metadata, and keys them by the class constructor, with the Kafka
+ * instance the class belongs to. Called by `@KafkaHandler` after the method decorators have run.
  */
 export function registerHandler(metadata: object, target: Function, instance: string): void {
-  const builders = ListenerRegistry.get(metadata)
-  HandlerRegistry.set(target, {
-    instance,
-    listeners: Array.from(builders?.values() ?? [], builder => builder.toListener()),
-  })
+  HandlerRegistry.set(target, { instance, listeners: ListenerRegistry.get(metadata) ?? new Map() })
 }
 
-/** Returns the frozen listener specs declared on a handler class, or an empty array when there are none. */
-export function getHandlerListeners(key: Function): ListenerSpec[] {
-  return HandlerRegistry.get(key)?.listeners ?? []
+/**
+ * Builds the listener specs declared on a handler class for one application, or an empty array when there are none. It
+ * runs the callbacks of the class's decorators with that application's configuration.
+ *
+ * @throws ErrKafkaListenerConfiguration when a callback throws.
+ */
+export function getHandlerListeners(key: Function, config: ConfigSnapshot<unknown>): ListenerSpec[] {
+  return Array.from(HandlerRegistry.get(key)?.listeners ?? [], ([name, mutations]) => {
+    const builder = new ListenerBuilder()
+    try {
+      for (const mutate of mutations) {
+        mutate(builder, config)
+      }
+    } catch (error) {
+      throw new ErrKafkaListenerConfiguration(`${key.name}.${String(name)}`, error)
+    }
+    return builder.toListener()
+  })
 }
 
 /** Returns the name of the Kafka instance a handler class belongs to, or undefined for a class without `@KafkaHandler`. */

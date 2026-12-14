@@ -1,5 +1,5 @@
-export { KafkaDeadLetter } from './kafka_dead_letter.js'
+export { KafkaDeadLetter, type KafkaDeadLetterConfigurer } from './kafka_dead_letter.js'
 export { KafkaHandler, type KafkaHandlerOptions } from './kafka_handler.js'
-export { KafkaListener, type KafkaListenerOptions } from './kafka_listener.js'
+export { KafkaListener, type KafkaListenerConfigurer, type KafkaListenerOptions } from './kafka_listener.js'
 export { KafkaParams } from './kafka_params.js'
-export { KafkaRetry } from './kafka_retry.js'
+export { KafkaRetry, type KafkaRetryConfigurer } from './kafka_retry.js'

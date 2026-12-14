@@ -1,3 +1,5 @@
+import type { ConfigSnapshot } from '@caffeinejs/application/config'
+
 import { getHandlerInstance, getHandlerListeners, type ListenerSpec } from '../decorators/registrar.js'
 
 /** A `@KafkaHandler` object: its listener methods, by name. */
@@ -13,10 +15,10 @@ export interface Handler {
 export class Handlers implements Iterable<Handler> {
   readonly #handlers: readonly Handler[]
 
-  constructor(instance: string, targets: readonly HandlerObject[]) {
+  constructor(instance: string, config: ConfigSnapshot<unknown>, targets: readonly HandlerObject[]) {
     this.#handlers = targets
       .filter(target => getHandlerInstance(target.constructor) === instance)
-      .map(target => ({ target, listeners: getHandlerListeners(target.constructor) }))
+      .map(target => ({ target, listeners: getHandlerListeners(target.constructor, config) }))
   }
 
   [Symbol.iterator](): Iterator<Handler> {

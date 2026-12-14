@@ -26,8 +26,8 @@ describe('Handlers', () => {
     const fallback = object(new DefaultHandler())
     const orders = object(new OrdersHandler())
 
-    const ofDefault = [...new Handlers('default', [fallback, orders])]
-    const ofOrders = [...new Handlers('h-orders', [fallback, orders])]
+    const ofDefault = [...new Handlers('default', {}, [fallback, orders])]
+    const ofOrders = [...new Handlers('h-orders', {}, [fallback, orders])]
 
     expect(ofDefault.map(handler => handler.target)).toEqual([fallback])
     expect(ofDefault[0]!.target).toBe(fallback)
@@ -40,10 +40,10 @@ describe('Handlers', () => {
   it('holds a handler that declares no listener, with none to call', () => {
     const idle = object(new IdleHandler())
 
-    expect([...new Handlers('default', [idle])]).toStrictEqual([{ target: idle, listeners: [] }])
+    expect([...new Handlers('default', {}, [idle])]).toStrictEqual([{ target: idle, listeners: [] }])
   })
 
   it('is empty without handlers', () => {
-    expect([...new Handlers('default', [])]).toEqual([])
+    expect([...new Handlers('default', {}, [])]).toEqual([])
   })
 })
