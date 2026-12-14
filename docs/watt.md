@@ -145,6 +145,9 @@ entrypoint and sending it requests in process otherwise.
 `markStarted().acceptTraffic()` is not optional. Without it the application stays "starting", readiness never
 passes, and since `/status` fails with readiness, an orchestrator restarts the pod in a loop.
 
+`run()` never runs in factory mode, so a feature that takes in work, such as a Kafka consumer, never starts: use script
+mode for an application that installs one.
+
 Do not export an unrelated `build` or `create`, and do not give the entry module a default export: Watt looks for
 the factory on the default export when there is one.
 
@@ -185,9 +188,9 @@ before `bootstrap()`.
 ## Shutting down
 
 `export async function close() { await app.close() }` is what runs Caffeine's shutdown under Watt: readiness
-refuses, the drain delay passes, the server closes, and the container disposes, running every `OnDestroy` hook — a
-Kafka consumer committing and leaving its group, a pool closing. Leave it out and Watt only closes the server:
-none of that runs.
+refuses, the drain delay passes, the server closes while the features drain — a Kafka consumer commits and leaves its
+group — and then the container disposes, running every `OnDestroy` hook, such as a pool closing. Leave it out and Watt
+only closes the server: none of that runs.
 
 Watt then closes the server itself. That second close does nothing: Watt skips a server that is no longer
 listening. `app.close()` is equally safe to reach

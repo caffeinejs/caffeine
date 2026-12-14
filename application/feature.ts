@@ -23,7 +23,7 @@ export interface FeatureConfigureKit<C = unknown> {
 }
 
 /**
- * What a feature is handed when the application bootstraps it, after the container is initialized.
+ * What a feature is handed when the application bootstraps, runs or stops it, after the container is initialized.
  * Binding is closed; the container exposes lookup only.
  */
 export interface BootstrapKit<C = unknown> {
@@ -33,7 +33,7 @@ export interface BootstrapKit<C = unknown> {
   container: ContainerOps
 
   /**
-   * The configuration as it is when the feature bootstraps. A snapshot: a reload never reaches it.
+   * The configuration as it is when the application hands over the kit. A snapshot: a reload never reaches it.
    *
    * A feature sees `C` as `unknown` here and cannot usefully navigate it. The typed path is the `config` on
    * the kit the application's configure callback was handed.
@@ -54,9 +54,12 @@ export interface BootstrapKit<C = unknown> {
 export const kFeatureName = Symbol('caffeine.feature.name')
 export const kFeatureConfigure = Symbol('caffeine.feature.configure')
 export const kFeatureBootstrap = Symbol('caffeine.feature.bootstrap')
+export const kFeatureRun = Symbol('caffeine.feature.run')
+export const kFeatureStop = Symbol('caffeine.feature.stop')
 
 /**
- * The unit the application orchestrator drives: configured then bootstrapped once, never seen by user code.
+ * The unit the application orchestrator drives: configured then bootstrapped once, then run and stopped when the
+ * application runs and closes, never seen by user code.
  * A feature's fluent builder implements this directly — the authoring methods and the lifecycle live on one
  * object, kept apart by the symbol keys.
  *
@@ -82,6 +85,26 @@ export interface Feature<C = unknown> {
    * Features bootstrap concurrently, so nothing here may depend on another feature's bootstrap having run.
    */
   [kFeatureBootstrap]?(kit: BootstrapKit<C>): void | Promise<void>
+
+  /**
+   * Starts the work the feature takes in, such as consuming a queue. Runs during `Application.run()`, once every
+   * component is ready and every feature has bootstrapped, before the platform starts serving.
+   *
+   * Features run one after another, in install order. An application only readied with `bootstrap()` runs none, so
+   * a feature that takes in work stays idle there.
+   *
+   * One that rejects fails `run()` and closes what it had opened itself: its {@link kFeatureStop} is not called.
+   */
+  [kFeatureRun]?(kit: BootstrapKit<C>): void | Promise<void>
+
+  /**
+   * Stops taking in work and waits for what is in flight. Runs during `Application.close()`, before any component is
+   * destroyed, at the same time as every other feature and the platform.
+   *
+   * Called once, and only when the feature ran, also when `run()` fails after it ran. Past the shutdown budget it is
+   * no longer waited for.
+   */
+  [kFeatureStop]?(kit: BootstrapKit<C>): void | Promise<void>
 }
 
 /** Thrown when `.install` installs a feature whose {@link kFeatureName} is already installed. */

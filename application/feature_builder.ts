@@ -2,6 +2,8 @@ import {
   kFeatureBootstrap,
   kFeatureConfigure,
   kFeatureName,
+  kFeatureRun,
+  kFeatureStop,
   type BootstrapKit,
   type Feature,
   type FeatureConfigureKit,
@@ -38,9 +40,9 @@ export const kAddConfigurer = Symbol('caffeine.feature.addConfigurer')
  * The shape every feature builder takes: a fluent authoring surface that is also the {@link Feature}.
  *
  * A subclass names itself with {@link kFeatureName}, holds whatever its fluent methods set in ordinary
- * fields, binds in {@link configure}, and looks bindings up in {@link bootstrap}. The base owns one
- * thing: running the application's configure callbacks against the builder, with the resolved configuration,
- * immediately before {@link configure}.
+ * fields, binds in {@link configure}, looks bindings up in {@link bootstrap}, and starts and stops the work it takes in
+ * in {@link onRun} and {@link onStop}. The base owns one thing: running the application's configure callbacks against
+ * the builder, with the resolved configuration, immediately before {@link configure}.
  *
  * A value set by a fluent method is **final**. Configuration reaches a feature because the callback wired it
  * — `s.port(config.app.server.port)` — and not through any path the builder opens on its own.
@@ -78,6 +80,23 @@ export abstract class FeatureBuilder<C = unknown> implements Feature<C> {
     // Nothing to look up.
   }
 
+  /**
+   * Starts the work this feature takes in. Runs during `Application.run()`, after every feature has bootstrapped and
+   * before the platform starts serving; an application only readied with `bootstrap()` never calls it. One that
+   * rejects fails `run()` and closes what it had opened itself: {@link onStop} is not called.
+   */
+  protected onRun(_kit: BootstrapKit<C>): void | Promise<void> {
+    // Nothing to start.
+  }
+
+  /**
+   * Stops taking in work and waits for what is in flight. Runs during `Application.close()`, before any component is
+   * destroyed, and only when {@link onRun} completed or the feature has none.
+   */
+  protected onStop(_kit: BootstrapKit<C>): void | Promise<void> {
+    // Nothing to stop.
+  }
+
   [kFeatureConfigure](kit: FeatureConfigureKit<C>): void | Promise<void> {
     // Synchronous, and ahead of `configure`: the application calls every feature's hook in order before
     // awaiting any of them, so each builder is fully authored before the first one does asynchronous work.
@@ -90,5 +109,13 @@ export abstract class FeatureBuilder<C = unknown> implements Feature<C> {
 
   [kFeatureBootstrap](kit: BootstrapKit<C>): void | Promise<void> {
     return this.bootstrap(kit)
+  }
+
+  [kFeatureRun](kit: BootstrapKit<C>): void | Promise<void> {
+    return this.onRun(kit)
+  }
+
+  [kFeatureStop](kit: BootstrapKit<C>): void | Promise<void> {
+    return this.onStop(kit)
   }
 }

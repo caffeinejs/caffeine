@@ -1,4 +1,10 @@
-import { ErrApplicationNotReady, ErrApplicationStarted } from '@caffeinejs/application'
+import {
+  ErrApplicationClosed,
+  ErrApplicationNotReady,
+  ErrApplicationStarted,
+  FeatureBuilder,
+  kFeatureName,
+} from '@caffeinejs/application'
 import { CaffeineIoC, type OnDestroy } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, expectTypeOf, vi } from 'vitest'
@@ -340,5 +346,112 @@ describe('WebApplication.use()', () => {
       await booting
       await fetchApp.close()
     }
+  })
+})
+
+// Runs `run` and `stop` in the hooks of the same name.
+class WorkFeature extends FeatureBuilder {
+  readonly [kFeatureName] = 'work'
+  readonly #hooks: { run?: () => void | Promise<void>; stop?: () => void | Promise<void> }
+
+  constructor(hooks: { run?: () => void | Promise<void>; stop?: () => void | Promise<void> }) {
+    super()
+    this.#hooks = hooks
+  }
+
+  protected override onRun(): void | Promise<void> {
+    return this.#hooks.run?.()
+  }
+
+  protected override onStop(): void | Promise<void> {
+    return this.#hooks.stop?.()
+  }
+}
+
+describe('features beside the server', () => {
+  const listen = { host: '127.0.0.1', port: 0 }
+
+  it('listens only once every feature has run', async () => {
+    let addressWhileRunning: unknown = 'not run'
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(new WorkFeature({ run: () => void (addressWhileRunning = web.address) }))
+    app = web as unknown as WebApplication
+
+    await web.run()
+
+    expect(addressWhileRunning).toBeUndefined()
+    expect(web.address!.port).toBeGreaterThan(0)
+  })
+
+  it('never listens when a feature fails to run', async () => {
+    const boom = new Error('cannot run')
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(
+        new WorkFeature({
+          run: () => {
+            throw boom
+          },
+        }),
+      )
+    app = web as unknown as WebApplication
+
+    await expect(web.run()).rejects.toBe(boom)
+
+    expect(web.address).toBeUndefined()
+  })
+
+  it('never listens, and gives no result without an address, when the close arrives while a feature runs', async () => {
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(
+        new WorkFeature({
+          run: () => {
+            started.resolve()
+            return release.promise
+          },
+        }),
+      )
+    app = web as unknown as WebApplication
+
+    const running = web.run()
+    await started.promise
+    const closing = web.close()
+    release.resolve()
+
+    await expect(running).rejects.toBeInstanceOf(ErrApplicationClosed)
+    await closing
+    expect(web.address).toBeUndefined()
+  })
+
+  // A connection that stays open, such as an event stream, must not spend the shutdown budget before the features drain.
+  it('stops the features while a request is still being answered', async () => {
+    const handling = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<void>()
+    const router = new Router('/held')
+    router.get('/').handler(async () => {
+      handling.resolve()
+      await release.promise
+      return { ok: true }
+    })
+    const web = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .install(new WorkFeature({ stop: () => stopping.resolve() }))
+      .mount(router)
+    app = web as unknown as WebApplication
+    await web.run()
+
+    const answer = fetch(`${web.address!.origin}/held`)
+    await handling.promise
+    const closing = web.close()
+    await stopping.promise
+    release.resolve()
+
+    expect((await answer).status).toBe(200)
+    await closing
   })
 })

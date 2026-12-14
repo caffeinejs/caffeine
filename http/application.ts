@@ -218,6 +218,9 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Under an adapter that listens, `fetch` is {@link request}, and rejects as it does once the server is torn down.
    * Under no adapter it keeps answering 503.
    *
+   * Features that take in work, such as Kafka, start only when {@link run} is called. Under no adapter `run()` opens
+   * no socket: call it before handing `fetch` to the runtime.
+   *
    * @throws ErrApplicationNotReady before {@link bootstrap} has built the server.
    * @throws ErrApplicationClosed under an adapter that listens, once {@link close} has torn the server down.
    */
@@ -586,7 +589,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Runs once: a second call is refused rather than joined, since it would otherwise lose its listen options.
    *
    * @throws ErrApplicationRunning when `run()` has already been called, whatever became of that call.
-   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting.
+   * @throws ErrApplicationClosed once {@link close} has been called, including while `run()` was still booting or
+   *   running the features.
    */
   override run(options?: AdapterListen<A>): Promise<RunInfoOf<A>> {
     // The first call's: a second one is refused, and must not change what the first listens with while it boots.
@@ -696,7 +700,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
  * ```
  *
  * Under no adapter it has no socket of its own: hand `app.fetch` to the runtime once it is ready, as
- * `export default { fetch: app.fetch }`. A setting only a listening adapter takes is refused at start-up.
+ * `export default { fetch: app.fetch }`. Features that take in work, such as Kafka, start only when `run()` is called,
+ * which opens no socket without an adapter. A setting only a listening adapter takes is refused at start-up.
  *
  * The adapter's type is inferred from `adapter`. Naming `TConfig` alone turns that inference off, as naming any type
  * argument does: the application then takes any adapter's settings and types `app.instance` as `unknown`. Name the
