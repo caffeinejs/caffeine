@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395
+    image: postgres:19-alpine@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
     environment:
       POSTGRES_USER: petstore
       POSTGRES_PASSWORD: petstore
@@ -40,7 +40,7 @@ services:
   # Receives the app's OTLP: metrics go on to Prometheus, traces to Tempo.
   # Published on the host too, so the app run outside Docker (`make example:petstore`) can send to it.
   otel-collector:
-    image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
+    image: otel/opentelemetry-collector:0.167.0@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
     command: ['--config=/etc/otelcol/config.yaml']
     volumes:
       - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
@@ -52,7 +52,7 @@ services:
 
   # Stores the metrics the collector pushes to its OTLP receiver; it scrapes nothing.
   prometheus:
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
@@ -65,7 +65,7 @@ services:
 
   # Stores the traces the collector pushes. Only the collector and Grafana reach it, so it publishes no port.
   tempo:
-    image: grafana/tempo:3.1.0@sha256:3076b8dcdfb32fd6bc5ccef85e7b7313e6199b9cb84366257fc17ecb696db5fd
+    image: grafana/tempo:3.1.2@sha256:9864b014568ad47fb5e8aab0a7b177c93fd4c0de73d80b2d7375a17cf0b0a731
     command: ['-target=all', '-config.file=/etc/tempo.yaml']
     volumes:
       - ./observability/tempo.yaml:/etc/tempo.yaml:ro
@@ -73,7 +73,7 @@ services:
 
   # The petstore dashboard, provisioned with its datasources. Anonymous visitors may view; sign in as admin/admin to edit.
   grafana:
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     depends_on:
       - prometheus
       - tempo
