@@ -1,6 +1,6 @@
 import type { IContext } from '../../context.js'
 import { statusPhrase } from '../../status.js'
-import type { CorrelationIDProvider, GlobalErrorHandlerOptions } from './error.js'
+import type { GlobalErrorHandlerOptions } from './error.js'
 import type { Problem } from './problem.js'
 import { negotiateProblemFormat } from './serializer.js'
 
@@ -29,18 +29,14 @@ const JSON_CONTENT_TYPE = 'application/json'
 // A cause chain is walked on a request path, and one can be circular as well as long.
 const MAX_CAUSE_DEPTH = 10
 
-export function problemEncoder({
-  exposeStacktrace,
-  formats,
-  correlationID,
-}: Required<GlobalErrorHandlerOptions>): ProblemEncoder {
+export function problemEncoder({ exposeStacktrace, formats }: Required<GlobalErrorHandlerOptions>): ProblemEncoder {
   const essences = [...formats.keys()]
 
   return (accept, ctx, problem, log, err) => {
     const format = negotiateProblemFormat(accept, formats, essences)
     const stamped: Problem = {
       ...problem,
-      ...correlationOf(log, ctx, correlationID),
+      correlation_id: ctx.req.id,
       timestamp: new Date().toISOString(),
       ...(exposeStacktrace && err !== undefined ? { stacktrace: stacktraceOf(err) } : {}),
     }
@@ -62,20 +58,6 @@ export function problemEncoder({
 // client may decode it as something else.
 export function withCharset(mediaType: string): string {
   return /;\s*charset=/i.test(mediaType) ? mediaType : `${mediaType}; charset=utf-8`
-}
-
-function correlationOf(
-  log: ProblemLog,
-  ctx: IContext,
-  provider: CorrelationIDProvider,
-): Pick<Problem, 'correlation_id'> {
-  try {
-    const id = provider(ctx)
-    return typeof id === 'string' && id !== '' ? { correlation_id: id } : {}
-  } catch (err) {
-    log.error({ err }, 'Cannot read the correlation ID: sending the problem without one')
-    return {}
-  }
 }
 
 /** An error that names what a client may be told, apart from the `message` written for whoever reads the log. */

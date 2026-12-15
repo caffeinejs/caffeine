@@ -12,7 +12,7 @@ import { ErrOAuthCallback } from '../internal/remote/errors.js'
 import { ErrOIDCDiscovery } from './errors.js'
 
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
-const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
 /**
  * What a client is told when a sign-in cannot go ahead. The errors of these strategies carry two messages: one

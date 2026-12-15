@@ -7,6 +7,7 @@ import {
   metrics,
   ROOT_CONTEXT,
   trace,
+  type Context,
   type Meter,
   type MeterProvider,
   type Tracer,
@@ -41,9 +42,12 @@ export function ascendingBoundaries(boundaries: readonly Duration[]): boolean {
   )
 }
 
-/** The trace id of the span active in the current continuation; `undefined` with no span, or one with no valid id. */
-export function activeTraceID(): string | undefined {
-  const sc = trace.getSpanContext(context.active())
+/**
+ * The trace id of the span in `active`, the current continuation's context by default; `undefined` with no span, or one
+ * with no valid id.
+ */
+export function activeTraceID(active: Context = context.active()): string | undefined {
+  const sc = trace.getSpanContext(active)
 
   return sc !== undefined && isSpanContextValid(sc) ? sc.traceId : undefined
 }

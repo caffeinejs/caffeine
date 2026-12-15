@@ -65,7 +65,10 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       // The two handlers that render every thrown error: HTTPErrorHandler for an ErrHTTP, FallbackErrorHandler
       // for a validation failure or anything unexpected. Declaring them is not enough — this is what puts them
       // in front of the whole application.
-      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler).correlationID(traceCorrelationID))
+      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
+      // The trace ID is each request's correlation ID: in the framework's log lines and in a problem's
+      // `correlation_id`.
+      .correlationID(traceCorrelationID)
       // The level follows configuration.
       .logger((b, { config }) => b.level(config.log.level))
       // Graceful shutdown: SIGTERM makes /readyz answer 503 immediately, the drain delay covers the

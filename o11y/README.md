@@ -224,15 +224,16 @@ A traced answer carries a W3C `traceresponse` header, `00-<trace id>-<span id>-<
 of its request. An answer whose span the server did not make, such as the caller's own carried through with no tracer
 provider registered, carries none.
 
-### Trace id in problem responses
+### Trace id as the correlation ID
 
-`traceCorrelationID` puts the active trace id in a problem's `correlation_id`, and the request ID where the request is
-not traced:
+`traceCorrelationID` makes the trace id of a traced request its correlation ID: `ctx.req.id`, the `reqId` of the
+framework's log lines and the `correlation_id` of a problem. A server's `requestIDHeader` wins when the request carries
+a non-empty one. A request with no trace when its ID is first read gets a random UUID.
 
 ```ts
 import { traceCorrelationID } from '@caffeinejs/o11y/http'
 
-app.errorHandling(e => e.correlationID(traceCorrelationID))
+app.correlationID(traceCorrelationID)
 ```
 
 ## AOP: `@caffeinejs/o11y/aop`

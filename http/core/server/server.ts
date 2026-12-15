@@ -11,6 +11,7 @@ import type { HTTPSetupContext } from '../../plugin.js'
 import { compileConstraints, type CompiledConstraints } from '../constraints/derive.js'
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
+import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import { csrfCoversOf } from '../csrf/csrf.js'
 import { problemEncoder } from '../error/encode.js'
 import { ErrorHandlerProvider } from '../error/handler.js'
@@ -97,6 +98,7 @@ export interface HTTPServerInput {
   /** The slot of each request's frame that holds its context: what the container resolves `kHTTPContext` from. */
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
+  readonly correlationID: CorrelationIDProvider
   /**
    * The hooks in front of the routes, in the order written: the server's root level, and each scope's at one place,
    * the mount chain `scopes[0..at]`. `scoped` is every scope's hooks, in the order they registered: their server hooks
@@ -144,7 +146,6 @@ export class HTTPServer {
 
   readonly #drain = new Drain()
   readonly #return503OnClosing: boolean
-  #ids = 0
   #closedOnce: Promise<void> | undefined
 
   /**
@@ -159,6 +160,7 @@ export class HTTPServer {
     const storage = container.getOptional(ContextStorage)
 
     this.#shared = {
+      correlationID: input.correlationID,
       store: container.get(ConfigStore),
       logger: input.logger,
       trackWork: (work, reqId, open, host) => this.#trackWork(work, reqId, open, host),
@@ -231,7 +233,6 @@ export class HTTPServer {
       )
     }
 
-    const id = ++this.#ids
     const flight = new InFlight(this.#drain, this.#storage, this.#contextKey)
     this.#drain.admit(flight)
 
@@ -276,7 +277,6 @@ export class HTTPServer {
         platform,
         native,
         extra,
-        id,
         method,
         url,
         path,

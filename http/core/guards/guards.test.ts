@@ -26,7 +26,7 @@ import { adapter } from '../../platform/adapter.testkit.js'
 import type { GuardInput } from './guard.js'
 
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
-const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
 function buildApp() {
   return createWebApplication({ adapter: adapter() })
