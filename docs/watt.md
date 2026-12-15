@@ -324,7 +324,7 @@ No such package exists. This is what one could offer, built on what Watt 3.70 ha
   - a meter provider exporting through `OpenTelemetryExporter`, for Caffeine's OpenTelemetry instruments.
 - **Messaging.** Watt's `messaging` — `send` with a reply and a 30 s default timeout, `notify` to every worker of an
   application, `handle` to answer — as handlers resolved from the container and an injectable client. It is request
-  and reply with no delivery guarantee, so it fits a handler rather than a `@caffeinejs/messaging` binder, which
+  and reply with no delivery guarantee, so it fits a handler rather than a `@caffeinejs/kafka` listener, which
   relies on acknowledgement and retry.
 - **Scheduled tasks.** Watt's cron exports, `scheduledTasks` and `tasks`, running tasks resolved from the container.
 - **A capability of its own,** as the furthest step. Watt loads a third-party capability named by `"module"` in

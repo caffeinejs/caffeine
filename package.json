@@ -30,7 +30,6 @@
     "templating",
     "static",
     "openapi",
-    "messaging",
     "kafka",
     "distlock",
     "resilience",

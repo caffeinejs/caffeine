@@ -35,9 +35,6 @@
       "path": "./openapi"
     },
     {
-      "path": "./messaging"
-    },
-    {
       "path": "./kafka"
     },
     {
