@@ -4,7 +4,7 @@
 # One stage, where the petstore needs three. The difference is codegen: that example's module graph is not
 # committed and `caffeine generate modules` is Bun-only, so it pays for a Bun stage. This example's
 # *.gen.mod.ts are committed, so the CLI never runs here and Bun never enters the picture.
-FROM node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
 
 WORKDIR /app
 
