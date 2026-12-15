@@ -67,6 +67,10 @@ class ViewResult extends Responder {
       )
     }
 
+    // A view can render while its route's timeout is being answered, on the same response: the engine drops the view, and
+    // a content type it set would land on that answer. One that answers the timeout itself starts expired.
+    const expired = ctx.expired
+
     return templates
       .render(
         this.name,
@@ -74,7 +78,7 @@ class ViewResult extends Responder {
         { engine: this.options?.engine, layout: this.options?.layout, transform: ctx.options.view?.transform },
       )
       .then(markup => {
-        if (!ctx.hasHeader('content-type')) {
+        if ((expired || !ctx.expired) && !ctx.hasHeader('content-type')) {
           ctx.header('content-type', 'text/html; charset=utf-8')
         }
 

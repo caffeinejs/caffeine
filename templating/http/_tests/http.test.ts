@@ -5,14 +5,16 @@ import {
   ErrConfiguration,
   ErrHTTPBadRequest,
   ErrHTTPNotFound,
+  ErrHTTPServiceUnavailable,
   Router,
   createWebApplication as newWebApplication,
   type ActionResult,
   type IContext,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
+import { Second } from '@caffeinejs/std/duration'
 import handlebars from 'handlebars'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { TemplateEngineBuilder, TemplatingBuilder } from '../../builder.js'
 import { handlebarsEngine } from '../../engines/handlebars.js'
@@ -27,6 +29,7 @@ const markdownRoot = fileURLToPath(new URL('./_testdata/markdown', import.meta.u
 const opened: { close(): Promise<unknown> }[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(opened.splice(0).map(app => app.close()))
 })
 
@@ -210,6 +213,74 @@ describe('View()', () => {
     expect(res.status).toBe(400)
     expect(res.headers.get('content-type')).toMatch(/^text\/html/)
     expect(await res.text()).toBe('<p class="err">bad</p>\n')
+  })
+
+  // The view and the answer to its route's timeout share one response: a late view must not give its type to the other.
+  it('leaves the content type of the answer to a timeout alone when the view renders late', async () => {
+    const answering = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const page = Promise.withResolvers<string>()
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class PlainTimeout {
+      async handle(ctx: IContext): Promise<string> {
+        answering.resolve()
+        await held.promise
+        ctx.status(503)
+        return 'too slow'
+      }
+    }
+
+    const late = new Router('/v').catchBy([PlainTimeout])
+    late
+      .get('/late')
+      .timeout(1 * Second)
+      .handler(() => View('late'))
+    const app = viewApp(t => t.add(e => e.extension('html').loader({ load: () => () => page.promise }))).mount(late)
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = Promise.resolve(app.request('/v/late'))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await answering.promise
+    page.resolve('<p>late</p>')
+    // One turn drains every reaction to the view rendering, all of them microtasks of this in-process request.
+    await new Promise(resolve => setImmediate(resolve))
+    held.resolve()
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(await res.text()).toBe('too slow')
+  })
+
+  it('answers text/html for a View() an error handler answers a timeout with', async () => {
+    const never = Promise.withResolvers<string>()
+
+    @Catch(ErrHTTPServiceUnavailable)
+    class TimeoutView {
+      handle(ctx: IContext): ActionResult {
+        ctx.status(503)
+        return View('message', { message: 'too slow' })
+      }
+    }
+
+    const late = new Router('/v').catchBy([TimeoutView])
+    late
+      .get('/timeout')
+      .timeout(1 * Second)
+      .handler(() => never.promise)
+    const app = viewApp().mount(late)
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = Promise.resolve(app.request('/v/timeout'))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(await res.text()).toBe('<p class="err">too slow</p>\n')
   })
 
   it('answers a configuration error naming the view when Templating() is not installed', async () => {
