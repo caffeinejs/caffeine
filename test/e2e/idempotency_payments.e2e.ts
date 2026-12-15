@@ -299,6 +299,16 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     }
   }
 
+  // Pays until the key is free again. A 409 means its lease still lives. A 503 that is not a replay means the store
+  // took longer than `storeTimeout` to answer the claim, so nothing ran. A replayed 503 is the stored answer.
+  function payOnceFree(app: RunningApp, key: string): Promise<Response> {
+    return within(10 * Second, async () => {
+      const response = await pay(app, key)
+      const unclaimed = response.status === 503 && response.headers.get('idempotent-replayed') === null
+      return response.status === 409 || unclaimed ? undefined : response
+    })
+  }
+
   it('retry after success: one payment, one charge, and a byte-equal replay', async () => {
     const app = await start()
     const charges = provider.ledger.size
@@ -447,10 +457,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
       (error: unknown) => error,
     )
     running.splice(running.indexOf(first), 1)
-    const retried = await within(10 * Second, async () => {
-      const response = await pay(second, 'crash-1')
-      return response.status === 409 ? undefined : response
-    })
+    const retried = await payOnceFree(second, 'crash-1')
 
     expect(closed).toBeUndefined()
     expect(retried.status).toBe(201)
@@ -477,10 +484,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     const failing = await start({ lockTTL: 1 * Second, behavior: { transactional: 'fail' } })
     const failed = await pay(failing, 'tx-2')
     const refused = await pay(failing, 'tx-2')
-    const ranAgain = await within(10 * Second, async () => {
-      const response = await pay(failing, 'tx-2')
-      return response.status === 409 ? undefined : response
-    })
+    const ranAgain = await payOnceFree(failing, 'tx-2')
 
     expect(failed.status).toBe(500)
     expect(refused.status).toBe(409)
@@ -574,10 +578,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     await provider.charged(charges + 1)
     await first.close().catch(() => undefined)
     running.splice(running.indexOf(first), 1)
-    const retried = await within(10 * Second, async () => {
-      const response = await pay(second, 'ref-1')
-      return response.status === 409 ? undefined : response
-    })
+    const retried = await payOnceFree(second, 'ref-1')
     const receipt = await retried.text()
     const again = await pay(second, 'ref-1')
 
@@ -616,10 +617,7 @@ describe.skipIf(!up)('idempotent payments on PostgreSQL', { timeout: 60_000 }, (
     await first.close().catch(() => undefined)
     running.splice(running.indexOf(first), 1)
     crashed.open()
-    const retried = await within(10 * Second, async () => {
-      const response = await pay(second, 'ref-2')
-      return response.status === 409 ? undefined : response
-    })
+    const retried = await payOnceFree(second, 'ref-2')
     const receipt = await retried.text()
     const again = await pay(second, 'ref-2')
 
