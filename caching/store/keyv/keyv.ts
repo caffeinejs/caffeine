@@ -128,11 +128,11 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
     const envelope = JSON.parse(String(raw)) as HTTPEnvelope
     const recorded = envelope.g
     if (recorded !== undefined) {
-      const current = new Map(versions)
-      const unnamed = Object.keys(recorded).filter(tag => !current.has(tag))
+      let current = versions
+      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
       if (unnamed.length > 0) {
         const more = await Promise.all(unnamed.map(tag => this.#client.get(this.#tagKey(tag))))
-        unnamed.forEach((tag, i) => current.set(tag, marker(more[i])))
+        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, marker(more[i])] as const)])
       }
 
       for (const tag in recorded) {

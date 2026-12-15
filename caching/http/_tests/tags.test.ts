@@ -14,11 +14,6 @@ import {
   type CacheSkipEvent,
   type CacheStoreEvent,
   type CacheTags,
-  type HTTPCacheCallOptions,
-  type HTTPCacheEntry,
-  type HTTPCacheGetOptions,
-  type HTTPCachePutOptions,
-  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 import { WatchedStore, gate, turn } from './_latch.js'
@@ -57,36 +52,6 @@ async function start(define: (router: Router) => void, { store, observer, before
   await app.bootstrap()
 
   return app
-}
-
-/** Every call the cache makes to the store, in order, on top of a memory store; `failGets` makes the reads reject. */
-class RecordingStore implements HTTPCacheStore {
-  readonly inner = new MemoryHTTPCacheStore()
-  readonly calls: ('get' | 'put' | 'evict')[] = []
-  failGets = false
-
-  async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
-    this.calls.push('get')
-    if (this.failGets) {
-      throw new Error('the store is down')
-    }
-
-    return this.inner.get(key, options)
-  }
-
-  put(key: string, entry: HTTPCacheEntry, options: HTTPCachePutOptions): Promise<void> {
-    this.calls.push('put')
-    return this.inner.put(key, entry, options)
-  }
-
-  evictByTag(tags: string | readonly string[], options?: HTTPCacheCallOptions): Promise<void> {
-    this.calls.push('evict')
-    return this.inner.evictByTag(tags, options)
-  }
-
-  count(call: 'get' | 'put' | 'evict'): number {
-    return this.calls.filter(made => made === call).length
-  }
 }
 
 /** What the observer was told. */
@@ -492,7 +457,8 @@ describe('tags that are a function of the request', () => {
       "fails the request, before it changes anything, when the evicting route's function %s",
       async (_name, tags) => {
         let runs = 0
-        const store = new RecordingStore()
+        const store = new MemoryHTTPCacheStore()
+        const evict = vi.spyOn(store, 'evictByTag')
         const app = await start(
           router => {
             router
@@ -511,7 +477,7 @@ describe('tags that are a function of the request', () => {
         })
 
         expect(runs).toBe(0)
-        expect(store.calls).toEqual([])
+        expect(evict).not.toHaveBeenCalled()
         expect(rejections).toEqual([])
       },
     )
@@ -548,7 +514,8 @@ describe('tags that are a function of the request', () => {
 
   describe('a function that names no tag', () => {
     it('stores the response under no tag, and evicts nothing', async () => {
-      const store = new RecordingStore()
+      const store = new MemoryHTTPCacheStore()
+      const evict = vi.spyOn(store, 'evictByTag')
       const recording = recorder()
       const app = await start(
         router => {
@@ -573,10 +540,9 @@ describe('tags that are a function of the request', () => {
       expect(recording.stores.map(event => event.tags)).toEqual([[]])
 
       await app.request('/owners')
-      const callsBefore = store.count('evict')
       expect((await app.request('/pets', { method: 'PUT' })).status).toBe(200)
 
-      expect(store.count('evict') - callsBefore).toBe(0)
+      expect(evict).not.toHaveBeenCalled()
       expect(recording.invalidations).toEqual([])
       expect((await app.request('/pets')).headers.get('x-cache')).toBe('HIT')
       expect((await app.request('/owners')).headers.get('x-cache')).toBe('HIT')
@@ -630,7 +596,7 @@ describe('a tagged route whose versions are read before the handler', () => {
     ['max-age=0', { 'cache-control': 'max-age=0' }],
     ['Pragma: no-cache', { pragma: 'no-cache' }],
   ] as [string, Record<string, string>][])('is refreshed by a request that says %s', async (_name, headers) => {
-    const app = await pets(new RecordingStore()).start()
+    const app = await pets(new MemoryHTTPCacheStore()).start()
 
     expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'pets v1' })
     expect(await seen(app.request('/pets', { headers }))).toEqual({ cache: 'BYPASS', body: 'pets v2' })
@@ -639,8 +605,9 @@ describe('a tagged route whose versions are read before the handler', () => {
   })
 
   it('is not stored when the store could not answer the versions, and a response with no tag is', async () => {
-    const store = new RecordingStore()
-    store.failGets = true
+    const store = new MemoryHTTPCacheStore()
+    vi.spyOn(store, 'get').mockRejectedValue(new Error('the store is down'))
+    const put = vi.spyOn(store, 'put')
     const recording = recorder()
     const app = await start(
       router => {
@@ -667,13 +634,13 @@ describe('a tagged route whose versions are read before the handler', () => {
     expect(recording.errors.map(event => event.operation)).toEqual(['get', 'get', 'get'])
     expect(recording.skips.map(event => [event.route.url, event.reason])).toEqual([['/tagged', 'unknown-tag-versions']])
     expect(recording.stores.map(event => event.route.url)).toEqual(['/plain', '/none'])
-    expect(store.count('put')).toBe(2)
+    expect(put).toHaveBeenCalledTimes(2)
   })
 
   // A store may leave out an entry whose tag changed, and says nothing of it.
   it('is reported as handed to the store, and is a miss again, when the store left it out', async () => {
-    const store = new RecordingStore()
-    store.put = () => Promise.resolve()
+    const store = new MemoryHTTPCacheStore()
+    vi.spyOn(store, 'put').mockResolvedValue()
     const recording = recorder()
     const app = await pets(store, recording).start()
 
@@ -696,22 +663,24 @@ describe('a tagged route whose versions are read before the handler', () => {
   )(
     'does not store the whole response a request with %s may get, and does not read the store',
     async (_name, headers) => {
-      const store = new RecordingStore()
+      const store = new MemoryHTTPCacheStore()
+      const get = vi.spyOn(store, 'get')
+      const put = vi.spyOn(store, 'put')
       const recording = recorder()
       const app = await pets(store, recording).start()
 
       const res = await app.request('/pets', { headers })
 
       expect(res.status).toBe(200)
-      expect(store.calls).toEqual([])
+      expect(get).not.toHaveBeenCalled()
+      expect(put).not.toHaveBeenCalled()
       expect(recording.skips.map(event => event.reason)).toEqual(['unknown-tag-versions'])
     },
   )
 
   // RFC 9111 5.2.1.4: no-cache asks for a validated response, so a stored one never stands in for it, not even for a 5xx.
   it('answers a no-cache request the error the handler produced, though a stale entry could replace it for others', async () => {
-    const store = new RecordingStore()
-    const route = pets(store)
+    const route = pets(new MemoryHTTPCacheStore())
     const app = await route.start()
 
     expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'pets v1' })
@@ -729,12 +698,15 @@ describe('a tagged route whose versions are read before the handler', () => {
 
   // RFC 9111 5.2.1.5: nothing of the request is kept, so the store is not asked for anything.
   it('touches the store not at all for a request that says no-cache, no-store', async () => {
-    const store = new RecordingStore()
+    const store = new MemoryHTTPCacheStore()
+    const get = vi.spyOn(store, 'get')
+    const put = vi.spyOn(store, 'put')
     const app = await pets(store).start()
 
     const res = await app.request('/pets', { headers: { 'cache-control': 'no-cache, no-store' } })
 
     expect(await seen(res)).toEqual({ cache: 'BYPASS', body: 'pets v1' })
-    expect(store.calls).toEqual([])
+    expect(get).not.toHaveBeenCalled()
+    expect(put).not.toHaveBeenCalled()
   })
 })

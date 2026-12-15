@@ -169,11 +169,11 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
     const parsed = JSON.parse(meta.toString()) as HTTPMeta
     const recorded = parsed.g
     if (recorded !== undefined) {
-      const current = new Map(versions)
-      const unnamed = Object.keys(recorded).filter(tag => !current.has(tag))
+      let current = versions
+      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
       if (unnamed.length > 0) {
         const more = await Promise.all(unnamed.map(tag => commands.get(this.#tagKey(tag))))
-        unnamed.forEach((tag, i) => current.set(tag, text(more[i])))
+        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, text(more[i])] as const)])
       }
 
       for (const tag in recorded) {
