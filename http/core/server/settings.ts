@@ -31,7 +31,10 @@ export interface ServerSettings {
    * address, so proxies named by address need an adapter that knows the peer: `node()` or `bun()`.
    */
   trustProxy?: boolean
-  /** The request header `ctx.req.id` is taken from when a request carries it. Unset: requests are numbered. */
+  /**
+   * The request header `ctx.req.id` is taken from when a request carries a non-empty one. Unset: the application's
+   * correlation ID provider gives every ID.
+   */
   requestIDHeader?: string
   /**
    * The largest request body a route reads, in bytes, such as `10 * MiB`; a route's own `bodyLimit` wins. A larger
@@ -244,7 +247,7 @@ export function resolveServerSettings(
     throw configurationError(
       `Cannot set requestIDHeader to "${String(requestIDHeader)}": it is not a header name`,
       'Write a header name, such as "x-request-id"',
-      'Leave requestIDHeader out to number requests',
+      'Leave requestIDHeader out to take every ID from the correlation ID provider',
     )
   }
 

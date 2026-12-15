@@ -14,6 +14,8 @@ import { ErrHTTPBadRequest, ErrHTTPNotFound } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { requestPath, withholdValidators } from './context.js'
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 const routes = new Router('/c')
 routes
   .get('/declared')
@@ -244,19 +246,20 @@ describe('Context', () => {
   )
 
   // Log lines carry the id.
-  it('returns req-b for the eleventh request', async () => {
-    const counted = createWebApplication().mount(new Router('/id').get('/').handler(ctx => ctx.req.id))
-    await counted.bootstrap()
+  it('keeps one ID for a request and gives the next request another', async () => {
+    const served = createWebApplication().mount(new Router('/id').get('/').handler(ctx => [ctx.req.id, ctx.req.id]))
+    await served.bootstrap()
 
     try {
-      const ids: string[] = []
-      for (let i = 0; i < 11; i++) {
-        ids.push(await (await counted.fetch(new Request('http://localhost/id'))).text())
-      }
+      const a = (await (await served.fetch(new Request('http://localhost/id'))).json()) as string[]
+      const b = (await (await served.fetch(new Request('http://localhost/id'))).json()) as string[]
 
-      expect(ids.at(-1)).toBe('req-b')
+      expect(a[0]).toMatch(UUID)
+      expect(a[1]).toBe(a[0])
+      expect(b[0]).toMatch(UUID)
+      expect(b[0]).not.toBe(a[0])
     } finally {
-      await counted.close()
+      await served.close()
     }
   })
 
@@ -405,16 +408,18 @@ describe('ContextRequest behind a proxy and with a request ID', () => {
     })
   })
 
-  it('numbers a request that does not carry the requestIDHeader', async () => {
+  it('takes the ID from the provider for a request that does not carry the requestIDHeader', async () => {
     const served = await serve({ requestIDHeader: 'x-request-id' })
 
-    expect(await seen(await served.request('/p'))).toMatchObject({ id: 'req-1' })
+    expect(await seen(await served.request('/p'))).toMatchObject({ id: expect.stringMatching(UUID) })
   })
 
-  it('numbers a request whose requestIDHeader is empty', async () => {
+  it('takes the ID from the provider for a request whose requestIDHeader is empty', async () => {
     const served = await serve({ requestIDHeader: 'x-request-id' })
 
-    expect(await seen(await served.request('/p', { headers: { 'x-request-id': '' } }))).toMatchObject({ id: 'req-1' })
+    expect(await seen(await served.request('/p', { headers: { 'x-request-id': '' } }))).toMatchObject({
+      id: expect.stringMatching(UUID),
+    })
   })
 })
 

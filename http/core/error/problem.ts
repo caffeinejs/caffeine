@@ -74,8 +74,8 @@ export interface Problem {
    */
   errors?: ProblemIssue[]
   /**
-   * Ties the response to the server's logs and traces: the request ID unless error handling was given a
-   * provider. Absent when there is none. Present only on problems the framework sends.
+   * The request's `ctx.req.id`, also the `reqId` of the framework's log lines about it. Present only on problems the
+   * framework sends.
    */
   correlation_id?: string
   /** When the problem was sent, ISO 8601 in UTC. Present only on problems the framework sends. */
@@ -123,7 +123,9 @@ export const ProblemSchema = $t.Object(
         { description: 'Each rule the request broke.' },
       ),
     ),
-    correlation_id: $t.Optional($t.String({ description: "Ties the response to the server's logs and traces." })),
+    correlation_id: $t.Optional(
+      $t.String({ description: "The request's ID, also the `reqId` of the framework's log lines about it." }),
+    ),
     timestamp: $t.Optional($t.String({ format: 'date-time', description: 'When the problem was sent, in UTC.' })),
     stacktrace: $t.Optional($t.String({ description: 'Present only on a development deployment.' })),
   },

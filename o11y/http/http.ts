@@ -3,7 +3,7 @@ import { contextKey, ContextStorage, type ExecutionContext } from '@caffeinejs/d
 import {
   ErrConfiguration,
   RouteOptions,
-  type CorrelationIDProvider,
+  type CorrelationIDFunction,
   type HTTPPlugin,
   type HTTPPluginConfigurer,
   type HTTPSetupContext,
@@ -663,7 +663,12 @@ export function RouteTelemetry(options: TelemetryRouteConfig | boolean) {
 }
 
 /**
- * A problem's `correlation_id` from the active trace: `.errorHandling(e => e.correlationID(traceCorrelationID))`. The
- * request ID where the request is not traced.
+ * The trace id of a traced request as its correlation ID: `.correlationID(traceCorrelationID)`. Its problems and the
+ * framework's log lines about it then carry the trace id. A server's `requestIDHeader` wins when the request carries a
+ * non-empty one. A request with no trace when its ID is first read gets a random UUID.
+ *
+ * The ID is kept from the first read of `ctx.req.id`: a hook that reads it before `o11y()` has seen the request,
+ * such as an `onContext` hook added ahead of `.use(o11y())`, gets it before the trace exists.
  */
-export const traceCorrelationID: CorrelationIDProvider = ctx => activeTraceID() ?? ctx.req.id
+export const traceCorrelationID: CorrelationIDFunction = ctx =>
+  activeTraceID(ctx.vars[kRequestContext]) ?? activeTraceID() ?? crypto.randomUUID()
