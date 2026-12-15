@@ -15,7 +15,7 @@ import {
   type CacheMissEvent,
   type CacheObserver,
   type CacheStoreEvent,
-  type HTTPCacheEntry,
+  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 import { RecordingLogger } from './_log.js'
@@ -210,7 +210,7 @@ describe('miss events', () => {
       },
     ])
     // The key names the entry the response was then stored under.
-    expect((await store.get(observer.misses[0].key))?.payload).toBe('{"ok":true}')
+    expect((await store.get(observer.misses[0].key)).entry?.payload).toBe('{"ok":true}')
   })
 
   // The store was consulted, so it is a miss — but the request is answered 504 and nothing gets stored, which
@@ -239,12 +239,15 @@ describe('miss events', () => {
   // An entry exists, so a store-level view would call this a hit; the handler still runs, so it is a miss.
   it('reports an entry older than the request allows as stale-for-request', async () => {
     class AgedStore implements HTTPCacheStore {
-      async get(): Promise<HTTPCacheEntry> {
+      async get(): Promise<HTTPCacheRead> {
         return {
-          payload: '{"ok":true}',
-          statusCode: 200,
-          headers: { 'content-type': 'application/json' },
-          storedAt: Date.now() - 5000,
+          entry: {
+            payload: '{"ok":true}',
+            statusCode: 200,
+            headers: { 'content-type': 'application/json' },
+            storedAt: Date.now() - 5000,
+          },
+          versions: new Map(),
         }
       }
       async put(): Promise<void> {}
@@ -381,8 +384,8 @@ describe('store events', () => {
 
   it('reports nothing stored when the store rejects the write', async () => {
     class FailingStore implements HTTPCacheStore {
-      async get(): Promise<undefined> {
-        return undefined
+      async get(): Promise<HTTPCacheRead> {
+        return { versions: new Map() }
       }
       async put(): Promise<void> {
         throw new Error('store unavailable')

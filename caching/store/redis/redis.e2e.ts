@@ -19,7 +19,7 @@ import { createClient, createCluster } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { HTTPCaching } from '../../http/index.js'
-import { describeHTTPCacheStoreContract } from '../../http/store.testkit.js'
+import { describeHTTPCacheStoreContract, versionsOf } from '../../http/store.testkit.js'
 import { RedisHTTPCacheStore, type RedisHTTPCacheClient } from './index.js'
 
 // Copies of `test/e2e/internal`'s two helpers: this spec is inside the package's check project, which takes no
@@ -159,20 +159,25 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       ms => sleep(ms),
     )
 
-    it('evicts a tag with one INCR, whatever it covers', async () => {
+    // Evicted once first, so that the concurrent puts share a marker that exists.
+    it('evicts a tag with one SET, whatever it covers', async () => {
       const { store, sent: commands } = newStore()
+      await store.evictByTag('pets')
+      const versions = await versionsOf(store, 'pets')
       await Promise.all(
         Array.from({ length: 50 }, (_, i) =>
-          store.put(`/pets/${i}`, httpEntry(`pet ${i}`), { ttl: 60 * Second, tags: ['pets'] }),
+          store.put(`/pets/${i}`, httpEntry(`pet ${i}`), { ttl: 60 * Second, tags: versions }),
         ),
       )
+      expect((await store.get('/pets/0', { tags: ['pets'] })).entry?.payload).toBe('pet 0')
+      expect((await store.get('/pets/49')).entry?.payload).toBe('pet 49')
       commands.length = 0
 
       await store.evictByTag('pets')
 
-      expect(commands.map(item => item.command)).toEqual(['incr'])
-      expect(await store.get('/pets/0', { tags: ['pets'] })).toBeUndefined()
-      expect(await store.get('/pets/49')).toBeUndefined()
+      expect(commands.map(item => item.command)).toEqual(['set'])
+      expect((await store.get('/pets/0', { tags: ['pets'] })).entry).toBeUndefined()
+      expect((await store.get('/pets/49')).entry).toBeUndefined()
     })
 
     // Two application instances share the server, not the process: one evicting a tag is a miss on the other.
@@ -182,37 +187,45 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       const reader = new RedisHTTPCacheStore(client, { prefix })
       const stranger = new RedisHTTPCacheStore(client, { prefix: `${prefix}other:` })
 
-      await writer.put('k', httpEntry('shared'), { ttl: 60 * Second, tags: ['pets'] })
-      await stranger.put('k', httpEntry('theirs'), { ttl: 60 * Second, tags: ['pets'] })
-      expect((await reader.get('k', { tags: ['pets'] }))?.payload).toBe('shared')
+      await writer.put('k', httpEntry('shared'), { ttl: 60 * Second, tags: await versionsOf(writer, 'pets') })
+      await stranger.put('k', httpEntry('theirs'), { ttl: 60 * Second, tags: await versionsOf(stranger, 'pets') })
+      expect((await reader.get('k', { tags: ['pets'] })).entry?.payload).toBe('shared')
 
       await writer.evictByTag('pets')
 
-      expect(await reader.get('k', { tags: ['pets'] })).toBeUndefined()
-      expect((await stranger.get('k', { tags: ['pets'] }))?.payload).toBe('theirs')
+      expect((await reader.get('k', { tags: ['pets'] })).entry).toBeUndefined()
+      expect((await stranger.get('k', { tags: ['pets'] })).entry?.payload).toBe('theirs')
     })
 
-    // Keys carry no hash tag and scatter over the slots, an entry's tag counters included: a call's commands must
-    // still go through, which they only do when no command names two of them.
+    // Keys carry no hash tag and scatter over the slots, an entry's tag markers included: a call's commands must
+    // still go through, which they only do when no command names two of them. The tags are evicted once first, so
+    // that the concurrent puts share markers that exist.
     it('reads, writes and evicts entries whose keys fall in different slots', async () => {
       const { store } = newStore()
       const keys = Array.from({ length: 40 }, (_, i) => `/scattered/${i}`)
+      await store.evictByTag(['scattered', ...keys])
 
-      await Promise.all(keys.map(key => store.put(key, httpEntry(key), { ttl: 60 * Second, tags: ['scattered', key] })))
+      await Promise.all(
+        keys.map(async key =>
+          store.put(key, httpEntry(key), { ttl: 60 * Second, tags: await versionsOf(store, 'scattered', key) }),
+        ),
+      )
       expect(
-        (await Promise.all(keys.map(key => store.get(key, { tags: ['scattered', key] })))).map(r => r?.payload),
+        (await Promise.all(keys.map(key => store.get(key, { tags: ['scattered', key] })))).map(r => r.entry?.payload),
       ).toEqual(keys)
 
       await store.evictByTag(keys.slice(0, 20))
-      expect((await Promise.all(keys.map(key => store.get(key)))).filter(read => read !== undefined)).toHaveLength(20)
+      expect(
+        (await Promise.all(keys.map(key => store.get(key)))).filter(read => read.entry !== undefined),
+      ).toHaveLength(20)
 
       await store.evictByTag('scattered')
-      expect((await Promise.all(keys.map(key => store.get(key)))).every(read => read === undefined)).toBe(true)
+      expect((await Promise.all(keys.map(key => store.get(key)))).every(read => read.entry === undefined)).toBe(true)
     })
 
     it('sends nothing for a call whose signal is already aborted', async () => {
       const { store, sent: commands } = newStore()
-      await store.put('k', httpEntry('v'), { ttl: 60 * Second, tags: ['pets'] })
+      await store.put('k', httpEntry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
       commands.length = 0
       const signal = AbortSignal.abort()
 
@@ -221,7 +234,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       await expect(store.evictByTag('pets', { signal })).rejects.toThrow()
 
       expect(commands).toEqual([])
-      expect((await store.get('k', { tags: ['pets'] }))?.payload).toBe('v')
+      expect((await store.get('k', { tags: ['pets'] })).entry?.payload).toBe('v')
     })
 
     it('backs the HTTP cache: a miss, a hit with the same response, a miss again once the tag is evicted', async () => {
@@ -266,7 +279,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       expect(sent.length).toBeGreaterThan(0)
       expect(sent.filter(item => FORBIDDEN.includes(item.command))).toEqual([])
       // Each of these was handed one key, never a list of them, so nothing the store sent could cross a slot.
-      expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'hmGet', 'hSetEx', 'incr']))
+      expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'hmGet', 'hSetEx', 'set']))
       expect(sent.filter(item => typeof item.key !== 'string')).toEqual([])
     })
   })

@@ -6,7 +6,9 @@ import type {
   HTTPCacheEntry,
   HTTPCacheGetOptions,
   HTTPCachePutOptions,
+  HTTPCacheRead,
   HTTPCacheStore,
+  HTTPCacheTagVersions,
 } from '../../http/store.js'
 
 // Rough byte size of an entry: the payload plus its stored headers (etag/last-modified included).
@@ -38,18 +40,18 @@ export interface MemoryHTTPCacheStoreOptions {
   maxSize?: ByteSize
 }
 
-/** What {@link MemoryHTTPCacheStore} keeps under a key: the entry, and the generation of each tag it was stored under. */
+/** What {@link MemoryHTTPCacheStore} keeps under a key: the entry, and the version of each tag it was stored under. */
 export interface MemoryHTTPCacheRecord {
   entry: HTTPCacheEntry
-  tags: Record<string, number>
+  tags: HTTPCacheTagVersions
 }
 
 /**
  * An {@link HTTPCacheStore} in this process, on an `lru-cache`.
  *
- * A tag is a generation counter: an entry records the generation of each of its tags when it is stored, and
+ * A tag is a generation counter: an entry records the one each of its tags had when its versions were read, and
  * reads as absent once any of them has moved on. `evictByTag` moves the counter and touches no entry; the entry
- * goes when it is next read, overwritten, or expired.
+ * goes when it is next read, overwritten, or expired. One small counter stays for each tag ever evicted.
  */
 export class MemoryHTTPCacheStore implements HTTPCacheStore {
   readonly #cache: LRUCache<string, MemoryHTTPCacheRecord>
@@ -71,23 +73,23 @@ export class MemoryHTTPCacheStore implements HTTPCacheStore {
         : new LRUCache({ max: options?.max ?? 500 })
   }
 
-  // The tags hint is not needed: the generations are right here.
-  async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     options?.signal?.throwIfAborted()
 
+    const versions: HTTPCacheTagVersions = new Map(options?.tags?.map(tag => [tag, this.#version(tag)]))
     const record = this.#cache.get(key)
     if (record === undefined) {
-      return undefined
+      return { versions }
     }
 
-    for (const tag in record.tags) {
-      if (record.tags[tag] !== this.#generation(tag)) {
+    for (const [tag, version] of record.tags) {
+      if (version !== this.#version(tag)) {
         this.#cache.delete(key)
-        return undefined
+        return { versions }
       }
     }
 
-    return record.entry
+    return { entry: record.entry, versions }
   }
 
   // `lru-cache` reads a ttl of 0 as "never expires", so a ttl that is not positive must not reach it.
@@ -99,30 +101,26 @@ export class MemoryHTTPCacheStore implements HTTPCacheStore {
       return
     }
 
-    const tags: Record<string, number> = {}
-    for (const tag of options.tags ?? []) {
-      tags[tag] = this.#generation(tag)
-    }
-
-    this.#cache.set(key, { entry, tags }, { ttl: ms })
+    // A copy: what the caller does with its map afterwards is not the entry's.
+    this.#cache.set(key, { entry, tags: new Map(options.tags) }, { ttl: ms })
   }
 
   async evictByTag(tags: string | readonly string[], options?: HTTPCacheCallOptions): Promise<void> {
     options?.signal?.throwIfAborted()
 
     for (const tag of typeof tags === 'string' ? [tags] : tags) {
-      this.#generations.set(tag, this.#generation(tag) + 1)
+      this.#generations.set(tag, (this.#generations.get(tag) ?? 0) + 1)
     }
   }
 
-  #generation(tag: string): number {
-    return this.#generations.get(tag) ?? 0
+  #version(tag: string): string | undefined {
+    return this.#generations.get(tag)?.toString()
   }
 }
 
 function recordSize(record: MemoryHTTPCacheRecord): number {
   let tagBytes = 0
-  for (const tag in record.tags) {
+  for (const tag of record.tags.keys()) {
     tagBytes += tag.length + 8
   }
 

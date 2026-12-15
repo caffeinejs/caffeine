@@ -11,7 +11,7 @@ export interface CacheRoute {
   readonly handler?: string
 }
 
-/** Why a request on a cached route did not consult the cache. */
+/** Why a request on a cached route was not answered from the cache, whatever the cache holds. */
 export type CacheBypassReason =
   /** The request method is not one of the route's cacheable `methods`. */
   | 'method'
@@ -65,6 +65,8 @@ export type CacheSkipReason =
   | 'stream'
   /** The response has no body: nothing to hash, nothing to replay. */
   | 'empty'
+  /** The route has tags, and the store did not answer their versions before the handler ran. */
+  | 'unknown-tag-versions'
 
 export interface CacheBypassEvent {
   readonly route: CacheRoute
@@ -109,15 +111,19 @@ export interface CacheStaleIfErrorEvent {
   readonly replaced: number
 }
 
+/**
+ * A response handed to the store, which did not reject it. One of its tags may have changed since the request began: the
+ * store may then have left the entry out, or hides it.
+ */
 export interface CacheStoreEvent {
   readonly route: CacheRoute
   /** The store key; see {@link CacheMissEvent.key}. */
   readonly key: string
-  /** The size of the stored payload, headers excluded. */
+  /** The size of the payload, headers excluded. */
   readonly size: ByteSize
   /** The route's `ttl`. */
   readonly ttl: Duration
-  /** The tags the entry was stored under, when the route declares any. */
+  /** The tags the response was stored under, when the route declares any. */
   readonly tags?: readonly string[]
 }
 

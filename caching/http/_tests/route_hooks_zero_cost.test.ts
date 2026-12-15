@@ -12,6 +12,7 @@ import {
   type HTTPCacheEntry,
   type HTTPCacheGetOptions,
   type HTTPCachePutOptions,
+  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 
@@ -56,7 +57,7 @@ class CountingStore implements HTTPCacheStore {
   gets = 0
   evicts = 0
 
-  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     this.gets++
     return this.#inner.get(key, options)
   }

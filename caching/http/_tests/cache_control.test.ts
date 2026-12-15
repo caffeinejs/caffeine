@@ -8,7 +8,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
 import { CacheControl, kETagGenerator, HTTPCaching } from '../index.js'
-import type { HTTPCacheEntry, HTTPCacheStore } from '../index.js'
+import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from '../index.js'
 
 // Every application a case builds is closed after it, whether or not it got as far as `bootstrap()`.
 const opened: { close(): Promise<unknown> }[] = []
@@ -1271,16 +1271,16 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
   })
 
   describe('Cache tags', () => {
-    it('stores under the route tags, and hints them to the store on a read', async () => {
+    it('stores under the route tags, and names them to the store on a read', async () => {
       class SpyStore implements HTTPCacheStore {
-        readonly hinted: (readonly string[] | undefined)[] = []
-        readonly stored: (readonly string[] | undefined)[] = []
-        async get(_key: string, options?: { tags?: readonly string[] }) {
-          this.hinted.push(options?.tags)
-          return undefined
+        readonly named: (readonly string[] | undefined)[] = []
+        readonly stored: (HTTPCacheTagVersions | undefined)[] = []
+        async get(_key: string, options?: { tags?: readonly string[] }): Promise<HTTPCacheRead> {
+          this.named.push(options?.tags)
+          return { versions: new Map(options?.tags?.map(tag => [tag, undefined])) }
         }
 
-        async put(_key: string, _entry: HTTPCacheEntry, options: { tags?: readonly string[] }) {
+        async put(_key: string, _entry: HTTPCacheEntry, options: { tags?: HTTPCacheTagVersions }) {
           this.stored.push(options.tags)
         }
 
@@ -1302,8 +1302,13 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       await app.bootstrap()
 
       await app.request('/cache-tags/data')
-      expect(spyStore.hinted).toEqual([['products', 'all']])
-      expect(spyStore.stored).toEqual([['products', 'all']])
+      expect(spyStore.named).toEqual([['products', 'all']])
+      expect(spyStore.stored).toEqual([
+        new Map([
+          ['products', undefined],
+          ['all', undefined],
+        ]),
+      ])
     })
   })
 
@@ -1370,9 +1375,9 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
     it('is the same for the read and the write, and carries no brace or whitespace from the request', async () => {
       class SpyStore implements HTTPCacheStore {
         readonly keySeen: string[] = []
-        async get(key: string) {
+        async get(key: string): Promise<HTTPCacheRead> {
           this.keySeen.push(key)
-          return undefined
+          return { versions: new Map() }
         }
 
         async put(key: string) {
@@ -1723,9 +1728,9 @@ describe('CacheControl builder & container-managed store', () => {
     readonly ops: string[] = []
     readonly #entries = new Map<string, HTTPCacheEntry>()
 
-    async get(key: string): Promise<HTTPCacheEntry | undefined> {
+    async get(key: string): Promise<HTTPCacheRead> {
       this.ops.push('get')
-      return this.#entries.get(key)
+      return { entry: this.#entries.get(key), versions: new Map() }
     }
 
     async put(key: string, entry: HTTPCacheEntry): Promise<void> {
@@ -2010,8 +2015,16 @@ describe('Age header & request max-age', () => {
 
     // A store that always returns an entry aged ~100s, so the max-age=10 request must revalidate.
     class AgedStore implements HTTPCacheStore {
-      async get(): Promise<HTTPCacheEntry | undefined> {
-        return { payload: JSON.stringify({ ok: true }), statusCode: 200, headers: {}, storedAt: Date.now() - 100_000 }
+      async get(): Promise<HTTPCacheRead> {
+        return {
+          entry: {
+            payload: JSON.stringify({ ok: true }),
+            statusCode: 200,
+            headers: {},
+            storedAt: Date.now() - 100_000,
+          },
+          versions: new Map(),
+        }
       }
 
       async put() {}

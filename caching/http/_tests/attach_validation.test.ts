@@ -51,7 +51,6 @@ describe('what a route may ask of the cache, checked while it registers', () => 
     ['a negative staleIfError', { ttl: 60 * Second, staleIfError: -1 * Second }],
     ['a ttl below one second, which max-age cannot say', { ttl: 400 * Millisecond }],
     ['an empty tag', { ttl: 60 * Second, tags: [''] }],
-    ['a tag holding a brace', { ttl: 60 * Second, tags: ['pets', '{x}'] }],
     ['tags that are not a list', { ttl: 60 * Second, tags: 'pets' as never }],
   ] as [string, CacheControlOptions][])('refuses %s', async (_name, options) => {
     await expect(startWith(options)).rejects.toThrow(ErrConfiguration)
@@ -63,9 +62,6 @@ describe('what a route may ask of the cache, checked while it registers', () => 
     )
     await expect(startWith({ ttl: 0.5 * Second })).rejects.toThrow(
       'Cannot install caching on "GET /attach/data": ttl must be at least one second, such as 5 * Minute, got "500ms"',
-    )
-    await expect(startWith({ ttl: 60 * Second, tags: ['a}b'] })).rejects.toThrow(
-      'Cannot install caching on "GET /attach/data": a tag must be a non-empty string without "{" or "}", got "a}b"',
     )
   })
 

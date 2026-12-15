@@ -3,7 +3,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { LRUCache } from 'lru-cache'
 import { describe, expect, it } from 'vitest'
 
-import { describeHTTPCacheStoreContract, elapseDate } from '../../http/store.testkit.js'
+import { describeHTTPCacheStoreContract, elapseDate, versionsOf } from '../../http/store.testkit.js'
 import { MemoryHTTPCacheStore, type MemoryHTTPCacheRecord } from './memory.js'
 
 // lru-cache reads its clock from the `performance` it found as it loaded, which a faked `Date` does not move. This
@@ -25,11 +25,11 @@ describe('MemoryHTTPCacheStore', () => {
     const store = new MemoryHTTPCacheStore({ maxSize: 200 })
     const big = 'x'.repeat(150)
 
-    await store.put('a', entry(big), { ttl: 60 * Second, tags: ['pets'] })
-    await store.put('b', entry(big), { ttl: 60 * Second, tags: ['pets'] })
+    await store.put('a', entry(big), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
+    await store.put('b', entry(big), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
 
-    expect(await store.get('a')).toBeUndefined()
-    expect(await store.get('b')).toBeDefined()
+    expect((await store.get('a')).entry).toBeUndefined()
+    expect((await store.get('b')).entry).toBeDefined()
   })
 
   // The byte budget sums header values; a header may hold several.
@@ -40,8 +40,8 @@ describe('MemoryHTTPCacheStore', () => {
     await store.put('a', entry('', { link: [big, big] }), { ttl: 60 * Second })
     await store.put('b', entry(Buffer.alloc(100), { 'x-note': 'y'.repeat(40) }), { ttl: 60 * Second })
 
-    expect(await store.get('a')).toBeUndefined()
-    expect(await store.get('b')).toBeDefined()
+    expect((await store.get('a')).entry).toBeUndefined()
+    expect((await store.get('b')).entry).toBeDefined()
   })
 
   // The budget is a count of bytes. An entry with no headers counts its payload and one byte more, so two of 511
@@ -51,15 +51,15 @@ describe('MemoryHTTPCacheStore', () => {
     await exact.put('a', entry('x'.repeat(511)), { ttl: 60 * Second })
     await exact.put('b', entry('x'.repeat(511)), { ttl: 60 * Second })
 
-    expect(await exact.get('a')).toBeDefined()
-    expect(await exact.get('b')).toBeDefined()
+    expect((await exact.get('a')).entry).toBeDefined()
+    expect((await exact.get('b')).entry).toBeDefined()
 
     const over = new MemoryHTTPCacheStore({ maxSize: 1 * KiB })
     await over.put('a', entry('x'.repeat(511)), { ttl: 60 * Second })
     await over.put('b', entry('x'.repeat(512)), { ttl: 60 * Second })
 
-    expect(await over.get('a')).toBeUndefined()
-    expect(await over.get('b')).toBeDefined()
+    expect((await over.get('a')).entry).toBeUndefined()
+    expect((await over.get('b')).entry).toBeDefined()
   })
 
   // Text such as '64MB' was a size before sizes were counts of bytes; one left behind fails as the store is built.
@@ -75,7 +75,7 @@ describe('MemoryHTTPCacheStore', () => {
     await store.put('second', entry('2'), { ttl: 60 * Second })
 
     expect(lru.size).toBe(1)
-    expect(await store.get('first')).toBeUndefined()
+    expect((await store.get('first')).entry).toBeUndefined()
   })
 
   // An eviction moves a counter and touches no entry; the entry is dropped the first time it is read.
@@ -83,11 +83,23 @@ describe('MemoryHTTPCacheStore', () => {
     const lru = new LRUCache<string, MemoryHTTPCacheRecord>({ max: 10 })
     const store = new MemoryHTTPCacheStore(lru)
 
-    await store.put('k', entry('v'), { ttl: 60 * Second, tags: ['pets'] })
+    await store.put('k', entry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
     await store.evictByTag('pets')
     expect(lru.size).toBe(1)
 
-    expect(await store.get('k')).toBeUndefined()
+    expect((await store.get('k')).entry).toBeUndefined()
     expect(lru.size).toBe(0)
+  })
+
+  // The versions a caller hands to `put` are its own to reuse or clear: the entry keeps the ones it was put under.
+  it('keeps an entry evictable by its tag after the caller clears the versions it put it under', async () => {
+    const store = new MemoryHTTPCacheStore()
+    const versions = new Map(await versionsOf(store, 'pets'))
+
+    await store.put('k', entry('v'), { ttl: 60 * Second, tags: versions })
+    versions.clear()
+    await store.evictByTag('pets')
+
+    expect((await store.get('k')).entry).toBeUndefined()
   })
 })

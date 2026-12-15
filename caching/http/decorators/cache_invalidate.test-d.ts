@@ -15,6 +15,23 @@ class Pets {
 }
 void Pets
 
+@Controller('/owners')
+class Owners {
+  @CacheInvalidate({ tags: req => [`owner:${req.param('id')}`] })
+  @Post('/:id')
+  update(): string {
+    return 'updated'
+  }
+
+  // @ts-expect-error a function answers a list of tags, never one string
+  @CacheInvalidate({ tags: () => 'owner' })
+  @Post('/')
+  create(): string {
+    return 'created'
+  }
+}
+void Owners
+
 // @ts-expect-error a controller is not a route
 @CacheInvalidate({ tags: ['pets'] })
 @Controller('/all')

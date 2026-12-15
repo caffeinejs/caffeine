@@ -17,6 +17,7 @@ import {
   type HTTPCacheEntry,
   type HTTPCacheGetOptions,
   type HTTPCachePutOptions,
+  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 import { WatchedStore, counter, gate, turn, whenAborted } from './_latch.js'
@@ -349,7 +350,7 @@ describe('concurrent misses for one key', () => {
     const g = gate()
 
     class Down implements HTTPCacheStore {
-      async get(): Promise<undefined> {
+      async get(): Promise<never> {
         throw new Error('store down')
       }
       async put() {}
@@ -388,8 +389,8 @@ describe('concurrent misses for one key', () => {
     const g = gate()
 
     class Forgetful implements HTTPCacheStore {
-      async get(): Promise<undefined> {
-        return undefined
+      async get(): Promise<HTTPCacheRead> {
+        return { versions: new Map() }
       }
       async put() {}
       async evictByTag() {}
@@ -480,7 +481,7 @@ describe('concurrent misses for one key', () => {
     // stored, is the one that fails.
     class FailsOnReread implements HTTPCacheStore {
       readonly inner = new MemoryHTTPCacheStore()
-      async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+      async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
         if (++reads === 3) {
           throw new Error('store went away')
         }
@@ -985,7 +986,7 @@ describe('a request whose store read outlives it', () => {
         if (reads.count === late) {
           return new Promise<HTTPCacheEntry | undefined>(resolve => {
             release = entry => resolve(entry)
-          }).then(entry => entry ?? inner.get(key))
+          }).then(entry => (entry === undefined ? inner.get(key, options) : { entry, versions: new Map() }))
         }
         return inner.get(key, options)
       },

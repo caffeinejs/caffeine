@@ -161,12 +161,12 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
       expect(await res.json()).toEqual({ calls: before + 1 })
       expect(elapsed).toBeGreaterThanOrEqual(190)
       expect(elapsed).toBeLessThan(1500)
-      expect(recording.errors.map(event => event.operation)).toEqual(['get', 'put'])
+      expect(recording.errors.map(event => event.operation)).toEqual(['get'])
       for (const event of recording.errors) {
         expect(event.error).toBeInstanceOf(ErrCacheStoreTimeout)
       }
 
-      // The leader's write timed out, so the requests behind it run the handler themselves.
+      // The read timed out, so there is no flight to join: the requests behind it run the handler themselves.
       const pair = await Promise.all([get('/pets'), get('/pets')])
       expect(pair.map(r => r.headers.get('x-cache'))).toEqual(['MISS', 'MISS'])
       expect(calls.n).toBe(before + 3)
@@ -218,7 +218,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
         expect(during.status).toBe(200)
         expect(during.headers.get('x-cache')).toBe('MISS')
         expect(Date.now() - started).toBeLessThan(1000)
-        expect(recording.errors.map(event => event.operation)).toEqual(['get', 'put'])
+        expect(recording.errors.map(event => event.operation)).toEqual(['get'])
         for (const event of recording.errors) {
           expect(event.error).toBeInstanceOf(Error)
         }
@@ -260,7 +260,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
         expect(res.status).toBe(200)
         expect(res.headers.get('x-cache')).toBe('MISS')
         expect(Date.now() - started).toBeLessThan(150)
-        expect(seen.errors.map(event => event.operation)).toEqual(['get', 'put'])
+        expect(seen.errors.map(event => event.operation)).toEqual(['get'])
         expect(seen.errors[0].error).not.toBeInstanceOf(ErrCacheStoreTimeout)
       } finally {
         proxy.accept()
