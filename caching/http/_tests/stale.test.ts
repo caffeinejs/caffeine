@@ -506,6 +506,24 @@ describe('stale-if-error, served by the store', () => {
       return { ok: true }
     }
 
+    @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second, etag: false })
+    @Get('/described')
+    @Args([$p.context()])
+    described(ctx: IContext) {
+      if (failing) {
+        ctx.status(503)
+        ctx.header('Content-Language', 'de')
+        ctx.header('Content-Location', '/errors/down')
+        ctx.header('Content-Disposition', 'attachment; filename="error.txt"')
+        ctx.header('ETag', '"error"')
+        ctx.header('Content-Digest', 'sha-256=:ZXJyb3I=:')
+        ctx.header('Repr-Digest', 'sha-256=:ZXJyb3I=:')
+        ctx.header('Content-MD5', 'ZXJyb3I=')
+        return 'down'
+      }
+      return { ok: true }
+    }
+
     @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
     @Get('/missing')
     @Args([$p.context()])
@@ -578,6 +596,37 @@ describe('stale-if-error, served by the store', () => {
     expect(rescued.headers.get('content-type')).toBe(stored.headers.get('content-type'))
     expect(rescued.headers.get('content-length')).toBe(stored.headers.get('content-length'))
     expect(rescued.headers.get('retry-after')).toBeNull()
+    expect(await rescued.json()).toEqual({ ok: true })
+  })
+
+  it('carries over no header that describes the body of the error it replaced', async () => {
+    const { app } = await start()
+
+    await app.request('/sie/described')
+    age(100)
+    failing = true
+
+    const rescued = await app.request('/sie/described')
+
+    expect(rescued.status).toBe(200)
+    expect(rescued.headers.get('x-cache')).toBe('STALE')
+    expect({
+      language: rescued.headers.get('content-language'),
+      location: rescued.headers.get('content-location'),
+      disposition: rescued.headers.get('content-disposition'),
+      etag: rescued.headers.get('etag'),
+      contentDigest: rescued.headers.get('content-digest'),
+      reprDigest: rescued.headers.get('repr-digest'),
+      contentMD5: rescued.headers.get('content-md5'),
+    }).toEqual({
+      language: null,
+      location: null,
+      disposition: null,
+      etag: null,
+      contentDigest: null,
+      reprDigest: null,
+      contentMD5: null,
+    })
     expect(await rescued.json()).toEqual({ ok: true })
   })
 

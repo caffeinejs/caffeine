@@ -49,6 +49,20 @@ const CACHE_STALE = 'STALE'
 // RFC 5861 §4 — the responses a stale entry may stand in for.
 const SIE_STATUS = new Set([500, 502, 503, 504])
 
+// What describes a response's body, which a stale entry sent in its place must not carry over.
+const REPRESENTATION_HEADERS: readonly string[] = [
+  'content-type',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'etag',
+  'last-modified',
+  'content-digest',
+  'repr-digest',
+  'content-md5',
+]
+
 export type ETagGenerator = (payload: Uint8Array) => string | Promise<string>
 
 /** The tags themselves, or a function that reads them off the request. */
@@ -719,16 +733,17 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   }
 
   // The entry goes out as it was stored: its status, its headers over the error's, its payload. `Retry-After`
-  // belonged to the error. On a HEAD the server drops the payload after this hook and keeps its length. Nothing is
-  // stored, and the leader's followers are told a stale entry was served in its place.
+  // belonged to the error, and so did what described its body. On a HEAD the server drops the payload after this hook
+  // and keeps its length. Nothing is stored, and the leader's followers are told a stale entry was served in its place.
   function replace(ctx: IContext, state: CacheRequestState, stale: HTTPCacheEntry): SendPayload {
     const replaced = ctx.statusCode
     const age = ageOf(stale)
 
     ctx.status(stale.statusCode)
     ctx.removeHeader('retry-after')
-    // The coding a plugin gave the error's body; a stored entry without one goes out as stored.
-    ctx.removeHeader('content-encoding')
+    for (const name of REPRESENTATION_HEADERS) {
+      ctx.removeHeader(name)
+    }
     applyStoredHeaders(ctx, stale.headers, 'replacement')
     ctx.header(statusHeader, CACHE_STALE).header('Age', String(age))
     state.flight?.settle('rescued')
