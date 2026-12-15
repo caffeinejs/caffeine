@@ -1,0 +1,64 @@
+import { token } from '@caffeinejs/di'
+import { createPostgresBackend, Queue, withBackend } from 'bullmq'
+import { Redis } from 'ioredis'
+
+import { job, queue } from './contract.js'
+import { BullMQ } from './feature.js'
+
+/** What the builder refuses. Only the types check it, so `npm run test:typecheck` is the test. */
+
+interface AppConfig {
+  bullmq: { prefix: string }
+}
+
+const Emails = queue('emails', {
+  welcome: job<{ userID: string }>(),
+  digest: job<{ day: string }, number>(),
+})
+
+BullMQ<AppConfig>((b, { config }) => {
+  b.config(config.bullmq)
+
+  // @ts-expect-error — a key the configuration lacks.
+  b.config(config.bullMQ)
+
+  // Workers without a class
+
+  b.worker(
+    Emails,
+    {
+      welcome: async job => void job.data.userID,
+      digest: (job, _token, signal) => (signal?.aborted === true ? 0 : job.data.day.length),
+    },
+    { concurrency: 5 },
+  )
+  b.worker(Emails, new URL('./emails.js', import.meta.url), { useWorkerThreads: true })
+  b.worker(Emails, '/emails.js')
+
+  // @ts-expect-error — `digest` has no handler.
+  b.worker(Emails, { welcome: () => undefined })
+
+  // @ts-expect-error — the contract has no such job.
+  b.worker(Emails, { welcome: () => undefined, digest: () => 1, goodbye: () => undefined })
+
+  // @ts-expect-error — `digest` returns a number.
+  b.worker(Emails, { welcome: () => undefined, digest: () => 'done' })
+
+  // Connections
+
+  b.connection({ host: 'localhost' }, { skipVersionCheck: true })
+  b.connection({ url: 'redis://localhost' })
+  b.connection(new Redis({ lazyConnect: true }))
+  b.connection(token<Redis>(Symbol('redis')))
+  b.connection(Redis)
+
+  // @ts-expect-error — it would be read as a container key.
+  b.connection('redis://localhost')
+
+  b.backend(withBackend(createPostgresBackend))
+
+  // @ts-expect-error — classes of two stores must not mix, so a backend names every one.
+  b.backend({ Queue })
+
+  b.connection({ connectionString: 'postgres://localhost/app', schema: 'bullmq', migrate: true })
+})
