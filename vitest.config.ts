@@ -50,6 +50,7 @@ export default defineConfig({
       './examples/05-watt/vitest.config.ts',
       './examples/06-ad-exchange/vitest.config.ts',
       './examples/07-blog/vitest.config.ts',
+      './examples/08-react-ssr/vitest.config.ts',
       './test/vitest.config.ts',
     ],
   },
