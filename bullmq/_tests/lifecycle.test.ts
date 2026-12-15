@@ -95,7 +95,7 @@ class Cache implements OnBootstrap {
   }
 }
 
-@QueueProcessor(Ready, { dependencies: [Cache] })
+@QueueProcessor(Ready, [Cache])
 @Profile('ready')
 class ReadyProcessor {
   constructor(readonly cache: Cache) {}
@@ -179,7 +179,7 @@ class LateClient implements OnDestroy {
   }
 }
 
-@QueueProcessor(Late, { dependencies: [LateClient, $queue(Late)] })
+@QueueProcessor(Late, [LateClient, $queue(Late)])
 @Profile('late')
 class LateProcessor {
   static readonly started = deferred()

@@ -1,7 +1,7 @@
 import { createApplication } from '@caffeinejs/application'
 import { $i, Injectable, Profile, token } from '@caffeinejs/di'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
-import { FlowProducer, type Telemetry, WaitingError } from 'bullmq'
+import { FlowProducer, Queue, type Telemetry, WaitingError, Worker } from 'bullmq'
 import type { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -231,14 +231,22 @@ describe('settings', () => {
     await app.close()
   })
 
-  it('construct the classes of BullMQ itself when no backend is given', async () => {
+  it('hand out the queue, the worker and the flow producer of BullMQ itself when no backend is given', async () => {
     const app = createApplication({ logger: false }).install(
-      // Nothing listens there, and it gives up at once: constructing the producer is all the test needs.
-      BullMQ(b => b.connection({ host: '127.0.0.1', port: 1, retryStrategy: () => null })),
+      // Nothing listens there, and it gives up at once: constructing the objects is all the test needs.
+      BullMQ(b =>
+        b
+          .connection({ host: '127.0.0.1', port: 1, retryStrategy: () => null })
+          .queue(Emails)
+          .worker(Emails, { welcome: () => {} }),
+      ),
     )
     await app.bootstrap()
+    const { container } = app
 
-    expect(app.container.get($flowProducer())).toBeInstanceOf(FlowProducer)
+    expect(container.get($queue(Emails))).toBeInstanceOf(Queue)
+    expect(container.get($worker(Emails))).toBeInstanceOf(Worker)
+    expect(container.get($flowProducer())).toBeInstanceOf(FlowProducer)
     await app.close()
   })
 

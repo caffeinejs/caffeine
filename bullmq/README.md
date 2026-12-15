@@ -76,7 +76,7 @@ One class processes one queue, with one method per job.
 import { JobHandler, type JobOf, OnWorkerEvent, QueueProcessor } from '@caffeinejs/bullmq'
 import type { Job } from 'bullmq'
 
-@QueueProcessor(Emails, { dependencies: [Mailer], worker: { concurrency: 10 } })
+@QueueProcessor(Emails, [Mailer], { worker: { concurrency: 10 } })
 export class EmailProcessor {
   constructor(private readonly mailer: Mailer) {}
 
@@ -96,6 +96,8 @@ export class EmailProcessor {
   }
 }
 ```
+
+Constructor dependencies come second and options last. Leave out what the class does not need.
 
 A start-up error tells you about a job without a handler, and about a second processor of the same queue.
 
@@ -134,7 +136,7 @@ A file gets no schema check, no `around`, no `@OnJobError`, no `notRetryable` an
 A processor is a singleton by default. Make it transient for something that must open and close with each job:
 
 ```ts
-@QueueProcessor(Invoices, { dependencies: [Connection] })
+@QueueProcessor(Invoices, [Connection])
 @Lifetime(Scopes.TRANSIENT)
 export class InvoiceProcessor {
   constructor(private readonly connection: Connection) {}
@@ -245,12 +247,19 @@ export class EmailEvents {
 
 ```ts
 import { $flowProducer, flow } from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+import type { FlowProducer } from 'bullmq'
 
-const flows = app.container.get($flowProducer())
+@Injectable([$flowProducer()])
+export class AlbumPublisher {
+  constructor(private readonly flows: FlowProducer) {}
 
-await flows.add(
-  flow(Albums.jobs.publish, { albumID: '1' }, { children: [flow(Media.jobs.resize, { url, width: 200 })] }),
-)
+  async publish(albumID: string, url: string) {
+    await this.flows.add(
+      flow(Albums.jobs.publish, { albumID }, { children: [flow(Media.jobs.resize, { url, width: 200 })] }),
+    )
+  }
+}
 ```
 
 A [flow](https://docs.bullmq.io/guide/flows) takes neither the queue's `defaultJobOptions` nor its instance. Set `opts` on each

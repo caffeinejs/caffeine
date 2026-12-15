@@ -180,8 +180,8 @@ export class BullMQRuntime {
     const { drainTimeout, log } = this.#options
     const closed = events
       .close()
-      .then(() => subscription.settled())
       .catch((err: unknown) => log.error({ err, queue: queue.name }, 'Cannot close the BullMQ queue events'))
+      .then(() => subscription.settled())
 
     if (!(await settledWithin(closed, drainTimeout))) {
       log.warn({ queue: queue.name, drainTimeoutMs: drainTimeout }, 'Cannot close the BullMQ queue events in time')

@@ -28,8 +28,17 @@ const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 class Plain {}
 void Plain
 
-@QueueProcessor(Emails, {
-  dependencies: [Mailer],
+@QueueProcessor(Emails, { notRetryable: [ErrBounced] })
+class OnlyOptions {}
+void OnlyOptions
+
+@QueueProcessor(Emails, [Mailer])
+class OnlyDependencies {
+  constructor(readonly mailer: Mailer) {}
+}
+void OnlyDependencies
+
+@QueueProcessor(Emails, [Mailer], {
   worker: { concurrency: 5, settings: { backoffStrategy: attempts => attempts * 1000 } },
   notRetryable: [ErrBounced],
 })
@@ -38,8 +47,7 @@ class WithOptions {
 }
 void WithOptions
 
-@QueueProcessor(Emails, {
-  dependencies: [Mailer],
+@QueueProcessor(Emails, [Mailer], {
   worker: (options, { config }: Kit) => {
     options.concurrency = config.emails.concurrency
   },
@@ -50,7 +58,7 @@ class WithConfiguration {
 void WithConfiguration
 
 // @ts-expect-error — the constructor takes something else.
-@QueueProcessor(Emails, { dependencies: [Clock] })
+@QueueProcessor(Emails, [Clock])
 class WrongDependency {
   constructor(readonly mailer: Mailer) {}
 }
@@ -62,6 +70,13 @@ class MissingDependency {
   constructor(readonly mailer: Mailer) {}
 }
 void MissingDependency
+
+// @ts-expect-error — options alone give it no dependency either.
+@QueueProcessor(Emails, { worker: { concurrency: 5 } })
+class MissingDependencyWithOptions {
+  constructor(readonly mailer: Mailer) {}
+}
+void MissingDependencyWithOptions
 
 // What the decorator is called with, checked apart from a class.
 const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) => void)[] = [
@@ -81,6 +96,12 @@ const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) =
 
   // @ts-expect-error — the instance decides the connection.
   QueueProcessor(Emails, { worker: { connection: { host: 'localhost' } } }),
+
+  // @ts-expect-error — nor does it after the dependencies.
+  QueueProcessor(Emails, [], { worker: { connection: { host: 'localhost' } } }),
+
+  // @ts-expect-error — dependencies are an argument of their own, not an option.
+  QueueProcessor(Emails, { dependencies: [Mailer] }),
 
   // @ts-expect-error — the function is synchronous: nothing waits on a promise.
   QueueProcessor(Emails, { worker: async () => undefined }),

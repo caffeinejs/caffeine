@@ -180,6 +180,13 @@ describe('objects', () => {
     expect(workers).toHaveLength(1)
   })
 
+  it('are a new queue and a new flow producer on every call: the container is what keeps them', () => {
+    const { runtime } = setup()
+
+    expect(runtime.createQueue(Emails)).not.toBe(runtime.createQueue(Emails))
+    expect(runtime.createFlowProducer()).not.toBe(runtime.createFlowProducer())
+  })
+
   it('log the errors they report, which would end the process with no listener', () => {
     const { runtime, queues, flowProducers, log } = setup()
     const failure = new Error('connection lost')
@@ -321,18 +328,24 @@ describe('start and stop', () => {
     expect(log.at('error')[0]!.fields.err).toBe(failure)
   })
 
-  it('logs queue events that cannot close, and still stops the worker', async () => {
+  it('logs queue events that cannot close, and still waits for their running methods', async () => {
     const failure = new Error('connection lost')
+    const gate = deferred()
     const { runtime, workers, queueEvents, log } = setup({
       workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails)]),
+      queueEvents: new Map([listener(Emails, () => gate.promise)]),
     })
     await runtime.start()
     queueEvents[0]!.close = () => Promise.reject(failure)
+    queueEvents[0]!.emit('completed')
+    let stopped = false
 
-    await runtime.stop()
+    const stopping = runtime.stop().then(() => (stopped = true))
+    await new Promise(setImmediate)
+    expect([workers[0]!.closed, stopped]).toEqual([true, false])
 
-    expect(workers[0]!.closed).toBe(true)
+    gate.resolve()
+    await stopping
     expect(log.at('error')).toHaveLength(1)
     expect(log.at('error')[0]!.fields.err).toBe(failure)
   })

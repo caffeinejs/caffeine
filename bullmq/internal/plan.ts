@@ -79,7 +79,7 @@ export function planWorkers(
     plans.set(plan.queue, plan)
   }
 
-  for (const found of labelled<QueueProcessorOptions<any, unknown>>(container, kProcessor)) {
+  for (const found of labelled<QueueProcessorOptions>(container, kProcessor)) {
     if (queues.has(found.options.queue)) {
       add(planClass(container, found, config))
     }
@@ -138,7 +138,7 @@ function labelled<T = object>(container: ContainerOps, label: symbol): LabelledC
 
 function planClass(
   container: ContainerOps,
-  { type, binding, options }: LabelledClass<QueueProcessorOptions<any, unknown>>,
+  { type, binding, options }: LabelledClass<QueueProcessorOptions>,
   config: ConfigSnapshot<unknown>,
 ): WorkerPlan {
   const { queue } = options

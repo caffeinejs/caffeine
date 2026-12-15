@@ -1,5 +1,5 @@
 import { token } from '@caffeinejs/di'
-import { createPostgresBackend, Queue, withBackend } from 'bullmq'
+import { createPostgresBackend, withBackend } from 'bullmq'
 import { Redis } from 'ioredis'
 
 import { job, queue } from './contract.js'
@@ -57,8 +57,21 @@ BullMQ<AppConfig>((b, { config }) => {
 
   b.backend(withBackend(createPostgresBackend))
 
-  // @ts-expect-error — classes of two stores must not mix, so a backend names every one.
-  b.backend({ Queue })
+  // Classes of two stores must not mix, so a backend names every one.
+  const { Queue, Worker, QueueEvents, FlowProducer } = withBackend(createPostgresBackend)
+  b.backend({ Queue, Worker, QueueEvents, FlowProducer })
+
+  // @ts-expect-error — no `Queue`.
+  b.backend({ Worker, QueueEvents, FlowProducer })
+
+  // @ts-expect-error — no `Worker`.
+  b.backend({ Queue, QueueEvents, FlowProducer })
+
+  // @ts-expect-error — no `QueueEvents`.
+  b.backend({ Queue, Worker, FlowProducer })
+
+  // @ts-expect-error — no `FlowProducer`.
+  b.backend({ Queue, Worker, QueueEvents })
 
   b.connection({ connectionString: 'postgres://localhost/app', schema: 'bullmq', migrate: true })
 })

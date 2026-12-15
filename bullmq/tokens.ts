@@ -4,7 +4,7 @@ import type { FlowProducer, Worker } from 'bullmq'
 import type { JobDefinitions, QueueRef, QueueView } from './contract.js'
 import { DEFAULT_INSTANCE, kKeys } from './symbols.js'
 
-/** The key of a contract's queue: `dependencies: [$queue(Emails)]`, for a `TypedQueue<typeof Emails>` parameter. */
+/** The key of a contract's queue: `@Injectable([$queue(Emails)])`, for a `TypedQueue<typeof Emails>` parameter. */
 export function $queue<S extends JobDefinitions>(queue: QueueRef<S>): NamedToken<QueueView<S>> {
   return token<QueueView<S>>(queue[kKeys].queue)
 }

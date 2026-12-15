@@ -137,7 +137,7 @@ describe('schema', () => {
   })
 
   it('reads every path Standard Schema allows: keys as objects, and none at all', async () => {
-    const issues = [{ message: 'refused', path: [{ key: 'user' }, { key: 'ids' }, 0] }, { message: 'refused' }]
+    const issues = [{ message: 'not an id', path: [{ key: 'user' }, { key: 'ids' }, 0] }, { message: 'not complete' }]
     const data = { '~standard': { version: 1, vendor: 'other', validate: () => ({ issues }) } }
     const Checked = queue('checked', { welcome: job<any>({ data } as never) } as never)
     const run = dispatcher(
@@ -148,7 +148,10 @@ describe('schema', () => {
 
     const error = await run(stub().job).catch((thrown: unknown) => thrown)
 
-    expect((error as ErrBullMQInvalidJobData).issues.map(({ path }) => path)).toEqual(['user.ids.0', ''])
+    expect((error as ErrBullMQInvalidJobData).issues).toEqual([
+      { path: 'user.ids.0', message: 'not an id' },
+      { path: '', message: 'not complete' },
+    ])
   })
 
   it('hands the handler what the schema returned', async () => {

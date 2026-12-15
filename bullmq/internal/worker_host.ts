@@ -69,8 +69,8 @@ export class WorkerHost {
   async #stop(): Promise<void> {
     const closed = this.worker
       .close()
-      .then(() => this.#subscription.settled())
       .catch((err: unknown) => this.#log.error({ err, ...this.#fields() }, 'Cannot close the BullMQ worker'))
+      .then(() => this.#subscription.settled())
 
     if (await settledWithin(closed, this.#drainTimeout)) {
       return

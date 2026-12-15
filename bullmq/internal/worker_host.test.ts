@@ -169,12 +169,25 @@ describe('WorkerHost', () => {
     await stopped
   })
 
-  it('logs a close that fails and still stops', async () => {
-    const { host, worker, log } = setup(functions(async () => undefined))
+  it('logs a close that fails, and still waits for an event method that is running', async () => {
+    const gate = deferred()
+    const { host, worker, log } = setup({
+      kind: 'class',
+      target: { provider: { get: () => ({ welcome: () => undefined, onCompleted: () => gate.promise }) } },
+      handlers: new Map([['welcome', 'welcome']]),
+      errors: new Map(),
+      events: new Map([['onCompleted', 'completed']]),
+    })
     const failure = new Error('connection lost')
     worker.close = () => Promise.reject(failure)
+    host.start()
+    worker.emit('completed')
 
-    await host.stop()
+    const stopped = host.stop()
+    expect(await isSettled(stopped)).toBe(false)
+
+    gate.resolve()
+    await stopped
 
     expect(log.at('error')).toHaveLength(1)
     expect(log.at('error')[0]!.fields.err).toBe(failure)

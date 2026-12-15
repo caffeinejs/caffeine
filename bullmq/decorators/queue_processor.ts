@@ -1,13 +1,11 @@
-import { type Ctor, type InjectionsFor, Injectable, Label, reflect } from '@caffeinejs/di'
+import { type Ctor, type Injection, type InjectionsFor, Injectable, Label, reflect } from '@caffeinejs/di'
 
 import type { WorkerConfigurer, WorkerSettings } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { kProcessor } from '../symbols.js'
 
 /** Options for {@link QueueProcessor}. */
-export interface QueueProcessorOptions<A extends unknown[] = [], C = unknown> {
-  /** Constructor injections, forwarded to `@Injectable`. */
-  dependencies?: [...InjectionsFor<A>]
+export interface QueueProcessorOptions<C = unknown> {
   /**
    * The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`: an object, or a function that
    * writes them from the application configuration.
@@ -33,8 +31,7 @@ export interface QueueProcessorOptions<A extends unknown[] = [], C = unknown> {
  *
  * @example
  * ```ts
- * @QueueProcessor(Emails, {
- *   dependencies: [Mailer],
+ * @QueueProcessor(Emails, [Mailer], {
  *   worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
  *     options.concurrency = config.emails.concurrency
  *   },
@@ -49,18 +46,30 @@ export interface QueueProcessorOptions<A extends unknown[] = [], C = unknown> {
  * }
  * ```
  */
-export function QueueProcessor<A extends unknown[] = [], C = unknown>(
+export function QueueProcessor<C = unknown>(
   queue: QueueRef,
-  options: QueueProcessorOptions<A, C> = {},
-): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void {
-  return (target, context) => {
-    if (options.dependencies === undefined) {
-      Injectable()(target as Ctor<unknown, []>, context)
-    } else {
-      Injectable(options.dependencies)(target, context)
-    }
+  options?: QueueProcessorOptions<C>,
+): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
+export function QueueProcessor<A extends unknown[], C = unknown>(
+  queue: QueueRef,
+  dependencies: [...InjectionsFor<A>],
+  options?: QueueProcessorOptions<C>,
+): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void
+export function QueueProcessor(
+  queue: QueueRef,
+  dependenciesOrOptions: Injection[] | QueueProcessorOptions<any> = [],
+  options: QueueProcessorOptions<any> = {},
+) {
+  const [dependencies, own] = Array.isArray(dependenciesOrOptions)
+    ? [dependenciesOrOptions, options]
+    : [[], dependenciesOrOptions]
+  // The overloads have checked the list. Here it has widened to `Injection[]`, so the call is cast.
+  const injectable = Injectable as (dependencies: Injection[]) => (target: Ctor, context: ClassDecoratorContext) => void
+
+  return (target: Ctor, context: ClassDecoratorContext): void => {
+    injectable(dependencies)(target, context)
     Label(kProcessor)(target, context)
 
-    reflect.annotate(context, kProcessor, { queue, ...options })
+    reflect.annotate(context, kProcessor, { queue, ...own })
   }
 }
