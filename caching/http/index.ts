@@ -1,5 +1,5 @@
 export type { ETagGenerator } from './cache_control.js'
-export { attachCacheHooks, type CacheDeps, type CacheControlOptions } from './cache_control.js'
+export { attachCacheHooks, type CacheControlOptions, type CacheDeps, type CacheTags } from './cache_control.js'
 export { attachCacheInvalidateHook, type CacheInvalidateOptions } from './cache_invalidate.js'
 export { kETagGenerator, kHTTPCacheStore } from './keys.js'
 export type {
@@ -7,7 +7,9 @@ export type {
   HTTPCacheEntry,
   HTTPCacheGetOptions,
   HTTPCachePutOptions,
+  HTTPCacheRead,
   HTTPCacheStore,
+  HTTPCacheTagVersions,
 } from './store.js'
 export type { HTTPCachingOptions } from './options.js'
 export { HTTPCachingOptionsBuilder } from './options_builder.js'

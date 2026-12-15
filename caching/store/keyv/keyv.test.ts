@@ -3,7 +3,7 @@ import { Keyv } from 'keyv'
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import type { HTTPCacheEntry } from '../../http/store.js'
-import { describeHTTPCacheStoreContract, elapseDate } from '../../http/store.testkit.js'
+import { describeHTTPCacheStoreContract, elapseDate, versionsOf } from '../../http/store.testkit.js'
 import { ErrKeyvCache, KeyvHTTPCacheStore, type KeyvHTTPCacheClient } from './index.js'
 
 // A key-value cache that records every call, so the key layout and the bytes that go over the seam are
@@ -62,7 +62,7 @@ describe('KeyvHTTPCacheStore', () => {
     const kv = fakeKV()
     const store = new KeyvHTTPCacheStore(kv)
 
-    await store.put('k', entry('v'), { ttl: 60 * Second, tags: ['pets'] })
+    await store.put('k', entry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
     await store.evictByTag('pets')
 
     expect([...kv.data.keys()].sort()).toEqual(['caffeine:cache:e:k', 'caffeine:cache:t:pets'])
@@ -101,8 +101,8 @@ describe('KeyvHTTPCacheStore', () => {
     const kv = fakeKV()
     const store = new KeyvHTTPCacheStore(kv)
 
-    await store.put('zero', entry('v'), { ttl: 0, tags: ['pets'] })
-    await store.put('unparsable', entry('v'), { ttl: Number.NaN, tags: ['pets'] })
+    await store.put('zero', entry('v'), { ttl: 0, tags: new Map([['pets', undefined]]) })
+    await store.put('unparsable', entry('v'), { ttl: Number.NaN, tags: new Map([['pets', undefined]]) })
 
     expect(kv.sets).toEqual([])
     expect(kv.gets).toEqual([])
@@ -118,9 +118,25 @@ describe('KeyvHTTPCacheStore', () => {
     expect(bounded.sets[0].ttl).toBe(7_200_000)
   })
 
-  // An entry written before its tag's first eviction is hidden by that eviction's marker alone. Once that marker
-  // is gone it must stay hidden: the entry recorded no marker to fall back to, and serving it again would serve
-  // a response the eviction was meant to take down.
+  // Another call wrote the tag's first marker after this entry's versions were read. It may be an eviction's, which
+  // the entry must not outlive, so it is left out and the marker stays as it is.
+  it('leaves the entry out when a tag gained a marker after its versions were read', async () => {
+    const kv = fakeKV()
+    const store = new KeyvHTTPCacheStore(kv)
+    const versions = await versionsOf(store, 'pets')
+    await store.evictByTag('pets')
+    const marker = kv.data.get('caffeine:cache:t:pets')?.value
+
+    await store.put('k', entry('v'), { ttl: 60 * Second, tags: versions })
+
+    expect((await store.get('k')).entry).toBeUndefined()
+    expect(kv.data.has('caffeine:cache:e:k')).toBe(false)
+    expect(kv.data.get('caffeine:cache:t:pets')?.value).toBe(marker)
+  })
+
+  // An entry written before its tag's first eviction is hidden by that eviction's marker. Once that marker is gone
+  // it must stay hidden: the entry recorded the marker its `put` wrote, which an absent one does not match, and
+  // serving it again would serve a response the eviction was meant to take down.
   describe('an evicted entry whose marker is gone', () => {
     afterEach(() => {
       vi.useRealTimers()
@@ -132,25 +148,25 @@ describe('KeyvHTTPCacheStore', () => {
     ])('stays hidden once the marker lapses past tagTtl, on %s', async (_backend, client) => {
       const store = new KeyvHTTPCacheStore(client(), { tagTtl: 1 * Hour })
       vi.useFakeTimers({ toFake: ['Date'] })
-      await store.put('k', entry('v'), { ttl: 1 * Day, tags: ['pets'] })
+      await store.put('k', entry('v'), { ttl: 1 * Day, tags: await versionsOf(store, 'pets') })
       await store.evictByTag('pets')
-      expect(await store.get('k')).toBeUndefined()
+      expect((await store.get('k')).entry).toBeUndefined()
 
       vi.setSystemTime(Date.now() + 3_600_001)
 
-      expect(await store.get('k')).toBeUndefined()
+      expect((await store.get('k')).entry).toBeUndefined()
     })
 
     // A backend bounded by size, an LRU Keyv store for one, may drop a marker whatever tagTtl says.
     it('stays hidden once the backend drops the marker', async () => {
       const kv = fakeKV()
       const store = new KeyvHTTPCacheStore(kv)
-      await store.put('k', entry('v'), { ttl: 60 * Second, tags: ['pets'] })
+      await store.put('k', entry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
       await store.evictByTag('pets')
 
       kv.data.delete('caffeine:cache:t:pets')
 
-      expect(await store.get('k')).toBeUndefined()
+      expect((await store.get('k')).entry).toBeUndefined()
     })
   })
 
@@ -186,12 +202,12 @@ describe('KeyvHTTPCacheStore', () => {
       const store = new KeyvHTTPCacheStore(fakeKV(), { tagTtl: 1 * Hour })
       vi.useFakeTimers({ toFake: ['Date'] })
       await store.evictByTag('pets')
-      await store.put('k', entry('v'), { ttl: 1 * Day, tags: ['pets'] })
-      expect((await store.get('k'))?.payload).toBe('v')
+      await store.put('k', entry('v'), { ttl: 1 * Day, tags: await versionsOf(store, 'pets') })
+      expect((await store.get('k')).entry?.payload).toBe('v')
 
       vi.setSystemTime(Date.now() + 3_600_001)
 
-      expect(await store.get('k')).toBeUndefined()
+      expect((await store.get('k')).entry).toBeUndefined()
     })
 
     // `0` is the documented "never expires": the marker outlives anything stored under it.
@@ -199,11 +215,11 @@ describe('KeyvHTTPCacheStore', () => {
       const store = new KeyvHTTPCacheStore(fakeKV(), { tagTtl: 0 })
       vi.useFakeTimers({ toFake: ['Date'] })
       await store.evictByTag('pets')
-      await store.put('k', entry('v'), { ttl: 30 * Day, tags: ['pets'] })
+      await store.put('k', entry('v'), { ttl: 30 * Day, tags: await versionsOf(store, 'pets') })
 
       vi.setSystemTime(Date.now() + 29 * 86_400_000)
 
-      expect((await store.get('k'))?.payload).toBe('v')
+      expect((await store.get('k')).entry?.payload).toBe('v')
     })
   })
 

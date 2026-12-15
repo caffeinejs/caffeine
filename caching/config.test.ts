@@ -12,8 +12,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HTTPCachingConfigSchema } from './_spectypes/index.js'
 import {
   HTTPCaching,
-  type HTTPCacheEntry,
   type HTTPCacheGetOptions,
+  type HTTPCacheRead,
   type HTTPCacheStore,
   type HTTPCachingOptionsBuilder,
 } from './http/index.js'
@@ -36,7 +36,7 @@ interface CachingTree {
 
 /** A store that answers nothing until the cache gives up on the call. */
 class HungStore implements HTTPCacheStore {
-  get(_key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  get(_key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     return new Promise((_resolve, reject) => {
       options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
     })

@@ -4,6 +4,7 @@ import type {
   HTTPCacheEntry,
   HTTPCacheGetOptions,
   HTTPCachePutOptions,
+  HTTPCacheRead,
   HTTPCacheStore,
 } from '../index.js'
 
@@ -60,7 +61,7 @@ export class WatchedStore implements HTTPCacheStore {
 
   constructor(readonly inner: HTTPCacheStore = new MemoryHTTPCacheStore()) {}
 
-  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     this.reads.tick()
     return this.inner.get(key, options)
   }

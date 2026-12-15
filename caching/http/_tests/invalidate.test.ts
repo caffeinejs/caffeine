@@ -331,16 +331,14 @@ describe('cacheInvalidate refuses an eviction that names nothing at start-up', (
     )
   })
 
-  it('refuses a tag that is empty or holds a brace', async () => {
+  it('refuses an empty tag', async () => {
     const router = new Router('/inv-bad-tag')
     router
       .post('/x')
-      .config({ cacheInvalidate: { tags: ['pets', '{1}'] } })
+      .config({ cacheInvalidate: { tags: ['pets', ''] } })
       .handler(() => ({ ok: true }))
 
-    await expect(ready(router)).rejects.toThrow(
-      'Cannot install cache invalidation on "POST /inv-bad-tag/x": a tag must be a non-empty string without "{" or "}", got "{1}"',
-    )
+    await expect(ready(router)).rejects.toThrow(ErrConfiguration)
   })
 
   it('refuses options with no tags at all, as a route registered on the server itself may carry', async () => {
