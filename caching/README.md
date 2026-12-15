@@ -18,8 +18,8 @@ npm install -E @caffeinejs/caching
 
 ## Quick start
 
-Two halves: install the plugin once, then say which routes cache. Decorating routes without installing the
-plugin fails at `app.bootstrap()`. There is no default store: you pass one.
+Two halves: install the plugin once, then say which routes cache. A decorated route with no plugin installed
+over it starts, and is served uncached. There is no default store: you pass one.
 
 ```ts
 import { CacheControl, CacheInvalidate, HTTPCaching } from '@caffeinejs/caching/http'
@@ -298,8 +298,8 @@ themselves. A `HEAD` never leads, since its response is never stored, but it doe
 process: with several replicas, each runs the handler once.
 
 `@CacheControl({ lock: false })` takes a route out of it. A route whose handler streams
-should: such a response stores nothing and settles nothing before the timeout, so its followers would wait
-`lockTimeout` for nothing.
+should: such a response is never stored, so its followers wait until the handler returns the stream, and then
+run the handler themselves.
 
 ## Stale entries
 
@@ -358,7 +358,7 @@ at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the c
 
 It installs on the whole application, or on one route group with `router.use(HTTPCaching(...))` or
 `@Use(HTTPCaching(...))`, each install with its own store and settings. A group that declares caching and
-installs nothing, under an application that installs nothing, fails at `app.bootstrap()`.
+installs nothing, under an application that installs nothing, starts, and is served uncached.
 
 Order matters in two places:
 
@@ -396,14 +396,22 @@ optional peer that is loaded only when you import this path.
 import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
 import { createClient } from '@redis/client'
 
-const client = createClient({ url: process.env.REDIS_URL })
-await client.connect()
+const client = createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
+client.on('error', () => {})
+client.connect().catch(() => {})
 
 const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 ```
 
 - The client is yours. The store never connects, closes or reconnects it. A client from `createClient()` and
   one from `createCluster()` both fit.
+- Set `disableOfflineQueue: true`. By default the client queues commands while the server is away, so each store
+  call lasts until `storeTimeout`, and a request waits for each one it makes: a read and a write on a miss. With
+  it, a call fails at once, and the request goes on as "When the store fails" says.
+- Do not wait for `connect()`: it does not return while the server is down, so an application that awaits it does
+  not start either. The client keeps connecting in the background.
+- Listen for `error`. The client emits it each time the connection fails, and Node.js ends the process on an
+  `error` event nobody listens for. The cache reports the calls that fail meanwhile.
 - An entry is one string: its metadata, then the payload as the bytes it was given. A tag is a marker: a random value under a
   key of its own, which an eviction replaces. A read is one round trip: the entry and the markers of the
   request's tags go out together. It is two when the entry carries a tag the request does not name. A write is one when it has no tags or every tag has a marker, and two when one is new: that marker is

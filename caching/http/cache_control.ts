@@ -134,7 +134,8 @@ export interface CacheControlOptions {
   /**
    * `false` lets every concurrent miss run the handler. On by default: the first miss for a key runs the handler
    * and the others wait, up to the install's `lockTimeout`, for what it stores. A route whose response streams
-   * should turn it off, since such a response settles nothing before the timeout.
+   * should turn it off: such a response is never stored, so the others wait until the handler returns the stream,
+   * and then run the handler themselves.
    */
   lock?: boolean
   /**
