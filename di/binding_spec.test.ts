@@ -133,3 +133,46 @@ describe('toFunction with injections', function () {
     expect(di.get(token<string>('url'))).toBe('bound')
   })
 })
+
+describe('factory context', function () {
+  // The container has no part in it: a lookup made there is one that start-up can neither order nor check.
+  it('hands a factory the key it builds for and nothing else', async function () {
+    const kThing = token<string>('thing')
+    const handed: object[] = []
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(kThing, t =>
+      t.toFactory(ctx => {
+        handed.push(ctx)
+        return 'built'
+      }),
+    )
+
+    await di.init()
+
+    expect(di.get(kThing)).toBe('built')
+    expect(handed).toEqual([{ key: kThing }])
+    expect(Reflect.ownKeys(handed[0]!)).toEqual(['key'])
+    expect('container' in handed[0]!).toBe(false)
+    expect('binding' in handed[0]!).toBe(false)
+  })
+
+  it('hands an async factory without injections the key it builds for and nothing else', async function () {
+    const kThing = token<string>('thing')
+    const handed: object[] = []
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(kThing, t =>
+      t.toAsyncFactory(async ctx => {
+        handed.push(ctx)
+        return 'built'
+      }),
+    )
+
+    await di.init()
+
+    expect(di.get(kThing)).toBe('built')
+    expect(handed).toEqual([{ key: kThing }])
+    expect(Reflect.ownKeys(handed[0]!)).toEqual(['key'])
+    expect('container' in handed[0]!).toBe(false)
+    expect('binding' in handed[0]!).toBe(false)
+  })
+})

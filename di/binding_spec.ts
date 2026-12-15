@@ -2,9 +2,10 @@ import { Binding } from './binding.js'
 import { type ConditionHelpers, type Conditions, toConditions } from './conditional.js'
 import { DeferredCtor } from './deferred_ctor.js'
 import { ErrInvalidBinding, ErrNoResolutionForKey } from './errors.js'
-import { AsyncFactory, Factory } from './factory.js'
+import type { Factory, FactoryContext } from './factory.js'
 import { Injection, InjectionDescriptor, InjectionsFor, ResolveInjection } from './injection.js'
 import { functionFactory } from './internal/core/factory/function_closure.js'
+import { keyedFactory } from './internal/core/factory/keyed.js'
 import { valueFactory } from './internal/core/factory/value.js'
 import { notNil } from './internal/util/assert/index.js'
 import { errMessage } from './internal/util/errutil/index.js'
@@ -179,6 +180,9 @@ export class BindingSpec<TValue, K = unknown> {
    * Binds the key to the given factory.
    * The factory will be called to create the value when the key is resolved.
    *
+   * The factory is handed a {@link FactoryContext}, which resolves nothing. One that needs dependencies is bound with
+   * {@link BindingSpec.toFunction}, which takes them as a list.
+   *
    * @param factory - The factory to bind to the key.
    *
    * @example
@@ -186,7 +190,7 @@ export class BindingSpec<TValue, K = unknown> {
    * container.bind(Controller, t => t.toFactory(() => new Controller()))
    * ```
    */
-  toFactory<V extends TValue>(factory: Factory<V>): this {
+  toFactory<V extends TValue>(factory: (ctx: FactoryContext) => V): this {
     if (typeof factory !== 'function') {
       throw new ErrInvalidBinding(
         errMessage(`BindingSpec .toFactory() parameter must be a function. Received: '${typeof factory}'`)
@@ -195,7 +199,7 @@ export class BindingSpec<TValue, K = unknown> {
       )
     }
 
-    this.binding.factory = factory
+    this.binding.factory = keyedFactory(factory)
     this.binding.injections = []
 
     return this
@@ -204,8 +208,8 @@ export class BindingSpec<TValue, K = unknown> {
   /**
    * Binds the key to the given async factory. `init()` awaits it, after every async binding its injections reach.
    *
-   * Without `injections` the factory is handed the resolution context; with them, one argument per injection, in
-   * order, typed from the list.
+   * Without `injections` the factory is handed a {@link FactoryContext}, which resolves nothing; with them, one
+   * argument per injection, in order, typed from the list.
    *
    * @param factory - The async factory to bind to the key.
    * @param injections - One injection per parameter, in order: one for each parameter the function counts is
@@ -217,7 +221,7 @@ export class BindingSpec<TValue, K = unknown> {
    * const pool = container.get(Pool)
    * ```
    */
-  toAsyncFactory<V extends TValue>(factory: AsyncFactory<V>): this
+  toAsyncFactory<V extends TValue>(factory: (ctx: FactoryContext) => Promise<V>): this
   toAsyncFactory<const I extends readonly Injection<any>[], V extends TValue>(
     factory: (...args: { [P in keyof I]: ResolveInjection<I[P]> }) => Promise<V>,
     injections: I,
@@ -234,7 +238,7 @@ export class BindingSpec<TValue, K = unknown> {
     this.binding.async = true
 
     if (injections === undefined) {
-      this.binding.factory = factory as AsyncFactory
+      this.binding.factory = keyedFactory(factory)
       this.binding.injections = []
 
       return this

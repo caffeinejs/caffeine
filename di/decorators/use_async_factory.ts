@@ -1,7 +1,8 @@
 import { ErrInvalidDecorator } from '../errors.js'
-import { AsyncFactory, Factory } from '../factory.js'
+import type { FactoryContext } from '../factory.js'
 import type { Injection, ResolveInjection } from '../injection.js'
 import { functionFactory } from '../internal/core/factory/function_closure.js'
+import { keyedFactory } from '../internal/core/factory/keyed.js'
 import { notNil } from '../internal/util/assert/not_nil.js'
 import { errMessage } from '../internal/util/errutil/index.js'
 import { Ctor } from '../types.js'
@@ -12,8 +13,9 @@ import { extendInjectableAttributes } from './registrar/index.js'
  * its injections reach.
  * Note that async provided bindings can only be singleton or refresh scoped.
  *
- * Without `injections` the factory is handed the resolution context; with them, one argument per injection, in order,
- * typed from the list. They replace the constructor's injections, whichever side of `@Injectable` it is written on.
+ * Without `injections` the factory is handed a {@link FactoryContext}, which resolves nothing; with them, one argument
+ * per injection, in order, typed from the list. They replace the constructor's injections, whichever side of
+ * `@Injectable` it is written on.
  *
  * @param factory - Async factory function returning a promise of the instance.
  * @param injections - One injection per parameter, in order: one for each parameter the function counts is
@@ -30,7 +32,9 @@ import { extendInjectableAttributes } from './registrar/index.js'
  * }
  * ```
  */
-export function UseAsyncFactory<T>(factory: AsyncFactory<T>): (target: Ctor, context: ClassDecoratorContext) => void
+export function UseAsyncFactory<T>(
+  factory: (ctx: FactoryContext) => Promise<T>,
+): (target: Ctor, context: ClassDecoratorContext) => void
 export function UseAsyncFactory<const I extends readonly Injection<any>[], T>(
   factory: (...args: { [P in keyof I]: ResolveInjection<I[P]> }) => Promise<T>,
   injections: I,
@@ -58,7 +62,7 @@ export function UseAsyncFactory<T>(
   return function (target: Ctor, context: ClassDecoratorContext) {
     if (injections === undefined) {
       extendInjectableAttributes<T>(context.metadata, target, config =>
-        config.async(true).factory(factory as unknown as Factory<T>),
+        config.async(true).factory(keyedFactory(factory)),
       )
       return
     }

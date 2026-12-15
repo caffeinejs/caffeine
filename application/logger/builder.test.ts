@@ -1,4 +1,4 @@
-import { CaffeineIoC, ErrDuplicateBinding } from '@caffeinejs/di'
+import { CaffeineIoC, ErrDuplicateBinding, Scopes } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { Application } from '../application.js'
@@ -119,6 +119,20 @@ describe('Application integration', () => {
     app.container.bind(logToken(), t => t.toValue(new ConsoleLogger()))
 
     await expect(app.bootstrap()).rejects.toThrow(ErrDuplicateBinding)
+  })
+
+  // The default scope applies to what names none of its own: the logger is one per application whatever it is.
+  it('hands the logger to a singleton in a container whose default scope is transient', async () => {
+    class Audit {
+      constructor(readonly log: unknown) {}
+    }
+    const container = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    container.bind(Audit, t => t.toSelf([logToken()]).lifetime(Scopes.SINGLETON))
+    const app = new Application({ container })
+
+    await app.bootstrap()
+
+    expect(app.container.get(Audit).log).toBe(app.log)
   })
 
   it('takes the logger from ApplicationOptions.logger, eagerly, before bootstrap()', () => {

@@ -209,10 +209,7 @@ describe('DistLockBuilder.on', () => {
     await newApp(
       d =>
         d.on('acquire', ctx => seen.push(`acquire:${ctx.key}`)).on('release', ctx => seen.push(`release:${ctx.key}`)),
-      container =>
-        container.bind(Migrations, t =>
-          t.toFactory(ctx => new Migrations(ctx.container.get(kDistLock))).lifetime(Scopes.SINGLETON),
-        ),
+      container => container.bind(Migrations, t => t.toSelf([kDistLock]).lifetime(Scopes.SINGLETON)),
     )
 
     expect(seen).toEqual(['acquire:migrations', 'release:migrations'])

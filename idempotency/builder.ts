@@ -9,7 +9,7 @@ import {
   isValidKey,
   Scopes,
   token,
-  type ContainerOps,
+  type InjectionResult,
   type InjectionToken,
 } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
@@ -141,21 +141,28 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
 
     const logger = this.#logger
     const listeners = [...this.#listeners]
+    // A store is always an object; every valid key is a class, a `DeferredCtor`, or a branded string or symbol.
+    const source: InjectionResult<IdempotencyStore | undefined> = isValidKey(store)
+      ? $i.optional(store)
+      : $i.just(store)
 
     kit.container.bind(IdempotencyService, t =>
       t
-        .toFactory(ctx => {
-          const service = new IdempotencyService(resolveStore(store, ctx.container), options, {
-            logger: resolveLogger(logger, ctx.container),
-            storage: ctx.container.getOptional(ContextStorage),
-          })
+        .toFunction(
+          (resolved, appLogger, storage) => {
+            const service = new IdempotencyService(requireStore(resolved), options, {
+              logger: resolveLogger(logger, appLogger),
+              storage,
+            })
 
-          for (const [event, listener] of listeners) {
-            ;(service.events as EventEmitter).on(event, listener)
-          }
+            for (const [event, listener] of listeners) {
+              ;(service.events as EventEmitter).on(event, listener)
+            }
 
-          return service
-        })
+            return service
+          },
+          [source, logToken(), $i.optional(ContextStorage)],
+        )
         .lifetime(Scopes.SINGLETON),
     )
     kit.container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]))
@@ -174,30 +181,24 @@ const kIdempotencyRouteRequirement = token<typeof idempotencyRouteRequirement>(
 )
 const kRouteRequirements = Symbol.for('@caffeinejs/http:route-requirements')
 
-// Resolved inside the factory, so it reads the logger the application settled on during `bootstrap()`.
-function resolveLogger(logger: Logger | false | undefined, container: ContainerOps): Logger {
+// Called by the binding's function, so it is handed the logger the application settled on during `bootstrap()`.
+function resolveLogger(logger: Logger | false | undefined, appLogger: Logger): Logger {
   if (logger === false) {
     return newNoopLogger()
   }
 
-  return logger ?? container.get(logToken()).child({ name: 'idempotency' })
+  return logger ?? appLogger.child({ name: 'idempotency' })
 }
 
-function resolveStore(value: IdempotencyStore | InjectionToken<IdempotencyStore>, container: ContainerOps) {
-  // A store is always an object; every valid key is a class, a `DeferredCtor`, or a branded string or symbol.
-  if (isValidKey(value)) {
-    const resolved = container.getOptional(value)
-    if (resolved === undefined) {
-      throw new ErrIdempotencyConfiguration(
-        errMessage('Cannot install idempotency: no binding registered for the given store key')
-          .solutions('Bind the store before the feature configures', 'Or pass the instance itself to .store(...)')
-          .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
-          .build(),
-      )
-    }
-
-    return resolved
+function requireStore(store: IdempotencyStore | undefined): IdempotencyStore {
+  if (store === undefined) {
+    throw new ErrIdempotencyConfiguration(
+      errMessage('Cannot install idempotency: no binding registered for the given store key')
+        .solutions('Bind the store before the feature configures', 'Or pass the instance itself to .store(...)')
+        .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
+        .build(),
+    )
   }
 
-  return value
+  return store
 }

@@ -203,9 +203,9 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
     kit.container.bind(ErrorHandlerProvider, t =>
       t
         .toFactory(
-          ctx =>
+          () =>
             new ErrorHandlerProvider(
-              buildCatchByMap(ctx.container, this.#handlers, {
+              buildCatchByMap(kit.container, this.#handlers, {
                 owner: 'the application',
                 declaredBy: '"globalHandlers"',
               }) ?? new Map(),

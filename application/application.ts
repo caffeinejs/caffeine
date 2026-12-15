@@ -563,12 +563,12 @@ export class Application<TConfig = unknown> {
       this.#container.bind(ApplicationHealth, t =>
         t
           .toFactory(
-            ctx =>
+            () =>
               new ApplicationHealth(
-                ctx.container.get(ApplicationAvailability),
+                this.#container.get(ApplicationAvailability),
                 new HealthRegistry(
-                  loadHealthIndicators(ctx.container as Container),
-                  ctx.container.getOptional(kHealthRegistryOptions) ?? defaultHealthRegistryOptions(),
+                  loadHealthIndicators(this.#container),
+                  this.#container.getOptional(kHealthRegistryOptions) ?? defaultHealthRegistryOptions(),
                 ),
               ),
           )

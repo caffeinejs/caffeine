@@ -1,3 +1,5 @@
+import { Scopes } from '@caffeinejs/di'
+
 import { type FeatureConfigureKit, kFeatureName } from '../feature.js'
 import { FeatureBuilder } from '../feature_builder.js'
 import type { LoggerConfig } from './config.js'
@@ -107,6 +109,6 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
       logger.level = level
     }
 
-    kit.container.bind(logToken(), t => t.toValue(logger))
+    kit.container.bind(logToken(), t => t.toValue(logger).lifetime(Scopes.SINGLETON))
   }
 }
