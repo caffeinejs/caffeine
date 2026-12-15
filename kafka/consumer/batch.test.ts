@@ -334,7 +334,7 @@ describe('deliverBatch', () => {
 
 describe('splitBatch', () => {
   const bad = (offset: number): KafkaMessage =>
-    record(offset, { [kDeserError]: { error: new Error('bad'), raw: null } })
+    record(offset, { [kDeserError]: { error: new Error('bad'), payloadType: 'value' } })
 
   it('keeps a batch without a bad record whole', () => {
     const records = [record(0), record(1), record(2)]
@@ -358,7 +358,7 @@ describe('splitBatch', () => {
   it('treats a record whose key failed as bad too', () => {
     const keyed = {
       ...record(1),
-      key: { [kDeserError]: { error: new Error('bad key'), raw: null } },
+      key: { [kDeserError]: { error: new Error('bad key'), payloadType: 'key' } },
     } as unknown as KafkaMessage
 
     expect(splitBatch([record(0), keyed, record(2)]).map(offsetsOf)).toEqual([[0], [1], [2]])

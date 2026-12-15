@@ -35,6 +35,17 @@ class DeserConsumer {
   }
 }
 
+let partDelivered = 0
+
+@KafkaHandler()
+@Profile('deser-part')
+class BadPartConsumer {
+  @KafkaListener({ topic: 'dp-topic', groupId: 'dp-group' })
+  onEvent(): void {
+    partDelivered++
+  }
+}
+
 describe('deserialization-error path', () => {
   it('routes a deserialization failure to onDeserializationError, not the listener', async () => {
     delivered = undefined
@@ -81,6 +92,35 @@ describe('deserialization-error path', () => {
 
       const record = await received.promise
       expect(record.headers?.get('h')).toEqual(bytes)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it.each(['key', 'value'] as const)('hands the handler both parts of the record when the %s is bad', async part => {
+    partDelivered = 0
+    const received = deferred<DeserializationErrorRecord>()
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-part'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .deserializers({ key: String as never, value: String as never, [part]: throwingDeserializer as never })
+          .onDeserializationError((_error, record) => received.resolve(record)),
+      ),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'dp-topic', key: 'K', value: Buffer.from('V') })
+
+      expect(await received.promise).toMatchObject({
+        payloadType: part,
+        rawKey: Buffer.from('K'),
+        rawValue: Buffer.from('V'),
+      })
+      await broker.committedOn('dp-topic', 1)
+      expect(partDelivered).toBe(0)
     } finally {
       await app.close()
     }

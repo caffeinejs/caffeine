@@ -965,6 +965,7 @@ describe.skipIf(!up)('kafka', () => {
       const { record } = await failed.promise
       await delivery.close()
 
+      expect(record.payloadType).toBe('value')
       expect(Buffer.compare(record.rawValue!, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)

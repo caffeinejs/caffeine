@@ -2221,7 +2221,9 @@ export class KafkaListenerContainer {
       topic: message.topic,
       partition: message.partition,
       offset: message.offset,
-      rawValue: deserError.raw,
+      payloadType: deserError.payloadType,
+      rawKey: deserError.rawKey,
+      rawValue: deserError.rawValue,
       headers: message.headers,
     }
 

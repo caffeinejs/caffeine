@@ -61,11 +61,14 @@ export type KafkaAckMode = 'auto' | 'record' | 'manual'
  */
 export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
 
-/** The raw record handed to a deserialization-error handler (the value never deserialized). */
+/** A record whose key or value could not be deserialized, with the bytes of both. */
 export interface DeserializationErrorRecord {
   topic: string
   partition: number
   offset: bigint
+  /** The part that could not be deserialized. The value is not tried once the key failed. */
+  payloadType: 'key' | 'value'
+  rawKey?: Buffer
   rawValue?: Buffer
   headers?: Map<string, Buffer | undefined>
 }
