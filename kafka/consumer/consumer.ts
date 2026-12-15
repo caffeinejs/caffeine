@@ -320,6 +320,8 @@ export class KafkaListenerContainer {
   #stopping?: Promise<void>
   // Whether a `wrap` runner that misbehaved was logged already: once per engine.
   #runnerWarned = false
+  // Whether the instance's `wrap` that misbehaved was logged already: once per engine.
+  #wrapWarned = false
 
   constructor(runtime: KafkaRuntime, template: KafkaTemplate, handlers: Handlers) {
     this.#runtime = runtime
@@ -627,7 +629,7 @@ export class KafkaListenerContainer {
   // Opens the worker's consumer and stream. A first open (from `start()`) also starts the worker's supervisor; a
   // reopen comes from that supervisor, which then pumps the new stream itself.
   async #open(w: Worker, supervise = true): Promise<void> {
-    const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupId)
+    const consumer = this.#runtime.clients.createConsumer(this.#runtime.config, w.groupId, this.#runtime.name)
     w.consumer = consumer
     // The library joins the group before `consume()` returns, so the lanes listen for joins before it is called; and
     // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
@@ -1432,9 +1434,10 @@ export class KafkaListenerContainer {
   // session: the record stays uncommitted. Never rejects.
   async #handle(w: Worker, s: Session, message: KafkaMessage): Promise<void> {
     const pending: PendingCommit = { requested: false, settled: false }
+    const { wrap } = this.#runtime.config
     try {
-      await (handleChannel.hasSubscribers
-        ? this.#traceDelivery(w, [message], () => this.#deliver(w, s, message, pending))
+      await (handleChannel.hasSubscribers || wrap !== undefined
+        ? this.#wrapDelivery(w, [message], () => this.#deliver(w, s, message, pending))
         : this.#deliver(w, s, message, pending))
     } catch (error) {
       // A record a join detached fails nothing: the partition's new owner handles it.
@@ -1486,8 +1489,10 @@ export class KafkaListenerContainer {
   async #handleBatch(w: Worker, s: Session, records: KafkaMessage[]): Promise<void> {
     const signal = s.lanes.signalOf(records[0])
     const pending: PendingCommit = { requested: false, settled: false }
-    // Settling starts the next batch, which must not inherit the context a `handle` subscriber runs this one in.
+    // Settling starts the next batch, which must not inherit the context a `handle` subscriber or the instance's `wrap`
+    // runs this one in.
     const outside = AsyncLocalStorage.snapshot()
+    const { wrap } = this.#runtime.config
     try {
       for (const part of splitBatch(records)) {
         signal.throwIfAborted()
@@ -1496,7 +1501,7 @@ export class KafkaListenerContainer {
           continue
         }
         const deliver = (): Promise<void> => this.#deliverBatch(w, s, part, pending, signal, outside)
-        await (handleChannel.hasSubscribers ? this.#traceDelivery(w, part, deliver) : deliver())
+        await (handleChannel.hasSubscribers || wrap !== undefined ? this.#wrapDelivery(w, part, deliver) : deliver())
       }
     } catch (error) {
       // None is held once a join revoked the partition: nothing failed, the new owner handles the records.
@@ -1611,6 +1616,19 @@ export class KafkaListenerContainer {
     })
   }
 
+  // Runs `delivery` of a record, or of a batch, inside the instance's `wrap`, and that inside the `handle` channel when
+  // it has subscribers: a subscriber's runner that is bypassed still leaves the delivery inside the instance's wrap.
+  #wrapDelivery(w: Worker, records: readonly KafkaMessage[], delivery: () => Promise<void>): Promise<void> {
+    const { wrap } = this.#runtime.config
+    let wrapped = delivery
+    if (wrap !== undefined) {
+      const event = recordEvent(this.name, w.groupId, records[0], records)
+      const runner: KafkaDeliveryRunner = fn => wrap(event, fn)
+      wrapped = () => this.#enterRunners([runner], delivery, error => this.#warnWrap(error))
+    }
+    return handleChannel.hasSubscribers ? this.#traceDelivery(w, records, wrapped) : wrapped()
+  }
+
   // Runs `delivery` of a record, or of a batch, inside the `handle` channel. The `wrap` runners its `start` subscribers
   // gave run around the delivery, the first outermost; whatever they do, it is delivered once and the delivery's own
   // promise decides the outcome.
@@ -1627,36 +1645,47 @@ export class KafkaListenerContainer {
     return handleChannel.tracePromise(() => {
       // Runs right after the `start` subscribers: a later `wrap` is ignored.
       open = false
-      let result: Promise<void> | undefined
-      const deliver = (): Promise<void> => (result ??= delivery())
-      // Runs runner `i` around the rest of the chain. Its `next` enters the rest once; a second call returns the first
-      // value.
-      const enter = (i: number): unknown => {
-        if (i === runners.length) {
-          return deliver()
-        }
-        let entered: { value: unknown } | undefined
-        const next = (): unknown => {
-          entered ??= { value: enter(i + 1) }
-          return entered.value
-        }
-        const returned = runners[i]!(next)
-        if (returned !== result && isThenable(returned)) {
-          // The delivery's own promise decides the outcome: a runner's rejection is observed here and dropped.
-          Promise.resolve(returned).catch(() => undefined)
-        }
-        return returned
-      }
-      try {
-        enter(0)
-      } catch (error) {
-        this.#warnRunner(error)
-      }
-      if (result === undefined) {
-        this.#warnRunner(undefined)
-      }
-      return result ?? deliver()
+      return this.#enterRunners(runners, delivery, error => this.#warnRunner(error))
     }, ctx)
+  }
+
+  // Runs `delivery` inside `runners`, the first outermost. Whatever a runner does, it is delivered once and the
+  // delivery's own promise decides the outcome. `warn` gets what a runner threw, or `undefined` when none called its
+  // function.
+  #enterRunners(
+    runners: readonly KafkaDeliveryRunner[],
+    delivery: () => Promise<void>,
+    warn: (error: unknown) => void,
+  ): Promise<void> {
+    let result: Promise<void> | undefined
+    const deliver = (): Promise<void> => (result ??= delivery())
+    // Runs runner `i` around the rest of the chain. Its `next` enters the rest once; a second call returns the first
+    // value.
+    const enter = (i: number): unknown => {
+      if (i === runners.length) {
+        return deliver()
+      }
+      let entered: { value: unknown } | undefined
+      const next = (): unknown => {
+        entered ??= { value: enter(i + 1) }
+        return entered.value
+      }
+      const returned = runners[i]!(next)
+      if (returned !== result && isThenable(returned)) {
+        // The delivery's own promise decides the outcome: a runner's rejection is observed here and dropped.
+        Promise.resolve(returned).catch(() => undefined)
+      }
+      return returned
+    }
+    try {
+      enter(0)
+    } catch (error) {
+      warn(error)
+    }
+    if (result === undefined) {
+      warn(undefined)
+    }
+    return result ?? deliver()
   }
 
   // A `wrap` runner threw (`error`), or returned without calling its function (`undefined`): logged once per engine.
@@ -1670,6 +1699,21 @@ export class KafkaListenerContainer {
       log.warn('A Kafka handle subscriber wrap runner did not call its function: the record was delivered without it')
     } else {
       log.warn({ err: errorView(error, config.errorDetail) }, 'A Kafka handle subscriber wrap runner threw')
+    }
+  }
+
+  // The instance's `wrap` threw (`error`), or returned without calling its function (`undefined`): logged once per
+  // engine.
+  #warnWrap(error: unknown): void {
+    if (this.#wrapWarned) {
+      return
+    }
+    this.#wrapWarned = true
+    const { log, config } = this.#runtime
+    if (error === undefined) {
+      log.warn('The Kafka instance wrap did not call its function: the record was delivered without it')
+    } else {
+      log.warn({ err: errorView(error, config.errorDetail) }, 'The Kafka instance wrap threw')
     }
   }
 

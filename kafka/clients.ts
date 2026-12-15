@@ -31,6 +31,7 @@ import {
   type TopicSpec,
 } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
+import { KafkaClientOwner } from './observability/observability.js'
 
 /** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
@@ -174,12 +175,14 @@ export function sendFailure(error: unknown): string {
  * place the vendor generics are pinned.
  */
 export const defaultKafkaClients: KafkaClients = {
-  createProducer(config: ResolvedKafkaConfig): ProducerClient {
-    return new Producer(producerOptions(config) as never) as unknown as ProducerClient
+  createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient {
+    const options = { ...producerOptions(config), context: new KafkaClientOwner(instance) }
+    return new Producer(options as never) as unknown as ProducerClient
   },
 
-  createConsumer(config: ResolvedKafkaConfig, groupId: string): ConsumerClient {
-    const consumer = new Consumer(consumerOptions(config, groupId) as never)
+  createConsumer(config: ResolvedKafkaConfig, groupId: string, instance: string): ConsumerClient {
+    const options = { ...consumerOptions(config, groupId), context: new KafkaClientOwner(instance, groupId) }
+    const consumer = new Consumer(options as never)
 
     return {
       async consume(options): Promise<ConsumerStream> {
@@ -227,8 +230,8 @@ export const defaultKafkaClients: KafkaClients = {
     }
   },
 
-  createAdmin(config: ResolvedKafkaConfig): AdminClient {
-    const admin = new Admin(connectionOptions(config))
+  createAdmin(config: ResolvedKafkaConfig, instance: string): AdminClient {
+    const admin = new Admin({ ...connectionOptions(config), context: new KafkaClientOwner(instance) })
 
     return {
       async createTopics(topics: TopicSpec[]): Promise<void> {

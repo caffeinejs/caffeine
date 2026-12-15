@@ -16,6 +16,7 @@ import {
   KAFKA_CHANNELS,
   type KafkaDeliveryRunner,
   type KafkaHandleContext,
+  type KafkaRecordEvent,
   type KafkaSendContext,
 } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
@@ -74,6 +75,17 @@ class RetryConsumer {
 
 let trThrown: unknown[] = []
 
+// One listener of three records a batch.
+@KafkaHandler()
+@Profile('tr-batch')
+class BatchConsumer {
+  @KafkaListener({ topic: 'tr-batch', groupId: 'tr-bg', batch: 3 })
+  on(): void {
+    trSeen.push(correlation.getStore())
+    trStarted.resolve()
+  }
+}
+
 @KafkaHandler()
 @Profile('tr-throw')
 class ThrowingConsumer {
@@ -107,7 +119,11 @@ function subscribe<C extends object>(
   unsubscribes.push(() => channel.unsubscribe(handlers as TracingChannelSubscribers<C>))
 }
 
-async function boot(profile: string, configure: (k: KafkaBuilder) => KafkaBuilder = k => k) {
+async function boot(
+  profile: string,
+  configure: (k: KafkaBuilder) => KafkaBuilder = k => k,
+  seed?: (broker: FakeBroker) => void,
+) {
   trCalls = 0
   trSeen = []
   trSend = false
@@ -115,6 +131,7 @@ async function boot(profile: string, configure: (k: KafkaBuilder) => KafkaBuilde
   trHeld = Promise.resolve()
   trThrown = []
   const broker = new FakeBroker()
+  seed?.(broker)
   const rec = new RecordingLogger()
   const app = createApplication({ profiles: [profile], logger: rec }).install(
     KafkaWithClients(broker.clients(), k => configure(k.brokers('b'))),
@@ -131,6 +148,8 @@ async function boot(profile: string, configure: (k: KafkaBuilder) => KafkaBuilde
 function flush(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
+
+type Wrapper = Parameters<KafkaBuilder['wrap']>[0]
 
 const committedOffsets = (broker: FakeBroker, topic: string) =>
   broker.committed.filter(m => m.topic === topic).map(m => m.offset)
@@ -429,5 +448,176 @@ describe('handle channel', () => {
     expect(error).toBe(trThrown[0])
     expect(ended).toHaveLength(1)
     expect(ended[0]!.error).toBe(trThrown[0])
+  })
+})
+
+describe('builder wrap', () => {
+  it('runs the listener and its sends inside the context the wrap enters, with no handle subscriber', async () => {
+    const wrapper: Wrapper = (event, fn) => correlation.run(`id-${event.offset}`, fn)
+    const sendStores: Array<string | undefined> = []
+    subscribe(sendChannel, { start: () => sendStores.push(correlation.getStore()) })
+    const { broker } = await boot('tr-basic', k => k.wrap(wrapper))
+    trSend = true
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    await broker.committedOn('tr-basic', 1)
+
+    expect(trSeen).toEqual(['id-0'])
+    expect(sendStores).toEqual(['id-0'])
+    expect(correlation.getStore()).toBe(undefined)
+  })
+
+  it('hands the wrap the record event, with the record not enumerable', async () => {
+    let event: KafkaRecordEvent | undefined
+    const wrapper: Wrapper = (received, fn) => {
+      event = received
+      return fn()
+    }
+    const { broker } = await boot('tr-basic', k => k.wrap(wrapper))
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    await broker.committedOn('tr-basic', 1)
+
+    expect(event!.instance).toBe('default')
+    expect(event!.groupId).toBe('tr-g')
+    expect(event!.topic).toBe('tr-basic')
+    expect(event!.partition).toBe(0)
+    expect(event!.offset).toBe(0n)
+    expect(event!.records).toHaveLength(1)
+    expect(event!.records[0]).toBe(event!.record)
+    expect(Object.keys(event!)).toEqual(['instance', 'groupId', 'topic', 'partition', 'offset'])
+  })
+
+  it('hands the wrap the same enumerable keys when a handle subscriber is present', async () => {
+    let event: KafkaRecordEvent | undefined
+    const wrapper: Wrapper = (received, fn) => {
+      event = received
+      return fn()
+    }
+    subscribe(handleChannel, { start: () => undefined })
+    const { broker } = await boot('tr-basic', k => k.wrap(wrapper))
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    await broker.committedOn('tr-basic', 1)
+
+    expect(Object.keys(event!)).toEqual(['instance', 'groupId', 'topic', 'partition', 'offset'])
+  })
+
+  it('runs inside the runners of handle subscribers', async () => {
+    const outer = new AsyncLocalStorage<string>()
+    const outerSeen: Array<string | undefined> = []
+    const wrapper: Wrapper = (_event, fn) => {
+      outerSeen.push(outer.getStore())
+      return correlation.run('app', fn)
+    }
+    subscribe(handleChannel, { start: ctx => ctx.wrap(fn => outer.run('span', fn)) })
+    const { broker } = await boot('tr-basic', k => k.wrap(wrapper))
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    await broker.committedOn('tr-basic', 1)
+
+    expect(outerSeen).toEqual(['span'])
+    expect(trSeen).toEqual(['app'])
+  })
+
+  it("still runs the wrap when a handle subscriber's runner throws, and reports each once", async () => {
+    const wrapper: Wrapper = (_event, fn) => correlation.run('app', fn)
+    subscribe(handleChannel, {
+      start: ctx =>
+        ctx.wrap(() => {
+          throw new ErrRunner('subscriber')
+        }),
+    })
+    const { broker, warns } = await boot('tr-basic', k => k.wrap(wrapper))
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    await broker.committedOn('tr-basic', 1)
+
+    expect(trSeen).toEqual(['app'])
+    expect(trCalls).toBe(1)
+    expect(warns()).toHaveLength(1)
+  })
+
+  it('reports a faulty wrap once, also after a faulty subscriber runner was reported', async () => {
+    const wrapper: Wrapper = () => undefined as never
+    subscribe(handleChannel, {
+      start: ctx =>
+        ctx.wrap(() => {
+          throw new ErrRunner('subscriber')
+        }),
+    })
+    const { broker, warns } = await boot('tr-basic', k => k.wrap(wrapper))
+
+    broker.produce({ topic: 'tr-basic', value: 'r0' })
+    broker.produce({ topic: 'tr-basic', value: 'r1' })
+    await broker.committedOn('tr-basic', 2)
+
+    expect(trCalls).toBe(2)
+    expect(committedOffsets(broker, 'tr-basic')).toEqual([0n, 1n])
+    expect(warns()).toHaveLength(2)
+  })
+
+  const misbehavingWraps: Array<{ name: string; wrapper: Wrapper; logged: Record<string, unknown> }> = [
+    {
+      name: 'throws synchronously',
+      wrapper: (() => {
+        throw new ErrRunner('before')
+      }) as never,
+      logged: { err: { type: 'ErrRunner', message: 'before' } },
+    },
+    { name: 'returns without calling fn', wrapper: (() => undefined) as never, logged: {} },
+    {
+      name: 'is async and rejects before calling fn',
+      wrapper: (async () => {
+        throw new ErrRunner('async before')
+      }) as never,
+      logged: {},
+    },
+  ]
+
+  it.each(misbehavingWraps)('delivers the record exactly once when the wrap $name', async ({ wrapper, logged }) => {
+    const rejections: unknown[] = []
+    const onRejection = (reason: unknown): void => {
+      rejections.push(reason)
+    }
+    process.on('unhandledRejection', onRejection)
+    try {
+      const booted = await boot('tr-basic', k => k.wrap(wrapper))
+
+      booted.broker.produce({ topic: 'tr-basic', value: 'r0' })
+      await booted.broker.committedOn('tr-basic', 1)
+      await flush()
+      await flush()
+
+      expect(trCalls).toBe(1)
+      expect(committedOffsets(booted.broker, 'tr-basic')).toEqual([0n])
+      expect(rejections).toEqual([])
+      expect(booted.warns().map(record => record.fields)).toEqual([logged])
+    } finally {
+      process.off('unhandledRejection', onRejection)
+    }
+  })
+
+  it('runs one batch inside the wrap once, with every record of the batch', async () => {
+    const events: KafkaRecordEvent[] = []
+    const wrapper: Wrapper = (event, fn) => {
+      events.push(event)
+      return correlation.run('batch', fn)
+    }
+    await boot(
+      'tr-batch',
+      k => k.wrap(wrapper),
+      broker => {
+        for (const value of ['b0', 'b1', 'b2']) {
+          broker.produce({ topic: 'tr-batch', value })
+        }
+      },
+    )
+
+    await trStarted.promise
+
+    expect(events).toHaveLength(1)
+    expect(events[0]!.records.map(record => record.value)).toEqual(['b0', 'b1', 'b2'])
+    expect(trSeen).toEqual(['batch'])
   })
 })

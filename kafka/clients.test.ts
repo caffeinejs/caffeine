@@ -1,5 +1,6 @@
 import { Console } from 'node:console'
 import { generateKeyPairSync } from 'node:crypto'
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { PassThrough, type Readable } from 'node:stream'
 import { createSecureContext } from 'node:tls'
@@ -12,6 +13,7 @@ import {
   Admin,
   AuthenticationError,
   Consumer,
+  instancesChannel,
   MessagesStream,
   MultipleErrors,
   NetworkError,
@@ -34,6 +36,7 @@ import {
 } from './clients.js'
 import { type KafkaSettings, resolveConfig } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
+import { KafkaClientOwner } from './observability/observability.js'
 
 const PASSWORD = 'clients-test-password'
 const PASSPHRASE = 'clients-test-passphrase'
@@ -69,7 +72,7 @@ const consumeWith = async (autocommit: boolean | number) => {
     .spyOn(Consumer.prototype, 'consume')
     .mockImplementation(((_options: unknown, callback: (error: null, stream: object) => void) =>
       callback(null, {})) as never)
-  const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+  const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
   try {
     await client.consume({ topics: ['t'], autocommit, fallbackMode: 'earliest' })
   } finally {
@@ -100,7 +103,7 @@ describe('defaultKafkaClients consumer', () => {
 
   it('starts the library lag monitoring on the topics, with a whole-millisecond interval rounded up', () => {
     const start = vi.spyOn(Consumer.prototype, 'startLagMonitoring').mockReturnValue(undefined)
-    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
 
     client.startLagMonitoring?.(['t'], 100.5 * Millisecond)
 
@@ -110,7 +113,7 @@ describe('defaultKafkaClients consumer', () => {
 
   it('maps heartbeat to the library heartbeat end, with the group id and the payload as detail', () => {
     const on = vi.spyOn(Consumer.prototype, 'on')
-    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
     const seen: unknown[] = []
 
     client.on?.('heartbeat', payload => seen.push(payload))
@@ -134,7 +137,7 @@ describe('defaultKafkaClients consumer', () => {
     const refused = new NetworkError('Connection to 127.0.0.1:9092 failed.')
     vi.spyOn(Consumer.prototype, 'consume').mockImplementation(((_options: unknown, callback: (error: Error) => void) =>
       callback(refused)) as never)
-    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
 
     try {
       await expect(client.consume({ topics: ['t'], fallbackMode: 'earliest' })).rejects.toBe(refused)
@@ -158,7 +161,7 @@ describe('defaultKafkaClients consumer', () => {
       callback(null, stream)
       return undefined
     } as never)
-    const client = defaultKafkaClients.createConsumer(config, 'clients-test')
+    const client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
 
     const stream = (await client.consume({ topics: ['t'], fallbackMode: 'earliest' })) as unknown as Readable
     if (!stream.closed) {
@@ -174,6 +177,35 @@ describe('client options', () => {
     sasl: { mechanism: 'SCRAM-SHA-256', username: 'u', password: PASSWORD },
     tls: { ca: 'ca-text' },
     clientId: 'svc',
+  })
+
+  it('tags the producer, each consumer and the admin client with their instance, and a consumer with its group', async () => {
+    const created: Array<{ type: string; instance: { context: unknown } }> = []
+    const collect = (event: unknown): void => {
+      created.push(event as (typeof created)[number])
+    }
+    subscribe(instancesChannel.name, collect)
+    try {
+      const producer = defaultKafkaClients.createProducer(config, 'orders')
+      const consumer = defaultKafkaClients.createConsumer(config, 'g1', 'orders')
+      const admin = defaultKafkaClients.createAdmin!(config, 'orders')
+      await producer.close(true)
+      await consumer.close(true)
+      await admin.close()
+    } finally {
+      unsubscribe(instancesChannel.name, collect)
+    }
+
+    const owners = (['producer', 'consumer', 'admin'] as const).map(type => {
+      const events = created.filter(event => event.type === type)
+      expect(events).toHaveLength(1)
+      return events[0]!.instance.context
+    })
+    for (const owner of owners) {
+      expect(owner).toBeInstanceOf(KafkaClientOwner)
+    }
+    expect(owners.map(owner => (owner as KafkaClientOwner).instance)).toEqual(['orders', 'orders', 'orders'])
+    expect(owners.map(owner => (owner as KafkaClientOwner).groupId)).toEqual([undefined, 'g1', undefined])
   })
 
   it('shares one connection shape across producer, consumer and admin', () => {
@@ -288,7 +320,7 @@ describe('client options', () => {
     'prints no secret from the producer the template exposes, even with console.dir, given %s',
     async (_name, tls, secrets) => {
       const keyed = resolve({ sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD }, tls })
-      const producer = defaultKafkaClients.createProducer(keyed)
+      const producer = defaultKafkaClients.createProducer(keyed, 'default')
       try {
         for (const printed of [dir(producer), inspect(producer, { depth: Infinity, showHidden: true })]) {
           expect(printed).not.toContain(PASSWORD)
@@ -378,7 +410,7 @@ describe('defaultKafkaClients admin', () => {
   const withAdmin = async (
     run: (admin: ReturnType<NonNullable<typeof defaultKafkaClients.createAdmin>>) => unknown,
   ) => {
-    const admin = defaultKafkaClients.createAdmin!(config)
+    const admin = defaultKafkaClients.createAdmin!(config, 'default')
     try {
       return await run(admin)
     } finally {

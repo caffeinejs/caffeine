@@ -128,8 +128,8 @@ function clientsWithCloseError(broker: FakeBroker, closeError: () => Error | und
   const clients = broker.clients()
   return {
     ...clients,
-    createConsumer: (config, groupId) => {
-      const consumer = clients.createConsumer(config, groupId)
+    createConsumer: (config, groupId, instance) => {
+      const consumer = clients.createConsumer(config, groupId, instance)
       return {
         ...consumer,
         close: async force => {
@@ -261,8 +261,8 @@ describe('start and stop', () => {
       KafkaWithClients(
         {
           ...clients,
-          createConsumer: (config, groupId) => {
-            const consumer = clients.createConsumer(config, groupId)
+          createConsumer: (config, groupId, instance) => {
+            const consumer = clients.createConsumer(config, groupId, instance)
             return {
               ...consumer,
               consume: async options => {
@@ -608,8 +608,8 @@ describe('start and stop', () => {
       KafkaWithClients(
         {
           ...clients,
-          createConsumer: (config, groupId) => {
-            const consumer = clients.createConsumer(config, groupId)
+          createConsumer: (config, groupId, instance) => {
+            const consumer = clients.createConsumer(config, groupId, instance)
             return {
               ...consumer,
               consume: async options => {

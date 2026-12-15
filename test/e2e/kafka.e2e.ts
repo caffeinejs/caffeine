@@ -31,8 +31,14 @@ import {
 import { instrumentKafka } from '@caffeinejs/kafka/otel'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
-import { propagation } from '@opentelemetry/api'
+import { type Attributes, propagation } from '@opentelemetry/api'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import {
+  AggregationTemporality,
+  InMemoryMetricExporter,
+  MeterProvider,
+  PeriodicExportingMetricReader,
+} from '@opentelemetry/sdk-metrics'
 import { type ReadableSpan, TracerProvider } from '@opentelemetry/sdk-trace'
 import {
   Admin,
@@ -538,6 +544,27 @@ describe.skipIf(!up)('kafka', () => {
       handler: profile === 'kafka-delivery' ? delivery.container.get(DeliveryConsumer) : undefined,
       engine: delivery.container.get(KafkaListenerContainer),
     }
+  }
+
+  // Records the client metrics of every Kafka instance in the process until the test finishes. Returns a function that
+  // reads the points of metric `name` whose consumer group is `group`.
+  function clientMetrics({ onTestFinished }: TestContext) {
+    const reader = new PeriodicExportingMetricReader({
+      exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
+      exportIntervalMillis: 3_600_000,
+    })
+    const meterProvider = new MeterProvider({ readers: [reader] })
+    const stop = instrumentKafka({ meterProvider })
+    onTestFinished(async () => {
+      stop()
+      await meterProvider.shutdown()
+    })
+    return async (name: string, group: string): Promise<Array<{ attributes: Attributes; value: unknown }>> =>
+      (await reader.collect()).resourceMetrics.scopeMetrics
+        .flatMap(scope => scope.metrics)
+        .filter(metric => metric.descriptor.name === name)
+        .flatMap(metric => metric.dataPoints as Array<{ attributes: Attributes; value: unknown }>)
+        .filter(point => point.attributes['messaging.consumer.group.name'] === group)
   }
 
   it('writes what KafkaTemplate sends with its key, value and headers', async ({ onTestFinished, signal }) => {
@@ -1264,7 +1291,34 @@ describe.skipIf(!up)('kafka', () => {
   })
 
   describe('observability', () => {
-    it('carries trace context from produce to consume', async context => {
+    it('records commits, fetches, a join and broker connects for their instance and group', async context => {
+      const group = `caffeine-e2e-client-${RUN}`
+      const points = clientMetrics(context)
+      const { app: delivery, handler } = await startDelivery(context, group)
+
+      await send(ROUNDTRIP, 'cm1')
+      await recorder.includes(handler!, ROUNDTRIP, 'cm1')
+      // The drain commits what was handled, and nothing is recorded after it.
+      await delivery.close()
+
+      const ok = (all: Awaited<ReturnType<typeof points>>, operation?: string) =>
+        all.filter(
+          point =>
+            !('error.type' in point.attributes) &&
+            (operation === undefined || point.attributes['messaging.operation.name'] === operation),
+        )
+      for (const recorded of [
+        ok(await points('messaging.client.operation.duration', group), 'commit'),
+        ok(await points('messaging.client.operation.duration', group), 'fetch'),
+        ok(await points('kafka.consumer.rebalance.duration', group)),
+        ok(await points('kafka.client.connects', group)),
+      ]) {
+        expect(recorded).toHaveLength(1)
+        expect(recorded[0]!.attributes['kafka.instance']).toBe('default')
+      }
+    })
+
+    it('carries trace context from produce to consume, and the cluster id on both spans', async context => {
       const processed = Promise.withResolvers<void>()
       const ended: ReadableSpan[] = []
       const tracerProvider = new TracerProvider({
@@ -1288,6 +1342,9 @@ describe.skipIf(!up)('kafka', () => {
         stop()
         propagation.disable()
       })
+      const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
+      context.onTestFinished(() => admin.close())
+      const { id: clusterID } = await admin.metadata({ topics: [] })
       await startDelivery(context, `caffeine-e2e-trace-${RUN}`, k => k, 'kafka-trace')
 
       await send(TRACE, 't1')
@@ -1299,6 +1356,9 @@ describe.skipIf(!up)('kafka', () => {
       expect(process).toHaveLength(1)
       expect(process[0]!.parentSpanContext?.spanId).toBe(sent[0]!.spanContext().spanId)
       expect(process[0]!.spanContext().traceId).toBe(sent[0]!.spanContext().traceId)
+      expect(typeof clusterID).toBe('string')
+      expect(sent[0]!.attributes['kafka.cluster.id']).toBe(clusterID)
+      expect(process[0]!.attributes['kafka.cluster.id']).toBe(clusterID)
     })
 
     it('reports lag', async context => {
@@ -1374,6 +1434,34 @@ describe.skipIf(!up)('kafka', () => {
         await expect.poll(readiness, { timeout: 60_000, interval: 100 }).toBe('down')
         await upBroker(context.signal)
         await expect.poll(readiness, { timeout: 60_000, interval: 100 }).toBe('up')
+      },
+    )
+
+    // It restarts the compose broker, which a custom KAFKA_BROKER may not be. It writes to RECOVER after the scenario
+    // that counts every record that topic holds.
+    it.skipIf(process.env.KAFKA_BROKER !== undefined)(
+      'counts the connections a consumer opens again after a broker restart',
+      async context => {
+        const group = `caffeine-e2e-reconnect-${RUN}`
+        const points = clientMetrics(context)
+        const { app: reconnecting } = await startDelivery(context, group, k => k, 'kafka-recover')
+        const handler = reconnecting.container.get(RecoverConsumer)
+        // Registered after the application's close, so it runs before it: the close needs the broker.
+        context.onTestFinished(() => upBroker(AbortSignal.timeout(60_000)))
+        // The connections that opened: a failed attempt alone is no reconnect.
+        const opened = async (): Promise<number> =>
+          (await points('kafka.client.connects', group))
+            .filter(point => !('error.type' in point.attributes))
+            .reduce((sum, point) => sum + (point.value as number), 0)
+
+        await send(RECOVER, 'rc1')
+        await recorder.includes(handler, RECOVER, 'rc1')
+        const before = await opened()
+        await restartBroker(context.signal)
+        await send(RECOVER, 'rc2')
+        await recorder.includes(handler, RECOVER, 'rc2')
+
+        expect(await opened()).toBeGreaterThan(before)
       },
     )
   })

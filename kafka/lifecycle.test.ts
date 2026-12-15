@@ -584,8 +584,8 @@ describe('each instance', () => {
     const base = broker.clients()
     const failing: KafkaClients = {
       ...base,
-      createConsumer: (config, groupId): ConsumerClient => ({
-        ...base.createConsumer(config, groupId),
+      createConsumer: (config, groupId, instance): ConsumerClient => ({
+        ...base.createConsumer(config, groupId, instance),
         close: () => Promise.reject(boom),
       }),
     }

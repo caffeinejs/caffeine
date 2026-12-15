@@ -30,7 +30,7 @@ import { KafkaListenerContainer } from './consumer/consumer.js'
 import { assertHandlersServed, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
-import type { KafkaErrorDetail, KafkaFailure } from './observability/observability.js'
+import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
@@ -83,6 +83,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #logger?: Logger | false
   #onFailure?: (failure: KafkaFailure) => void
   #onSendError?: (error: ErrKafkaSend) => void
+  #wrap?: <T>(event: KafkaRecordEvent, fn: () => T) => T
   #health = false
   #disconnectGrace?: Duration
 
@@ -359,6 +360,30 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
+   * Runs each record's, or each batch's, delivery of this instance inside a context, such as an `AsyncLocalStorage`
+   * store. `wrapper` enters the context, calls `fn` at once and returns what `fn` returns: it cannot await before
+   * `fn`. Everything the delivery starts runs inside it: the listeners, in-process retries and their backoffs, sends,
+   * retry-topic forwards, the recoverer and the dead-letter publish. Reading the record runs outside, and so does
+   * committing it, but for an `ack()` of a listener of single records under `ackMode: 'auto'`, which commits at once.
+   * It runs inside the runners of `handle` channel subscribers, so an active span is visible to it. A later call
+   * replaces an earlier one.
+   *
+   * For a batch, `event.record` is the first record only: what it says, such as a tenant in a header, may be wrong for
+   * the others, which are in `event.records`.
+   *
+   * The record is delivered once whatever `wrapper` does. When it throws before it calls `fn`, or never calls it, the
+   * delivery runs outside the context. The instance logs a wrapper that throws or never calls `fn`, once.
+   *
+   * @example
+   * const origin = new AsyncLocalStorage<string>()
+   * k.wrap((event, fn) => origin.run(`${event.topic}/${event.partition}`, fn))
+   */
+  wrap(wrapper: <T>(event: KafkaRecordEvent, fn: () => T) => T): this {
+    this.#wrap = wrapper
+    return this
+  }
+
+  /**
    * Adds this instance's consumers to the application's readiness check. Off by default.
    *
    * Readiness only, never liveness: restarting the process does not bring a broker back. Each instance decides for
@@ -517,6 +542,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         onFailure: this.#onFailure,
         disconnectGrace: this.#disconnectGrace,
         onSendError: this.#onSendError,
+        wrap: this.#wrap,
       },
       { serializers: defaultSerializers, deserializers: defaultDeserializers },
     )
