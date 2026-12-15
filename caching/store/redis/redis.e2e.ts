@@ -279,7 +279,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       expect(sent.length).toBeGreaterThan(0)
       expect(sent.filter(item => FORBIDDEN.includes(item.command))).toEqual([])
       // Each of these was handed one key, never a list of them, so nothing the store sent could cross a slot.
-      expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'hmGet', 'hSetEx', 'set']))
+      expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'set']))
       expect(sent.filter(item => typeof item.key !== 'string')).toEqual([])
     })
   })

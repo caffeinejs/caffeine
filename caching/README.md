@@ -389,8 +389,7 @@ is what lets a pre-built `LRUCache` you construct be recognised as one.
 
 ### `RedisHTTPCacheStore`
 
-For Redis 8.0 or later, or Valkey 9.0 or later: entries are written with `HSETEX`, and an older server rejects
-every write, which shows as a store failure in the log and a cache that never fills. Needs `@redis/client`, an
+For Redis 7.2 or later, the oldest version `@redis/client` supports, or Valkey 8 or later. Needs `@redis/client`, an
 optional peer that is loaded only when you import this path.
 
 ```ts
@@ -405,7 +404,7 @@ const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 
 - The client is yours. The store never connects, closes or reconnects it. A client from `createClient()` and
   one from `createCluster()` both fit.
-- An entry is one hash, with the payload stored as the bytes it was given. A tag is a marker: a random value under a
+- An entry is one string: its metadata, then the payload as the bytes it was given. A tag is a marker: a random value under a
   key of its own, which an eviction replaces. A read is one round trip: the entry and the markers of the
   request's tags go out together. It is two when the entry carries a tag the request does not name. A write is one when it has no tags or every tag has a marker, and two when one is new: that marker is
   created first. An eviction is one.
@@ -425,8 +424,8 @@ const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 - `prefix` is put in front of every key as given, with no separator of the store's own: `''` puts nothing in
   front. It may not contain `{` or `}`: `ErrRedisCache`. A tag may, since no command names two keys: a brace only
   picks the cluster slot of that tag's marker.
-- Do not share a `prefix` with an older version of the store, which kept a counter under each tag: its evictions
-  fail on a marker.
+- Give it a `prefix` that no older version of the store used. Those kept each entry in a hash, which this one cannot read,
+  and some kept a counter under each tag, so their evictions fail on a marker.
 
 ### `KeyvHTTPCacheStore`
 

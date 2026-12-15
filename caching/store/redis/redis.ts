@@ -26,11 +26,6 @@ export class ErrRedisCache extends Error {
 
 const DEFAULT_PREFIX = 'caffeine:cache:'
 
-// p the payload, as the bytes it was given · m everything else about the entry, as JSON. Both are written on
-// every put: HSETEX leaves a field it does not name in place, so an entry made of a fixed set of fields can
-// never inherit one from the entry it replaces.
-const FIELDS = ['p', 'm']
-
 type BufferMapping = { [RESP_TYPES.BLOB_STRING]: typeof Buffer }
 
 // One view whose bulk replies are Buffers, so a payload comes back as the bytes that went in.
@@ -39,16 +34,10 @@ const BUFFER_MAPPING: BufferMapping = { [RESP_TYPES.BLOB_STRING]: Buffer }
 /** The commands {@link RedisHTTPCacheStore} sends. Every one of them names a single key. */
 export interface RedisHTTPCacheCommands {
   get(key: string): Promise<unknown>
-  hmGet(key: string, fields: string[]): Promise<unknown>
-  hSetEx(
-    key: string,
-    fields: Record<string, string | Buffer>,
-    options: { expiration: { type: 'PX'; value: number } },
-  ): Promise<unknown>
   /** Answers `null` when `condition` is `NX` and the key exists. */
   set(
     key: string,
-    value: string,
+    value: string | Buffer,
     options?: { expiration?: { type: 'PX'; value: number }; condition?: 'NX' },
   ): Promise<unknown>
 }
@@ -107,9 +96,7 @@ interface HTTPMeta {
  * The client is the caller's, from `createClient()` or `createCluster()`: it is expected connected, and this
  * store never connects, closes, or reconnects it.
  *
- * Needs Redis 8.0 or Valkey 9.0: an entry is written with `HSETEX`, and an older server rejects every write.
- *
- * An entry is one hash, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
+ * An entry is one string, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
  * each of its tags had when its versions were read, and reads as absent once one of them has changed.
  * `evictByTag` is one `SET` per tag, whatever the tags cover; the entry itself goes when it is next overwritten
  * or expires. No command names more than one key, and nothing walks the keyspace, so a cluster client needs
@@ -120,7 +107,8 @@ interface HTTPMeta {
  * A `put` writes one for a tag that had none when its version was read, and stores nothing when another call wrote one
  * first. An eviction in between is missed only when its marker is gone again by then.
  *
- * Versions of this store that kept counters cannot evict under a marker: give it a `prefix` they do not use.
+ * Give it a `prefix` that no earlier version of this store used: it cannot read the hashes they kept entries in, and those
+ * that kept a counter under each tag cannot evict under its markers.
  *
  * @throws ErrRedisCache When `prefix` holds a brace, or `tagTtl` is not a non-negative duration.
  */
@@ -155,19 +143,20 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
     const named = options?.tags ?? []
     const commands = this.#commands(options?.signal)
-    const [fields, ...markers] = await Promise.all([
-      commands.hmGet(this.#entryKey(key), FIELDS),
+    const [value, ...markers] = await Promise.all([
+      commands.get(this.#entryKey(key)),
       ...named.map(tag => commands.get(this.#tagKey(tag))),
     ])
     const versions: HTTPCacheTagVersions = new Map(named.map((tag, i) => [tag, text(markers[i])]))
 
-    const [payload, meta] = fields as (Buffer | null)[]
-    if (payload === null || payload === undefined || meta === null || meta === undefined) {
+    if (value === null || value === undefined) {
       return { versions }
     }
 
-    const parsed = JSON.parse(meta.toString()) as HTTPMeta
-    const recorded = parsed.g
+    const stored = typeof value === 'string' ? Buffer.from(value) : (value as Buffer)
+    const metaEnd = stored.indexOf('\n')
+    const meta = JSON.parse(stored.toString('utf8', 0, metaEnd)) as HTTPMeta
+    const recorded = meta.g
     if (recorded !== undefined) {
       let current = versions
       const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
@@ -183,7 +172,7 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
       }
     }
 
-    return { entry: decodeEntry(payload, parsed), versions }
+    return { entry: decodeEntry(stored.subarray(metaEnd + 1), meta), versions }
   }
 
   async put(key: string, entry: HTTPCacheEntry, options: HTTPCachePutOptions): Promise<void> {
@@ -205,13 +194,7 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
       }
     }
 
-    // Both fields on every put: HSETEX leaves a field it does not name in place, so an entry made of a fixed set
-    // of fields can never inherit one from the entry it replaces.
-    await commands.hSetEx(
-      this.#entryKey(key),
-      { p: payloadOf(entry), m: JSON.stringify(httpMetaOf(entry, markers)) },
-      { expiration: { type: 'PX', value: ms } },
-    )
+    await commands.set(this.#entryKey(key), encodeEntry(entry, markers), { expiration: { type: 'PX', value: ms } })
   }
 
   async evictByTag(tags: string | readonly string[], options?: HTTPCacheCallOptions): Promise<void> {
@@ -315,10 +298,13 @@ function httpMetaOf(entry: HTTPCacheEntry, markers: Record<string, string> | und
   }
 }
 
-// The bytes as a `Buffer` over the same memory, which is what the client sends as a bulk string.
-function payloadOf(entry: HTTPCacheEntry): string | Buffer {
+// The metadata as one line of JSON, then the payload as it is. `JSON.stringify` escapes every newline it is given, so
+// the first one always ends the metadata.
+function encodeEntry(entry: HTTPCacheEntry, markers: Record<string, string> | undefined): string | Buffer {
+  const meta = `${JSON.stringify(httpMetaOf(entry, markers))}\n`
   const payload = entry.payload
-  return typeof payload === 'string' ? payload : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)
+
+  return typeof payload === 'string' ? meta + payload : Buffer.concat([Buffer.from(meta), payload])
 }
 
 function decodeEntry(payload: Buffer, meta: HTTPMeta): HTTPCacheEntry {

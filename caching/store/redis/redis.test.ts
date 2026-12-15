@@ -20,19 +20,15 @@ interface SentCommand {
 }
 
 /**
- * The four commands `RedisHTTPCacheStore` sends, over two maps, shaped like a single-server client (a view with
+ * The two commands `RedisHTTPCacheStore` sends, over one map, shaped like a single-server client (a view with
  * `withAbortSignal`) or like a cluster client (without it). Records every command with the signal it was bound
  * to and the batch it was issued in. `hold()` makes the server stop answering, as a paused one would; a held
  * command settles only through its signal. Like a node-redis client, it answers bulk replies as Buffers only to
  * a view made with the Buffer type mapping, and as text otherwise. Faithful to a server for these commands and
  * nothing else.
  */
-function fakeHTTPServer(
-  shape: 'client' | 'cluster' = 'client',
-  markerAs: (value: string) => unknown = v => Buffer.from(v),
-) {
-  const strings = new Map<string, { value: string; expiresAt: number | undefined }>()
-  const hashes = new Map<string, Map<string, { value: Buffer; expiresAt: number }>>()
+function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value: Buffer) => unknown = value => value) {
+  const strings = new Map<string, { value: Buffer; expiresAt: number | undefined }>()
   const sent: SentCommand[] = []
   const withCommandOptions = vi.fn()
   let settled = 0
@@ -63,32 +59,7 @@ function fakeHTTPServer(
         run('get', key, () => {
           const value = live(key)
 
-          return value === undefined ? null : buffers ? markerAs(value) : value
-        }),
-      hmGet: (key, fields) =>
-        run('hmGet', key, () =>
-          fields.map(name => {
-            const field = hashes.get(key)?.get(name)
-
-            if (field === undefined || field.expiresAt <= Date.now()) {
-              return null
-            }
-
-            return buffers ? field.value : field.value.toString()
-          }),
-        ),
-      hSetEx: (key, fields, options) =>
-        run('hSetEx', key, () => {
-          const hash = hashes.get(key) ?? new Map<string, { value: Buffer; expiresAt: number }>()
-          hashes.set(key, hash)
-          for (const [name, value] of Object.entries(fields)) {
-            hash.set(name, {
-              value: Buffer.isBuffer(value) ? value : Buffer.from(value),
-              expiresAt: Date.now() + options.expiration.value,
-            })
-          }
-
-          return 1
+          return value === undefined ? null : buffers ? replyAs(value) : value.toString()
         }),
       set: (key, value, options) =>
         run('set', key, () => {
@@ -97,7 +68,7 @@ function fakeHTTPServer(
           }
 
           strings.set(key, {
-            value,
+            value: Buffer.isBuffer(value) ? value : Buffer.from(value),
             expiresAt: options?.expiration === undefined ? undefined : Date.now() + options.expiration.value,
           })
 
@@ -106,7 +77,7 @@ function fakeHTTPServer(
     }
   }
 
-  function live(key: string): string | undefined {
+  function live(key: string): Buffer | undefined {
     const record = strings.get(key)
 
     return record === undefined || (record.expiresAt !== undefined && record.expiresAt <= Date.now())
@@ -151,6 +122,14 @@ function fakeHTTPServer(
   }
 }
 
+/** What was sent in one batch, sorted: the commands of a batch go out together, so their order says nothing. */
+function sentIn(sent: SentCommand[], batch: number): string[] {
+  return sent
+    .filter(item => item.batch === batch)
+    .map(item => `${item.command} ${item.key}`)
+    .sort()
+}
+
 const httpEntry = { payload: 'v', statusCode: 200, headers: {} }
 
 describeHTTPCacheStoreContract(
@@ -175,14 +154,11 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
 
     expect((await store.get('k', { tags: ['pets', 'all'] })).entry?.payload).toBe('v')
 
-    expect(sent.map(item => [item.command, item.batch])).toEqual([
-      ['hmGet', 0],
-      ['get', 0],
-      ['get', 0],
-    ])
+    expect(sent).toHaveLength(3)
+    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:k', 'get caffeine:cache:t:all', 'get caffeine:cache:t:pets'])
   })
 
-  it('reads a tag the read left out in a second batch, and an untagged entry with HMGET alone', async () => {
+  it('reads a tag the read left out in a second batch, and nothing more for an untagged entry', async () => {
     const server = fakeHTTPServer()
     const { sent } = server
     const store = new RedisHTTPCacheStore(server.client)
@@ -191,19 +167,18 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     server.reset()
 
     expect((await store.get('tagged', { tags: ['pets'] })).entry?.payload).toBe('v')
-    expect(sent.map(item => [item.command, item.batch])).toEqual([
-      ['hmGet', 0],
-      ['get', 0],
-      ['get', 2],
-    ])
+    expect(sent).toHaveLength(3)
+    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:tagged', 'get caffeine:cache:t:pets'])
+    expect(sentIn(sent, 2)).toEqual(['get caffeine:cache:t:all'])
 
     server.reset()
     expect((await store.get('plain', { tags: ['pets'] })).entry?.payload).toBe('v')
-    expect(sent.map(item => item.command)).toEqual(['hmGet', 'get'])
+    expect(sent).toHaveLength(2)
+    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:plain', 'get caffeine:cache:t:pets'])
 
     server.reset()
     expect((await store.get('plain')).entry?.payload).toBe('v')
-    expect(sent.map(item => item.command)).toEqual(['hmGet'])
+    expect(sent.map(item => item.key)).toEqual(['caffeine:cache:e:plain'])
   })
 
   it('writes alone under known versions, after one batch of SETs for new tags, and evicts with one batch of SETs', async () => {
@@ -215,7 +190,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
 
     server.reset()
     await store.put('k', httpEntry, { ttl: 60 * Second, tags: known })
-    expect(sent.map(item => item.command)).toEqual(['hSetEx'])
+    expect(sent.map(item => [item.command, item.key])).toEqual([['set', 'caffeine:cache:e:k']])
 
     server.reset()
     await store.put('k', httpEntry, {
@@ -226,9 +201,9 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
         ['f', undefined],
       ]),
     })
-    expect(sent.map(item => item.command)).toEqual(['set', 'set', 'set', 'hSetEx'])
-    expect(sent.slice(0, 3).map(item => item.batch)).toEqual([0, 0, 0])
-    expect(sent[3].batch).toBe(3)
+    expect(sent).toHaveLength(4)
+    expect(sentIn(sent, 0)).toEqual(['set caffeine:cache:t:d', 'set caffeine:cache:t:e', 'set caffeine:cache:t:f'])
+    expect(sentIn(sent, 3)).toEqual(['set caffeine:cache:e:k'])
 
     server.reset()
     await store.evictByTag(['a', 'b', 'c'])
@@ -295,9 +270,24 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     expect(() => new RedisHTTPCacheStore(client, { prefix: 'app:{x}:' })).toThrow(ErrRedisCache)
   })
 
+  // The store keeps an entry's metadata and its payload in one value: neither may run into the other.
+  it.each([
+    ['empty text', ''],
+    ['text', '\nv\n'],
+    ['bytes', Buffer.from([0x0a, 0xff, 0x0a])],
+  ])('keeps a payload and a tag that hold newlines apart, for a payload of %s', async (_name, payload) => {
+    const store = new RedisHTTPCacheStore(fakeHTTPServer().client)
+    await store.put('k', { ...httpEntry, payload }, { ttl: 60 * Second, tags: await versionsOf(store, 'a\nb') })
+
+    expect((await store.get('k')).entry).toEqual({ ...httpEntry, payload })
+
+    await store.evictByTag('a\nb')
+    expect((await store.get('k')).entry).toBeUndefined()
+  })
+
   // The interface is structural: a client whose view hands the marker back as text must evict just the same.
   it('compares markers when the client hands them back as text', async () => {
-    const store = new RedisHTTPCacheStore(fakeHTTPServer('client', value => value).client)
+    const store = new RedisHTTPCacheStore(fakeHTTPServer('client', value => value.toString()).client)
 
     await store.evictByTag('pets')
     await store.put('k', httpEntry, { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
@@ -337,7 +327,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     await store.get('k', { tags: ['pets'] })
     await store.get('k')
 
-    expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'hmGet']))
+    expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get']))
   })
 
   // Two responses that read a tag before it had a marker compete to create it: one stores, the other leaves its entry out.
@@ -351,7 +341,9 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
       store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
     ])
 
-    expect(server.sent.filter(item => item.command === 'hSetEx')).toHaveLength(1)
+    expect(server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeine:cache:e:'))).toHaveLength(
+      1,
+    )
     const stored = [(await store.get('a')).entry, (await store.get('b')).entry].filter(entry => entry !== undefined)
     expect(stored).toHaveLength(1)
   })
@@ -505,10 +497,10 @@ describe('RedisHTTPCacheStore and a signal', () => {
     const slower: (() => void)[] = []
     const view: RedisHTTPCacheView = {
       ...fakeHTTPServer().client.withTypeMapping({} as never),
-      get: () => new Promise((_resolve, reject) => slower.push(() => reject(down))),
-      hmGet: async () => {
-        throw down
-      },
+      get: key =>
+        key.startsWith('caffeine:cache:e:')
+          ? Promise.reject(down)
+          : new Promise((_resolve, reject) => slower.push(() => reject(down))),
     }
     const store = new RedisHTTPCacheStore({ withTypeMapping: () => view, withCommandOptions: () => view })
     const unhandled = vi.fn()
