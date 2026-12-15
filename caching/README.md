@@ -472,7 +472,8 @@ app.use(HTTPCaching(b => b.store(kHTTPCacheStore)))
 Both backends live behind the one `store/keyv` path — cache-manager's own `stores` are `Keyv`s, so there is
 nothing separate to import for it. Each is an optional peer: bring whichever one your application already uses,
 and neither is installed for you. The ranges are `cache-manager@^7` and `keyv@^5`, which is what the store's ttl
-handling is written against.
+handling is written against. An adapter must be a release for Keyv 5 as well: the examples' `KeyvRedis` is
+`@keyv/redis@^5`, since `@keyv/redis` 6 requires Keyv 6.
 
 - The cache is yours. The store never creates, connects or disconnects it.
 - An entry is one JSON string, so any Keyv adapter — Redis, SQLite, a compression layer — round-trips it. A
