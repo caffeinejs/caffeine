@@ -61,11 +61,14 @@ export type KafkaAckMode = 'auto' | 'record' | 'manual'
  */
 export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
 
-/** The raw record handed to a deserialization-error handler (the value never deserialized). */
+/** A record whose key or value could not be deserialized, with the bytes of both. */
 export interface DeserializationErrorRecord {
   topic: string
   partition: number
   offset: bigint
+  /** The part that could not be deserialized. The value is not tried once the key failed. */
+  payloadType: 'key' | 'value'
+  rawKey?: Buffer
   rawValue?: Buffer
   headers?: Map<string, Buffer | undefined>
 }
@@ -292,8 +295,13 @@ export interface ProducerClient {
 /** A consumed-message stream: async-iterable with an explicit `close` (matches platformatic `MessagesStream`). */
 export interface ConsumerStream extends AsyncIterable<KafkaMessage> {
   close(): Promise<void>
-  /** Stops fetching further records; the container calls it when it starts to stop. Optional — fakes may omit it. */
+  /**
+   * Stops fetching further records; the container calls it when a group is paused and when it starts to stop. Optional —
+   * fakes may omit it.
+   */
   pause?(): void
+  /** Fetches again after a `pause()`. Optional — fakes may omit it. */
+  resume?(): void
 }
 
 /** The consumer surface the integration depends on (a narrow view of the platformatic `Consumer`). */

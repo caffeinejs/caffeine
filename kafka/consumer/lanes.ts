@@ -179,6 +179,16 @@ export class Lanes {
     return batches
   }
 
+  /** Takes back records {@link take} or {@link takeBatches} returned and nobody started: they are returned again, in order. */
+  release(records: readonly KafkaMessage[]): void {
+    for (const message of records) {
+      const entry = this.#lanes.get(laneKey(message))?.entries.find(candidate => candidate.message === message)
+      if (entry?.state === 'running') {
+        entry.state = 'queued'
+      }
+    }
+  }
+
   /** Marks a running record settled; returns the record to commit when the watermark passed one that asked for a commit. */
   settle(message: KafkaMessage, commit: boolean): KafkaMessage | undefined {
     if (this.#detached.delete(message)) {

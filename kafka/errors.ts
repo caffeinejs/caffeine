@@ -83,6 +83,23 @@ export class ErrKafkaUnknownInstance extends ErrKafka {
 }
 
 /**
+ * Thrown by `KafkaListenerContainer.pause` and `resume` when no listener of the instance consumes in the group. Which
+ * groups it has depends on the instance, so the solutions come from the throw site.
+ */
+export class ErrKafkaUnknownGroup extends ErrKafka {
+  constructor(groupID: string, instance: string, ...solutions: string[]) {
+    super(
+      errMessage(`Cannot find Kafka group "${groupID}": no listener of instance "${instance}" consumes in it`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaUnknownGroup)
+        .build(),
+      'ERR_KAFKA_UNKNOWN_GROUP',
+    )
+    this.name = 'ErrKafkaUnknownGroup'
+  }
+}
+
+/**
  * Thrown at start when the object of a `@KafkaHandler` is not an instance of the decorated class, as when an
  * `@Interceptor` returned another object: its listeners cannot be told, so none would be called.
  */

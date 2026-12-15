@@ -1,4 +1,4 @@
-import type { KafkaDeserializers, KafkaMessage } from '../config.js'
+import type { DeserializationErrorRecord, KafkaDeserializers, KafkaMessage } from '../config.js'
 
 /**
  * Marks the sentinel a wrapped deserializer returns when the real deserializer throws, so a deserialization
@@ -7,9 +7,8 @@ import type { KafkaDeserializers, KafkaMessage } from '../config.js'
 export const kDeserError = Symbol('@caffeinejs/kafka:deser-error')
 
 /** A captured deserialization failure, carried on the record via the {@link kDeserError} sentinel. */
-export interface DeserError {
+export interface DeserError extends Pick<DeserializationErrorRecord, 'payloadType' | 'rawKey' | 'rawValue'> {
   error: unknown
-  raw?: Buffer
 }
 
 /**
@@ -20,6 +19,9 @@ export const kRaw = Symbol('@caffeinejs/kafka:raw')
 
 // Carries the key snapshot from the key wrapper to the value wrapper through the library's per-record input.
 const kKey = Symbol('@caffeinejs/kafka:raw-key')
+
+// Set on the library's per-record input once a part of the record failed.
+const kFailed = Symbol('@caffeinejs/kafka:failed')
 
 /**
  * What the wrapped deserializers kept of a record: `captured` tells whether the bytes were kept (copies, so no fetch
@@ -38,6 +40,7 @@ interface RawInput {
   value?: Buffer | null
   metadata?: Record<PropertyKey, unknown>
   [kKey]?: { orderKey?: string; key?: Buffer | null }
+  [kFailed]?: boolean
 }
 
 type RawDeserializer = (data?: Buffer, headers?: unknown, message?: unknown) => unknown
@@ -45,13 +48,27 @@ type RawDeserializer = (data?: Buffer, headers?: unknown, message?: unknown) => 
 const copy = (bytes?: Buffer | null): Buffer | null | undefined =>
   bytes === null || bytes === undefined ? bytes : Buffer.from(bytes)
 
-// Wraps a deserializer so a throw becomes a sentinel value instead of crashing the stream.
-function wrap(inner: RawDeserializer | undefined): RawDeserializer {
+// Wraps a deserializer so a throw becomes a sentinel value instead of crashing the stream. The value of a record whose
+// key failed is not deserialized.
+function wrap(inner: RawDeserializer | undefined, payloadType: DeserError['payloadType']): RawDeserializer {
   return (data, headers, message) => {
+    // The library hands both deserializers the record itself, with the bytes of its key and value.
+    const record = message as RawInput
+    if (record[kFailed] === true) {
+      return undefined
+    }
     try {
       return inner === undefined ? data : inner(data, headers, message)
     } catch (error) {
-      return { [kDeserError]: { error, raw: data } satisfies DeserError }
+      record[kFailed] = true
+      return {
+        [kDeserError]: {
+          error,
+          payloadType,
+          rawKey: record.key ?? undefined,
+          rawValue: record.value ?? undefined,
+        } satisfies DeserError,
+      }
     }
   }
 }
@@ -66,8 +83,8 @@ export function wrapDeserializers(
   keepBytes: boolean,
   sources?: ReadonlyMap<string, string>,
 ): KafkaDeserializers {
-  const key = wrap(deserializers.key as RawDeserializer | undefined)
-  const value = wrap(deserializers.value as RawDeserializer | undefined)
+  const key = wrap(deserializers.key as RawDeserializer | undefined, 'key')
+  const value = wrap(deserializers.value as RawDeserializer | undefined, 'value')
 
   // Calls `inner` with the record's topic set to its source topic, then restores it: the library reads the topic of the
   // record it builds from its own variable, so only the deserializers see the source.

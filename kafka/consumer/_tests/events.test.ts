@@ -9,7 +9,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaListenerContainer } from '../consumer.js'
 
 let lcHandled = deferred<void>()
@@ -54,7 +54,7 @@ async function boot(broker: FakeBroker, options: BootOptions = {}) {
     KafkaWithClients(options.clients ?? broker.clients(), k => configure(k.brokers('b').groupId('lc-group'))),
   )
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
   return { app, engine }
 }
 
@@ -802,7 +802,7 @@ describe('disconnect grace', () => {
     )
     const running = app.run()
     await broker.consumesOf('lc-two', 1)
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
 
     broker.fireEvent('join', 'lc-group')
     expect(engine.status()).toBe('starting')

@@ -6,7 +6,7 @@ import { KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients, ProducerClient } from './config.js'
 import type { KafkaContainerStatus } from './consumer/consumer.js'
 import { KafkaHealthIndicator } from './health.js'
-import { containerKey } from './symbols.js'
+import { kafkaListenerContainer } from './symbols.js'
 
 function indicator(name: string, status: KafkaContainerStatus, indicatorName = 'kafka'): KafkaHealthIndicator {
   return new KafkaHealthIndicator({ name, status: () => status }, indicatorName)
@@ -117,7 +117,7 @@ describe('Kafka(k => k.health())', () => {
       .install(KafkaWithClients(noopClients(), 'audit', k => k.brokers('localhost:9092').health()))
     await app.run()
 
-    await app.container.get(containerKey('audit')).stop()
+    await app.container.get(kafkaListenerContainer('audit')).stop()
     const outcomes = (await app.health.readiness()).outcomes
 
     expect(outcomes.find(o => o.name === 'kafka')).toMatchObject({ status: 'up', data: { status: 'running' } })

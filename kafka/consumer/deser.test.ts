@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { defaultDeserializers } from '../clients.js'
 import type { KafkaMessage } from '../config.js'
@@ -23,6 +23,13 @@ function consume(
   // The library merges the metadata the deserializers wrote into the message afterwards.
   const message = { key, value, metadata: { ...mtc.metadata } } as unknown as KafkaMessage
   return { key, value, message }
+}
+
+// A deserializer that always throws `error`.
+function thrower(error: Error): never {
+  return (() => {
+    throw error
+  }) as never
 }
 
 describe('wrapDeserializers', () => {
@@ -129,6 +136,37 @@ describe('wrapDeserializers', () => {
       key: Buffer.from('k'),
       value: Buffer.from('not json'),
     })
+  })
+
+  it.each(['key', 'value'] as const)('carries both parts on the failure of the %s', part => {
+    const error = new Error('cannot decode')
+    const wrapped = wrapDeserializers({ key: String as never, value: String as never, [part]: thrower(error) }, false)
+
+    const key = Buffer.from('k')
+    const value = Buffer.from('v')
+
+    const { message } = consume(wrapped, { key, value })
+
+    const failure = extractDeserError(message)
+    expect(failure?.payloadType).toBe(part)
+    expect(failure?.error).toBe(error)
+    expect(failure?.rawKey).toBe(key)
+    expect(failure?.rawValue).toBe(value)
+  })
+
+  it('stops at a key that failed: the value is not deserialized, and its bytes are kept', () => {
+    const error = new Error('bad key')
+    const value = vi.fn(() => {
+      throw new Error('bad value')
+    })
+    const wrapped = wrapDeserializers({ key: thrower(error), value: value as never }, true)
+
+    const { message } = consume(wrapped, { key: Buffer.from('k'), value: Buffer.from('v') })
+
+    expect(value).not.toHaveBeenCalled()
+    expect(extractDeserError(message)?.payloadType).toBe('key')
+    expect(extractDeserError(message)?.error).toBe(error)
+    expect(rawOf(message)?.value).toEqual(Buffer.from('v'))
   })
 
   it('hands the deserializers of a retry topic the topic the record came from', () => {

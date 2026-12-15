@@ -16,6 +16,7 @@ import {
   ErrKafkaListenerConfiguration,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
+  ErrKafkaUnknownGroup,
   ErrKafkaUnknownHandler,
   ErrKafkaUnknownInstance,
 } from './errors.js'
@@ -34,6 +35,15 @@ describe('ErrKafkaUnknownInstance', () => {
 
     expect(err.message).toContain('.install(Kafka("ghost", k => k.brokers(...)))')
     expect(err.message).not.toContain('reassign')
+  })
+})
+
+describe('ErrKafkaUnknownGroup', () => {
+  it('carries its code and name', () => {
+    const err = new ErrKafkaUnknownGroup('orders', 'default', 'Pass the group id of one of its listeners: "billing"')
+
+    expect(err.code).toBe('ERR_KAFKA_UNKNOWN_GROUP')
+    expect(err.name).toBe('ErrKafkaUnknownGroup')
   })
 })
 

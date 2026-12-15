@@ -16,7 +16,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { type LogRecord, RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
 import type { RetryDelivery, RetryStrategy } from '../../retry/retry.js'
-import { containerKey, RetryHeaders } from '../../symbols.js'
+import { kafkaListenerContainer, RetryHeaders } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -143,7 +143,7 @@ async function boot(profiles: string[], configure: (k: KafkaBuilder) => KafkaBui
   )
   running.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
   const errored = deferred<unknown>()
   engine.on('error', payload => errored.resolve(payload.error))
   const kafkaLogs = (): LogRecord[] => rec.records.filter(record => record.bindings.name === 'kafka')

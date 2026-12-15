@@ -77,6 +77,7 @@ const RESTART = `caffeine-e2e-delivery-restart-${RUN}`
 const MIDBATCH = `caffeine-e2e-delivery-midbatch-${RUN}`
 const START = `caffeine-e2e-delivery-start-${RUN}`
 const DRAIN = `caffeine-e2e-delivery-drain-${RUN}`
+const PAUSE = `caffeine-e2e-delivery-pause-${RUN}`
 const DESER = `caffeine-e2e-deser-${RUN}`
 const PARTS = `caffeine-e2e-concurrency-parts-${RUN}`
 const KEYS = `caffeine-e2e-concurrency-keys-${RUN}`
@@ -223,7 +224,7 @@ const recorder = new Recorder()
 @KafkaHandler()
 @Profile('kafka-delivery')
 class DeliveryConsumer {
-  @KafkaListener({ topics: [ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN] })
+  @KafkaListener({ topics: [ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE] })
   @KafkaParams(k => [k.context()])
   onRecord(ctx: KafkaContext): Promise<void> {
     return recorder.record(this, ctx.topic, ctx.value as string)
@@ -494,7 +495,7 @@ describe.skipIf(!up)('kafka', () => {
   beforeAll(async () => {
     await createTopics([SENT], 1)
     await createTopics([SOURCE], 3)
-    await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, DESER], 1)
+    await createTopics([ROUNDTRIP, RESTART, MIDBATCH, START, DRAIN, PAUSE, DESER], 1)
     await createTopics([PARTS], 2)
     await createTopics([SPLIT], 4)
     await createTopics([KEYS, INPLACE, TIERS, BYTES, FATAL, RECOVER, ISOLATION], 1)
@@ -779,6 +780,34 @@ describe.skipIf(!up)('kafka', () => {
     })
   })
 
+  describe('pause and resume', () => {
+    it('takes nothing while paused, stays in the group and loses nothing', async context => {
+      const group = `caffeine-e2e-pause-${RUN}`
+      const { handler, engine } = await startDelivery(context, group)
+      const hold = recorder.hold('p1', context)
+
+      await send(PAUSE, 'p1', 'p2')
+      await hold.started
+      const owned = await groupAssignment(group)
+      expect(owned.size).toBe(1)
+
+      engine.pause(group)
+      hold.release()
+      await expect.poll(() => committedOffset(group, PAUSE), { timeout: 10_000, interval: 100 }).toBe(1n)
+      await send(PAUSE, 'p3', 'p4')
+
+      expect(await groupAssignment(group)).toEqual(owned)
+      expect(recorder.values(handler!, PAUSE)).toEqual(['p1'])
+
+      engine.resume(group)
+
+      expect(await recorder.received(handler!, PAUSE, 4)).toEqual(['p1', 'p2', 'p3', 'p4'])
+      expect(await groupAssignment(group)).toEqual(owned)
+      await engine.stop()
+      expect(await committedOffset(group, PAUSE)).toBe(4n)
+    })
+  })
+
   describe('batch listeners', () => {
     it('hands over at most the batch size, in order, and commits to the end', async context => {
       const group = `caffeine-e2e-batch-size-${RUN}`
@@ -936,6 +965,7 @@ describe.skipIf(!up)('kafka', () => {
       const { record } = await failed.promise
       await delivery.close()
 
+      expect(record.payloadType).toBe('value')
       expect(Buffer.compare(record.rawValue!, bytes)).toBe(0)
       expect(deserListenerRuns).toBe(0)
       expect(await committedOffset(group, DESER)).toBe(1n)

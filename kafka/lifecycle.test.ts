@@ -24,7 +24,7 @@ import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
-import { containerKey, kafkaTemplate } from './symbols.js'
+import { kafkaListenerContainer, kafkaTemplate } from './symbols.js'
 import type { KafkaTemplate } from './template.js'
 
 // Names an instance that no test below configures — isolated in its own file so it does not orphan
@@ -459,14 +459,14 @@ describe('when Kafka starts', () => {
     let statusInHook: string | undefined
     app.install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-order-ghost'))).install(
       new HookFeature('observer', () => {
-        statusInHook = app.container.get(containerKey('ghost')).status()
+        statusInHook = app.container.get(kafkaListenerContainer('ghost')).status()
       }),
     )
 
     await app.run()
 
     expect(statusInHook).toBe('idle')
-    expect(app.container.get(containerKey('ghost')).status()).toBe('running')
+    expect(app.container.get(kafkaListenerContainer('ghost')).status()).toBe('running')
 
     await app.close()
   })
@@ -480,7 +480,7 @@ describe('when Kafka starts', () => {
     await app.bootstrap()
 
     expect(broker.consumes).toEqual([])
-    expect(app.container.get(containerKey('ghost')).status()).toBe('idle')
+    expect(app.container.get(kafkaListenerContainer('ghost')).status()).toBe('idle')
 
     await app.close()
   })
@@ -494,7 +494,7 @@ describe('when Kafka starts', () => {
     await app.run()
 
     expect(broker.consumes).toEqual([])
-    expect(app.container.get(containerKey('default')).status()).toBe('running')
+    expect(app.container.get(kafkaListenerContainer('default')).status()).toBe('running')
 
     await app.close()
   })
@@ -530,8 +530,8 @@ describe('each instance', () => {
       .install(KafkaWithClients(broker.clients(), 'li-each', k => k.brokers('b').groupId('li-each')))
 
     await app.run()
-    const ghost = app.container.get(containerKey('ghost'))
-    const each = app.container.get(containerKey('li-each'))
+    const ghost = app.container.get(kafkaListenerContainer('ghost'))
+    const each = app.container.get(kafkaListenerContainer('li-each'))
     expect(ghost.status()).toBe('running')
     expect(each.status()).toBe('running')
 
@@ -547,7 +547,7 @@ describe('each instance', () => {
       KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-by-hand-ghost')),
     )
     await app.bootstrap()
-    await app.container.get(containerKey('ghost')).start()
+    await app.container.get(kafkaListenerContainer('ghost')).start()
     expect(broker.consumes.map(c => c.groupId)).toEqual(['li-by-hand-ghost'])
 
     await app.close()
@@ -594,7 +594,7 @@ describe('each instance', () => {
       .install(KafkaWithClients(failing, 'li-one', k => k.brokers('b')))
       .install(KafkaWithClients(broker.clients(), 'li-two', k => k.brokers('b')))
     await app.run()
-    const engines = ['ghost', 'li-one', 'li-two'].map(name => app.container.get(containerKey(name)))
+    const engines = ['ghost', 'li-one', 'li-two'].map(name => app.container.get(kafkaListenerContainer(name)))
 
     const error = await app.close().catch((reason: unknown) => reason)
 
@@ -611,13 +611,13 @@ describe('each instance', () => {
     const app = createApplication({})
     app
       .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-once-ghost')))
-      .install(new RunFeature('stopper', () => app.container.get(containerKey('ghost')).stop()))
+      .install(new RunFeature('stopper', () => app.container.get(kafkaListenerContainer('ghost')).stop()))
       .install(KafkaWithClients(broker.clients(), 'li-once', k => k.brokers('b').groupId('li-once')))
 
     await app.run()
 
-    expect(app.container.get(containerKey('ghost')).status()).toBe('stopped')
-    expect(app.container.get(containerKey('li-once')).status()).toBe('running')
+    expect(app.container.get(kafkaListenerContainer('ghost')).status()).toBe('stopped')
+    expect(app.container.get(kafkaListenerContainer('li-once')).status()).toBe('running')
 
     await app.close()
   })

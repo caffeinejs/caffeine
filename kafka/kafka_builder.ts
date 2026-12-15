@@ -34,7 +34,7 @@ import type { KafkaErrorDetail, KafkaFailure } from './observability/observabili
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { containerKey, DEFAULT_INSTANCE, kafkaTemplate, kHandler, kListenerContainer } from './symbols.js'
+import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kHandler, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
@@ -411,7 +411,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
       )
     }
 
-    const cKey = containerKey(this.#name)
+    const cKey = kafkaListenerContainer(this.#name)
     const hKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${this.#name}`))
 
     kit.container.bind(hKey, t =>
@@ -460,11 +460,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override onRun({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(containerKey(this.#name)).start()
+    return container.get(kafkaListenerContainer(this.#name)).start()
   }
 
   protected override onStop({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(containerKey(this.#name)).stop()
+    return container.get(kafkaListenerContainer(this.#name)).stop()
   }
 
   /**

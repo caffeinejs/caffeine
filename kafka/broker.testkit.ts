@@ -93,6 +93,8 @@ class FakeStream implements ConsumerStream {
   #closed = false
   #destroyed = false
   #paused = false
+  // What was produced since the pause: as a library stream, a paused one fetches nothing and still hands over the rest.
+  #unfetched: Array<{ out: KafkaOutboundMessage; offset: bigint }> = []
   #ended = false
   #failure?: { error: unknown }
 
@@ -116,8 +118,19 @@ class FakeStream implements ConsumerStream {
     this.#hooks.onPause()
   }
 
+  resume(): void {
+    this.#paused = false
+    for (const { out, offset } of this.#unfetched.splice(0)) {
+      this.deliver(out, offset)
+    }
+  }
+
   deliver(out: KafkaOutboundMessage, offset: bigint): void {
     if (this.#closed || this.#ended) {
+      return
+    }
+    if (this.#paused) {
+      this.#unfetched.push({ out, offset })
       return
     }
 

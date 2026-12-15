@@ -14,7 +14,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
@@ -158,7 +158,7 @@ function committedOffsets(broker: FakeBroker, topic: string): bigint[] {
 const countOf = (values: readonly string[], value: string) => values.filter(v => v === value).length
 
 function engineOf(application: ReturnType<typeof createApplication>): KafkaListenerContainer {
-  return application.container.get<KafkaListenerContainer>(containerKey('default'))
+  return application.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
 }
 
 describe('start and stop', () => {

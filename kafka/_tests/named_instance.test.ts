@@ -1,13 +1,15 @@
 import { createApplication } from '@caffeinejs/application'
+import { Profile } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
-import { KafkaWithClients } from '../broker.testkit.js'
+import { deferred, FakeBroker as KitBroker, KafkaWithClients } from '../broker.testkit.js'
 import type { ConsumerClient, KafkaClients, KafkaMessage, KafkaOutboundMessage } from '../config.js'
 import { KafkaListenerContainer } from '../consumer/consumer.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
 import type { KafkaConfigurer } from '../feature.js'
-import { containerKey, kafkaTemplate } from '../symbols.js'
+import { kafkaListenerContainer } from '../index.js'
+import { kafkaTemplate } from '../symbols.js'
 import { KafkaTemplate } from '../template.js'
 
 // A minimal in-memory broker delivering producer sends to consumer streams by topic (isolated per file).
@@ -118,7 +120,54 @@ class NamedConsumer {
   }
 }
 
+// The same group id on both instances: a pause names a group of one instance only.
+let pausedSeen: ReturnType<typeof deferred<unknown>>
+let defaultSeen: ReturnType<typeof deferred<unknown>>
+
+@KafkaHandler({ instance: 'orders' })
+@Profile('ni-pause')
+class PausedConsumer {
+  @KafkaListener({ topic: 'ni-orders', groupId: 'ni-group' })
+  on(message: KafkaMessage): void {
+    pausedSeen.resolve(message.value)
+  }
+}
+
+@KafkaHandler()
+@Profile('ni-pause')
+class ConsumingConsumer {
+  @KafkaListener({ topic: 'ni-default', groupId: 'ni-group' })
+  on(message: KafkaMessage): void {
+    defaultSeen.resolve(message.value)
+  }
+}
+
 describe('named kafka instances', () => {
+  it('pauses a group of the instance whose container is asked, and of no other', async ({ onTestFinished }) => {
+    pausedSeen = deferred()
+    defaultSeen = deferred()
+    const byDefault = new KitBroker()
+    const byOrders = new KitBroker()
+    const app = createApplication({ profiles: ['ni-pause'] })
+      .install(KafkaWithClients(byDefault.clients(), k => k.brokers('localhost:9092')))
+      .install(KafkaWithClients(byOrders.clients(), 'orders', k => k.brokers('localhost:9092').groupId('ni-group')))
+    onTestFinished(() => app.close())
+    await app.run()
+    const orders = app.container.get(kafkaListenerContainer('orders'))
+    expect(app.container.get(kafkaListenerContainer())).toBe(app.container.get(KafkaListenerContainer))
+
+    orders.pause('ni-group')
+    byOrders.produce({ topic: 'ni-orders', value: 'o' })
+    byDefault.produce({ topic: 'ni-default', value: 'd' })
+
+    expect(await defaultSeen.promise).toBe('d')
+    expect(byOrders.delivered).toEqual([])
+
+    orders.resume('ni-group')
+
+    expect(await pausedSeen.promise).toBe('o')
+  })
+
   it('routes to a named handler through the named instance and its own template', async () => {
     const broker = new FakeBroker()
     const kfk = <C>(configure?: KafkaConfigurer<C>, i?: string) =>
@@ -129,7 +178,7 @@ describe('named kafka instances', () => {
 
     const built = app
     await built.run()
-    expect(built.container.get(containerKey('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
+    expect(built.container.get(kafkaListenerContainer('orders'))).not.toBe(built.container.get(KafkaListenerContainer))
 
     const def = built.container.get<KafkaTemplate>(KafkaTemplate)
     const orders = built.container.get<KafkaTemplate>(kafkaTemplate('orders'))

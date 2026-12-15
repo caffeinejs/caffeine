@@ -15,7 +15,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure } from '../../observability/observability.js'
 import type { RetryStrategy } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -131,7 +131,7 @@ describe('listener concurrency and maxBuffered', () => {
     try {
       await app.run()
 
-      expect(app.container.get<KafkaListenerContainer>(containerKey('default')).status()).toBe('running')
+      expect(app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default')).status()).toBe('running')
     } finally {
       await app.close()
     }
@@ -405,7 +405,7 @@ async function start(
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
   const errors: KafkaConsumerEventPayload[] = []
   const first = Promise.withResolvers<void>()
   engine.on('error', payload => {

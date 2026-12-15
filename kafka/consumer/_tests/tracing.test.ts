@@ -19,7 +19,7 @@ import {
   type KafkaSendContext,
 } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -121,7 +121,7 @@ async function boot(profile: string, configure: (k: KafkaBuilder) => KafkaBuilde
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
   // The warnings this instance wrote, not the application's own.
   const warns = () => rec.at('warn').filter(record => record.bindings.name === 'kafka')
   return { broker, engine, warns }

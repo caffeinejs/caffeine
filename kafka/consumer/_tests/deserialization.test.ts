@@ -10,7 +10,7 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
@@ -32,6 +32,17 @@ class DeserConsumer {
   @KafkaListener({ topic: 'de-topic', deserializers: { value: throwingDeserializer as never } })
   onEvent(message: KafkaMessage): void {
     delivered = message
+  }
+}
+
+let partDelivered = 0
+
+@KafkaHandler()
+@Profile('deser-part')
+class BadPartConsumer {
+  @KafkaListener({ topic: 'dp-topic', groupId: 'dp-group' })
+  onEvent(): void {
+    partDelivered++
   }
 }
 
@@ -85,6 +96,35 @@ describe('deserialization-error path', () => {
       await app.close()
     }
   })
+
+  it.each(['key', 'value'] as const)('hands the handler both parts of the record when the %s is bad', async part => {
+    partDelivered = 0
+    const received = deferred<DeserializationErrorRecord>()
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-part'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .deserializers({ key: String as never, value: String as never, [part]: throwingDeserializer as never })
+          .onDeserializationError((_error, record) => received.resolve(record)),
+      ),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'dp-topic', key: 'K', value: Buffer.from('V') })
+
+      expect(await received.promise).toMatchObject({
+        payloadType: part,
+        rawKey: Buffer.from('K'),
+        rawValue: Buffer.from('V'),
+      })
+      await broker.committedOn('dp-topic', 1)
+      expect(partDelivered).toBe(0)
+    } finally {
+      await app.close()
+    }
+  })
 })
 
 class ErrBoom extends Error {
@@ -133,7 +173,7 @@ describe('failed deserialization-error handling', () => {
     running = app
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const errored = deferred<void>()
-    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', () => errored.resolve())
+    app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default')).on('error', () => errored.resolve())
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
     await errored.promise
@@ -206,7 +246,9 @@ describe('deserialization failure without onDeserializationError', () => {
     )
     await app.run()
     running = app
-    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', error => errors.push(error))
+    app.container
+      .get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+      .on('error', error => errors.push(error))
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
     await broker.committedOn('dr-topic', 1)
@@ -378,7 +420,7 @@ describe('forward from a group that keeps no bytes', () => {
       KafkaWithClients(broker.clients(), k => k.brokers('b').onSendError(e => seen.push(e))),
     )
     await app.run()
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
     const errored = deferred<unknown>()
     engine.on('error', payload => errored.resolve(payload.error))
 

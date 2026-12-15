@@ -10,7 +10,7 @@ import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { type RetryStrategy, retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import type { KafkaContext } from '../context.js'
 
@@ -314,7 +314,7 @@ describe('delivery', () => {
     onceC = 0
     const broker = new FakeBroker()
     const app = await boot(broker, k => k.ackMode('record'))
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const failed = deferred<unknown>()
     engine.on('error', payload => failed.resolve(payload.error))

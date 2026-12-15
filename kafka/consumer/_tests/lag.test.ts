@@ -13,7 +13,7 @@ import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaLagMessage } from '../../observability/observability.js'
 import { retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
 // --- handlers (module scope; the profile of each test picks the ones it boots) ----------------------------------
@@ -192,7 +192,7 @@ describe('lag monitoring', () => {
     running.push(app)
     const starting = app.run()
     await broker.consumesOf('lg-g', 1)
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
 
     const stopping = engine.stop()
     gate.resolve()
