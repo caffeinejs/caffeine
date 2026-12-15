@@ -10,7 +10,7 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
@@ -133,7 +133,7 @@ describe('failed deserialization-error handling', () => {
     running = app
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const errored = deferred<void>()
-    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', () => errored.resolve())
+    app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default')).on('error', () => errored.resolve())
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
     await errored.promise
@@ -206,7 +206,9 @@ describe('deserialization failure without onDeserializationError', () => {
     )
     await app.run()
     running = app
-    app.container.get<KafkaListenerContainer>(containerKey('default')).on('error', error => errors.push(error))
+    app.container
+      .get<KafkaListenerContainer>(kafkaListenerContainer('default'))
+      .on('error', error => errors.push(error))
 
     broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
     await broker.committedOn('dr-topic', 1)
@@ -378,7 +380,7 @@ describe('forward from a group that keeps no bytes', () => {
       KafkaWithClients(broker.clients(), k => k.brokers('b').onSendError(e => seen.push(e))),
     )
     await app.run()
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
     const errored = deferred<unknown>()
     engine.on('error', payload => errored.resolve(payload.error))
 

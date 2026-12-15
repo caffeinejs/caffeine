@@ -18,7 +18,7 @@ import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
 import type { RetryPolicy } from '../../retry/error_handling.js'
 import { blockingRetry, type RetryStrategy, retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import type { KafkaBatchContext } from '../batch.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 
@@ -295,7 +295,7 @@ async function boot(profile: string, { configure = k => k, broker: options, back
   )
   apps.push(app)
   await app.run()
-  const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+  const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
   return { broker, engine, log, topic: name, group: `${name}-g`, dlt: `${name}-${name}-g.DLT` }
 }
 

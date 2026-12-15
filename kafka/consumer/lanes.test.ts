@@ -63,6 +63,18 @@ describe('Lanes', () => {
     expect(lanes.take()).toEqual([o3])
   })
 
+  it('returns a released record again, in its place', () => {
+    const lanes = new Lanes(2)
+    const [o0, o1] = partition0(lanes, 'a', 'b', 'c')
+    expect(lanes.take()).toEqual([o0, o1])
+
+    lanes.release([o1])
+
+    expect(lanes.holds(o1)).toBe(false)
+    expect(lanes.waiting).toBe(2)
+    expect(lanes.take()).toEqual([o1])
+  })
+
   it('does not hold back a later record of a key behind a settled one', () => {
     const lanes = new Lanes(3)
     const [o0, o1, o2] = partition0(lanes, 'k1', 'k2', 'k2')
@@ -379,6 +391,18 @@ describe('Lanes batches', () => {
     expect(lanes.takeBatches()).toEqual([records.slice(3, 6)])
     records.slice(3, 6).forEach(message => lanes.settle(message, true))
     expect(lanes.takeBatches()).toEqual([records.slice(6)])
+  })
+
+  it('returns a released batch again, whole', () => {
+    const lanes = new Lanes(1, undefined, batches)
+    const records = pushBatchRecords(lanes, 3)
+    lanes.takeBatches()
+
+    lanes.release(records)
+
+    expect(lanes.waiting).toBe(3)
+    expect(lanes.batchReady).toBe(true)
+    expect(lanes.takeBatches()).toEqual([records])
   })
 
   it('names the commit of the last record once the whole batch settled', () => {

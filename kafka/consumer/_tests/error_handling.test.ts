@@ -14,7 +14,7 @@ import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
 import type { RecoverContext } from '../../retry/error_handling.js'
 import { retryTopics } from '../../retry/retry.js'
-import { containerKey } from '../../symbols.js'
+import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
 import type { KafkaListenerContainer } from '../consumer.js'
 import { KafkaContext } from '../context.js'
@@ -239,7 +239,7 @@ describe('failed recovery', () => {
     running = app
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const engine = app.container.get<KafkaListenerContainer>(containerKey('default'))
+    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
     const errors: KafkaConsumerEventPayload[] = []
     const errored = deferred<void>()
     engine.on('error', payload => {

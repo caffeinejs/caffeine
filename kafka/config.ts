@@ -292,8 +292,13 @@ export interface ProducerClient {
 /** A consumed-message stream: async-iterable with an explicit `close` (matches platformatic `MessagesStream`). */
 export interface ConsumerStream extends AsyncIterable<KafkaMessage> {
   close(): Promise<void>
-  /** Stops fetching further records; the container calls it when it starts to stop. Optional — fakes may omit it. */
+  /**
+   * Stops fetching further records; the container calls it when a group is paused and when it starts to stop. Optional —
+   * fakes may omit it.
+   */
   pause?(): void
+  /** Fetches again after a `pause()`. Optional — fakes may omit it. */
+  resume?(): void
 }
 
 /** The consumer surface the integration depends on (a narrow view of the platformatic `Consumer`). */

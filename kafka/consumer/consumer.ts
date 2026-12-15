@@ -26,6 +26,7 @@ import {
   ErrKafkaMissingGroupID,
   ErrKafkaMissingTopic,
   ErrKafkaStreamEnded,
+  ErrKafkaUnknownGroup,
 } from '../errors.js'
 import {
   errorView,
@@ -150,6 +151,8 @@ interface Run {
   readonly workers: Worker[]
   readonly loops: Set<Promise<void>>
   readonly failed: Set<Worker>
+  /** Runs a function in the async context the run started in, the one its consumers start their records in. */
+  readonly outside: <R>(fn: () => R) => R
 }
 
 /** Where a record failed, for the restart backoff: it resets once a commit passes that record. */
@@ -307,6 +310,8 @@ export class KafkaListenerContainer {
   readonly #template: KafkaTemplate
   readonly #handlers: Handlers
   readonly #listeners = new Map<ContainerEvent, Set<EventListener>>()
+  // The listener group ids paused. Kept here, not on a worker: a pause outlives a reopened consumer and a restart.
+  readonly #paused = new Set<string>()
   // Where the engine is in its lifecycle; once started, `status()` is computed from the run's workers.
   #phase: 'idle' | 'starting' | 'started' | 'stopped' = 'idle'
   #running = false
@@ -368,6 +373,94 @@ export class KafkaListenerContainer {
     return this
   }
 
+  /**
+   * Stops handing the group's records to its listeners, those of its retry topics included, until {@link resume}. The
+   * consumers do not leave the group, and neither `status()` nor readiness changes because of it. Pausing a paused group
+   * does nothing.
+   *
+   * The records already started finish, retries included: at most `concurrency` of them, or one batch, per partition of
+   * the topic and of each retry topic. One waiting out its retry-topic delay is among them, and a failure still uses up
+   * its attempt. Several records may start together, so after a listener or a failure hook pauses its own group, the
+   * listener may still be called for the others.
+   *
+   * It applies to this process only, may be called before the application runs, and holds when a consumer reopens or
+   * the container restarts. What the group reads after that depends on what it committed. With autocommit, under
+   * `ackMode: 'auto'`, a record fetched before the pause may be committed unhandled, and is then skipped. With
+   * `fallbackMode: 'latest'`, a partition without a commit starts at its end, past what arrived during the pause.
+   *
+   * @param groupID - The group id of the listener, such as `KafkaContext.groupId`. An `onFailure` report and an `error`
+   * event of a retry consumer carry that consumer's own group id, which is refused, and what those callbacks throw is
+   * ignored.
+   * @throws ErrKafkaUnknownGroup when no listener of this instance consumes in the group.
+   */
+  pause(groupID: string): void {
+    this.#assertGroup(groupID)
+    if (this.#paused.has(groupID)) {
+      return
+    }
+    this.#paused.add(groupID)
+    this.#runtime.log.info({ groupId: groupID }, 'Kafka consumer group paused')
+    for (const w of this.#workersOf(groupID)) {
+      w.stream?.pause?.()
+    }
+  }
+
+  /**
+   * Hands the group's records to its listeners again: those it already read, then those it fetches from there on. Does
+   * nothing for a group that is not paused.
+   *
+   * @throws ErrKafkaUnknownGroup when no listener of this instance consumes in the group.
+   */
+  resume(groupID: string): void {
+    this.#assertGroup(groupID)
+    if (!this.#paused.delete(groupID)) {
+      return
+    }
+    this.#runtime.log.info({ groupId: groupID }, 'Kafka consumer group resumed')
+    const workers = this.#workersOf(groupID)
+    // Every stream first: a failure hook of a record started below may pause the group again, or stop the container.
+    for (const w of workers) {
+      w.run.outside(() => w.stream?.resume?.())
+    }
+    for (const w of workers) {
+      const s = w.session
+      if (s !== undefined) {
+        // The records started here, and those they start in turn, must not inherit the caller's context.
+        w.run.outside(() => this.#schedule(w, s))
+        // They made room: the pump may be waiting on `maxBuffered`.
+        this.#wake(s)
+      }
+    }
+  }
+
+  // The consumers of a listener's group in the current run, its retry consumers included; none once the run stops.
+  #workersOf(groupID: string): Worker[] {
+    const run = this.#run
+    return run === undefined || run.abort.signal.aborted ? [] : run.workers.filter(w => w.group.groupId === groupID)
+  }
+
+  // Read from the handlers, not from the run: a group may be paused before the container starts.
+  #assertGroup(groupID: string): void {
+    const known = new Set<string>()
+    for (const { listeners } of this.#handlers) {
+      for (const spec of listeners) {
+        const id = spec.groupId ?? this.#runtime.config.groupId
+        if (id !== undefined) {
+          known.add(id)
+        }
+      }
+    }
+    if (!known.has(groupID)) {
+      throw new ErrKafkaUnknownGroup(
+        groupID,
+        this.name,
+        known.size > 0
+          ? `Pass the group id of one of its listeners: ${[...known].map(id => `"${id}"`).join(', ')}`
+          : `Declare a listener in the group: @KafkaListener({ topic: "...", groupId: "${groupID}" })`,
+      )
+    }
+  }
+
   #emit(event: ContainerEvent, payload: KafkaConsumerEventPayload): void {
     for (const listener of this.#listeners.get(event) ?? []) {
       // An observer cannot stop the supervisor, or the consumer whose event it observes, whether it throws or rejects.
@@ -401,6 +494,7 @@ export class KafkaListenerContainer {
       workers: [],
       loops: new Set(),
       failed: new Set(),
+      outside: AsyncLocalStorage.snapshot(),
     }
     this.#run = run
     this.#phase = 'starting'
@@ -564,6 +658,10 @@ export class KafkaListenerContainer {
     if (w.run.abort.signal.aborted) {
       await this.#closeWorker(w, true).catch(() => undefined)
       return
+    }
+    // Before the stream's first read, so a group paused earlier fetches nothing.
+    if (this.#paused.has(w.group.groupId)) {
+      stream.pause?.()
     }
     // Started only for a run that goes on: closing a consumer is what ends the library's lag timer.
     const { lagInterval } = this.#runtime.config
@@ -1275,12 +1373,13 @@ export class KafkaListenerContainer {
     return !this.#halted(w, s) && s.lanes.holds(message)
   }
 
-  // False once the run stopped or the session failed, and while too many commits are landing.
+  // False once the run stopped or the session failed, while the group is paused and while too many commits are landing.
   #mayStart(w: Worker, s: Session): boolean {
     return (
       !w.run.abort.signal.aborted &&
       s.failure === undefined &&
       !this.#halted(w, s) &&
+      !this.#paused.has(w.group.groupId) &&
       w.commits.size < MAX_PENDING_COMMITS
     )
   }
@@ -1292,7 +1391,12 @@ export class KafkaListenerContainer {
       return
     }
     for (const message of s.lanes.take()) {
-      this.#trackRunning(s, this.#handle(w, s, message))
+      // Asked again for each: a failure hook of the one before may have paused the group, or stopped the container.
+      if (this.#mayStart(w, s)) {
+        this.#trackRunning(s, this.#handle(w, s, message))
+      } else {
+        s.lanes.release([message])
+      }
     }
     if (s.batching === undefined && s.lanes.batchReady) {
       s.batching = setImmediate(() => {
@@ -1307,7 +1411,12 @@ export class KafkaListenerContainer {
       return
     }
     for (const records of s.lanes.takeBatches()) {
-      this.#trackRunning(s, this.#handleBatch(w, s, records))
+      // Asked again for each, as in `#schedule`.
+      if (this.#mayStart(w, s)) {
+        this.#trackRunning(s, this.#handleBatch(w, s, records))
+      } else {
+        s.lanes.release(records)
+      }
     }
     // The records taken made room: the pump may be waiting on `maxBuffered`.
     this.#wake(s)
