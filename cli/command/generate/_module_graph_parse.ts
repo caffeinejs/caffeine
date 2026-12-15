@@ -13,7 +13,6 @@ const REGISTERING_DECORATORS = new Map<string, Set<string>>([
   ['@caffeinejs/di', new Set(['Injectable', 'Configuration', 'Extends', 'Aspect'])],
   ['@caffeinejs/http', new Set(['Controller', 'Catch'])],
   ['@caffeinejs/kafka', new Set(['KafkaHandler'])],
-  ['@caffeinejs/messaging', new Set(['MessageHandler'])],
 ])
 
 const REGISTERING_NAMES = new Set([...REGISTERING_DECORATORS.values()].flatMap(names => [...names]))
