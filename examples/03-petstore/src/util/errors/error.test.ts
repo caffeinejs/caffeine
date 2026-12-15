@@ -1,5 +1,4 @@
 import { $t } from '@caffeinejs/application/schema'
-import { html } from '@caffeinejs/html'
 import {
   Catch,
   CatchWith,
@@ -86,9 +85,9 @@ class GadgetsController {
 void [GadgetsController]
 
 async function buildApp() {
-  const app = createWebApplication({ adapter: node() })
-    .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
-    .use(html())
+  const app = createWebApplication({ adapter: node() }).errorHandling(e =>
+    e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler),
+  )
   await app.bootstrap()
 
   return app

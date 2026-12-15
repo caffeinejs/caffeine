@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url'
 
 import type { Logger } from '@caffeinejs/application/logger'
 import { CaffeineIoC, type Container } from '@caffeinejs/di'
-import { html } from '@caffeinejs/html'
 import { ErrHTTPMisdirectedRequest, type RequestHook, csrf, healthProbes, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { staticFiles } from '@caffeinejs/static'
@@ -52,7 +51,6 @@ export function buildApp(options: BuildAppOptions = {}) {
       // `/livez`, `/readyz` and `/startupz`, for an orchestrator: they say whether the UI serves, whatever the devtools
       // it reads answer.
       .use(healthProbes())
-      .use(html())
       .use(staticFiles(s => s.serve(join(root, 'public'), { prefix: '/static' })))
       .mount(
         homeRouter,
