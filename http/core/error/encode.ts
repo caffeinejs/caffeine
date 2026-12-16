@@ -95,13 +95,13 @@ export function hasPublicMessage(err: Error): err is ErrorWithPublicMessage {
   )
 }
 
-// The status an error answers with: `statusCode`, then `status`, and only a value that is already an error; 500
-// otherwise.
+// The status an error answers with: `statusCode`, then `status`, and only a value that is already an error and that a
+// runtime sends, an integer from 400 to 599; 500 otherwise.
 export function errorStatus(err: Error): number {
   const candidate = err as Partial<{ statusCode: number; status: number }>
   const status = candidate.statusCode ?? candidate.status
 
-  return typeof status === 'number' && status >= 400 ? status : 500
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500
 }
 
 // The code an `ErrHTTP*` of that status carries, for a 4xx error that names none: `ERR_HTTP_IM_A_TEAPOT` for 418.
