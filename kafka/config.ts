@@ -25,7 +25,12 @@ import {
   ErrKafkaInvalidSize,
   type ErrKafkaSend,
 } from './errors.js'
-import { type KafkaErrorDetail, type KafkaFailure, resolveErrorDetail } from './observability/observability.js'
+import {
+  type KafkaErrorDetail,
+  type KafkaFailure,
+  type KafkaRecordEvent,
+  resolveErrorDetail,
+} from './observability/observability.js'
 import {
   assertBackOff,
   type DeadLetterOptions,
@@ -265,6 +270,7 @@ export interface ResolvedKafkaConfig {
   lagInterval?: Duration
   onFailure?: (failure: KafkaFailure) => void
   onSendError?: (error: ErrKafkaSend) => void
+  wrap?: <T>(event: KafkaRecordEvent, fn: () => T) => T
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
@@ -282,6 +288,7 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & { tls?: bo
       | 'onDeserializationError'
       | 'onFailure'
       | 'onSendError'
+      | 'wrap'
       | 'disconnectGrace'
     >
   >
@@ -355,10 +362,11 @@ export interface AdminClient {
  * to drive the integration without a broker.
  */
 export interface KafkaClients {
-  createProducer(config: ResolvedKafkaConfig): ProducerClient
-  createConsumer(config: ResolvedKafkaConfig, groupId: string): ConsumerClient
+  /** `instance` is the name of the Kafka instance the client belongs to. */
+  createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient
+  createConsumer(config: ResolvedKafkaConfig, groupId: string, instance: string): ConsumerClient
   /** Creates an admin client for topic provisioning. Optional — fakes/minimal setups may omit it. */
-  createAdmin?(config: ResolvedKafkaConfig): AdminClient
+  createAdmin?(config: ResolvedKafkaConfig, instance: string): AdminClient
 }
 
 export const isPositiveInteger = (value: number): boolean => Number.isSafeInteger(value) && value > 0
@@ -627,5 +635,6 @@ export function resolveConfig(
     lagInterval: config.lagInterval,
     onFailure: config.onFailure,
     onSendError: config.onSendError,
+    wrap: config.wrap,
   }
 }

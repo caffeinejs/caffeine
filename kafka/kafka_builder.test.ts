@@ -21,6 +21,7 @@ import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
+import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
 import { kafkaTemplate } from './symbols.js'
 
@@ -191,6 +192,15 @@ describe('kafka configuration', () => {
     const config = await resolveWith(k => k.brokers('b').onSendError(handler))
 
     expect(config.onSendError).toBe(handler)
+  })
+
+  it('puts the last wrap given on the resolved config', async () => {
+    const first: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()
+    const second: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()
+
+    const config = await resolveWith(k => k.brokers('b').wrap(first).wrap(second))
+
+    expect(config.wrap).toBe(second)
   })
 
   // `deadLetter` is a boolean in config and an object in code; the object cannot travel, so code wins.
@@ -872,7 +882,7 @@ class LoggedOrdersConsumer {
 
 const kbOwnContainer = deferred<KafkaListenerContainer>()
 
-@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@KafkaHandler([$i.provide(KafkaListenerContainer)])
 @Profile('kb-own')
 class OwnContainerConsumer {
   readonly #container: Provider<KafkaListenerContainer>
@@ -887,7 +897,7 @@ class OwnContainerConsumer {
   }
 }
 
-@KafkaHandler<[KafkaListenerContainer]>({ dependencies: [KafkaListenerContainer] })
+@KafkaHandler([KafkaListenerContainer])
 @Profile('kb-own-direct')
 class OwnContainerDirectConsumer {
   constructor(readonly container: KafkaListenerContainer) {}

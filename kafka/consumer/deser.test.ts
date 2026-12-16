@@ -154,6 +154,15 @@ describe('wrapDeserializers', () => {
     expect(failure?.rawValue).toBe(value)
   })
 
+  it('carries no bytes for a part the record has none of, such as the value of a tombstone', () => {
+    const wrapped = wrapDeserializers({ key: thrower(new Error('cannot decode')), value: String as never }, false)
+
+    const failure = extractDeserError(consume(wrapped, { key: Buffer.from('k'), value: null }).message)
+
+    expect(failure?.rawKey).toEqual(Buffer.from('k'))
+    expect(failure?.rawValue).toBe(undefined)
+  })
+
   it('stops at a key that failed: the value is not deserialized, and its bytes are kept', () => {
     const error = new Error('bad key')
     const value = vi.fn(() => {

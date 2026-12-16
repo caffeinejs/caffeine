@@ -21,15 +21,27 @@ import {
   type TextMapSetter,
   type TracerProvider,
 } from '@opentelemetry/api'
+import {
+  baseMetadataChannel,
+  type ClientDiagnosticEvent,
+  type ConnectionDiagnosticEvent,
+  connectionsConnectsChannel,
+  consumerCommitsChannel,
+  consumerFetchesChannel,
+  consumerGroupChannel,
+  type DiagnosticContext,
+} from '@platformatic/kafka'
 
 import {
   errorView,
   KAFKA_CHANNELS,
+  KafkaClientOwner,
   type KafkaErrorDetail,
   type KafkaFailure,
   type KafkaHandleContext,
   type KafkaLagMessage,
   type KafkaPartitionLag,
+  type KafkaRecordEvent,
   type KafkaSendContext,
   type KafkaSendRecord,
   resolveErrorDetail,
@@ -39,6 +51,13 @@ const SCOPE = '@caffeinejs/kafka'
 
 // The semantic conventions' duration buckets, in seconds, up to 10 seconds.
 const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+
+// A join waits for the whole group, up to its rebalance timeout.
+const REBALANCE_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
+
+// What the library publishes for an operation of a client, and for a connection attempt.
+type ClientEvent = DiagnosticContext<ClientDiagnosticEvent>
+type ConnectEvent = DiagnosticContext<ConnectionDiagnosticEvent>
 
 const SYSTEM = { 'messaging.system': 'kafka' } as const
 
@@ -52,6 +71,20 @@ export interface KafkaInstrumentationOptions {
    * level keeps as little as `minimal`.
    */
   errorDetail?: KafkaErrorDetail
+  /**
+   * Extra attributes for a `send` span, from the send it is for. Called once, before the span starts. Each record is
+   * there as given, in `send.records[n].message`: an attribute made from a key or a value leaves the process.
+   * Attributes go on the span only. One this package sets itself keeps its value, and `kafka.cluster.id` is always
+   * this package's. A hook that throws is reported to `diag.error`, with its error, and adds nothing.
+   *
+   * @example
+   * instrumentKafka({ sendAttributes: send => ({ 'app.tenant': String(send.records[0]?.message.key) }) })
+   */
+  sendAttributes?: (send: KafkaSendContext) => Attributes | undefined
+  /**
+   * Extra attributes for a `process` span, from the record or the batch it is for, as {@link sendAttributes} says.
+   */
+  processAttributes?: (delivery: KafkaRecordEvent) => Attributes | undefined
 }
 
 // What `errorView` returns: a plain object.
@@ -86,12 +119,18 @@ const headerSetter: TextMapSetter<KafkaSendRecord> = {
  * Spans: `send <topic>` (PRODUCER) around each send, its context injected into every record's headers, and
  * `process <topic>` (CONSUMER) around each record's, or each batch's, delivery, the child of the send span its headers
  * carry. A batch's span is instead a child of the active context and links to the send span of every record that
- * carries one. Every failure of a record adds a `kafka.failure` event to the active process span.
+ * carries one. Every failure of a record adds a `kafka.failure` event to the active process span. Both spans carry
+ * `kafka.cluster.id` once a client of their instance has read it from the broker: a span that ends before has none.
  *
- * Metrics: `messaging.client.operation.duration`, `messaging.client.sent.messages`,
- * `messaging.client.consumed.messages`, `messaging.process.duration` and, for an instance that sets `lagInterval`,
- * the `kafka.consumer.lag` gauge, one series per consumer and partition. Neither a record's key nor its value is ever
- * an attribute.
+ * Metrics: `messaging.client.operation.duration` for each send, and for each commit and fetch of a consumer
+ * (`messaging.operation.name` `commit` and `fetch`); `messaging.client.sent.messages`;
+ * `messaging.client.consumed.messages`; `messaging.process.duration`; `kafka.consumer.rebalance.duration` for each
+ * join of a group; `kafka.client.connects` for each connection to a broker a client attempted; and, for an instance
+ * that sets `lagInterval`, the `kafka.consumer.lag` gauge, one series per consumer and partition. A failed operation
+ * has `error.type`. The commit, fetch, rebalance and connect metrics name their instance in `kafka.instance` and a
+ * consumer's group in `messaging.consumer.group.name`; they are read from the `plt:kafka` channels of
+ * `@platformatic/kafka`, and a client no Kafka instance created records nothing. Neither a record's key nor its
+ * value is ever an attribute, unless `sendAttributes` or `processAttributes` returns it.
  *
  * A handler that throws is reported to `diag.error` and never reaches a record or the process.
  */
@@ -136,7 +175,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
 
   const operationDuration = meter.createHistogram('messaging.client.operation.duration', {
     unit: 's',
-    description: 'Duration of a send to Kafka',
+    description: 'Duration of a send, a commit or a fetch',
     advice: { explicitBucketBoundaries: DURATION_BUCKETS },
   })
   const sentMessages = meter.createCounter('messaging.client.sent.messages', {
@@ -151,6 +190,15 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
     unit: 's',
     description: 'Duration of the delivery of one record, or one batch, to its listeners',
     advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  })
+  const rebalanceDuration = meter.createHistogram('kafka.consumer.rebalance.duration', {
+    unit: 's',
+    description: 'Duration of a consumer joining its group, the assignment sync included',
+    advice: { explicitBucketBoundaries: REBALANCE_BUCKETS },
+  })
+  const connectAttempts = meter.createCounter('kafka.client.connects', {
+    unit: '{connection}',
+    description: 'Connections to a broker the clients attempted',
   })
   const lagGauge = meter.createObservableGauge('kafka.consumer.lag', {
     unit: '{message}',
@@ -181,6 +229,29 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
     return view.type
   }
 
+  // The cluster id the clients of each instance last reported.
+  const clusterIDs = new Map<string, string>()
+
+  // `undefined`, which a span leaves out, until it is known.
+  function clusterOf(instance: string): Attributes {
+    return { 'kafka.cluster.id': clusterIDs.get(instance) }
+  }
+
+  // `own` and what a hook adds to it: nothing without a hook, or when it throws. `own` comes first, so a tracer that
+  // limits how many attributes a span has drops the hook's before these, and again last, so its values win. What is set
+  // only when the span ends (`error.type`, a cluster id learned late) finds no room once a hook filled that limit.
+  function hooked<T>(own: Attributes, hook: ((input: T) => Attributes | undefined) | undefined, input: T): Attributes {
+    if (hook === undefined) {
+      return own
+    }
+    try {
+      return { ...own, ...hook(input), ...own }
+    } catch (error) {
+      diag.error('A Kafka span attribute hook threw', error)
+      return own
+    }
+  }
+
   // --- send ---------------------------------------------------------------------------------------------------
 
   on<KafkaSendContext>(`tracing:${KAFKA_CHANNELS.send}:start`, ctx => {
@@ -192,10 +263,11 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       'messaging.operation.name': 'send',
       ...(topics.size === 1 ? { 'messaging.destination.name': topic } : {}),
       ...(ctx.records.length > 1 ? { 'messaging.batch.message_count': ctx.records.length } : {}),
+      ...clusterOf(ctx.instance),
     }
     const span = tracer.startSpan(
       topics.size === 1 ? `send ${topic}` : 'send',
-      { kind: SpanKind.PRODUCER, attributes },
+      { kind: SpanKind.PRODUCER, attributes: hooked(attributes, options.sendAttributes, ctx) },
       context.active(),
     )
     open.set(ctx, { span, t0: performance.now() })
@@ -232,6 +304,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       }
       const measured = errorType === undefined ? attributes : { ...attributes, 'error.type': errorType }
       if (started !== undefined) {
+        started.span.setAttributes(clusterOf(ctx.instance))
         started.span.end()
         open.delete(ctx)
         spanEnded()
@@ -274,8 +347,13 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
       ...(!batch && ctx.offset <= BigInt(Number.MAX_SAFE_INTEGER)
         ? { 'messaging.kafka.offset': Number(ctx.offset) }
         : {}),
+      ...clusterOf(ctx.instance),
     }
-    const span = tracer.startSpan(`process ${ctx.topic}`, { kind: SpanKind.CONSUMER, links, attributes }, parent)
+    const span = tracer.startSpan(
+      `process ${ctx.topic}`,
+      { kind: SpanKind.CONSUMER, links, attributes: hooked(attributes, options.processAttributes, ctx) },
+      parent,
+    )
     open.set(ctx, { span, t0: performance.now() })
     inFlight++
     consumedMessages.add(ctx.records.length, {
@@ -310,6 +388,7 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
         const known = recorded.get(span)?.some(error => Object.is(error, ctx.error)) === true
         errorType = fail(span, ctx.error, !known, true)
       }
+      span.setAttributes(clusterOf(ctx.instance))
       span.end()
       open.delete(ctx)
       spanEnded()
@@ -377,6 +456,100 @@ export function instrumentKafka(options: KafkaInstrumentationOptions = {}): () =
     }
   }
   lagGauge.addCallback(observeLag)
+
+  // --- the library's clients ----------------------------------------------------------------------------------
+
+  // Set only for a client an instance of this package created: any other client in the process is left out.
+  const ownerOf = (context: unknown): KafkaClientOwner | undefined =>
+    context instanceof KafkaClientOwner ? context : undefined
+
+  const ownerAttributes = (owner: KafkaClientOwner): Attributes => ({
+    'kafka.instance': owner.instance,
+    ...(owner.groupId === undefined ? {} : { 'messaging.consumer.group.name': owner.groupId }),
+  })
+
+  // An own `error` once the operation failed.
+  const errorAttributes = (event: DiagnosticContext): Attributes =>
+    Object.hasOwn(event, 'error') ? { 'error.type': (errorView(event.error, 'minimal') as ErrorView).type } : {}
+
+  // When each operation of an instance's client started.
+  const operations = new WeakMap<object, number>()
+
+  // Times the operations of one of the library's tracing channels that `accept` takes.
+  function time(
+    name: string,
+    record: (seconds: number, attributes: Attributes) => void,
+    accept: (event: ClientEvent) => boolean = () => true,
+  ): void {
+    on<ClientEvent>(`tracing:${name}:start`, event => {
+      if (accept(event) && ownerOf(event.client.context) !== undefined) {
+        operations.set(event, performance.now())
+      }
+    })
+    const settle = (event: ClientEvent): void => {
+      const t0 = operations.get(event)
+      const owner = ownerOf(event.client.context)
+      if (t0 === undefined || owner === undefined) {
+        return
+      }
+      operations.delete(event)
+      record((performance.now() - t0) / Second, { ...ownerAttributes(owner), ...errorAttributes(event) })
+    }
+    // The result is in: `asyncEnd` comes after the library's own callback, which would count as part of the operation.
+    on<ClientEvent>(`tracing:${name}:asyncStart`, settle)
+    // An operation that threw before it went asynchronous publishes no `asyncStart`.
+    on<ClientEvent>(`tracing:${name}:end`, event => {
+      if (Object.hasOwn(event, 'error')) {
+        settle(event)
+      }
+    })
+  }
+
+  time(consumerCommitsChannel.name, (seconds, attributes) =>
+    operationDuration.record(seconds, {
+      ...SYSTEM,
+      'messaging.operation.type': 'settle',
+      'messaging.operation.name': 'commit',
+      ...attributes,
+    }),
+  )
+  time(consumerFetchesChannel.name, (seconds, attributes) =>
+    operationDuration.record(seconds, {
+      ...SYSTEM,
+      'messaging.operation.type': 'receive',
+      'messaging.operation.name': 'fetch',
+      ...attributes,
+    }),
+  )
+  // The library's join runs the join, the sync and their retries: a rebalance, as this consumer sees it.
+  time(
+    consumerGroupChannel.name,
+    (seconds, attributes) => rebalanceDuration.record(seconds, attributes),
+    event => event.operation === 'joinGroup',
+  )
+
+  const connected = (event: ConnectEvent): void => {
+    const owner = ownerOf(event.connection.context)
+    // The library publishes a SASL re-authentication of an open connection here too.
+    if (owner !== undefined && event.operation === 'connect') {
+      connectAttempts.add(1, { ...ownerAttributes(owner), ...errorAttributes(event) })
+    }
+  }
+  on<ConnectEvent>(`tracing:${connectionsConnectsChannel.name}:asyncEnd`, connected)
+  // A `connect()` on a connection already open ends here with no error, and is no attempt.
+  on<ConnectEvent>(`tracing:${connectionsConnectsChannel.name}:end`, event => {
+    if (Object.hasOwn(event, 'error')) {
+      connected(event)
+    }
+  })
+
+  on<ClientEvent>(`tracing:${baseMetadataChannel.name}:asyncEnd`, event => {
+    const owner = ownerOf(event.client.context)
+    const id: unknown = event.client.currentMetadata?.id
+    if (owner !== undefined && typeof id === 'string' && id.length > 0) {
+      clusterIDs.set(owner.instance, id)
+    }
+  })
 
   return () => {
     if (stopped) {
