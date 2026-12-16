@@ -1,4 +1,5 @@
 import { CaffeineIoC, ErrDuplicateBinding, Scopes } from '@caffeinejs/di'
+import pino from 'pino'
 import { describe, expect, it } from 'vitest'
 
 import { Application } from '../application.js'
@@ -139,6 +140,20 @@ describe('Application integration', () => {
     const app = new Application({ container: new CaffeineIoC({ decorators: false }), logger: provided })
 
     expect(app.log).toBe(provided)
+  })
+
+  it('injects a Pino logger as it is, with no wrapper', async () => {
+    const lines: string[] = []
+    const provided = pino({ level: 'info' }, { write: line => void lines.push(line) })
+    const app = new Application({ container: new CaffeineIoC({ decorators: false }), logger: provided })
+
+    await app.bootstrap()
+
+    const injected = app.container.get(Logger)
+    injected.info({ orderID: 7 }, 'order created')
+
+    expect(injected).toBe(provided)
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ orderID: 7, level: 30 })
   })
 
   // false disables entirely — never an absent logger.

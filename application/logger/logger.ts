@@ -53,7 +53,7 @@ export interface LogFn {
 }
 
 /** A level's name-to-number and number-to-name mapping — Pino's own `LevelMapping` shape. */
-export interface LevelMapping<TLevel extends string = EmitLevel> {
+export interface LevelMapping<TLevel extends string = string> {
   values: Record<TLevel, number>
   labels: Record<number, TLevel>
 }
@@ -67,7 +67,7 @@ export interface LevelMapping<TLevel extends string = EmitLevel> {
  * own; {@link LOG_LEVELS} names the seven every implementation here supports. `TLevel` and `TBindings` type
  * {@link levels} and {@link bindings} for an implementation that knows more specifically what it carries.
  */
-export interface Logger<TLevel extends string = EmitLevel, TBindings extends Bindings = Bindings> {
+export interface Logger<TLevel extends string = string, TBindings extends Bindings = Bindings> {
   level: string
   /** The levels this instance understands, by name and by number. */
   readonly levels: LevelMapping<TLevel>
