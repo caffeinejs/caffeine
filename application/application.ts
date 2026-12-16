@@ -1,4 +1,4 @@
-import { CaffeineIoC, Scopes, type Container, type Module, type ModuleFn, type Options } from '@caffeinejs/di'
+import { $i, CaffeineIoC, Scopes, type Container, type Module, type ModuleFn, type Options } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -30,10 +30,10 @@ import {
 import { kAddConfigurer, type FeatureConfigurer } from './feature_builder.js'
 import { ApplicationAvailability } from './health/availability.js'
 import { ApplicationHealth } from './health/health.js'
-import { loadHealthIndicators } from './health/load.js'
-import { defaultHealthRegistryOptions, kHealthRegistryOptions } from './health/options.js'
+import { HealthIndicator } from './health/indicator.js'
+import { kHealthRegistryOptions } from './health/options.js'
 import { HealthRegistry } from './health/registry.js'
-import { Log, LoggerBuilder, type Logger } from './logger/index.js'
+import { Log, Logger, LoggerBuilder } from './logger/index.js'
 import { $t } from './schema/t.js'
 import { GracefulShutdown } from './shutdown/shutdown.js'
 import { ShutdownBuilder } from './shutdown/shutdown_builder.js'
@@ -552,29 +552,24 @@ export class Application<TConfig = unknown> {
 
       // The application's own instance, bound before any feature configures so health (and anything else) can
       // inject it rather than closing over a kit field. The lifecycle writes to this object.
-      this.#container.bind(ApplicationAvailability, t => t.toValue(this.#availability).internal())
+      this.#container.bind(ApplicationAvailability, t =>
+        t.toValue(this.#availability).lifetime(Scopes.SINGLETON).internal(),
+      )
       // Likewise the one `run()` reads its contributions from, so whatever a feature pushes reaches it.
       this.#container.bind(RunInfoContrib, t => t.toValue(this.#contrib).internal())
 
       // Every application has one probe service, whether or not anything exposes it: `healthProbes()` serves the
-      // HTTP probes from it, and anything else injects the same instance, so every caller shares one evaluation. A
-      // singleton even on a container whose default scope is not, for that reason; lazy, so an application that
-      // never asks never snapshots its indicators. The budgets are what `Health()` bound, if it was installed.
-      this.#container.bind(ApplicationHealth, t =>
+      // HTTP probes from it, and anything else injects the same instance, so every caller shares one evaluation.
+      // Singletons even on a container whose default scope is not, for that reason. The budgets are what `Health()`
+      // bound, if it was installed.
+      this.#container.bind(HealthRegistry, t =>
         t
-          .toFactory(
-            () =>
-              new ApplicationHealth(
-                this.#container.get(ApplicationAvailability),
-                new HealthRegistry(
-                  loadHealthIndicators(this.#container),
-                  this.#container.getOptional(kHealthRegistryOptions) ?? defaultHealthRegistryOptions(),
-                ),
-              ),
-          )
+          .toSelf([$i.provide($i.optional($i.allOf(HealthIndicator))), $i.optional(kHealthRegistryOptions), Logger])
           .lifetime(Scopes.SINGLETON)
-          .lazy()
           .internal(),
+      )
+      this.#container.bind(ApplicationHealth, t =>
+        t.toSelf([ApplicationAvailability, HealthRegistry]).lifetime(Scopes.SINGLETON).internal(),
       )
 
       // Called in order and awaited together: every feature's configure callback — which the builder runs at the

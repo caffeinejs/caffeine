@@ -1,11 +1,5 @@
-import {
-  ApplicationHealth,
-  ErrHealthIndicatorNotSingleton,
-  HealthIndicator,
-  type HealthReport,
-  down,
-  up,
-} from '@caffeinejs/application/health'
+import { ApplicationHealth, HealthIndicator, type HealthReport, down, up } from '@caffeinejs/application/health'
+import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { Scopes, type Ctor } from '@caffeinejs/di'
 import { describe, it, expect } from 'vitest'
 
@@ -203,18 +197,52 @@ describe('health probes', () => {
     }
   })
 
-  // A lifetime mistake belongs to start-up, not to the first poll — whether or not the routes are mounted.
-  it.each([
-    ['mounted', true],
-    ['switched off', false],
-  ] as const)('rejects a non-singleton indicator at ready with the probes %s', async (_label, enabled) => {
-    const app = createWebApplication({ adapter: adapter() }).use(healthProbes(h => h.enabled(enabled)))
-    app.container.bind(DownIndicator, t => t.toSelf().lifetime(Scopes.TRANSIENT).extends(HealthIndicator))
+  it('answers from a request-scoped indicator, built for the request the probe serves', async () => {
+    const app = createWebApplication({ adapter: adapter() }).use(healthProbes(h => h.verbose()))
+    app.container.bind(UpIndicator, t => t.toSelf().lifetime(Scopes.REQUEST).extends(HealthIndicator))
+    await app.run()
 
     try {
-      await expect(app.bootstrap()).rejects.toThrow(ErrHealthIndicatorNotSingleton)
+      const response = await probe(app, '/readyz?verbose')
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toContain('cache')
     } finally {
-      await app.close().catch(() => undefined)
+      await app.close()
+    }
+  })
+
+  // The probes answer whoever can reach them, so the cause goes to the application's logger alone.
+  it('keeps why an indicator cannot be built out of the verbose body, and logs it', async () => {
+    const cause = new Error('no such file: /etc/keys/db.pem')
+
+    class Unbuildable extends UpIndicator {
+      constructor() {
+        super()
+        throw cause
+      }
+    }
+
+    const logged: unknown[] = []
+    const logger: Logger = {
+      ...newNoopLogger(),
+      error: (fields: unknown) => void logged.push((fields as { err?: unknown }).err),
+    }
+    const app = createWebApplication({ adapter: adapter(), logger }).use(healthProbes(h => h.verbose()))
+    app.container.bind(Unbuildable, t => t.toSelf().lifetime(Scopes.REQUEST).extends(HealthIndicator))
+    await app.run()
+
+    try {
+      const response = await probe(app, '/readyz?verbose')
+      const body = await response.text()
+
+      expect(response.status).toBe(503)
+      expect(body.split('\n')).toContain('[-]indicators failed')
+      expect(body).not.toContain(cause.message)
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toBe(cause)
+    } finally {
+      await app.close()
     }
   })
 

@@ -1,6 +1,9 @@
+import type { Provider } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
+import type { Logger } from '../logger/index.js'
 import { type HealthGroup, type HealthIndicator, type HealthReport, type HealthStatus } from './indicator.js'
+import { defaultHealthRegistryOptions } from './options.js'
 
 /** One indicator's outcome for a single evaluation. */
 export interface IndicatorOutcome {
@@ -46,36 +49,29 @@ const EMPTY_OUTCOME: GroupOutcome = { ok: true, degraded: false, outcomes: [] }
  *   `replicas × probeInterval` from turning into that many queries per second against a shared dependency.
  *
  * Caching and coalescing are skipped when the caller excludes indicators, since exclusions change the answer.
+ *
+ * The indicators are resolved on every evaluation, so each may have any lifetime. When they cannot be resolved,
+ * `readiness` reports one critical `down` outcome named `indicators`, and the other groups pass: failing those would
+ * restart the process. The outcome says nothing of the cause, which is logged as an error.
  */
 export class HealthRegistry {
-  readonly #byGroup = new Map<HealthGroup, HealthIndicator[]>()
   readonly #cache = new Map<HealthGroup, CacheEntry>()
   readonly #inflight = new Map<HealthGroup, Promise<GroupOutcome>>()
+  readonly #indicators: Provider<readonly HealthIndicator[] | undefined>
   readonly #options: HealthRegistryOptions
+  readonly #logger: Logger
 
-  constructor(indicators: readonly HealthIndicator[], options: HealthRegistryOptions) {
-    this.#options = options
-
-    for (const indicator of indicators) {
-      for (const group of indicator.groups) {
-        const list = this.#byGroup.get(group)
-        if (list === undefined) {
-          this.#byGroup.set(group, [indicator])
-        } else {
-          list.push(indicator)
-        }
-      }
-    }
-  }
-
-  /** The indicators registered for a group, in registration order. */
-  indicatorsOf(group: HealthGroup): readonly HealthIndicator[] {
-    return this.#byGroup.get(group) ?? []
-  }
-
-  /** Whether any indicator contributes to a group. */
-  has(group: HealthGroup): boolean {
-    return this.#byGroup.has(group)
+  /**
+   * @param options - The budgets to evaluate with, {@link defaultHealthRegistryOptions} when `undefined`.
+   */
+  constructor(
+    indicators: Provider<readonly HealthIndicator[] | undefined>,
+    options: HealthRegistryOptions | undefined,
+    logger: Logger,
+  ) {
+    this.#indicators = indicators
+    this.#options = options ?? defaultHealthRegistryOptions()
+    this.#logger = logger
   }
 
   /**
@@ -83,13 +79,8 @@ export class HealthRegistry {
    * and bypasses both, because a filtered result must never be served to an unfiltered caller.
    */
   evaluate(group: HealthGroup, exclude?: ReadonlySet<string>): Promise<GroupOutcome> {
-    const indicators = this.#byGroup.get(group)
-    if (indicators === undefined) {
-      return Promise.resolve(EMPTY_OUTCOME)
-    }
-
     if (exclude !== undefined && exclude.size > 0) {
-      return this.#evaluate(indicators.filter(indicator => !exclude.has(indicator.name)))
+      return this.#evaluate(group, exclude)
     }
 
     const cached = this.#cache.get(group)
@@ -102,7 +93,7 @@ export class HealthRegistry {
       return inflight
     }
 
-    const evaluation = this.#evaluate(indicators)
+    const evaluation = this.#evaluate(group)
       .then(outcome => {
         this.#cache.set(group, { at: Date.now(), outcome })
         return outcome
@@ -116,16 +107,27 @@ export class HealthRegistry {
     return evaluation
   }
 
-  async #evaluate(indicators: readonly HealthIndicator[]): Promise<GroupOutcome> {
-    if (indicators.length === 0) {
-      return EMPTY_OUTCOME
-    }
-
+  async #evaluate(group: HealthGroup, exclude?: ReadonlySet<string>): Promise<GroupOutcome> {
+    // Started first: building the indicators spends the probe's budget too.
     const deadline = new AbortController()
     const timer = setTimeout(() => deadline.abort(new Error('deadline')), this.#options.probeDeadline)
     timer.unref?.()
 
     try {
+      let indicators: HealthIndicator[]
+      try {
+        indicators = (this.#indicators.get() ?? []).filter(
+          indicator => indicator.groups.includes(group) && !exclude?.has(indicator.name),
+        )
+      } catch (error) {
+        this.#logger.error({ err: error, group }, 'Cannot resolve the health indicators')
+        return group === 'readiness' ? unresolved() : EMPTY_OUTCOME
+      }
+
+      if (indicators.length === 0) {
+        return EMPTY_OUTCOME
+      }
+
       const outcomes = await Promise.all(indicators.map(indicator => this.#check(indicator, deadline.signal)))
 
       let ok = true
@@ -206,6 +208,15 @@ export class HealthRegistry {
         controller.signal.removeEventListener('abort', onAbort)
       }
     }
+  }
+}
+
+// Carries no detail: a verbose probe prints it to whoever can reach the route.
+function unresolved(): GroupOutcome {
+  return {
+    ok: false,
+    degraded: false,
+    outcomes: [{ name: 'indicators', status: 'down', critical: true, duration: 0 }],
   }
 }
 

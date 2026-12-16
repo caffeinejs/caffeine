@@ -9,6 +9,7 @@ import {
   down,
   up,
 } from '@caffeinejs/application/health'
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { describe, it, expect } from 'vitest'
 
 import { renderProbe } from './probes.js'
@@ -45,7 +46,7 @@ function running(indicators: HealthIndicator[] = []): {
   availability: ApplicationAvailability
 } {
   const availability = new ApplicationAvailability().markStarted().acceptTraffic()
-  const registry = new HealthRegistry(indicators, defaultHealthRegistryOptions())
+  const registry = new HealthRegistry({ get: () => indicators }, defaultHealthRegistryOptions(), newNoopLogger())
 
   return { health: new ApplicationHealth(availability, registry), availability }
 }

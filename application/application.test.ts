@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
 import { unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -12,13 +13,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import type { DotenvLoader, InferConfig } from './config/index.js'
 import { InlineConfigSource } from './config/sources/inline/index.js'
 import { JSONConfigSource } from './config/sources/json/index.js'
-import {
-  ApplicationHealth,
-  ErrHealthIndicatorNotSingleton,
-  HealthIndicator,
-  type HealthReport,
-  up,
-} from './health/index.js'
+import { ApplicationHealth, HealthIndicator, type HealthReport, up } from './health/index.js'
 import {
   Application,
   ErrApplicationClosed,
@@ -2085,14 +2080,77 @@ describe('application health', () => {
     await closing
   })
 
-  it('rejects a non-singleton indicator when the service is first built', async () => {
+  it('gives a transient indicator a new instance on every evaluation', async () => {
+    let built = 0
+
+    class Counted extends Database {
+      constructor() {
+        super()
+        built++
+      }
+    }
+
     const app = appWith(container =>
-      container.bind(Database, t => t.toSelf().lifetime(Scopes.TRANSIENT).extends(HealthIndicator)),
+      container.bind(Counted, t => t.toSelf().lifetime(Scopes.TRANSIENT).extends(HealthIndicator)),
     )
-    await app.bootstrap()
+    await app.run()
 
     try {
-      expect(() => app.container.get(ApplicationHealth)).toThrow(ErrHealthIndicatorNotSingleton)
+      // An excluding call is never cached, so each runs its own evaluation.
+      expect((await app.health.readiness({ exclude: ['other'] })).ok).toBe(true)
+      expect((await app.health.readiness({ exclude: ['other'] })).ok).toBe(true)
+      expect(built).toBe(2)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('evaluates the current instance of a refresh-scoped indicator', async () => {
+    let built = 0
+
+    class Versioned extends Database {
+      readonly #version = ++built
+
+      override get name(): string {
+        return `v${this.#version}`
+      }
+    }
+
+    const app = appWith(container =>
+      container.bind(Versioned, t => t.toSelf().lifetime(Scopes.REFRESH).extends(HealthIndicator)),
+    )
+    await app.run()
+
+    const names = async (): Promise<string[]> =>
+      (await app.health.readiness({ exclude: ['other'] })).outcomes.map(outcome => outcome.name)
+
+    try {
+      expect(await names()).toEqual(['v1'])
+
+      await app.container.refresher.refresh()
+
+      expect(await names()).toEqual(['v2'])
+    } finally {
+      await app.close()
+    }
+  })
+
+  // Liveness must hold: failing it would restart the process over a lifetime.
+  it('fails readiness alone when a request-scoped indicator is evaluated outside a request', async () => {
+    const app = appWith(container =>
+      container
+        .bindContextStorage(new AsyncLocalStorage())
+        .bind(Database, t => t.toSelf().lifetime(Scopes.REQUEST).extends(HealthIndicator)),
+    )
+    await app.run()
+
+    try {
+      const readiness = await app.health.readiness()
+
+      expect(readiness.ok).toBe(false)
+      expect(readiness.outcomes).toMatchObject([{ name: 'indicators', status: 'down', critical: true }])
+      expect((await app.health.liveness()).ok).toBe(true)
+      expect((await app.health.startup()).ok).toBe(true)
     } finally {
       await app.close()
     }

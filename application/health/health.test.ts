@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
+import { newNoopLogger } from '../logger/index.js'
 import { ApplicationAvailability } from './availability.js'
 import { ApplicationHealth } from './health.js'
 import { HealthIndicator, type HealthGroup, type HealthReport, down, up } from './indicator.js'
@@ -66,7 +67,7 @@ function booting(indicators: HealthIndicator[] = []): {
   availability: ApplicationAvailability
 } {
   const availability = new ApplicationAvailability()
-  const registry = new HealthRegistry(indicators, defaultHealthRegistryOptions())
+  const registry = new HealthRegistry({ get: () => indicators }, defaultHealthRegistryOptions(), newNoopLogger())
 
   return { health: new ApplicationHealth(availability, registry), availability }
 }

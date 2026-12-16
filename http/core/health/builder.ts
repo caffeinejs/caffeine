@@ -1,5 +1,6 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
 import { kHealthRegistryOptions } from '@caffeinejs/application/health'
+import { Scopes } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -66,6 +67,7 @@ export class HealthBuilder<C = unknown> extends FeatureBuilder<C> {
           probeDeadline: options.probeDeadline,
           cacheTTL: options.cacheTTL,
         })
+        .lifetime(Scopes.SINGLETON)
         .internal(),
     )
   }

@@ -23,13 +23,13 @@ export interface HealthReport {
 }
 
 /**
- * A dependency check contributed to a probe. Extend it and bind the class as a singleton container bean —
+ * A dependency check contributed to a probe. Extend it and bind the class as a container bean —
  * `@Injectable()` auto-extends the parent, or bind with `.extends(HealthIndicator)` / `@Extends()`. Every
  * application collects such beans into its `ApplicationHealth` — the one place they are discovered.
  *
- * The lifetime must be singleton: the registry holds the instances for the process. A request-scoped or
- * transient collaborator is injected as `Provider<T>` via `$i.provide(Dep)`, not by changing this class's
- * lifetime.
+ * Any lifetime works: the indicators of every group are resolved on each evaluation, so a constructor does no slow work.
+ * A request-scoped one resolves only inside a request scope: an evaluation started outside one, such as by a Watt
+ * check, fails readiness.
  *
  * `check` receives an {@link AbortSignal} that fires when the probe deadline elapses, so a slow dependency call
  * can be cancelled instead of outliving the response it was meant to produce.
