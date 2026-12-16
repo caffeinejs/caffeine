@@ -1,4 +1,4 @@
-import { $i, Configuration, Inject, Injectable, Provides, token } from '../index.js'
+import { $aop, $i, Aspect, Configuration, Inject, Injectable, Provides, token } from '../index.js'
 import type { Provider } from '../provider.js'
 
 class Repo {
@@ -104,6 +104,42 @@ function injectableTupleTypeChecks(): void {
     ) {}
   }
 
+  // An optional parameter needs no dependency.
+  @Injectable()
+  class OptionalParameter {
+    constructor(readonly limit?: number) {}
+  }
+
+  // @ts-expect-error the constructor takes a parameter that no dependency fills
+  @Injectable()
+  class Forgotten {
+    constructor(readonly repo: Repo) {}
+  }
+
+  // @ts-expect-error an empty list does not fill the constructor's parameter
+  @Injectable([])
+  class EmptyList {
+    constructor(readonly repo: Repo) {}
+  }
+
+  // @ts-expect-error a token alone does not fill the constructor's parameters
+  @Injectable(kSvc)
+  class NamedForgotten {
+    constructor(
+      readonly repo: Repo,
+      readonly logger: Logger,
+    ) {}
+  }
+
+  // @ts-expect-error dependencies are checked by position next to a token too
+  @Injectable(kSvc, [Logger, Repo])
+  class NamedSwapped {
+    constructor(
+      readonly repo: Repo,
+      readonly logger: Logger,
+    ) {}
+  }
+
   void NoArgs
   void Ok
   void Swapped
@@ -115,6 +151,11 @@ function injectableTupleTypeChecks(): void {
   void ProvideOk
   void NamedNoArgs
   void NamedWithDeps
+  void OptionalParameter
+  void Forgotten
+  void EmptyList
+  void NamedForgotten
+  void NamedSwapped
 }
 
 void injectableTupleTypeChecks
@@ -155,6 +196,55 @@ function decoratorDependencyTypeChecks(): void {
     ) {}
   }
 
+  // @ts-expect-error the constructor takes a parameter that no dependency fills
+  @Configuration()
+  class ConfForgotten {
+    constructor(readonly repo: Repo) {}
+  }
+
+  @Aspect([$aop.forClass(Repo)])
+  class AspectNoArgs {}
+
+  @Aspect([$aop.forClass(Repo)], [Logger])
+  class AspectOk {
+    constructor(readonly logger: Logger) {}
+  }
+
+  @Aspect(p => [p.forClass(Repo)], [Logger])
+  class AspectBuilderOk {
+    constructor(readonly logger: Logger) {}
+  }
+
+  // @ts-expect-error the constructor takes a parameter that no dependency fills
+  @Aspect([$aop.forClass(Repo)])
+  class AspectForgotten {
+    constructor(readonly logger: Logger) {}
+  }
+
+  // @ts-expect-error the constructor takes a parameter that no dependency fills
+  @Aspect(p => [p.forClass(Repo)])
+  class AspectBuilderForgotten {
+    constructor(readonly logger: Logger) {}
+  }
+
+  // @ts-expect-error naming the dependency tuple does not replace the list
+  @Aspect<[Logger]>([$aop.forClass(Repo)])
+  class AspectNamedForgotten {
+    constructor(readonly logger: Logger) {}
+  }
+
+  // @ts-expect-error naming the dependency tuple does not replace the list
+  @Aspect<[Logger]>(p => [p.forClass(Repo)])
+  class AspectBuilderNamedForgotten {
+    constructor(readonly logger: Logger) {}
+  }
+
+  // @ts-expect-error the dependency is not of the parameter's type
+  @Aspect([$aop.forClass(Repo)], [Repo])
+  class AspectMismatch {
+    constructor(readonly logger: Logger) {}
+  }
+
   class ProvidesMismatch {
     // @ts-expect-error the method's return type has to match the key it is provided under
     @Provides(kMsg)
@@ -191,6 +281,15 @@ function decoratorDependencyTypeChecks(): void {
 
   void ConfOk
   void ConfSwapped
+  void ConfForgotten
+  void AspectNoArgs
+  void AspectOk
+  void AspectBuilderOk
+  void AspectForgotten
+  void AspectBuilderForgotten
+  void AspectNamedForgotten
+  void AspectBuilderNamedForgotten
+  void AspectMismatch
   void ProvidesMismatch
   void ProvidesBadDeps
   void InjectMismatch

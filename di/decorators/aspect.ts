@@ -38,13 +38,12 @@ import { defineInjectable } from './registrar/index.js'
  * }
  * ```
  */
-export function Aspect<A extends unknown[] = []>(
-  pointcuts: Pointcut[],
-  deps?: [...InjectionsFor<A>],
-): (aspectClass: Ctor<unknown, A>, context: ClassDecoratorContext) => void
-export function Aspect<A extends unknown[] = []>(
-  build: (p: PointcutBuilders) => Pointcut[],
-  deps?: [...InjectionsFor<A>],
+export function Aspect(
+  pointcuts: Pointcut[] | ((p: PointcutBuilders) => Pointcut[]),
+): (aspectClass: Ctor<unknown, []>, context: ClassDecoratorContext) => void
+export function Aspect<A extends unknown[]>(
+  pointcuts: Pointcut[] | ((p: PointcutBuilders) => Pointcut[]),
+  deps: [...InjectionsFor<A>],
 ): (aspectClass: Ctor<unknown, A>, context: ClassDecoratorContext) => void
 export function Aspect(arg: Pointcut[] | ((p: PointcutBuilders) => Pointcut[]), deps: Injection[] = []) {
   const pointcuts = typeof arg === 'function' ? arg($aop) : arg

@@ -25,7 +25,7 @@ import { normalizeInjections } from './util/index.js'
  * }
  * ```
  */
-export function Configuration(): <TFunction extends Ctor>(target: TFunction, context: ClassDecoratorContext) => void
+export function Configuration(): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
 export function Configuration<A extends unknown[]>(
   injections: [...InjectionsFor<A>],
 ): (target: Ctor<unknown, A>, context: ClassDecoratorContext) => void
