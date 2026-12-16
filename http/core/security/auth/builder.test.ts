@@ -1,5 +1,5 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
-import { CaffeineIoC, token } from '@caffeinejs/di'
+import { CaffeineIoC, ErrScopeMismatch, type NamedToken, type Scope, Scopes, token } from '@caffeinejs/di'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
@@ -11,13 +11,15 @@ import { authentication } from '../security.js'
 import { Authentication } from './auth.js'
 import { AuthenticationBuilder } from './builder.js'
 import { RememberMeTokenStore } from './cookie/remember_me_token_store.js'
-import { buildCredentialPrincipal } from './credentials/credentials.js'
+import { buildCredentialPrincipal, CredentialsService } from './credentials/credentials.js'
 import { type CredentialUser, UserProvider } from './credentials/user_provider.js'
 import type { AuthSchemeDescriptor } from './descriptor.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from './errors.js'
 import { BaseAuthenticationHandler, type AuthenticationHandler, type SignInAuthenticationHandler } from './handler.js'
 import { kAuthSchemeDescriptors } from './keys.js'
 import type { OAuth2AuthenticationOptionsBuilder } from './oauth/options.js'
+import { RefreshTokenService } from './refresh/refresh.js'
+import { RefreshTokenStore } from './refresh/refresh_token_store.js'
 import { AuthenticationSchemeProvider } from './scheme_provider.js'
 import { MemoryRememberMeTokenStore } from './sign_in.testkit.js'
 import { AuthenticateResult, AuthenticationTicket } from './ticket.js'
@@ -555,5 +557,47 @@ describe('AuthenticationBuilder: mapUser', () => {
     expect(await res.json()).toEqual({ sub: 'u1', mapped: 'yes' })
 
     await app.close()
+  })
+})
+
+describe('AuthenticationBuilder: the services it binds', () => {
+  class NoUsers extends UserProvider {
+    findByIdentifier = () => null
+  }
+
+  function transientApp(scopes: { users: NamedToken<Scope>; tokens: NamedToken<Scope> }) {
+    const container = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    container.bind(UserProvider, t => t.toValue(new NoUsers()).lifetime(scopes.users))
+    container.bind(RefreshTokenStore, t => t.toValue(new MemoryRememberMeTokenStore()).lifetime(scopes.tokens))
+
+    return createWebApplication({ adapter: adapter(), container }).install(
+      Authentication(a =>
+        a
+          .addJWTBearer(o => o.secret(SECRET).issuer('local').audience('local'))
+          .addCredentials()
+          .addRefreshTokens(o => o.resolve(() => null)),
+      ),
+    )
+  }
+
+  it('shares one CredentialsService and one RefreshTokenService in a container whose default scope is transient', async () => {
+    const app = transientApp({ users: Scopes.SINGLETON, tokens: Scopes.SINGLETON })
+    await app.bootstrap()
+
+    expect(app.container.get(CredentialsService)).toBe(app.container.get(CredentialsService))
+    expect(app.container.get(RefreshTokenService)).toBe(app.container.get(RefreshTokenService))
+
+    await app.close()
+  })
+
+  it.each([
+    ['UserProvider', { users: Scopes.TRANSIENT, tokens: Scopes.SINGLETON }],
+    ['RefreshTokenStore', { users: Scopes.SINGLETON, tokens: Scopes.TRANSIENT }],
+  ])('refuses to start with a transient %s, which a shared service would hold for good', async (_, scopes) => {
+    const error = await transientApp(scopes)
+      .bootstrap()
+      .catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrScopeMismatch)
   })
 })
