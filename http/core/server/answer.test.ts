@@ -10,7 +10,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { kHTTPContext } from '../../context.js'
+import { IContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
@@ -2281,7 +2281,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
     let app: Awaited<ReturnType<typeof serve>> | undefined
     router.get('/scope-returned').handler(async function* (ctx) {
       for (let i = 0; i < 3; i++) {
-        yield String(app!.container.get(kHTTPContext) === (ctx as unknown))
+        yield String(app!.container.get(IContext) === (ctx as unknown))
       }
     })
     app = await serve(router)
@@ -2298,7 +2298,7 @@ describe('an iterable answer, sent chunk by chunk', () => {
       ctx.body(
         (async function* () {
           for (let i = 0; i < 3; i++) {
-            yield String(app!.container.get(kHTTPContext) === (ctx as unknown))
+            yield String(app!.container.get(IContext) === (ctx as unknown))
           }
         })(),
       )

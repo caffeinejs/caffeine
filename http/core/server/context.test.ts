@@ -717,7 +717,7 @@ describe('cookies', () => {
   describe('when the cookies cannot be signed', () => {
     class ErrSigning extends Error {}
 
-    class Failing extends CookieSigner {
+    class Failing implements CookieSigner {
       sign(): Promise<string> {
         return Promise.reject(new ErrSigning('boom'))
       }

@@ -606,7 +606,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       // Resolve each opaque-token store to a Provider and inject it. Reading the raw registration
       // (not the wrapped `schemes` map) and deferring `.get()` keeps container-bound stores lazy,
       // exactly as the Forward wiring above does. A missing `store` defaults to the
-      // `OpaqueTokenStore` abstract-class token.
+      // `OpaqueTokenStore` token.
       if (keyOrHandler instanceof OpaqueTokenAuthenticationHandler) {
         const store = keyOrHandler.options.store ?? OpaqueTokenStore
         const provider: Provider<OpaqueTokenStore> = isValidKey<OpaqueTokenStore>(store)
@@ -616,9 +616,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       }
 
       // Durable cookie remember-me needs a server-side token store and a user provider to reload the
-      // user on refresh. Wrap both lazily like the stores above (a `has()` check cannot see the
-      // `.extends()` polymorphic binding users register for these abstract tokens); an unbound token
-      // surfaces as a resolution error the first time remember-me is used.
+      // user on refresh. Wrapped lazily like the stores above: an unbound key surfaces as a resolution
+      // error the first time remember-me is used.
       if (keyOrHandler instanceof CookieAuthenticationHandler && keyOrHandler.options.rememberMe) {
         keyOrHandler.setRememberDeps(
           wrapLazily<RememberMeTokenStore>(kit.container, RememberMeTokenStore),

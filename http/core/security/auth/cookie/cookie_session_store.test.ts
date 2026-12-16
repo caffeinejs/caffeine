@@ -103,7 +103,7 @@ class FailingSessionStore extends FakeSessionStore {
   }
 }
 
-class FakeRememberStore extends RememberMeTokenStore {
+class FakeRememberStore implements RememberMeTokenStore {
   readonly map = new Map<string, SeriesTokenRecord>()
   create(record: SeriesTokenRecord): void {
     this.map.set(record.series, { ...record })

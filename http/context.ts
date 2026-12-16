@@ -321,9 +321,9 @@ export interface IContext<
 
 /**
  * The request the current code serves, resolved from the container. Request-scoped: a class that is not injects it
- * with `$i.provide(kHTTPContext)` and calls `get()` while the request runs. Once the request is answered and its end
- * hooks have run, resolving it throws `ErrOutOfScope`.
+ * with `$i.provide(IContext)` and calls `get()` while the request runs. Once the request is answered and its end
+ * hooks have run, resolving it throws `ErrOutOfScope`. With `@Injectable([IContext])` the parameter is typed `IContext`.
  *
  * Inside a request scope that serves no HTTP request it is `undefined`: code that also runs there checks for it.
  */
-export const kHTTPContext = token<IContext>(Symbol.for('@caffeinejs/http:context'))
+export const IContext = token<IContext>(Symbol.for('@caffeinejs/http:context'))

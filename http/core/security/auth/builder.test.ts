@@ -6,7 +6,7 @@ import { createWebApplication } from '../../../application.js'
 import type { IContext } from '../../../context.js'
 import { AuthenticationService, Router } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
-import { Claim } from '../identity.js'
+import { Claim, Identity, Principal, PrincipalMapper } from '../identity.js'
 import { authentication } from '../security.js'
 import { Authentication } from './auth.js'
 import { AuthenticationBuilder } from './builder.js'
@@ -521,5 +521,39 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
 
     expect(described).toMatchObject({ kind: 'apiKey', in: 'cookie', name: 'app_session' })
     expect(described.flows).toBeDefined()
+  })
+})
+
+describe('AuthenticationBuilder: mapUser', () => {
+  it('maps a principal with the function bound under the PrincipalMapper token', async () => {
+    const mapper: PrincipalMapper = (_ctx, principal) =>
+      principal.withIdentity(new Identity('Mapped', true, [new Claim('mapped', 'yes', '')]))
+    const container = new CaffeineIoC()
+    container.bind(PrincipalMapper, t => t.toValue(mapper))
+    const app = createWebApplication({ adapter: adapter(), container })
+      .install(
+        Authentication(a =>
+          a
+            .addBasic(o =>
+              o.validate(() => new Principal(true, new Identity('Basic', true, [new Claim('sub', 'u1', '')]))),
+            )
+            .mapUser(PrincipalMapper),
+        ),
+      )
+      .use(authentication())
+      .mount(
+        new Router('/mapped')
+          .authorize()
+          .get('/')
+          .handler(ctx => ({ sub: ctx.user.findFirst('sub')?.value, mapped: ctx.user.findFirst('mapped')?.value })),
+      )
+    await app.bootstrap()
+
+    const res = await app.request('/mapped', { headers: { authorization: `Basic ${btoa('u1:secret')}` } })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ sub: 'u1', mapped: 'yes' })
+
+    await app.close()
   })
 })

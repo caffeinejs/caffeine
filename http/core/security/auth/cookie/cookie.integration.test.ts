@@ -55,7 +55,7 @@ class TestUserProvider extends UserProvider {
   }
 }
 
-class InMemoryRememberStore extends RememberMeTokenStore {
+class InMemoryRememberStore implements RememberMeTokenStore {
   readonly records = new Map<string, SeriesTokenRecord>()
   rotations = 0
   create(record: SeriesTokenRecord): void {
@@ -275,8 +275,7 @@ describe('cookie session login (application)', () => {
 async function buildDurableApp(graceSeconds?: number) {
   const container = new CaffeineIoC()
   container.bind(TestUserProvider, t => t.toSelf().extends())
-  const store = new InMemoryRememberStore()
-  container.bind(RememberMeTokenStore, t => t.toValue(store))
+  container.bind(RememberMeTokenStore, t => t.toClass(InMemoryRememberStore))
   container.bind(PasswordHasher, t => t.toValue(new ScryptPasswordHasher({ N: 1024 })))
   const builder = createWebApplication({ adapter: adapter(), container })
   builder
@@ -295,7 +294,7 @@ async function buildDurableApp(graceSeconds?: number) {
     .use(authentication())
   const app = builder
   await app.bootstrap()
-  return { app, store }
+  return { app, store: app.container.get(RememberMeTokenStore) as InMemoryRememberStore }
 }
 
 function cookiesFrom(res: Awaited<ReturnType<typeof login>>): Record<string, string> {
