@@ -11,14 +11,8 @@ import {
   zstdDecompressSync,
 } from 'node:zlib'
 
-import { Router } from '@caffeinejs/http'
-import {
-  compression,
-  decompression,
-  isCompressible,
-  selectEncoding,
-  type ContentCoding,
-} from '@caffeinejs/http/compress'
+import { Router, selectEncoding } from '@caffeinejs/http'
+import { compression, decompression, isCompressible, type ContentCoding } from '@caffeinejs/http/compress'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { startApp, type RunningApp } from './internal/app.js'

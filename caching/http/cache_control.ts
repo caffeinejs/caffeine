@@ -1,4 +1,5 @@
 import {
+  acceptsEncoding,
   appendVary,
   withholdValidators,
   type IContext,
@@ -6,7 +7,6 @@ import {
   type RouteDefinition,
   type SendPayload,
 } from '@caffeinejs/http'
-import { acceptsEncoding } from '@caffeinejs/http/compress'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 

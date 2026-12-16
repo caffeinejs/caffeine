@@ -134,18 +134,3 @@ function qOf(params: readonly string[]): number | undefined {
 
   return 1
 }
-
-// Text the coders shrink: `text/*`, and the JSON, XML and JavaScript families. Kept apart from
-// `@caffeinejs/static`'s copy, which its build reads without loading the server.
-const COMPRESSIBLE = /^(?:text\/|application\/(?:json|xml|javascript)\b|[^;]*\+(?:json|xml)\b)/i
-const EVENT_STREAM = /^text\/event-stream\b/i
-
-/**
- * Whether a body of `type`, a `Content-Type` value, is worth compressing: text, JSON, XML and JavaScript.
- *
- * Never `text/event-stream`, whose events a client must get as they are sent, nor `application/octet-stream`, which is
- * as often bytes already compressed.
- */
-export function isCompressible(type: string): boolean {
-  return COMPRESSIBLE.test(type) && !EVENT_STREAM.test(type)
-}

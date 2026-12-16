@@ -1,3 +1,4 @@
+export { acceptsEncoding, selectEncoding } from './accept_encoding.js'
 export * from './application.js'
 export * from './context.js'
 export * from './core/attachment/index.js'

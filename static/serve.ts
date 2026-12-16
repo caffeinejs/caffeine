@@ -21,12 +21,12 @@ import {
   notModified,
   preconditionFailed,
   rangeHolds,
+  selectEncoding,
   type ActionResult,
   type IContext,
   type Validators,
   type VaryReply,
 } from '@caffeinejs/http'
-import { selectEncoding } from '@caffeinejs/http/compress'
 import { KiB } from '@caffeinejs/std/bytes'
 
 import { ErrStaticFileUnreadable } from './errors.js'
