@@ -83,14 +83,15 @@ export interface CacheControlOptions {
    * `stale-while-revalidate`, and honoured by the server-side store too: the first request to find the entry
    * stale runs the handler, and the requests behind it are served the stale entry (`X-Cache: STALE`) until it
    * stores. Nothing without the route's lock, and never to a request whose `max-age` or `min-fresh` the entry
-   * does not meet. Off under `mustRevalidate`, `proxyRevalidate` or `noCache`.
+   * does not meet. Off under `mustRevalidate` or `proxyRevalidate`. Under `noCache` the store honours it, and the
+   * header does not announce it.
    */
   staleWhileRevalidate?: Duration
   /**
    * How long past `ttl` an entry may stand in for a `500`, `502`, `503` or `504` the handler produces. Sent as
    * `stale-if-error`, and honoured by the server-side store too: the entry goes out in the error's place, with
-   * its own status and headers, marked `X-Cache: STALE`. Off under `mustRevalidate`, `proxyRevalidate` or
-   * `noCache`.
+   * its own status and headers, marked `X-Cache: STALE`. Off under `mustRevalidate` or `proxyRevalidate`. Under
+   * `noCache` the store honours it, and the header does not announce it.
    */
   staleIfError?: Duration
   /**
@@ -98,17 +99,35 @@ export interface CacheControlOptions {
    * and stores nothing.
    */
   noStore?: boolean
+  /**
+   * Sends `no-cache`: a browser or a proxy asks again before each reuse. The server-side store does not go by it, and
+   * still answers from its own entries, past `ttl` too where the route has a stale window.
+   */
   noCache?: boolean
   mustRevalidate?: boolean
   proxyRevalidate?: boolean
   noTransform?: boolean
   /**
-   * `private` keeps the response out of the server-side store. `public` stores it even for an identified
-   * client, and even when it sets a cookie — the cookie itself is never stored. Left unset, a request that
-   * carries `Authorization`, or that an authentication scheme identified some other way, is answered as
-   * `private` and not stored, and a response that sets a cookie is not stored.
+   * What `Cache-Control` tells the caches downstream. Left unset, a request that carries `Authorization`, or that an
+   * authentication scheme identified some other way, is answered as `private`.
+   *
+   * Unless `storeIdentified` says otherwise, it also decides what the server-side store keeps: nothing under `private`,
+   * the response to any client under `public`, and, left unset, the response to a client that is not identified. A
+   * response that sets a cookie is stored only under `public`, without the cookie.
    */
   privacy?: 'private' | 'public'
+  /**
+   * Stores the response to an identified client, and serves it to every client the route lets through. Unset, it is
+   * `true` for a `public` route and `false` for any other.
+   *
+   * Set it only where the whole response is the same for every client, its headers included, those a hook adds too:
+   * anything that depends on who asks would reach someone else. The route's authentication and guards run before a
+   * stored response is served; a check inside the handler does not.
+   *
+   * With `true` and no `privacy`, `Cache-Control` says `private` to every client, so no proxy keeps the response.
+   * `false` does not change the header. A response that sets a cookie is still stored only on a `public` route.
+   */
+  storeIdentified?: boolean
   immutable?: boolean
   /**
    * The request headers the response depends on. Added to the response's `Vary`, and their values become part of
@@ -302,8 +321,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const sieDeclared =
     read.staleIfError === undefined ? undefined : durationSeconds(route, 'staleIfError', read.staleIfError, 0)
 
-  // RFC 9111 §4.2.4 — a response that must be revalidated is never served stale, whatever window it names.
-  const staleAllowed = !read.mustRevalidate && !read.proxyRevalidate && !read.noCache
+  // RFC 9111 §4.2.4 — a response that must be revalidated once stale is never served stale, whatever window it names.
+  // `noCache` is for the caches downstream: this store goes by `ttl` and the windows.
+  const staleAllowed = !read.mustRevalidate && !read.proxyRevalidate
   const swrSeconds = staleAllowed ? swrDeclared : undefined
   const sieSeconds = staleAllowed ? sieDeclared : undefined
 
@@ -319,10 +339,17 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
   const storable = ttlSeconds !== undefined && !read.noStore
 
+  // Whether one client's response is stored for all. A route that says `public` has said so already.
+  const storeIdentified = read.storeIdentified ?? read.privacy === 'public'
+
   // A route that can never store never creates a flight: followers would wait for nothing.
   const lockable = read.lock !== false && flights !== undefined && lockTimeout !== undefined && storable
 
-  const policyCacheControl = buildCacheControl(read)
+  // A hit replays the header that was stored, so a route whose entries identified clients share says `private` to all.
+  const policyCacheControl = buildCacheControl(
+    read,
+    read.privacy === undefined && read.storeIdentified === true ? 'private' : undefined,
+  )
   const privateCacheControl = buildCacheControl(read, 'private')
   const vary = read.vary?.length ? read.vary : undefined
   const varyAny = vary?.includes('*') === true
@@ -387,12 +414,16 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     return { entry: found?.entry, failed: found === undefined }
   }
 
-  // Why this request's response belongs to one client, if it does. A route that says `public` has answered the
-  // question; otherwise any proof of identity on the request makes it private — the `Authorization` header
-  // (RFC 9111 §3.5), or a principal an authentication scheme established some other way, a session cookie for one.
-  function privacyOf(ctx: IContext): 'private' | 'authorization' | 'authenticated' | undefined {
-    if (read.privacy !== undefined) {
-      return read.privacy === 'private' ? 'private' : undefined
+  // Why the store takes no part in this request, if it does not: its response belongs to one client. Unless the route
+  // says otherwise, any proof of who the client is makes it so: the `Authorization` header (RFC 9111 §3.5), or a
+  // principal an authentication scheme established some other way, a session cookie for one.
+  function withheldOf(ctx: IContext): 'private' | 'authorization' | 'authenticated' | undefined {
+    if (storeIdentified) {
+      return undefined
+    }
+
+    if (read.privacy === 'private') {
+      return 'private'
     }
 
     if (ctx.req.header('authorization')) {
@@ -414,10 +445,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return
     }
 
-    const privacy = privacyOf(ctx)
-    if (privacy !== undefined) {
+    const withheld = withheldOf(ctx)
+    if (withheld !== undefined) {
       ctx.header(statusHeader, CACHE_BYPASS)
-      observer?.onBypass?.({ route: routeOf(ctx), reason: privacy })
+      observer?.onBypass?.({ route: routeOf(ctx), reason: withheld })
       return
     }
 
@@ -768,10 +799,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     payload: SendPayload,
     handlerDecides: boolean,
   ): Promise<SendPayload | void> {
-    const isPrivate = privacyOf(ctx) !== undefined
+    const withheld = withheldOf(ctx) !== undefined
 
     if (!handlerDecides || read.noStore) {
-      const cacheControl = isPrivate ? privateCacheControl : policyCacheControl
+      const cacheControl = read.privacy === undefined && withheld ? privateCacheControl : policyCacheControl
       if (cacheControl) {
         ctx.header('Cache-Control', cacheControl)
       }
@@ -789,7 +820,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const handlerLastModified = ctx.getHeader('last-modified')
 
     // ETag and storage are independent — etag: false must not prevent caching
-    // Private responses must not be stored in the shared server-side cache
+    // A response that belongs to one client is not stored, unless the route says it is every client's
     // RFC 9111 §4.1 — Vary: * means the response must never be cached
     // RFC 9111 §5.2.1.5 — nor is the response to a request that said no-store
     // RFC 9111 §4 — nor the response to a HEAD, which shares the GET's key and may have no body to offer it
@@ -797,7 +828,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       ttlSeconds !== undefined &&
       ctx.req.method !== 'HEAD' &&
       !read.noStore &&
-      !isPrivate &&
+      !withheld &&
       !varyAny &&
       !handlerDecides &&
       !parseRequestCacheControl(ctx.req.header('cache-control')).noStore

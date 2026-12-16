@@ -1367,6 +1367,122 @@ describe('the policy at the edges of RFC 9110 and RFC 9111', () => {
       expect(res2.status).toBe(200)
       expect(callCount).toBe(1)
     })
+
+    // A hit replays the stored header, so a route that shares one entry between identified clients says `private` to
+    // all of them: RFC 9111 §5.2.2.7 keeps a shared cache from storing it.
+    it("storeIdentified serves one client's answer to another, and tells caches downstream it is private", async () => {
+      let callCount = 0
+
+      @Controller('/cache-auth-identified')
+      class AuthIdentifiedController {
+        @CacheControl({ ttl: 60 * Second, storeIdentified: true })
+        @Get('/data')
+        data() {
+          callCount++
+          return { count: callCount }
+        }
+      }
+      void [AuthIdentifiedController]
+
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      await app.bootstrap()
+
+      const alice = await app.request('/cache-auth-identified/data', { headers: { authorization: 'Bearer alice' } })
+      const bob = await app.request('/cache-auth-identified/data', { headers: { authorization: 'Bearer bob' } })
+
+      expect(alice.headers.get('x-cache')).toBe('MISS')
+      expect(bob.headers.get('x-cache')).toBe('HIT')
+      expect(callCount).toBe(1)
+      expect(await alice.json()).toEqual({ count: 1 })
+      expect(await bob.json()).toEqual({ count: 1 })
+      expect(alice.headers.get('cache-control')).toBe('private, max-age=60')
+      expect(bob.headers.get('cache-control')).toBe('private, max-age=60')
+    })
+
+    // The entry an anonymous client filled is replayed to a signed-in one: if it said `public`, a proxy would keep the
+    // answer meant for identified clients (RFC 9111 §5.2.2.7).
+    it('an entry an anonymous client filled is still private to a signed-in one', async () => {
+      @Controller('/cache-auth-anonymous-first')
+      class AnonymousFirstController {
+        @CacheControl({ ttl: 60 * Second, storeIdentified: true })
+        @Get('/unset')
+        unset() {
+          return { ok: true }
+        }
+
+        @CacheControl({ ttl: 60 * Second, privacy: 'private', storeIdentified: true })
+        @Get('/private')
+        privateRoute() {
+          return { ok: true }
+        }
+      }
+      void [AnonymousFirstController]
+
+      const app = createWebApplication().use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      await app.bootstrap()
+
+      for (const path of ['unset', 'private']) {
+        const anonymous = await app.request(`/cache-auth-anonymous-first/${path}`)
+        const alice = await app.request(`/cache-auth-anonymous-first/${path}`, {
+          headers: { authorization: 'Bearer alice' },
+        })
+
+        expect([path, anonymous.headers.get('x-cache'), anonymous.headers.get('cache-control')]).toEqual([
+          path,
+          'MISS',
+          'private, max-age=60',
+        ])
+        expect([path, alice.headers.get('x-cache'), alice.headers.get('cache-control')]).toEqual([
+          path,
+          'HIT',
+          'private, max-age=60',
+        ])
+      }
+    })
+
+    // `public` stores for identified clients by default; saying `false` takes that back without touching the header.
+    it("storeIdentified: false keeps an identified client's answer out of the store of a public route", async () => {
+      let callCount = 0
+      const reasons: string[] = []
+
+      @Controller('/cache-auth-public-withheld')
+      class PublicWithheldController {
+        @CacheControl({ ttl: 60 * Second, privacy: 'public', storeIdentified: false })
+        @Get('/data')
+        data() {
+          return { count: ++callCount }
+        }
+      }
+      void [PublicWithheldController]
+
+      const app = createWebApplication().use(
+        HTTPCaching(b =>
+          b.store(new MemoryHTTPCacheStore()).observer({ onBypass: event => reasons.push(event.reason) }),
+        ),
+      )
+      await app.bootstrap()
+
+      const first = await app.request('/cache-auth-public-withheld/data', {
+        headers: { authorization: 'Bearer alice' },
+      })
+      const second = await app.request('/cache-auth-public-withheld/data', {
+        headers: { authorization: 'Bearer alice' },
+      })
+      const anonymous = await app.request('/cache-auth-public-withheld/data')
+      const again = await app.request('/cache-auth-public-withheld/data')
+
+      expect([first, second, anonymous].map(res => res.headers.get('x-cache'))).toEqual(['BYPASS', 'BYPASS', 'MISS'])
+      // Only identified clients are left out: an anonymous client's response is stored, and is the one served.
+      expect(again.headers.get('x-cache')).toBe('HIT')
+      expect(await again.json()).toEqual({ count: 3 })
+      expect(callCount).toBe(3)
+      expect([first, second, anonymous].map(res => res.headers.get('cache-control'))).toEqual([
+        'public, max-age=60',
+        'public, max-age=60',
+        'public, max-age=60',
+      ])
+      expect(reasons).toEqual(['authorization', 'authorization'])
+    })
   })
 
   describe('the store key', () => {

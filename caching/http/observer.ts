@@ -17,11 +17,14 @@ export type CacheBypassReason =
   | 'method'
   /** The route declared `@CacheControl(false)`. */
   | 'disabled'
-  /** The route declared `privacy: 'private'`. */
+  /** The route declared `privacy: 'private'`, and not `storeIdentified`. */
   | 'private'
-  /** The request carried `Authorization` and the route did not declare itself public. */
+  /** The request carried `Authorization` and the route does not store identified clients' responses. */
   | 'authorization'
-  /** The request was authenticated by other means, a session cookie for one, and the route did not declare itself public. */
+  /**
+   * The request was authenticated by other means, a session cookie for one, and the route does not store identified
+   * clients' responses.
+   */
   | 'authenticated'
   /** The route varies on `*`, which no stored response can match. */
   | 'vary-any'

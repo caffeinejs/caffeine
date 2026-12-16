@@ -103,8 +103,21 @@ directive to send and sends no `Cache-Control`.
 
 A request is private when the route says `privacy: 'private'`, when it carries an `Authorization` header, or when
 an authentication scheme identified the client some other way, a session cookie for one. A private request is
-answered `Cache-Control: private`, marked `X-Cache: BYPASS`, and nothing is stored. A route whose response is the
-same for everyone opts out with `privacy: 'public'`.
+answered `Cache-Control: private`, marked `X-Cache: BYPASS`, and nothing is stored.
+
+A route whose response is the same for every client opts out, and then no request is private to the store:
+
+- `storeIdentified: true` stores one copy for all of them and sends `Cache-Control: private`, so no proxy keeps it. Use it
+  on a route that needs a sign-in.
+- `privacy: 'public'` stores it too and sends `public`, so a proxy may keep it and answer without asking your server.
+
+```ts
+// Every staff member gets the same list.
+@CacheControl({ ttl: 5 * Minute, storeIdentified: true })
+```
+
+"The same" covers the headers, those a hook adds included. Authentication and guards run before a stored response is
+served; a check inside the handler does not.
 
 A response that sets a cookie is taken for one client's too, and is not stored: the request that starts a session
 is not authenticated yet, so nothing else would keep its body out of the store. `privacy: 'public'` stores it, and
@@ -162,24 +175,25 @@ An observer still hears of it, as `onBypass` with `reason: 'method'`.
 
 ## `@CacheControl` options
 
-| Option                                                                     | Meaning                                                                                                                                                                                  |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ttl`                                                                      | How long a response is fresh: the entry's lifetime in the store and the `max-age` sent, in whole seconds rounded down. At least one second. Without it nothing is stored.                |
-| `sharedMaxAge`                                                             | Sent as `s-maxage`.                                                                                                                                                                      |
-| `staleWhileRevalidate`                                                     | How long past `ttl` an entry is still served while the handler produces a fresh one. Sent, and honoured by the store: see "Stale entries".                                               |
-| `staleIfError`                                                             | How long past `ttl` an entry stands in for a `500`, `502`, `503` or `504` the handler produces. Sent, and honoured by the store: see "Stale entries".                                    |
-| `noStore`                                                                  | Sends `no-store` on every response of the route, errors included, over the handler's own `Cache-Control`, and stores nothing.                                                            |
-| `noCache`, `mustRevalidate`, `proxyRevalidate`, `noTransform`, `immutable` | The directive of the same name. The first three also turn stale serving off.                                                                                                             |
-| `privacy`                                                                  | `'private'` keeps the response out of the store. `'public'` stores it even for an identified client.                                                                                     |
-| `vary`                                                                     | Request headers the response depends on. Added to `Vary`, and their values become part of the key. `['*']` is never stored.                                                              |
-| `varyByQuery`                                                              | The query parameters the key carries. Others, `utm_source` for one, do not fragment the cache. `[]` leaves the whole query out. Unset, the install's list applies, else the whole query. |
-| `tags`                                                                     | What the entry is stored under, for `@CacheInvalidate` and `HTTPCacheStore.evictByTag`: a list of non-empty strings, or a function of the request that returns one. See "Invalidation".  |
-| `lock`                                                                     | `false` lets every concurrent miss run the handler. On by default: see "One handler run per miss".                                                                                       |
-| `etag`                                                                     | `false` sends no generated `ETag`. Storing does not depend on it.                                                                                                                        |
-| `methods`                                                                  | Methods whose responses are cached. Default `GET`, `HEAD`. Case-insensitive.                                                                                                             |
-| `statusCodes`                                                              | Statuses that are cached, and replayed as they were. Default `200`.                                                                                                                      |
-| `key`                                                                      | Derives the store key instead of the default.                                                                                                                                            |
-| `etagGenerator`                                                            | Hashes the payload for this route, instead of the one given to `HTTPCaching`.                                                                                                            |
+| Option                                                                     | Meaning                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ttl`                                                                      | How long a response is fresh: the entry's lifetime in the store and the `max-age` sent, in whole seconds rounded down. At least one second. Without it nothing is stored.                                                          |
+| `sharedMaxAge`                                                             | Sent as `s-maxage`.                                                                                                                                                                                                                |
+| `staleWhileRevalidate`                                                     | How long past `ttl` an entry is still served while the handler produces a fresh one. Honoured by the store, and sent unless the route says `noCache`: see "Stale entries".                                                         |
+| `staleIfError`                                                             | How long past `ttl` an entry stands in for a `500`, `502`, `503` or `504` the handler produces. Honoured by the store, and sent unless the route says `noCache`: see "Stale entries".                                              |
+| `noStore`                                                                  | Sends `no-store` on every response of the route, errors included, over the handler's own `Cache-Control`, and stores nothing.                                                                                                      |
+| `noCache`, `mustRevalidate`, `proxyRevalidate`, `noTransform`, `immutable` | The directive of the same name. `mustRevalidate` and `proxyRevalidate` also turn stale serving off; `noCache` is for browsers and proxies, and the store does not go by it.                                                        |
+| `privacy`                                                                  | What `Cache-Control` says. Unless `storeIdentified` says otherwise, `'private'` also keeps the response out of the store, and `'public'` stores it for an identified client. Only `'public'` stores a response that sets a cookie. |
+| `storeIdentified`                                                          | `true` stores one copy for every client, identified ones included, and sends `private` unless `privacy` says `'public'`. Default: `true` for a `'public'` route, else `false`. See "Private requests".                             |
+| `vary`                                                                     | Request headers the response depends on. Added to `Vary`, and their values become part of the key. `['*']` is never stored.                                                                                                        |
+| `varyByQuery`                                                              | The query parameters the key carries. Others, `utm_source` for one, do not fragment the cache. `[]` leaves the whole query out. Unset, the install's list applies, else the whole query.                                           |
+| `tags`                                                                     | What the entry is stored under, for `@CacheInvalidate` and `HTTPCacheStore.evictByTag`: a list of non-empty strings, or a function of the request that returns one. See "Invalidation".                                            |
+| `lock`                                                                     | `false` lets every concurrent miss run the handler. On by default: see "One handler run per miss".                                                                                                                                 |
+| `etag`                                                                     | `false` sends no generated `ETag`. Storing does not depend on it.                                                                                                                                                                  |
+| `methods`                                                                  | Methods whose responses are cached. Default `GET`, `HEAD`. Case-insensitive.                                                                                                                                                       |
+| `statusCodes`                                                              | Statuses that are cached, and replayed as they were. Default `200`.                                                                                                                                                                |
+| `key`                                                                      | Derives the store key instead of the default.                                                                                                                                                                                      |
+| `etagGenerator`                                                            | Hashes the payload for this route, instead of the one given to `HTTPCaching`.                                                                                                                                                      |
 
 `@CacheControl(false)` turns caching off for a route under a class-level `@CacheControl`, and sends
 `Cache-Control: no-store, max-age=0, must-revalidate, proxy-revalidate` with the matching `Expires`, `Pragma` and
@@ -314,13 +328,16 @@ for the server-side store as well as for caches downstream:
   handler run are served it too. Nothing is stored.
 
 A stale answer is marked `X-Cache: STALE`, with an `Age` above `max-age`. The store keeps an entry for `ttl`
-plus the longest of the two windows. Neither applies under `mustRevalidate`, `proxyRevalidate` or `noCache`,
+plus the longest of the two windows. Neither applies under `mustRevalidate` or `proxyRevalidate`,
 neither to `only-if-cached`, and neither to a request whose `max-age` or `min-fresh` the entry does not meet.
 
 A request that says `max-stale` is served an entry past `ttl` at once, with no handler run and no wait, as long
 as the route keeps it and it is stale by no more than the directive says — any amount for the bare directive.
-`only-if-cached` then gets the entry rather than `504`. `mustRevalidate`, `proxyRevalidate` and `noCache` still
-forbid it.
+`only-if-cached` then gets the entry rather than `504`. `mustRevalidate` and `proxyRevalidate` still forbid it.
+
+Under `noCache` both windows work in the store, and the header does not announce them: a browser asks again each time,
+and may get a stale entry during an outage. A reload, which sends `max-age=0` or `no-cache`, is never answered from the
+store and gets the error.
 
 ## Installing
 
