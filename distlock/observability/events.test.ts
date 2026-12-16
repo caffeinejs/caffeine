@@ -7,8 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryLockBackend } from '../backend/memory/index.js'
 import type { DistLockBuilder } from '../builder.js'
-import type { DistLock } from '../distlock.js'
-import { kDistLock } from '../keys.js'
+import { DistLock } from '../distlock.js'
 import { RecordingLogger } from '../log.testkit.js'
 import { DistributedLock } from '../plugin.js'
 import { DIST_LOCK_CHANNELS, type AcquireContext } from './channels.js'
@@ -39,7 +38,7 @@ async function newApp(
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return { lock: app.container.get(kDistLock), log, close: () => app.close() }
+  return { lock: app.container.get(DistLock), log, close: () => app.close() }
 }
 
 // Whether anything at all listens for acquisitions ending: what decides if the core builds a context.
@@ -209,7 +208,7 @@ describe('DistLockBuilder.on', () => {
     await newApp(
       d =>
         d.on('acquire', ctx => seen.push(`acquire:${ctx.key}`)).on('release', ctx => seen.push(`release:${ctx.key}`)),
-      container => container.bind(Migrations, t => t.toSelf([kDistLock]).lifetime(Scopes.SINGLETON)),
+      container => container.bind(Migrations, t => t.toSelf([DistLock]).lifetime(Scopes.SINGLETON)),
     )
 
     expect(seen).toEqual(['acquire:migrations', 'release:migrations'])

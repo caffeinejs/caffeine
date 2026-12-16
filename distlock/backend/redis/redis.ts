@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { Backend, LockLease } from '../../backend.js'
+import type { DistLockBackend, LockLease } from '../../backend.js'
 
 /**
  * The part of a node-redis client this backend calls. A client from `createClient()` satisfies it, imported from
@@ -29,7 +29,7 @@ const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call
  * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
  * hand that key to a second holder while the first still believes it holds it.
  */
-export class RedisLockBackend implements Backend {
+export class RedisLockBackend implements DistLockBackend {
   readonly #client: RedisLockClient
 
   constructor(client: RedisLockClient) {

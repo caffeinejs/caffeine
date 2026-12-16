@@ -1,11 +1,11 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import { type OnDestroy } from '@caffeinejs/di'
+import { token, type OnDestroy } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
-import { type Backend, type LockLease } from './backend.js'
+import { type DistLockBackend, type LockLease } from './backend.js'
 import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
@@ -90,8 +90,6 @@ export type OnceResult<T> =
 
 /**
  * Mutual exclusion across every replica of an application, over whatever backend was installed.
- *
- * Injected with the `kDistLock` key — this is an interface, so it carries no runtime identity of its own.
  */
 export interface DistLock {
   /**
@@ -126,7 +124,19 @@ export interface DistLock {
 }
 
 /**
- * The lock service the `distlock` feature publishes under the `kDistLock` key.
+ * The injection key of the lock service, under the same name as its type. The `distlock` feature binds it.
+ *
+ * ```ts
+ * @Injectable([DistLock])
+ * class Migrations {
+ *   constructor(private readonly locks: DistLock) {}
+ * }
+ * ```
+ */
+export const DistLock = token<DistLock>(Symbol.for('@caffeinejs/distlock:dist-lock'))
+
+/**
+ * The lock service the `distlock` feature publishes under the `DistLock` key.
  *
  * Construct one directly to use the package without an application. Its options are the defaults a call falls
  * back to when it carries none of its own. Pass `newNoopLogger()` from `@caffeinejs/application/logger` as `log`
@@ -136,14 +146,14 @@ export interface DistLock {
  * attempt.
  */
 export class CaffeineDistLock implements DistLock, OnDestroy {
-  readonly backend: Backend
+  readonly backend: DistLockBackend
   readonly options: DistLockOptions
   readonly log: Logger
 
   readonly #renewing = new Set<HeldLock>()
   #events: LockEvents | undefined
 
-  constructor(backend: Backend, options: DistLockOptions, log: Logger) {
+  constructor(backend: DistLockBackend, options: DistLockOptions, log: Logger) {
     this.backend = backend
     this.options = options
     this.log = log

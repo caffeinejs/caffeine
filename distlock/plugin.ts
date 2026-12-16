@@ -6,7 +6,7 @@ import { DistLockBuilder } from './builder.js'
 export type DistLockConfigurer<C = unknown> = FeatureConfigurer<DistLockBuilder<C>, C>
 
 /**
- * Installs distributed locking, publishing the lock service under the `kDistLock` key.
+ * Installs distributed locking, publishing the lock service under the `DistLock` key.
  *
  * A backend is mandatory, and `MemoryLockBackend` comes from `@caffeinejs/distlock/backend/memory`:
  *

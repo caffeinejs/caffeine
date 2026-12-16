@@ -6,11 +6,11 @@ import { formatDuration, MAX_TIMER_DELAY } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
+import { DistLockBackend } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
-import type { DistLock } from './distlock.js'
+import { DistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
-import { kDistLock, kDistLockBackend } from './keys.js'
 import { DistributedLock } from './plugin.js'
 
 /** Counts the attempts made on it, so a test can tell which backend a lock runs on. */
@@ -75,21 +75,21 @@ describe('DistLockBuilder.backend given a key', () => {
       constructor(readonly lock: DistLock) {}
     }
     const container = new CaffeineIoC({ decorators: false })
-    container.bind(Warmup, t => t.toAsyncFactory(async (lock: DistLock) => new Warmup(lock), [kDistLock]))
-    container.bind(kDistLockBackend, t => t.toAsyncFactory(async () => new MemoryLockBackend()))
-    const app = createApplication({ container }).install(DistributedLock(d => d.backend(kDistLockBackend)))
+    container.bind(Warmup, t => t.toAsyncFactory(async (lock: DistLock) => new Warmup(lock), [DistLock]))
+    container.bind(DistLockBackend, t => t.toAsyncFactory(async () => new MemoryLockBackend()))
+    const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
 
     await app.bootstrap()
     opened.push(() => app.close())
 
-    expect(container.get(Warmup).lock).toBe(container.get(kDistLock))
+    expect(container.get(Warmup).lock).toBe(container.get(DistLock))
   })
 
   // Held by a singleton for the life of the process, it would be neither rebuilt nor released.
   it('refuses to start with a transient backend', async () => {
     const container = new CaffeineIoC({ decorators: false })
-    container.bind(kDistLockBackend, t => t.toFunction(() => new MemoryLockBackend()).lifetime(Scopes.TRANSIENT))
-    const app = createApplication({ container }).install(DistributedLock(d => d.backend(kDistLockBackend)))
+    container.bind(DistLockBackend, t => t.toFunction(() => new MemoryLockBackend()).lifetime(Scopes.TRANSIENT))
+    const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrScopeMismatch)
   })
@@ -104,7 +104,7 @@ describe('DistLockBuilder.backend given a key', () => {
     await app.bootstrap()
     opened.push(() => app.close())
 
-    await container.get(kDistLock).tryAcquire('k')
+    await container.get(DistLock).tryAcquire('k')
 
     expect(backend.attempts).toBe(1)
   })

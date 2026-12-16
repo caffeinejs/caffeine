@@ -2,7 +2,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 
 import { extendChannel, publishLost, releaseChannel, traced, type Writable } from './_channels.js'
-import type { Backend, LockLease } from './backend.js'
+import type { DistLockBackend, LockLease } from './backend.js'
 import type { DistLock, Lock } from './distlock.js'
 import type { ExtendContext, ReleaseContext, WithLockContext } from './observability/channels.js'
 import type { DistLockOptions } from './options.js'
@@ -11,7 +11,7 @@ import type { DistLockOptions } from './options.js'
 // modules share no runtime dependency. It extends `DistLock` because every context a lock publishes names the
 // service it came from, and the host is what the lock hands over as `service`.
 export interface LockHost extends DistLock {
-  readonly backend: Backend
+  readonly backend: DistLockBackend
   readonly options: DistLockOptions
   readonly log: Logger
 }
