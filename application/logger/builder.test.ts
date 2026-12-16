@@ -9,7 +9,7 @@ import { LoggerBuilder } from './builder.js'
 import type { LoggerConfig } from './config.js'
 import { ConsoleLogger } from './console/console.js'
 import { ErrInvalidLogLevel, ErrLoggerAlreadyConfigured } from './errors.js'
-import { logToken } from './keys.js'
+import { Logger } from './logger.js'
 import { noopLogger } from './noop.js'
 
 const schema = $t.Object({ logEnabled: $t.Boolean() })
@@ -85,14 +85,13 @@ describe('LoggerBuilder', () => {
 })
 
 describe('Application integration', () => {
-  it('answers `log` and `logToken()` with a bare ConsoleLogger when .logger() is never called', async () => {
+  it('answers `log` and the injected `Logger` with a bare ConsoleLogger when .logger() is never called', async () => {
     const app = new Application({ container: new CaffeineIoC({ decorators: false }) })
-
-    expect(app.log).toBeInstanceOf(ConsoleLogger)
 
     await app.bootstrap()
 
-    expect(app.container.get(logToken())).toBe(app.log)
+    expect(app.log).toBeInstanceOf(ConsoleLogger)
+    expect(app.container.get(Logger)).toBe(app.log)
   })
 
   // LoggerBuilder is a Feature again: `.logger(...)` is deferred to `bootstrap()`, exactly like `.shutdown(...)`,
@@ -109,14 +108,14 @@ describe('Application integration', () => {
     await app.bootstrap()
 
     expect(app.log).toBe(provided)
-    expect(app.container.get(logToken())).toBe(provided)
+    expect(app.container.get(Logger)).toBe(provided)
   })
 
-  // One binding, made by the logger feature: a second one would let `logToken()` and `app.log` disagree.
-  it('refuses a logToken() binding of its own, so the configured logger is the one every consumer injects', async () => {
+  // One binding, made by the logger feature: a second one would let the injected `Logger` and `app.log` disagree.
+  it('refuses a `Logger` binding of its own, so the configured logger is the one every consumer injects', async () => {
     const app = new Application({ container: new CaffeineIoC({ decorators: false }) })
 
-    app.container.bind(logToken(), t => t.toValue(new ConsoleLogger()))
+    app.container.bind(Logger, t => t.toValue(new ConsoleLogger()))
 
     await expect(app.bootstrap()).rejects.toThrow(ErrDuplicateBinding)
   })
@@ -127,7 +126,7 @@ describe('Application integration', () => {
       constructor(readonly log: unknown) {}
     }
     const container = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
-    container.bind(Audit, t => t.toSelf([logToken()]).lifetime(Scopes.SINGLETON))
+    container.bind(Audit, t => t.toSelf([Logger]).lifetime(Scopes.SINGLETON))
     const app = new Application({ container })
 
     await app.bootstrap()
@@ -150,7 +149,7 @@ describe('Application integration', () => {
 
     await app.bootstrap()
 
-    expect(app.container.get(logToken())).toBe(noopLogger)
+    expect(app.container.get(Logger)).toBe(noopLogger)
   })
 
   // The reason `.logger()` had to become a Feature again: `.disable(c.logEnabled)` reads a real, resolved

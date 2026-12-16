@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events'
 
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import {
   $aop,
   $i,
@@ -161,7 +161,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
 
             return service
           },
-          [source, logToken(), $i.optional(ContextStorage)],
+          [source, Logger, $i.optional(ContextStorage)],
         )
         .lifetime(Scopes.SINGLETON),
     )

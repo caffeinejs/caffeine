@@ -217,7 +217,7 @@ export class Application<TConfig = unknown> {
   readonly #shutdownBuilder = new ShutdownBuilder<TConfig>()
 
   // Registered unconditionally, like #shutdownBuilder: a `.logger(...)` call is deferred to this Feature's own
-  // `configure()`, during `bootstrap()`, so it sees resolved configuration, and binds `logToken()` there.
+  // `configure()`, during `bootstrap()`, so it sees resolved configuration, and binds `Logger` there.
   // `#logger` is `ApplicationOptions.logger` until then, and unset without one: setup logs through the global
   // `Log` until the builder has configured.
   readonly #loggerBuilder = new LoggerBuilder<TConfig>()
@@ -424,8 +424,8 @@ export class Application<TConfig = unknown> {
    * Configures the application's logger, with access to the resolved configuration — `.logger((b, { config })
    * => b.disable(config.app.logEnabled))`. The feature is registered either way, so this only overrides the
    * default.
-   * Deferred to `bootstrap()`, like every other feature: {@link log} and `logToken()` reflect it once `bootstrap()`
-   * has run, not as soon as this returns.
+   * Deferred to `bootstrap()`, like every other feature: {@link log} and the injected `Logger` reflect it once
+   * `bootstrap()` has run, not as soon as this returns.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
@@ -592,7 +592,7 @@ export class Application<TConfig = unknown> {
         await Promise.all(configurePending)
       }
 
-      // LoggerBuilder's own `configure()` already bound `logToken()`; `#logger` is set here too so `.log` reflects
+      // LoggerBuilder's own `configure()` already bound `Logger`; `#logger` is set here too so `.log` reflects
       // a `.logger(configure)` call without going through the container, which is not initialized yet.
       const logger = this.#loggerBuilder.logger
       this.#logger = logger

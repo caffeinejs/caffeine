@@ -5,8 +5,7 @@ import { FeatureBuilder } from '../feature_builder.js'
 import type { LoggerConfig } from './config.js'
 import { ConsoleLogger } from './console/console.js'
 import { ErrLoggerAlreadyConfigured } from './errors.js'
-import { logToken } from './keys.js'
-import type { Logger } from './logger.js'
+import { Logger } from './logger.js'
 import { noopLogger } from './noop.js'
 
 /**
@@ -109,6 +108,6 @@ export class LoggerBuilder<C = unknown> extends FeatureBuilder<C> {
       logger.level = level
     }
 
-    kit.container.bind(logToken(), t => t.toValue(logger).lifetime(Scopes.SINGLETON))
+    kit.container.bind(Logger, t => t.toValue(logger).lifetime(Scopes.SINGLETON))
   }
 }

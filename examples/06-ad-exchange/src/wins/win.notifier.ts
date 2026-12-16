@@ -1,5 +1,4 @@
-import type { Logger } from '@caffeinejs/application/logger'
-import { logToken } from '@caffeinejs/application/logger'
+import { Logger } from '@caffeinejs/application/logger'
 import { Injectable } from '@caffeinejs/di'
 import { ErrFetchyHTTP } from '@caffeinejs/fetchy'
 import { Counted } from '@caffeinejs/o11y/aop'
@@ -16,7 +15,7 @@ import type { WinNotice } from '../dsps/dsp.schemas.js'
  * No caller has a signal to pass, so each attempt's signal, which the time limit aborts, is read from the
  * `ResilienceContext` the container's context storage gives it.
  */
-@Injectable([DSPFleet, ResilienceContext, logToken()])
+@Injectable([DSPFleet, ResilienceContext, Logger])
 export class WinNotifier {
   constructor(
     private readonly fleet: DSPFleet,

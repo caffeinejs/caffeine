@@ -6,7 +6,7 @@ import {
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
-import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import { $i, type Ctor, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
@@ -390,7 +390,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
             clients: this.#clients,
             log: resolveLogger(logger, appLogger, this[kFeatureName]),
           }),
-          [logToken()],
+          [Logger],
         )
         .lifetime(Scopes.SINGLETON),
     )

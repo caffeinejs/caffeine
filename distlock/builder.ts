@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events'
 
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import { $i, isValidKey, Scopes, type InjectionResult, type InjectionToken } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -166,7 +166,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
 
             return service
           },
-          [source, logToken()],
+          [source, Logger],
         )
         .names(kDistLock)
         .lifetime(Scopes.SINGLETON)
