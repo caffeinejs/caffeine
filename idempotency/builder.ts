@@ -120,7 +120,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
         errMessage('Cannot install idempotency without a store')
           .solutions(
             'Pass one explicitly, for example .store(new PostgresIdempotencyStore(pool)) from @caffeinejs/idempotency/store/postgres',
-            'Or bind your own and pass its key',
+            'Or bind your own and pass its key, for example .store(IdempotencyStore)',
           )
           .reference('@caffeinejs/idempotency', ErrIdempotencyConfiguration)
           .build(),

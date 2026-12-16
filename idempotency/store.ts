@@ -1,3 +1,4 @@
+import { token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 /** The lease one caller holds on a record key. */
@@ -66,3 +67,8 @@ export interface IdempotencyStore {
   ): Promise<boolean>
   release(lease: IdempotencyLease, options?: IdempotencyStoreCallOptions): Promise<boolean>
 }
+
+/**
+ * A key to bind a store under, then hand to `.store(IdempotencyStore)`. Nothing binds or resolves it by default.
+ */
+export const IdempotencyStore = token<IdempotencyStore>(Symbol.for('@caffeinejs/idempotency:idempotency-store'))
