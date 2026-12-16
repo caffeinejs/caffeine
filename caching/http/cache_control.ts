@@ -1,3 +1,4 @@
+import { token } from '@caffeinejs/di'
 import {
   appendVary,
   withholdValidators,
@@ -50,6 +51,14 @@ const CACHE_STALE = 'STALE'
 const SIE_STATUS = new Set([500, 502, 503, 504])
 
 export type ETagGenerator = (payload: Uint8Array) => string | Promise<string>
+
+/**
+ * Convenience DI key for an {@link ETagGenerator}, for an application that provides one and references it by
+ * token: a `@Provides(ETagGenerator)` method of a `@Configuration` class, then
+ * `.use(HTTPCaching(b => b.etagGenerator(ETagGenerator)))`. `HTTPCaching` never binds this key itself. A
+ * per-route `@CacheControl({ etagGenerator })` still takes precedence over it.
+ */
+export const ETagGenerator = token<ETagGenerator>(Symbol.for('@caffeinejs/caching:etag_generator'))
 
 /** The tags themselves, or a function that reads them off the request. */
 export type CacheTags = string[] | ((req: IContext['req']) => readonly string[])

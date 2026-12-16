@@ -1,15 +1,19 @@
-export type { ETagGenerator } from './cache_control.js'
-export { attachCacheHooks, type CacheControlOptions, type CacheDeps, type CacheTags } from './cache_control.js'
+export {
+  attachCacheHooks,
+  ETagGenerator,
+  type CacheControlOptions,
+  type CacheDeps,
+  type CacheTags,
+} from './cache_control.js'
 export { attachCacheInvalidateHook, type CacheInvalidateOptions } from './cache_invalidate.js'
-export { kETagGenerator, kHTTPCacheStore } from './keys.js'
-export type {
-  HTTPCacheCallOptions,
-  HTTPCacheEntry,
-  HTTPCacheGetOptions,
-  HTTPCachePutOptions,
-  HTTPCacheRead,
+export {
   HTTPCacheStore,
-  HTTPCacheTagVersions,
+  type HTTPCacheCallOptions,
+  type HTTPCacheEntry,
+  type HTTPCacheGetOptions,
+  type HTTPCachePutOptions,
+  type HTTPCacheRead,
+  type HTTPCacheTagVersions,
 } from './store.js'
 export type { HTTPCachingOptions } from './options.js'
 export { HTTPCachingOptionsBuilder } from './options_builder.js'
@@ -17,6 +21,7 @@ export { CacheControl, CacheInvalidate } from './decorators/index.js'
 export { HTTPCaching, cachePlugin, type HTTPCachingConfigurer } from './plugin.js'
 export { ErrCacheStoreTimeout } from './store_signal.js'
 export {
+  CacheObserver,
   composeObservers,
   type CacheBypassEvent,
   type CacheBypassReason,
@@ -25,7 +30,6 @@ export {
   type CacheInvalidateEvent,
   type CacheMissEvent,
   type CacheMissReason,
-  type CacheObserver,
   type CacheOperation,
   type CacheRoute,
   type CacheSkipEvent,

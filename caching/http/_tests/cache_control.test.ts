@@ -7,8 +7,15 @@ import { Hour, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { CacheControl, kETagGenerator, HTTPCaching } from '../index.js'
-import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from '../index.js'
+import {
+  CacheControl,
+  ETagGenerator,
+  HTTPCaching,
+  type HTTPCacheEntry,
+  type HTTPCacheRead,
+  type HTTPCacheStore,
+  type HTTPCacheTagVersions,
+} from '../index.js'
 
 // Every application a case builds is closed after it, whether or not it got as far as `bootstrap()`.
 const opened: { close(): Promise<unknown> }[] = []
@@ -1793,7 +1800,7 @@ describe('CacheControl builder & container-managed store', () => {
     expect(store.ops).toContain('put')
   })
 
-  it('.etagGenerator(kETagGenerator) resolves a container-bound generator and drives the ETag header', async () => {
+  it('.etagGenerator(ETagGenerator) resolves a container-bound generator and drives the ETag header', async () => {
     @Controller('/cache-di-etag')
     class ETagGenController {
       @CacheControl({ ttl: 60 * Second })
@@ -1805,9 +1812,9 @@ describe('CacheControl builder & container-managed store', () => {
     void [ETagGenController]
 
     const container = new CaffeineIoC()
-    container.bind(kETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
+    container.bind(ETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
     const app = createWebApplication({ container }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(ETagGenerator)),
     )
     await app.bootstrap()
 
@@ -1827,9 +1834,9 @@ describe('CacheControl builder & container-managed store', () => {
     void [ETagOverrideController]
 
     const container = new CaffeineIoC()
-    container.bind(kETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
+    container.bind(ETagGenerator, t => t.toValue(() => '"sentinel-etag"'))
     const app = createWebApplication({ container }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(ETagGenerator)),
     )
     await app.bootstrap()
 
