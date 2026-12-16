@@ -882,7 +882,7 @@ class LoggedOrdersConsumer {
 
 const kbOwnContainer = deferred<KafkaListenerContainer>()
 
-@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@KafkaHandler([$i.provide(KafkaListenerContainer)])
 @Profile('kb-own')
 class OwnContainerConsumer {
   readonly #container: Provider<KafkaListenerContainer>
@@ -897,7 +897,7 @@ class OwnContainerConsumer {
   }
 }
 
-@KafkaHandler<[KafkaListenerContainer]>({ dependencies: [KafkaListenerContainer] })
+@KafkaHandler([KafkaListenerContainer])
 @Profile('kb-own-direct')
 class OwnContainerDirectConsumer {
   constructor(readonly container: KafkaListenerContainer) {}

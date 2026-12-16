@@ -105,7 +105,7 @@ class BatchConsumer {
 // Pauses its own group from inside a delivery, as a listener that finds its dependency down would.
 let pauseWhen: (ctx: KafkaContext) => boolean
 
-@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@KafkaHandler([$i.provide(KafkaListenerContainer)])
 @Profile('pr-retry')
 class RetryConsumer {
   readonly #container: Provider<KafkaListenerContainer>

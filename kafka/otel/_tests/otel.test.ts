@@ -86,7 +86,7 @@ class BasicConsumer {
   }
 }
 
-@KafkaHandler<[KafkaTemplate]>({ dependencies: [KafkaTemplate] })
+@KafkaHandler([KafkaTemplate])
 @Profile('ot-children')
 class ChildrenConsumer {
   readonly #template: KafkaTemplate
