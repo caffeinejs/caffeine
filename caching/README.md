@@ -91,9 +91,9 @@ A response is stored when all of these hold:
   `unknown-tag-versions`
 
 A hit replays the stored status code and headers. Connection-specific headers (the ones the response's own
-`Connection` names included), `Set-Cookie`, `Content-Length`, `Date`, `Age`, `Access-Control-*` and the cache
-status header are never stored, so each response gets its own. A header that an earlier hook already set for the
-current request is kept over the stored one, and `Vary` is merged, never replaced.
+`Connection` names included), `Set-Cookie`, `Content-Length`, `Date`, `Age`, `traceresponse`, `Access-Control-*` and
+the cache status header are never stored, so each response gets its own. A header that an earlier hook already set for
+the current request is kept over the stored one, and `Vary` is merged, never replaced.
 
 A route with no `ttl` stores nothing. It still sends an `ETag`, so clients can revalidate, and whatever policy it
 declared: `@CacheControl({ noCache: true })` sends `Cache-Control: no-cache`, while `@CacheControl()` alone has no

@@ -715,6 +715,38 @@ describe('stale-if-error, served by the store', () => {
     expect(await rescued.json()).toEqual({ ok: true })
   })
 
+  // A trace id names one request. A client that reports an outage with the id of the request that filled the entry sends
+  // whoever looks it up to a request that went well.
+  it('never answers with the trace id of the request that filled the entry', async () => {
+    let requests = 0
+    let traced = true
+    const app = createWebApplication({ adapter: node() })
+      .onSend(ctx => {
+        requests++
+        if (traced) {
+          ctx.header('traceresponse', `trace-${requests}`)
+        }
+      })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+    failing = false
+    vi.useFakeTimers({ toFake: ['Date'] })
+
+    const filled = await app.request('/sie/data')
+    traced = false
+    const untraced = await app.request('/sie/data')
+    traced = true
+    age(100)
+    failing = true
+    const rescued = await app.request('/sie/data')
+
+    expect([filled, untraced, rescued].map(res => res.headers.get('x-cache'))).toEqual(['MISS', 'HIT', 'STALE'])
+    expect(filled.headers.get('traceresponse')).toBe('trace-1')
+    expect(untraced.headers.get('traceresponse')).toBeNull()
+    expect(rescued.headers.get('traceresponse')).toBe('trace-3')
+  })
+
   it('leaves a 4xx, an error past the window, and an error on a route without the window alone', async () => {
     const { app } = await start()
 

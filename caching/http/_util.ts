@@ -204,6 +204,7 @@ const NOT_STORED = new Set([
   'content-length',
   'date',
   'age',
+  'traceresponse',
 ])
 
 // `statusHeader` is lower-cased by the caller, once per route.
