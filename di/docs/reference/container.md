@@ -530,7 +530,7 @@ snapshot(): Snapshot
 Captures what the container was told to hold, as a `Snapshot`: the bindings
 declared with `bind()`, `rebind()` and `aspect()`, its modules, its profiles,
 whether it registers decorated bindings, the values bound with
-`bindConfig()` and the provider bound with `bindScopedConfig()`. The container's own bindings (`Keys.kRefresher`,
+`bindConfig()` and the provider bound with `bindScopedConfig()`. The container's own bindings (`Refresher`,
 `Keys.kRequestScopeManager`) are left out: every container binds its own. Does
 not include instance state.
 
