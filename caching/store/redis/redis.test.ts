@@ -1,5 +1,13 @@
 import { Day, Second, Hour, Millisecond } from '@caffeinejs/std/duration'
-import { AbortError, RESP_TYPES, createClient, type createCluster } from '@redis/client'
+import {
+  AbortError,
+  RESP_TYPES,
+  type RedisClientType,
+  type RedisClusterType,
+  type RedisModules,
+  createClient,
+  type createCluster,
+} from '@redis/client'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import { describeHTTPCacheStoreContract, elapseDate, versionsOf } from '../../http/store.testkit.js'
@@ -54,14 +62,18 @@ function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value:
       })
     }
 
-    return {
-      get: key =>
+    const commands = {
+      get: (key: string) =>
         run('get', key, () => {
           const value = live(key)
 
           return value === undefined ? null : buffers ? replyAs(value) : value.toString()
         }),
-      set: (key, value, options) =>
+      set: (
+        key: string,
+        value: string | Buffer,
+        options?: { expiration?: { type: 'PX'; value: number }; condition?: 'NX' },
+      ) =>
         run('set', key, () => {
           if (options?.condition === 'NX' && live(key) !== undefined) {
             return null
@@ -75,6 +87,8 @@ function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value:
           return 'OK'
         }),
     }
+
+    return commands as unknown as RedisHTTPCacheCommands
   }
 
   function live(key: string): Buffer | undefined {
@@ -498,7 +512,7 @@ describe('RedisHTTPCacheStore and a signal', () => {
     const view: RedisHTTPCacheView = {
       ...fakeHTTPServer().client.withTypeMapping({} as never),
       get: key =>
-        key.startsWith('caffeine:cache:e:')
+        String(key).startsWith('caffeine:cache:e:')
           ? Promise.reject(down)
           : new Promise((_resolve, reject) => slower.push(() => reject(down))),
     }
@@ -521,28 +535,22 @@ describe('RedisHTTPCacheStore and a signal', () => {
   })
 })
 
-// `@redis/client` is an optional peer: an application on Bun's own client does not install it.
-describe('the module', () => {
-  it('loads where @redis/client is not installed', async () => {
-    vi.resetModules()
-    vi.doMock('@redis/client', () => {
-      throw new Error('not installed')
-    })
-
-    try {
-      const loaded = await import('./index.js')
-
-      expect(typeof loaded.RedisHTTPCacheStore).toBe('function')
-    } finally {
-      vi.doUnmock('@redis/client')
-      vi.resetModules()
-    }
-  })
-})
-
 describe('RedisHTTPCacheClient', () => {
   it('is satisfied by a node-redis client and by a node-redis cluster client', () => {
     expectTypeOf<ReturnType<typeof createClient>>().toExtend<RedisHTTPCacheClient>()
     expectTypeOf<ReturnType<typeof createCluster>>().toExtend<RedisHTTPCacheClient>()
+  })
+
+  it('is satisfied by a client and a cluster client on RESP 2', () => {
+    expectTypeOf<RedisClientType<{}, {}, {}, 2>>().toExtend<RedisHTTPCacheClient>()
+    expectTypeOf<RedisClusterType<{}, {}, {}, 2>>().toExtend<RedisHTTPCacheClient>()
+  })
+
+  // The `redis` package gives every client it creates its modules, such as `json`.
+  it('is satisfied by a client and a cluster client that carry modules', () => {
+    type Modules = { json: { get: RedisModules[string][string] } }
+
+    expectTypeOf<RedisClientType<Modules>>().toExtend<RedisHTTPCacheClient>()
+    expectTypeOf<RedisClusterType<Modules>>().toExtend<RedisHTTPCacheClient>()
   })
 })

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RedisLockBackend, type RedisLockClient } from './index.js'
 
 // Answers as a server would, and records what it was sent.
-function stubClient({ set = 'OK', eval: evaluated = 1 }: { set?: unknown; eval?: unknown } = {}) {
+function stubClient({ set = 'OK', eval: evaluated = 1 }: { set?: string | null; eval?: number } = {}) {
   return {
     set: vi.fn<RedisLockClient['set']>(() => Promise.resolve(set)),
     eval: vi.fn<RedisLockClient['eval']>(() => Promise.resolve(evaluated)),

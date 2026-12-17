@@ -89,10 +89,10 @@ function subpaths(exportsField) {
     })
 }
 
-/** The source of every JavaScript file a package holds. */
-function javaScriptOf(dir) {
+/** The source of every JavaScript and declaration file a package holds. */
+function codeOf(dir) {
   return readdirSync(dir, { recursive: true })
-    .filter(file => file.endsWith('.js') && !file.split(/[\\/]/).includes('node_modules'))
+    .filter(file => /\.(js|d\.ts)$/.test(file) && !file.split(/[\\/]/).includes('node_modules'))
     .map(file => readFileSync(join(dir, file), 'utf8'))
     .join('\n')
 }
@@ -143,14 +143,20 @@ function main() {
   run(project, pm, install)
 
   // An export may import an optional peer, which an install leaves out: the application adds it when it uses that
-  // export. Each one the package's JavaScript names goes in, as the application's own dependency.
+  // export. Each one the package's JavaScript or declarations name goes in, as the application's own dependency.
+  // `@types/bun` is named as `bun`, the module it types.
   const manifests = Object.keys(dependencies).map(name => readJSON(join(project, 'node_modules', name, 'package.json')))
   const optionalPeers = {}
   for (const manifest of manifests) {
-    const code = javaScriptOf(join(project, 'node_modules', manifest.name))
+    const code = codeOf(join(project, 'node_modules', manifest.name))
     for (const [name, range] of Object.entries(manifest.peerDependencies ?? {})) {
       const optional = manifest.peerDependenciesMeta?.[name]?.optional === true
-      if (optional && !(name in dependencies) && !(name in optionalPeers) && names(code, name)) {
+      if (
+        optional &&
+        !(name in dependencies) &&
+        !(name in optionalPeers) &&
+        names(code, name === '@types/bun' ? 'bun' : name)
+      ) {
         optionalPeers[name] = range
       }
     }

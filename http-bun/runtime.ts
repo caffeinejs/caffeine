@@ -16,7 +16,7 @@ export interface BunServer {
 }
 
 /** Bun's request `Headers`, with Bun's own `toJSON()`. */
-export interface BunHeaders extends Headers {
+export interface BunHeaders extends Omit<Headers, 'toJSON'> {
   /** Every header by lower-case name; `set-cookie` as a list. */
   toJSON(): Record<string, string | string[]>
 }

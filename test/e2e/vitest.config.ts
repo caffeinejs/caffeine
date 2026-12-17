@@ -14,7 +14,7 @@ import { defineConfig } from 'vitest/config'
 // (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts), and the Kafka
 // producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts). Specs skip when their
 // service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead. `npm run test:e2e:bun` runs the caching
-// Redis store and the distlock specs under Bun, on Bun's own Redis client.
+// Redis and the distlock specs under Bun, on the stores for Bun's own Redis client.
 export default defineConfig({
   plugins: [
     swc.vite({
@@ -59,6 +59,9 @@ export default defineConfig({
       '@caffeinejs/idempotency': fileURLToPath(new URL('../../idempotency/index.ts', import.meta.url)),
       '@caffeinejs/distlock/backend/redis': fileURLToPath(
         new URL('../../distlock/backend/redis/index.ts', import.meta.url),
+      ),
+      '@caffeinejs/distlock/backend/redisbun': fileURLToPath(
+        new URL('../../distlock/backend/redisbun/index.ts', import.meta.url),
       ),
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
       '@caffeinejs/kafka/otel': fileURLToPath(new URL('../../kafka/otel/index.ts', import.meta.url)),

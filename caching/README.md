@@ -8,13 +8,14 @@ Follows RFC 9110, RFC 9111 and RFC 5861.
 npm install -E @caffeinejs/caching
 ```
 
-| Import                             | What it holds                                                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `@caffeinejs/caching/http`         | `HTTPCaching`, `@CacheControl`, `@CacheInvalidate`, `HTTPCacheStore`, observers                               |
-| `@caffeinejs/caching/store/memory` | `MemoryHTTPCacheStore`, an in-process LRU store                                                               |
-| `@caffeinejs/caching/store/redis`  | `RedisHTTPCacheStore`, for Redis or Valkey, one server or a cluster                                           |
-| `@caffeinejs/caching/store/keyv`   | `KeyvHTTPCacheStore`, on a `Keyv` or a cache-manager cache                                                    |
-| `@caffeinejs/caching`              | The general-purpose `Cache` contract: `Cache`, `CacheEntry`, `CachePutItem`. Not what the HTTP cache runs on. |
+| Import                               | What it holds                                                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `@caffeinejs/caching/http`           | `HTTPCaching`, `@CacheControl`, `@CacheInvalidate`, `HTTPCacheStore`, observers                               |
+| `@caffeinejs/caching/store/memory`   | `MemoryHTTPCacheStore`, an in-process LRU store                                                               |
+| `@caffeinejs/caching/store/redis`    | `RedisHTTPCacheStore`, for Redis or Valkey, one server or a cluster                                           |
+| `@caffeinejs/caching/store/redisbun` | `BunRedisHTTPCacheStore`, for Redis or Valkey on Bun's own client, one server                                 |
+| `@caffeinejs/caching/store/keyv`     | `KeyvHTTPCacheStore`, on a `Keyv` or a cache-manager cache                                                    |
+| `@caffeinejs/caching`                | The general-purpose `Cache` contract: `Cache`, `CacheEntry`, `CachePutItem`. Not what the HTTP cache runs on. |
 
 ## Quick start
 
@@ -424,10 +425,8 @@ is what lets a pre-built `LRUCache` you construct be recognised as one.
 
 ### `RedisHTTPCacheStore`
 
-For Redis 7.2 or later, the oldest version either client supports, or Valkey 8 or later. Runs on a client from
-`@redis/client`, an optional peer, or on the one built into Bun, which needs no package.
-
-With `@redis/client`:
+For Redis 7.2 or later, the oldest version `@redis/client` supports, or Valkey 8 or later. Needs `@redis/client`, an
+optional peer that is loaded only when you import this path.
 
 ```ts
 import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
@@ -453,20 +452,25 @@ const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
   no way to bind a signal without replacing them, so there a call runs under `storeTimeout` and not the client's
   command timeout.
 
-With Bun's own client:
+"Both Redis stores" below says the rest.
+
+### `BunRedisHTTPCacheStore`
+
+For Redis 7.2 or later, the oldest version Bun's client supports, or Valkey 8 or later. Runs on the client built into Bun,
+so it needs no package at runtime. TypeScript needs `@types/bun`, an optional peer.
 
 ```ts
-import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
+import { BunRedisHTTPCacheStore } from '@caffeinejs/caching/store/redisbun'
 import { RedisClient } from 'bun'
 
 const client = new RedisClient(process.env.REDIS_URL, { enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 })
 client.connect().catch(() => {})
 
-const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
+const store = new BunRedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 ```
 
-- Set `enableOfflineQueue: false`, for the reason `disableOfflineQueue` is set above. Do not wait for `connect()`
-  either.
+- Set `enableOfflineQueue: false`, and do not wait for `connect()`, for the reasons `RedisHTTPCacheStore` gives for its
+  own client.
 - Set `maxRetries`. By default the client stops reconnecting after 20 attempts, about half a minute. From then on every
   command fails, even once the server is back, until something calls `connect()` again.
 - Leave `idleTimeout` unset: the client does not reconnect after it closes an idle connection.
@@ -474,8 +478,9 @@ const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 - It takes no signal. A request that gives up stops waiting and sends no further command, but a command already handed
   to the client still runs.
 
-With either client:
+### Both Redis stores
 
+- They keep the same keys and entries: instances on Node.js and on Bun share one cache under the same `prefix`.
 - The client is yours. The store never connects, closes or reconnects it.
 - An entry is one string: its metadata, then the payload as the bytes it was given. A tag is a marker: a random value under a
   key of its own, which an eviction replaces. A read is one round trip: the entry and the markers of the
@@ -686,8 +691,7 @@ uncached.
   Three narrow cases stay, all for a tag that had no marker yet when the `GET` read it, the first under that tag or
   the first since its marker lapsed. The older response is then served until its `ttl` ends; keep `ttl` short where it
   matters.
-  - On `RedisHTTPCacheStore` and `KeyvHTTPCacheStore`, the eviction's marker lapsed or was dropped before the `GET`
-    stored.
+  - On the Redis stores and `KeyvHTTPCacheStore`, the eviction's marker lapsed or was dropped before the `GET` stored.
   - On `KeyvHTTPCacheStore`, the eviction landed as the store created the first marker: neither library can write only
     if absent, so that marker replaced the eviction's.
   - On `KeyvHTTPCacheStore`, the store's second look at the marker failed, and the backend reported a miss. A `Keyv` built

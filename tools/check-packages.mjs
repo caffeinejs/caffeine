@@ -49,6 +49,11 @@ const posix = path => path.replaceAll('\\', '/')
 const isSpectypes = rel => rel.split('/').includes('_spectypes')
 
 function packageName(specifier) {
+  // Bun's own module is not a package: `@types/bun` types it.
+  if (specifier === 'bun') {
+    return '@types/bun'
+  }
+
   const parts = specifier.split('/')
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
 }

@@ -13,7 +13,8 @@ import {
   DistLockBackend,
   type Lock,
 } from '@caffeinejs/distlock'
-import { RedisLockBackend, type BunRedisLockClient, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
+import { RedisLockBackend, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
+import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
 import { Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -49,7 +50,7 @@ async function connected(url: string): Promise<Client> {
   return client
 }
 
-type LockClient = (RedisLockClient | BunRedisLockClient) & { close(): Promise<unknown> | void }
+type LockClient = (RedisLockClient | Bun.RedisClient) & { close(): Promise<unknown> | void }
 
 // The client the backend runs on: Bun's own under Bun (`npm run test:e2e:bun`), node-redis elsewhere.
 async function connectedLockClient(url: string): Promise<LockClient> {
@@ -57,16 +58,17 @@ async function connectedLockClient(url: string): Promise<LockClient> {
     return connected(url)
   }
 
-  const { Bun } = globalThis as unknown as {
-    Bun: { RedisClient: new (url: string) => BunRedisLockClient & { connect(): Promise<unknown>; close(): void } }
-  }
   const client = new Bun.RedisClient(url)
   await client.connect()
   return client
 }
 
+function newBackend(client: LockClient): DistLockBackend {
+  return 'send' in client ? new BunRedisLockBackend(client) : new RedisLockBackend(client)
+}
+
 function newLock(client: LockClient): CaffeineDistLock {
-  return new CaffeineDistLock(new RedisLockBackend(client), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
+  return new CaffeineDistLock(newBackend(client), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
 }
 
 describe.each(targets)('distlock over $name', ({ name, url, up }) => {
@@ -91,9 +93,9 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
       await Promise.all([admin, ...clients].map(async client => client?.close()))
     })
 
-    describe('RedisLockBackend', () => {
+    describe('the backend', () => {
       it('turns a second acquisition away until the server expires the key', async () => {
-        const backend = new RedisLockBackend(clients[0])
+        const backend = newBackend(clients[0])
         const k = key('expiry')
 
         expect(await backend.tryAcquire(k, 200)).toBeDefined()
@@ -105,7 +107,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
       })
 
       it('never reports a lease outliving the key the server holds', async () => {
-        const backend = new RedisLockBackend(clients[0])
+        const backend = newBackend(clients[0])
         const k = key('expires-at')
 
         const lease = await backend.tryAcquire(k, 5_000)
@@ -116,7 +118,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
       })
 
       it('leaves a newer holder alone when a stale lease releases', async () => {
-        const backend = new RedisLockBackend(clients[0])
+        const backend = newBackend(clients[0])
         const k = key('stale-release')
 
         const stale = await backend.tryAcquire(k, 100)
@@ -128,8 +130,21 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         expect(await admin.get(k)).toBe(current!.token)
       })
 
+      it('leaves a newer holder alone when a stale lease extends', async () => {
+        const backend = newBackend(clients[0])
+        const k = key('stale-extend')
+
+        const stale = await backend.tryAcquire(k, 5_000)
+        await backend.release(stale!)
+        const current = await backend.tryAcquire(k, 5_000)
+
+        expect(await backend.extend(stale!, 20_000)).toBeUndefined()
+        expect(await admin.get(k)).toBe(current!.token)
+        expect(await admin.pTTL(k)).toBeLessThanOrEqual(5_000)
+      })
+
       it('does not bring a released key back when extending it', async () => {
-        const backend = new RedisLockBackend(clients[0])
+        const backend = newBackend(clients[0])
         const k = key('extend-released')
 
         const lease = await backend.tryAcquire(k, 5_000)
@@ -140,7 +155,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
       })
 
       it('sets the remaining validity rather than adding to it', async () => {
-        const backend = new RedisLockBackend(clients[0])
+        const backend = newBackend(clients[0])
         const k = key('extend-sets')
 
         const lease = await backend.tryAcquire(k, 10_000)
@@ -154,7 +169,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
       it('runs behind the feature when bound under a key', async () => {
         const container = new CaffeineIoC({ decorators: false })
-        container.bind(DistLockBackend, t => t.toValue(new RedisLockBackend(clients[0])))
+        container.bind(DistLockBackend, t => t.toValue(newBackend(clients[0])))
 
         const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
         await app.bootstrap()
