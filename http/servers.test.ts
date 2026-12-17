@@ -475,3 +475,187 @@ describe('context.server', () => {
     }
   })
 })
+
+describe('ServerSet onListen', () => {
+  const listen = { host: '127.0.0.1', port: 0 }
+
+  /** Resolves once the event loop has turned: whatever a settled promise queued has run. */
+  const turned = () => new Promise<void>(resolve => setImmediate(resolve))
+
+  it('runs onListen once every server listens, each with its own address', async () => {
+    const seen: Record<string, unknown> = {}
+    const done = { own: Promise.withResolvers<void>(), admin: Promise.withResolvers<void>() }
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .onListen(({ server }) => {
+        seen.own = server.address
+        seen.adminFromOwn = app.listeners.get('admin')!.address
+        done.own.resolve()
+      })
+      .listener('admin', l =>
+        l
+          .server(() => ({ listen }))
+          .onListen(({ server }) => {
+            seen.admin = server.address
+            done.admin.resolve()
+          }),
+      )
+
+    try {
+      await app.run()
+      await Promise.all([done.own.promise, done.admin.promise])
+
+      expect(seen.own).toEqual(app.address)
+      expect(seen.admin).toEqual(app.listeners.get('admin')!.address)
+      expect(seen.adminFromOwn).toEqual(app.listeners.get('admin')!.address)
+      expect(app.address).not.toBeUndefined()
+      expect(app.address!.port).not.toBe(app.listeners.get('admin')!.address!.port)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('does not hold run() back for an onListen that has not finished', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .onListen(async () => {
+        started.resolve()
+        await held.promise
+      })
+      .mount(new Router('/ping').get('/', () => 'pong'))
+
+    try {
+      await app.run()
+      await started.promise
+
+      const res = await fetch(`${app.address!.origin}/ping`)
+
+      expect(res.status).toBe(200)
+    } finally {
+      held.resolve()
+      await app.close()
+    }
+  })
+
+  it("runs the onListen of one router's plugin after another's has finished", async () => {
+    const trace: string[] = []
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const first: HTTPPlugin = ({ server }) => {
+      server.onListen(async () => {
+        trace.push('first')
+        started.resolve()
+        await held.promise
+        trace.push('first done')
+      })
+    }
+    const next: HTTPPlugin = ({ server }) => {
+      server.onListen(() => {
+        trace.push('second')
+        second.resolve()
+      })
+    }
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .mount(new Router('/a').use(first).get('/', () => 'a'))
+      .mount(new Router('/b').use(next).get('/', () => 'b'))
+
+    try {
+      await app.run()
+      await started.promise
+      await turned()
+
+      expect(trace).toEqual(['first'])
+
+      held.resolve()
+      await second.promise
+
+      expect(trace).toEqual(['first', 'first done', 'second'])
+    } finally {
+      held.resolve()
+      await app.close()
+    }
+  })
+
+  it('runs the next onListen when one fails', async () => {
+    const boom = new Error('boom')
+    const second = Promise.withResolvers<void>()
+    const errors = vi.fn()
+    const logger: Logger = { ...newNoopLogger(), error: errors }
+    const app = createWebApplication({ adapter: adapter() })
+      .logger(b => b.use(logger))
+      .server(() => ({ listen }))
+      .onListen(() => {
+        throw boom
+      })
+      .onListen(() => second.resolve())
+
+    try {
+      await app.run()
+      await second.promise
+
+      expect(errors).toHaveBeenCalledTimes(1)
+      expect((errors.mock.calls[0]![0] as { err: unknown }).err).toBe(boom)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('starts no further onListen once the server closes', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const finished = Promise.withResolvers<void>()
+    const second = vi.fn()
+    const app = createWebApplication({ adapter: adapter() })
+      .server(() => ({ listen }))
+      .onListen(async () => {
+        started.resolve()
+        await held.promise
+        finished.resolve()
+      })
+      .onListen(second)
+
+    await app.run()
+    await started.promise
+    await app.close()
+    held.resolve()
+    await finished.promise
+    await turned()
+
+    expect(second).not.toHaveBeenCalled()
+  })
+
+  it('runs no onListen after bootstrap() alone', async () => {
+    const hook = vi.fn()
+    const app = createWebApplication({ adapter: adapter() })
+      .onListen(hook)
+      .mount(new Router('/ping').get('/', () => 'pong'))
+
+    try {
+      await app.bootstrap()
+      await app.request('/ping')
+      await turned()
+
+      expect(hook).not.toHaveBeenCalled()
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('runs no onListen under no adapter', async () => {
+    const hook = vi.fn()
+    const app = createWebApplication().onListen(hook)
+
+    try {
+      await app.run()
+      await turned()
+
+      expect(hook).not.toHaveBeenCalled()
+    } finally {
+      await app.close()
+    }
+  })
+})

@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url'
 import type { Logger } from '@caffeinejs/application/logger'
 import { DevTools } from '@caffeinejs/devtools'
 import type { Container } from '@caffeinejs/di'
-import { html } from '@caffeinejs/html'
 import {
   Claim,
   Identity,
@@ -197,9 +196,6 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       // another caller's payment. Nothing here compresses responses, which would keep them from being stored. A
       // claim's value is untyped; the claim mapper above writes `sub` as a string.
       .use(idempotency(i => i.scope(ctx => ctx.user.findFirst('sub')?.value as string | undefined)))
-      // JSX server-side rendering. Registering it is optional — `HTML(...)` renders without it — and what it
-      // configures is whether the markup is prefixed with a doctype.
-      .use(html())
       .use(staticFiles(s => s.serve(publicRoot, { prefix: '/static' })))
       // The document is generated from the routes themselves — @Schema, @Status, @Authorize, the $p pickers and
       // the routers' own `.schema()` are the source, and @APIGroup/@Operation (with their `apiGroup()` and

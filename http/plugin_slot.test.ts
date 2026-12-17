@@ -64,6 +64,7 @@ describe('PluginSlot', () => {
       onRequestEnd: () => undefined,
       onRoute: () => undefined,
       onReady: () => undefined,
+      onListen: () => undefined,
       onClose: () => undefined,
     }
 
@@ -81,6 +82,7 @@ describe('PluginSlot', () => {
             .onRequestEnd(hooks.onRequestEnd)
             .onRoute(hooks.onRoute)
             .onReady(hooks.onReady)
+            .onListen(hooks.onListen)
             .onClose(hooks.onClose)
         },
       ],
@@ -94,6 +96,7 @@ describe('PluginSlot', () => {
       request: batches[0]!.request,
       onRoute: batches[0]!.onRoute,
       onReady: batches[0]!.onReady,
+      onListen: batches[0]!.onListen,
       onClose: batches[0]!.onClose,
     }).toEqual({
       request: {
@@ -107,6 +110,7 @@ describe('PluginSlot', () => {
       },
       onRoute: [hooks.onRoute],
       onReady: [hooks.onReady],
+      onListen: [hooks.onListen],
       onClose: [hooks.onClose],
     })
   })

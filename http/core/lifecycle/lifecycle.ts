@@ -77,6 +77,15 @@ export interface ServerHooks<C = unknown> {
   onRoute: (route: RouteDefinition, kit: HTTPSetupContext<C>) => void
   /** Runs once the server is built, before it serves a request. */
   onReady: (kit: HTTPSetupContext<C>) => void | Promise<void>
+  /**
+   * Runs once every server of the application listens, so `server.address` is set, one hook after another. It runs in
+   * the background: `run()` does not wait for it, requests may be served meanwhile, and a failure is logged. `close()`
+   * does not wait for one still running: a hook that opens something awaits it in `onClose`.
+   *
+   * It does not run on a server that never listens: after `bootstrap()` alone, under no adapter, or when a host does the
+   * listening.
+   */
+  onListen: (kit: HTTPSetupContext<C>) => void | Promise<void>
   /** Runs once the server has stopped serving and every request in flight has been answered. */
   onClose: (kit: HTTPSetupContext<C>) => void | Promise<void>
 }
@@ -126,6 +135,8 @@ export interface ServerHookMethods<C = unknown> {
   onRoute(fn: ServerHooks<C>['onRoute']): this
   /** Adds a hook that runs once the server is built, before it serves a request. */
   onReady(fn: ServerHooks<C>['onReady']): this
+  /** Adds a hook that runs in the background once the servers listen: see {@link ServerHooks.onListen}. */
+  onListen(fn: ServerHooks<C>['onListen']): this
   /** Adds a hook that runs once the server has stopped serving and answered every request in flight. */
   onClose(fn: ServerHooks<C>['onClose']): this
 }
@@ -191,6 +202,11 @@ export abstract class HookAdder<C = unknown>
 
   onReady(fn: ServerHooks<C>['onReady']): this {
     this[kAddHook]('onReady', fn)
+    return this
+  }
+
+  onListen(fn: ServerHooks<C>['onListen']): this {
+    this[kAddHook]('onListen', fn)
     return this
   }
 

@@ -220,6 +220,13 @@ export class ServerSet {
       }
       await entry.server?.run(entry.definition.name === undefined ? options : undefined)
     }
+
+    // Once all of them listen, so one that fails to start has started no hook. A server with no address never listens.
+    for (const { server, engine } of this.#entries) {
+      if (server?.address !== undefined) {
+        void engine?.listening()
+      }
+    }
   }
 
   /**

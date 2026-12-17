@@ -4,8 +4,8 @@ import type { Children } from '@kitajs/html'
  * The page chrome every rendered page shares.
  *
  * `@kitajs/html` has no layout mechanism because it needs none: a layout is a component that takes children,
- * and a page calls it. The doctype is left to the `html` feature, which prefixes one unless the markup already
- * carries it. `stylesheet` is the URL of the page's stylesheet.
+ * and a page calls it. The doctype is left to `HTML()`, which prefixes one unless the markup already carries it.
+ * `stylesheet` is the URL of the page's stylesheet.
  */
 export function Layout(props: { title: string; stylesheet: string; children?: Children }): JSX.Element {
   return (
