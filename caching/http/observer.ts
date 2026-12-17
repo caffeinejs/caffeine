@@ -18,11 +18,14 @@ export type CacheBypassReason =
   | 'method'
   /** The route declared `@CacheControl(false)`. */
   | 'disabled'
-  /** The route declared `privacy: 'private'`. */
+  /** The route declared `privacy: 'private'`, and not `storeIdentified`. */
   | 'private'
-  /** The request carried `Authorization` and the route did not declare itself public. */
+  /** The request carried `Authorization` and the route does not store identified clients' responses. */
   | 'authorization'
-  /** The request was authenticated by other means, a session cookie for one, and the route did not declare itself public. */
+  /**
+   * The request was authenticated by other means, a session cookie for one, and the route does not store identified
+   * clients' responses.
+   */
   | 'authenticated'
   /** The route varies on `*`, which no stored response can match. */
   | 'vary-any'
@@ -138,7 +141,7 @@ export interface CacheSkipEvent {
   readonly size?: ByteSize
 }
 
-/** An eviction a successful mutating request performed: every entry under any of `tags`, from any route. */
+/** An eviction a mutating request performed: every entry under any of `tags`, from any route. */
 export interface CacheInvalidateEvent {
   readonly route: CacheRoute
   readonly tags: readonly string[]
@@ -155,6 +158,8 @@ export interface CacheErrorEvent {
   readonly route: CacheRoute
   readonly operation: CacheOperation
   readonly error: unknown
+  /** The tags an `evict` failed to evict. Absent for a `get` or a `put`. */
+  readonly tags?: readonly string[]
 }
 
 /**

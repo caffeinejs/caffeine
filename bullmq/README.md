@@ -1,0 +1,327 @@
+# @caffeinejs/bullmq
+
+Run [BullMQ](https://docs.bullmq.io) queues in a CaffeineJS application: typed jobs, processors built by the container, and
+workers that start and stop with the application.
+
+BullMQ does the queueing. This package connects it to Caffeine and adds types. What you inject is BullMQ's own `Queue`,
+`Worker` and `FlowProducer`, and options keep BullMQ's names and units.
+
+## Install
+
+```sh
+npm install -E @caffeinejs/bullmq bullmq ioredis
+```
+
+| For                | Install also              |
+| ------------------ | ------------------------- |
+| Redis or Valkey    | `ioredis`                 |
+| PostgreSQL         | `pg` instead of `ioredis` |
+| Traces and metrics | `bullmq-otel`             |
+
+Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
+
+## Declare a queue
+
+A contract names the queue and its jobs, once, for the code that adds them and the code that runs them.
+
+```ts
+import { job, queue } from '@caffeinejs/bullmq'
+
+export const Emails = queue('emails', {
+  welcome: job<{ userID: string }>(),
+  digest: job<{ day: string }, number>(),
+})
+```
+
+The first type is the job's data and the second is its result. BullMQ stores both as JSON, so a type that JSON does not
+carry back, such as a `Date`, does not compile.
+
+## Install the feature
+
+```ts
+import { createApplication } from '@caffeinejs/application'
+import { BullMQ } from '@caffeinejs/bullmq'
+
+const app = createApplication().install(
+  BullMQ(b => b.connection({ host: 'localhost' }).queue(Emails, { defaultJobOptions: { attempts: 3 } })),
+)
+await app.run()
+```
+
+Register each contract with `queue(...)`. A processor whose queue is not registered fails start-up.
+
+## Add a job
+
+```ts
+import { $queue, type TypedQueue } from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+
+@Injectable([$queue(Emails)])
+export class Signup {
+  constructor(private readonly emails: TypedQueue<typeof Emails>) {}
+
+  async complete(userID: string) {
+    await this.emails.add('welcome', { userID }, { delay: 1000 })
+  }
+}
+```
+
+A wrong job name, or the data of another job, does not compile. The same holds for `addBulk` and `upsertJobScheduler`.
+
+## Process jobs
+
+One class processes one queue, with one method per job.
+
+```ts
+import { JobHandler, type JobOf, OnWorkerEvent, QueueProcessor } from '@caffeinejs/bullmq'
+import type { Job } from 'bullmq'
+
+@QueueProcessor(Emails, [Mailer], { worker: { concurrency: 10 } })
+export class EmailProcessor {
+  constructor(private readonly mailer: Mailer) {}
+
+  @JobHandler(Emails.jobs.welcome)
+  async welcome(job: JobOf<typeof Emails.jobs.welcome>, _token?: string, signal?: AbortSignal) {
+    await this.mailer.welcome(job.data.userID, { signal })
+  }
+
+  @JobHandler(Emails.jobs.digest)
+  digest(job: JobOf<typeof Emails.jobs.digest>): Promise<number> {
+    return this.mailer.digest(job.data.day)
+  }
+
+  @OnWorkerEvent('failed')
+  failed(job: Job | undefined, error: Error) {
+    console.error(job?.id, error)
+  }
+}
+```
+
+Constructor dependencies come second and options last. Leave out what the class does not need.
+
+A start-up error tells you about a job without a handler, and about a second processor of the same queue.
+
+To read worker options from the configuration, pass a function and name the configuration's type:
+
+```ts
+import type { FeatureConfigureKit } from '@caffeinejs/application'
+
+@QueueProcessor(Emails, {
+  worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+    options.concurrency = config.emails.concurrency
+  },
+})
+```
+
+### Without a class
+
+```ts
+b.queue(Emails).worker(Emails, {
+  welcome: job => sendWelcome(job.data.userID),
+  digest: job => sendDigest(job.data.day),
+})
+```
+
+To run jobs in a process or a thread of their own, pass a file. It is a
+[sandboxed processor](https://docs.bullmq.io/guide/workers/sandboxed-processors), which BullMQ runs by itself:
+
+```ts
+b.queue(Media).worker(Media, new URL('./media.js', import.meta.url), { useWorkerThreads: true })
+```
+
+A file gets no schema check, no `around`, no `@OnJobError`, no `notRetryable` and no abort when the application stops.
+
+### One instance per job
+
+A processor is a singleton by default. Make it transient for something that must open and close with each job:
+
+```ts
+@QueueProcessor(Invoices, [Connection])
+@Lifetime(Scopes.TRANSIENT)
+export class InvoiceProcessor {
+  constructor(private readonly connection: Connection) {}
+
+  @JobHandler(Invoices.jobs.issue)
+  async issue(job: JobOf<typeof Invoices.jobs.issue>) {
+    await this.connection.save(job.data)
+  }
+
+  async onDestroy() {
+    await this.connection.close()
+  }
+}
+```
+
+- Commit in the handler, not in `onDestroy`. An `onDestroy` that fails is logged, and the job keeps its outcome.
+- The processor owns its connection. A transient service it injects gets another one, which nobody closes: pass yours to its
+  methods instead.
+- A processor has no other scope: a request-scoped or a refreshable one fails start-up. A request-scoped service throws
+  `ErrOutOfScope` inside a handler, because a job has no HTTP request.
+
+## Check a job's data
+
+Types cannot check a job that another version of the application added. Give the job a schema, from `$t` or from any
+[Standard Schema](https://standardschema.dev) library, and the worker checks the data before the handler runs:
+
+```ts
+import { z } from 'zod'
+
+export const Media = queue('media', {
+  resize: job({ data: z.object({ url: z.url(), width: z.number() }) }),
+})
+```
+
+- `add()` does not run the schema.
+- Data the schema refuses fails the job with `ErrBullMQInvalidJobData`. It uses its attempts like any other failure.
+- The handler gets what the schema returned. It may have dropped a key it does not declare or trimmed a text, and a `$t`
+  schema reads `'12'` as the number its type asks for.
+- The type may not change. A transform, a codec or a default that gives the result another type does not compile.
+
+## Handle errors
+
+BullMQ runs a job once unless `attempts` is set. See [retries and backoff](https://docs.bullmq.io/guide/retrying-failing-jobs).
+
+Name the errors that a retry cannot fix, for every queue or for one processor:
+
+```ts
+b.notRetryable(ErrMailboxMissing)
+
+@QueueProcessor(Emails, { notRetryable: [ErrMailboxMissing] })
+```
+
+To decide per error, add an error method to the processor. This one runs the job later, without using an attempt:
+
+```ts
+import { OnJobError } from '@caffeinejs/bullmq'
+import { DelayedError, type Job } from 'bullmq'
+
+@OnJobError(ErrRateLimited)
+async later(job: Job, error: ErrRateLimited, token?: string) {
+  await job.moveToDelayed(Date.now() + error.retryAfter, token)
+  throw new DelayedError()
+}
+```
+
+- The method of the nearest error class runs.
+- If it returns, the job fails with the original error. If it throws, that error replaces the original.
+- It cannot complete the job.
+
+To run code around every job, use `around`. The first one you add is the outermost:
+
+```ts
+b.around(next => async (job, token, signal) => {
+  const started = performance.now()
+  try {
+    return await next(job, token, signal)
+  } finally {
+    metrics.record(job.name, performance.now() - started)
+  }
+})
+```
+
+## Listen to queue events
+
+`@OnWorkerEvent` runs only in the process that ran the job. `@QueueEventsHandler` hears every process, and **every running
+instance of the application receives every event**:
+
+```ts
+import { OnQueueEvent, QueueEventsHandler } from '@caffeinejs/bullmq'
+
+@QueueEventsHandler(Emails, [Audit])
+export class EmailEvents {
+  constructor(private readonly audit: Audit) {}
+
+  @OnQueueEvent('completed')
+  completed({ jobId }: { jobId: string }) {
+    return this.audit.record(jobId)
+  }
+}
+```
+
+- `@OnWorkerEvent('failed')` fires on every failed attempt. `@OnQueueEvent('failed')` fires once, when no attempt is left.
+- Queue events start when the listener has connected, shortly after the application runs. To read from an earlier point, set
+  `queueEvents: { lastEventId }` on `b.queue(...)`.
+- An error in an event method is logged.
+
+## Add a flow
+
+```ts
+import { $flowProducer, flow } from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+import type { FlowProducer } from 'bullmq'
+
+@Injectable([$flowProducer()])
+export class AlbumPublisher {
+  constructor(private readonly flows: FlowProducer) {}
+
+  async publish(albumID: string, url: string) {
+    await this.flows.add(
+      flow(Albums.jobs.publish, { albumID }, { children: [flow(Media.jobs.resize, { url, width: 200 })] }),
+    )
+  }
+}
+```
+
+A [flow](https://docs.bullmq.io/guide/flows) takes neither the queue's `defaultJobOptions` nor its instance. Set `opts` on each
+node, and use the producer of the instance that serves the queues.
+
+## Configure from the environment
+
+```ts
+BullMQ((b, { config }) => b.config(config.bullmq).queue(Emails))
+```
+
+| Key            | Type                                                             | Default |
+| -------------- | ---------------------------------------------------------------- | ------- |
+| `connection`   | `{ url, host, port, username, password, db, tls }`, all optional | none    |
+| `prefix`       | text                                                             | `bull`  |
+| `workers`      | `true` or `false`                                                | `true`  |
+| `drainTimeout` | a duration, such as `20s`                                        | `20s`   |
+
+A builder method wins over the block. There is no default server: without a `url` or a `host`, start-up fails.
+
+- **Use your own client** with its container key, `b.connection(kRedis)`. It stays yours to close, and BullMQ needs
+  `maxRetriesPerRequest: null` on it.
+- **Separate environments** on one Redis server with `prefix`. PostgreSQL ignores it: use one `schema` per environment.
+- **Start no worker** in a process that only adds jobs with `b.workers(false)`.
+- **Use a second server** with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one instance.
+- **Report to readiness** with `b.health()`.
+
+### PostgreSQL
+
+```ts
+import { createPostgresBackend, withBackend } from 'bullmq'
+
+BullMQ(b =>
+  b
+    .backend(withBackend(createPostgresBackend))
+    .connection({ connectionString: 'postgres://localhost/app', schema: 'bullmq', migrate: true })
+    .queue(Emails),
+)
+```
+
+## Stopping
+
+`app.close()` stops taking jobs and waits for the running ones. After `drainTimeout` it aborts their `signal` and puts them
+back in the queue, and 2 seconds later it stops waiting.
+
+- A job put back this way uses none of its `attempts`. It does count toward BullMQ's `maxStartedAttempts`.
+- Pass the `signal` to what a long handler awaits. BullMQ recovers the job of a handler that ignores it as stalled, once, unless
+  `maxStalledCount` allows more.
+- A job can run twice, after a crash for example. Make handlers safe to repeat.
+
+## Before production
+
+- Redis needs `maxmemory-policy noeviction`, or it can drop jobs.
+- `age` in `removeOnComplete` and `removeOnFail`, and the worker's `drainDelay`, are in seconds. BullMQ's other times are in
+  milliseconds.
+- BullMQ keeps finished jobs until you set `removeOnComplete` and `removeOnFail`.
+
+BullMQ documents the rest, and all of it works here: [job schedulers](https://docs.bullmq.io/guide/job-schedulers),
+[rate limits](https://docs.bullmq.io/guide/rate-limiting), [deduplication](https://docs.bullmq.io/guide/jobs/deduplication),
+[cancellation](https://docs.bullmq.io/guide/workers/cancelling-jobs), [telemetry](https://docs.bullmq.io/guide/telemetry) and
+[going to production](https://docs.bullmq.io/guide/going-to-production).
+
+## License
+
+[MIT](LICENSE)

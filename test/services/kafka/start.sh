@@ -19,7 +19,7 @@ broker=$!
 # Stop the broker cleanly on docker stop or restart, and exit with its status.
 trap 'kill -TERM "$broker" 2>/dev/null || true; wait "$broker"; exit $?' TERM INT
 
-# Bounded by wall-clock time, inside CI's 120-second --wait-timeout.
+# Bounded by wall-clock time, inside CI's 180-second --wait-timeout, which the schema registry's start also uses.
 deadline=$((SECONDS + 75))
 until timeout 10 "$bin/kafka-broker-api-versions.sh" --bootstrap-server localhost:9092 >/dev/null 2>&1; do
   kill -0 "$broker" 2>/dev/null || exit 1

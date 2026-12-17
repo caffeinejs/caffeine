@@ -70,9 +70,10 @@ export type AttachmentBody = Blob | ArrayBuffer | ArrayBufferView<ArrayBuffer> |
  * Preconditions come first, in RFC 9110's order. A `GET` or a `HEAD` whose `If-Match` lists no tag strongly matching
  * `etag`, or, sent without `If-Match`, whose `If-Unmodified-Since` is before `lastModified`, is refused: an
  * {@link ErrHTTPPreconditionFailed} is thrown, which error handling answers with `412`, a `@Catch` handler included.
- * One from a client that holds the content already is answered `304` with no body: its `If-None-Match` lists `etag`,
- * compared weakly, or is `*`; or, sent without `If-None-Match`, its `If-Modified-Since` is not before `lastModified`.
- * A stream either answer leaves unread is closed.
+ * Its `headers` carry the `ETag` and the `Last-Modified`. A request from a client that holds the content already is
+ * answered `304` with no body: its `If-None-Match` lists `etag`, compared weakly, or is `*`; or, sent without
+ * `If-None-Match`, its `If-Modified-Since` is not before `lastModified`. A stream either answer leaves unread is
+ * closed.
  *
  * Ranges, the `304` and the `412` answer in place of a `200` only: a status the route or the handler set is kept,
  * with the whole body, and any other method is the handler's own to guard, having acted already.
@@ -191,7 +192,12 @@ class AttachmentResult extends Responder {
 function preconditions(ctx: IContext, body: AttachmentBody, options: AttachmentOptions): boolean {
   if (preconditionFailed(ctx.req.header('if-match'), ctx.req.header('if-unmodified-since'), options)) {
     discard(body)
-    throw new ErrHTTPPreconditionFailed()
+    throw new ErrHTTPPreconditionFailed(undefined, {
+      headers: {
+        ...(options.etag === undefined ? {} : { etag: options.etag }),
+        ...(options.lastModified === undefined ? {} : { 'last-modified': options.lastModified.toUTCString() }),
+      },
+    })
   }
 
   if (notModified(ctx.req.header('if-none-match'), ctx.req.header('if-modified-since'), options)) {

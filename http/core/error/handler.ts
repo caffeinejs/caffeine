@@ -47,6 +47,10 @@ export function resolveByErrorChain<T>(map: Map<Ctor<Error>, T>, error: Error): 
  * **return** a value the framework finalizes — a plain object serialized as JSON, or a `View(...)` result
  * rendered as HTML.
  *
+ * The headers that described the body of the failed answer, its `Content-Type` included, are gone when it runs, and
+ * the other headers stay. A status already set stays too, unless it would hide the error: the error's own replaces a
+ * 204, a 205 or a redirect.
+ *
  * A handler registered for a base error type also serves its subclasses; register `@Catch(Error)`
  * for a catch-all.
  */

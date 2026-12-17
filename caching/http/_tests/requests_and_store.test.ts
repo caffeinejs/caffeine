@@ -561,7 +561,7 @@ describe('a store that rejects', () => {
       return { ok: true }
     }
 
-    @CacheInvalidate({ tags: ['pets'] })
+    @CacheInvalidate({ tags: ['pets', 'catalogue'] })
     @Status(201)
     @Post('/data')
     create() {
@@ -602,6 +602,8 @@ describe('a store that rejects', () => {
     expect(await mutated.json()).toEqual({ created: true })
 
     expect(errors.map(event => event.operation)).toEqual(['put', 'get', 'evict'])
+    // What the application needs to evict again once the store is back.
+    expect(errors.map(event => event.tags)).toEqual([undefined, undefined, ['pets', 'catalogue']])
     expect((errors[0].error as Error).message).toBe('store down')
     // An event says what happened: a write and an eviction that rejected did not.
     expect(stored).toEqual([])

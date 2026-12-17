@@ -1,0 +1,112 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
+import type { Ctor } from '@caffeinejs/di'
+
+import { job, queue } from '../contract.js'
+import { QueueProcessor } from './index.js'
+
+/** What `@QueueProcessor` takes. Only the types check it, so `npm run test:typecheck` is the test. */
+
+interface AppConfig {
+  emails: { concurrency: number; names: string[] }
+}
+
+type Kit = Pick<FeatureConfigureKit<AppConfig>, 'config'>
+
+class Mailer {
+  readonly from = 'team@example.com'
+}
+
+class Clock {
+  readonly zone = 'UTC'
+}
+
+class ErrBounced extends Error {}
+
+const Emails = queue('emails', { welcome: job<{ userID: string }>() })
+
+@QueueProcessor(Emails)
+class Plain {}
+void Plain
+
+@QueueProcessor(Emails, { notRetryable: [ErrBounced] })
+class OnlyOptions {}
+void OnlyOptions
+
+@QueueProcessor(Emails, [Mailer])
+class OnlyDependencies {
+  constructor(readonly mailer: Mailer) {}
+}
+void OnlyDependencies
+
+@QueueProcessor(Emails, [Mailer], {
+  worker: { concurrency: 5, settings: { backoffStrategy: attempts => attempts * 1000 } },
+  notRetryable: [ErrBounced],
+})
+class WithOptions {
+  constructor(readonly mailer: Mailer) {}
+}
+void WithOptions
+
+@QueueProcessor(Emails, [Mailer], {
+  worker: (options, { config }: Kit) => {
+    options.concurrency = config.emails.concurrency
+  },
+})
+class WithConfiguration {
+  constructor(readonly mailer: Mailer) {}
+}
+void WithConfiguration
+
+// @ts-expect-error — the constructor takes something else.
+@QueueProcessor(Emails, [Clock])
+class WrongDependency {
+  constructor(readonly mailer: Mailer) {}
+}
+void WrongDependency
+
+// @ts-expect-error — the constructor's dependency is not given.
+@QueueProcessor(Emails)
+class MissingDependency {
+  constructor(readonly mailer: Mailer) {}
+}
+void MissingDependency
+
+// @ts-expect-error — options alone give it no dependency either.
+@QueueProcessor(Emails, { worker: { concurrency: 5 } })
+class MissingDependencyWithOptions {
+  constructor(readonly mailer: Mailer) {}
+}
+void MissingDependencyWithOptions
+
+// What the decorator is called with, checked apart from a class.
+const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) => void)[] = [
+  QueueProcessor(Emails, {
+    worker: (options, { config }: Kit) => {
+      // @ts-expect-error — a key the configuration lacks.
+      options.concurrency = config.emails.concurency
+    },
+  }),
+
+  QueueProcessor(Emails, {
+    worker: options => {
+      // @ts-expect-error — an option BullMQ's worker does not have.
+      options.concurency = 5
+    },
+  }),
+
+  // @ts-expect-error — the instance decides the connection.
+  QueueProcessor(Emails, { worker: { connection: { host: 'localhost' } } }),
+
+  // @ts-expect-error — nor does it after the dependencies.
+  QueueProcessor(Emails, [], { worker: { connection: { host: 'localhost' } } }),
+
+  // @ts-expect-error — dependencies are an argument of their own, not an option.
+  QueueProcessor(Emails, { dependencies: [Mailer] }),
+
+  // @ts-expect-error — the function is synchronous: nothing waits on a promise.
+  QueueProcessor(Emails, { worker: async () => undefined }),
+
+  // @ts-expect-error — a queue is named by its contract.
+  QueueProcessor('emails'),
+]
+void decorators

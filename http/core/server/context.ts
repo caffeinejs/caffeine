@@ -20,7 +20,7 @@ import {
 } from '../cookie/server_cookies.js'
 import type { CookieSecret, CookieUnsignResult } from '../cookie/signer.js'
 import type { CorrelationIDProvider } from '../correlation/correlation.js'
-import type { ProblemEncoder } from '../error/encode.js'
+import { errorStatus, type ProblemEncoder } from '../error/encode.js'
 import type { GlobalErrorHandlerOptions } from '../error/error.js'
 import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
@@ -752,17 +752,20 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What
-   * described the answer it replaces goes with it, its status included: `status` stands again, as when a hook or the
-   * handler throws. The first pass is over. The rest of the head, `Vary` and CORS among it, stays.
+   * Starts the answer to `err`, in place of whatever came before it. An answer already made is forgotten. What described
+   * it goes too: the headers of its body, and a status that would hide the error, one that sends no body or redirects.
+   * The rest of the head, `Vary` and CORS among it, stays.
    */
-  reopen(status: number): void {
-    this.#expired = true
-    this.#status = status
+  startError(err: Error): void {
     this.#payload = undefined
     this.#answered = false
     for (const name of REPRESENTATION_HEADERS) {
       delete this.#headers[name]
+    }
+
+    const status = this.#status
+    if (status === 204 || status === 205 || (status >= 300 && status < 400)) {
+      this.#status = errorStatus(err)
     }
   }
 

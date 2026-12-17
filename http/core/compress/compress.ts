@@ -1,5 +1,6 @@
 import { KiB, type ByteSize } from '@caffeinejs/std/bytes'
 
+import { selectEncoding } from '../../accept_encoding.js'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { appendVary } from '../../vary.js'
@@ -9,7 +10,6 @@ import type { Context } from '../server/context.js'
 import { configurationError } from '../server/error.js'
 import { isOptions } from '../server/settings.js'
 import { compressBytes, compressStream } from './_codec.js'
-import { isCompressible, selectEncoding } from './negotiate.js'
 
 /** A content coding the server compresses with or decodes (RFC 9110 §8.4.1). */
 export type ContentCoding = 'zstd' | 'br' | 'gzip' | 'deflate'
@@ -526,4 +526,19 @@ export function codingsOf(value: unknown, key: string, where: string): readonly 
 
 export function refusal(where: string, reason: string, ...solutions: string[]): ErrConfiguration {
   return configurationError(`Cannot ${where}: ${reason}`, ...solutions)
+}
+
+// Text the coders shrink: `text/*`, and the JSON, XML and JavaScript families. Kept apart from
+// `@caffeinejs/static`'s copy, which its build reads without loading the server.
+const COMPRESSIBLE = /^(?:text\/|application\/(?:json|xml|javascript)\b|[^;]*\+(?:json|xml)\b)/i
+const EVENT_STREAM = /^text\/event-stream\b/i
+
+/**
+ * Whether a body of `type`, a `Content-Type` value, is worth compressing: text, JSON, XML and JavaScript.
+ *
+ * Never `text/event-stream`, whose events a client must get as they are sent, nor `application/octet-stream`, which is
+ * as often bytes already compressed.
+ */
+export function isCompressible(type: string): boolean {
+  return COMPRESSIBLE.test(type) && !EVENT_STREAM.test(type)
 }

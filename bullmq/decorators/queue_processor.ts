@@ -1,0 +1,75 @@
+import { type Ctor, type Injection, type InjectionsFor, Injectable, Label, reflect } from '@caffeinejs/di'
+
+import type { WorkerConfigurer, WorkerSettings } from '../config.js'
+import type { QueueRef } from '../contract.js'
+import { kProcessor } from '../symbols.js'
+
+/** Options for {@link QueueProcessor}. */
+export interface QueueProcessorOptions<C = unknown> {
+  /**
+   * The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`: an object, or a function that
+   * writes them from the application configuration.
+   *
+   * The function runs once per application, at start-up, on an empty object. The decorator does not know which
+   * application it runs in, so name the configuration's type on the second parameter.
+   */
+  worker?: WorkerSettings | WorkerConfigurer<C>
+  /** Errors that fail a job for good, whatever attempts it has left. Added to the instance's `notRetryable`. */
+  notRetryable?: Ctor<Error>[]
+}
+
+/**
+ * Marks a class as what runs a queue's jobs: one worker, which calls the class's `@JobHandler` method for each job.
+ *
+ * Every job of the contract needs a handler and a queue takes one processor: a second one would take jobs the first
+ * one knows. Split a large queue by injecting services into its processor.
+ *
+ * The class is a singleton unless `@Lifetime` says otherwise. With `@Lifetime(Scopes.TRANSIENT)` each job gets an
+ * instance of its own, whose `onDestroy` runs once the job ends; a failing `onDestroy` is logged and never changes
+ * the job's outcome. Start-up refuses every other scope: the request scope belongs to HTTP requests, and a refresh would
+ * destroy a processor under a running job.
+ *
+ * @example
+ * ```ts
+ * @QueueProcessor(Emails, [Mailer], {
+ *   worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+ *     options.concurrency = config.emails.concurrency
+ *   },
+ * })
+ * class EmailProcessor {
+ *   constructor(private readonly mailer: Mailer) {}
+ *
+ *   @JobHandler(Emails.jobs.welcome)
+ *   async welcome(job: JobOf<typeof Emails.jobs.welcome>) {
+ *     await this.mailer.send(job.data.userID)
+ *   }
+ * }
+ * ```
+ */
+export function QueueProcessor<C = unknown>(
+  queue: QueueRef,
+  options?: QueueProcessorOptions<C>,
+): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
+export function QueueProcessor<A extends unknown[], C = unknown>(
+  queue: QueueRef,
+  dependencies: [...InjectionsFor<A>],
+  options?: QueueProcessorOptions<C>,
+): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void
+export function QueueProcessor(
+  queue: QueueRef,
+  dependenciesOrOptions: Injection[] | QueueProcessorOptions<any> = [],
+  options: QueueProcessorOptions<any> = {},
+) {
+  const [dependencies, own] = Array.isArray(dependenciesOrOptions)
+    ? [dependenciesOrOptions, options]
+    : [[], dependenciesOrOptions]
+  // The overloads have checked the list. Here it has widened to `Injection[]`, so the call is cast.
+  const injectable = Injectable as (dependencies: Injection[]) => (target: Ctor, context: ClassDecoratorContext) => void
+
+  return (target: Ctor, context: ClassDecoratorContext): void => {
+    injectable(dependencies)(target, context)
+    Label(kProcessor)(target, context)
+
+    reflect.annotate(context, kProcessor, { queue, ...own })
+  }
+}

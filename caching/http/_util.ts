@@ -204,6 +204,7 @@ const NOT_STORED = new Set([
   'content-length',
   'date',
   'age',
+  'traceresponse',
 ])
 
 // `statusHeader` is lower-cased by the caller, once per route.
@@ -345,8 +346,7 @@ export function buildCacheControl(opts: CacheControlOptions, privacyOverride?: '
     directives.push(`s-maxage=${Math.floor(opts.sharedMaxAge / Second)}`)
   }
 
-  // RFC 9111 §4.2.4 — a response that must be revalidated is never served stale, so the windows are not
-  // announced either: what the server-side store does not honour, a cache downstream is not told to.
+  // RFC 9111 §4.2.4 — a cache told to revalidate may not serve stale, so the header names no window beside one of these.
   const staleAllowed = !opts.mustRevalidate && !opts.proxyRevalidate && !opts.noCache
 
   if (staleAllowed && opts.staleWhileRevalidate !== undefined) {

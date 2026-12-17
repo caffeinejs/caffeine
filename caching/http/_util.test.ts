@@ -227,7 +227,7 @@ describe('buildCacheControl', () => {
     ).toBe('public, max-age=2, s-maxage=2, stale-while-revalidate=0, stale-if-error=1')
   })
 
-  // RFC 9111 §4.2.4 — the store serves nothing stale under these, so a cache downstream is not told to either.
+  // RFC 9111 §4.2.4 — a cache downstream that must revalidate is not told it may serve stale.
   it('announces no stale window on a route that must be revalidated', () => {
     const windows = { ttl: 60 * Second, staleWhileRevalidate: 30 * Second, staleIfError: 300 * Second }
 
