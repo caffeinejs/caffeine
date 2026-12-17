@@ -8,7 +8,7 @@ import { ErrStaticBuild } from '@caffeinejs/static/build'
 import { build, createServer, type InlineConfig, type Plugin, type Rolldown } from 'vite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { caffeineStatic } from './index.js'
+import { caffeineStatic } from './static.js'
 
 type Manifest = StaticManifest['files']
 

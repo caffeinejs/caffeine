@@ -1,12 +1,15 @@
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { JSDOM } from 'jsdom'
 import { expect, inject, it, onTestFinished, vi } from 'vitest'
 
 import { buildApp } from '../../src/app.js'
 import { builtFrontEnd } from '../../src/front_end/built.js'
+
+// Types for jsdom would bring the DOM library into every package's tests: the browser is driven untyped.
+const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string, options: object) => any }
 
 it('makes the page the server rendered interactive', async () => {
   const build = inject('build')

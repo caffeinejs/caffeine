@@ -1,23 +1,32 @@
 {
-  "name": "@caffeinejs/vite-plugin",
+  "name": "@caffeinejs/vite",
   "version": "0.0.0",
-  "description": "CaffeineJS vite plugin",
+  "description": "Server-rendered front ends with Vite for CaffeineJS",
   "license": "MIT",
   "author": "Vitor Hugo Salgado (https://github.com/vitorsalgado)",
-  "homepage": "https://github.com/caffeinejs/caffeine/tree/main/plugins/vite#readme",
+  "homepage": "https://github.com/caffeinejs/caffeine/tree/main/integrations/vite#readme",
   "bugs": {
     "url": "https://github.com/caffeinejs/caffeine/issues"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/caffeinejs/caffeine.git",
-    "directory": "plugins/vite"
+    "directory": "integrations/vite"
   },
   "type": "module",
+  "types": "dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./plugin": {
+      "types": "./dist/plugin/index.d.ts",
+      "default": "./dist/plugin/index.js"
+    },
+    "./modules": {
+      "types": "./dist/modules/index.d.ts",
+      "default": "./dist/modules/index.js"
     },
     "./package.json": "./package.json"
   },
@@ -40,10 +49,22 @@
   },
   "peerDependencies": {
     "@caffeinejs/cli": "0.0.0",
+    "@caffeinejs/http": "0.0.0",
     "@caffeinejs/static": "0.0.0",
     "vite": "^8.0.0"
   },
+  "peerDependenciesMeta": {
+    "@caffeinejs/cli": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/http-node": "0.0.0",
     "vite": "^8.3.8"
   }
 }
