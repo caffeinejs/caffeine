@@ -26,8 +26,8 @@ import type { JobDefinitions, JobHandlers, QueueRef } from './contract.js'
 import { ErrBullMQConfiguration } from './errors.js'
 import { BullMQHealthIndicator } from './health.js'
 import {
-  $classSources,
   BullMQRuntime,
+  classSources,
   InstancePlan,
   type InstanceSettings,
   type WorkerRegistration,
@@ -295,7 +295,16 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     )
     container.bind(kPlan, t =>
       t
-        .toClass(InstancePlan, [kSettings, connectionKey, $classSources(kProcessor), $classSources(kQueueEvents)])
+        .toFunction(
+          (settings, connection) =>
+            new InstancePlan(
+              settings,
+              connection,
+              classSources(container, kProcessor),
+              classSources(container, kQueueEvents),
+            ),
+          [kSettings, connectionKey],
+        )
         .lifetime(Scopes.SINGLETON),
     )
     container.bind(this.#runtime, t =>
