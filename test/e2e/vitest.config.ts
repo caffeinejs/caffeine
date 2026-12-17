@@ -7,14 +7,16 @@ import { defineConfig } from 'vitest/config'
 // socket — against the dockerized Spring Authorization Server (test/services/oauthserver) and Redis
 // (test/services/redis) where a spec needs them — distlock and the caching Redis store
 // (caching/store/redis/redis.e2e.ts) against the dockerized Redis and Valkey, the HTTP cache through a staged
-// Redis outage (caching.chaos.e2e.ts), and configuration against the dockerized Spring Cloud Config Server
-// (test/services/configserver), and the resilience strategies against a scripted dependency on a local socket
-// (resilience_*.e2e.ts), which needs no service, multipart uploads from real clients (multipart.e2e.ts), which needs
-// none either, and idempotency against the dockerized PostgreSQL (test/services/postgres): its store
-// (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts), and the Kafka
-// producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts). Specs skip when their
-// service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead. `npm run test:e2e:bun` runs the caching
-// Redis and the distlock specs under Bun, on the stores for Bun's own Redis client.
+// Redis outage (caching.chaos.e2e.ts) and across two Bun processes (caching_storefront.e2e.ts), and configuration
+// against the dockerized Spring Cloud Config Server (test/services/configserver), and the resilience strategies
+// against a scripted dependency on a local socket (resilience_*.e2e.ts), which needs no service, multipart uploads
+// from real clients (multipart.e2e.ts), which needs none either, and idempotency against the dockerized PostgreSQL
+// (test/services/postgres): its store (idempotency/store/postgres/postgres.e2e.ts) and a payments API
+// (idempotency_payments.e2e.ts), and the Kafka producer and topic provisioning against the dockerized Kafka
+// (test/services/kafka, kafka.e2e.ts). Specs skip when their service is not up, unless CAFFEINE_E2E_STRICT=1, which
+// fails them instead, and tests that take more than half a minute each skip unless CAFFEINE_E2E_LONG=1.
+// `npm run test:e2e:bun` runs the caching Redis and the distlock specs under Bun, on the stores for Bun's own Redis
+// client.
 export default defineConfig({
   plugins: [
     swc.vite({

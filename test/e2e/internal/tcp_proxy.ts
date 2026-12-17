@@ -4,6 +4,8 @@ import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 export interface TCPProxy {
   /** The port on `127.0.0.1` a client dials instead of the server's. */
   readonly port: number
+  /** How many connections {@link refuse} has turned away so far. */
+  readonly refused: number
   /** Stops passing replies on: requests still reach the server, nothing comes back. A paused server looks like this. */
   hold(): void
   /** Passes replies on again, the ones held back first. */
@@ -31,9 +33,11 @@ export async function startProxy(upstream: { host: string; port: number }): Prom
   const relays = new Set<Relay>()
   let holding = false
   let refusing = false
+  let refused = 0
 
   const server = createServer(client => {
     if (refusing) {
+      refused++
       client.destroy()
       return
     }
@@ -73,6 +77,9 @@ export async function startProxy(upstream: { host: string; port: number }): Prom
 
   return {
     port: (server.address() as AddressInfo).port,
+    get refused() {
+      return refused
+    },
     hold() {
       holding = true
     },
