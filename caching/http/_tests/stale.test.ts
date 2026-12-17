@@ -224,6 +224,49 @@ describe('stale-while-revalidate, served by the store', () => {
     expect(spy.retentions).toEqual([90 * Second, 90 * Second, 60 * Second, 60 * Second])
   })
 
+  it('makes followers wait from the second the window ends', async () => {
+    let calls = 0
+    const g = gate()
+
+    @Controller('/swr-edge')
+    class EdgeController {
+      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second })
+      @Get('/data')
+      async data() {
+        calls++
+        if (calls > 1) {
+          await g.hold()
+        }
+        return { n: calls }
+      }
+    }
+    void [EdgeController]
+
+    const store = new WatchedStore()
+    const recording = new Recording()
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(store).observer(recording.observer)),
+    )
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/swr-edge/data')
+    age(90)
+
+    const leader = app.request('/swr-edge/data')
+    await g.seen
+    const follower = app.request('/swr-edge/data')
+    await store.reads.reached(3)
+    await turn()
+    g.open()
+    const [, followed] = await Promise.all([leader, follower])
+
+    expect(followed.headers.get('x-cache')).toBe('HIT')
+    expect(await followed.json()).toEqual({ n: 2 })
+    expect(recording.hits).toMatchObject([{ coalesced: true, stale: false }])
+  })
+
   // Another directive that requires revalidation: the same rule, and the window is not announced either.
   it('forbids it under proxyRevalidate too, and tells no cache downstream otherwise', async () => {
     let calls = 0
@@ -541,6 +584,32 @@ describe('max-stale, asked for by the client', () => {
     expect(calls).toBe(2)
     expect(spy.retentions).toEqual([360 * Second, 360 * Second])
   })
+
+  it("has nothing to give once the route's window is over", async () => {
+    let calls = 0
+
+    @Controller('/max-stale-edge')
+    class MaxStaleEdgeController {
+      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second })
+      @Get('/data')
+      data() {
+        return { n: ++calls }
+      }
+    }
+    void [MaxStaleEdgeController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/max-stale-edge/data')
+    age(90)
+    const res = await app.request('/max-stale-edge/data', { headers: { 'cache-control': 'max-stale' } })
+
+    expect(res.headers.get('x-cache')).toBe('MISS')
+    expect(await res.json()).toEqual({ n: 2 })
+  })
 })
 
 describe('stale-if-error, served by the store', () => {
@@ -849,6 +918,78 @@ describe('stale-if-error, served by the store', () => {
     expect(recording.rescues).toHaveLength(1)
   })
 
+  // The follower arrived within the window, so the entry still covers a failure of its own handler run.
+  it('runs the handler for a follower when the window ended while it waited on a rescued leader', async () => {
+    let calls = 0
+    const g = gate()
+
+    @Controller('/sie-follower-edge')
+    class SIEFollowerEdgeController {
+      @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
+      @Get('/data')
+      async data() {
+        calls++
+        if (calls > 1) {
+          await g.hold()
+          throw new Error('backend down')
+        }
+        return { n: calls }
+      }
+    }
+    void [SIEFollowerEdgeController]
+
+    const store = new WatchedStore()
+    const recording = new Recording()
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(store).observer(recording.observer)),
+    )
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/sie-follower-edge/data')
+    age(359)
+
+    const leader = app.request('/sie-follower-edge/data')
+    await g.seen
+    const follower = app.request('/sie-follower-edge/data')
+    await store.reads.reached(3)
+    await turn()
+    age(1)
+    g.open()
+    const [led, followed] = await Promise.all([leader, follower])
+
+    expect(led.headers.get('x-cache')).toBe('STALE')
+    expect(followed.headers.get('x-cache')).toBe('STALE')
+    expect(calls).toBe(3)
+    expect(recording.hits).toEqual([])
+    expect(recording.misses.map(miss => miss.reason)).toEqual(['absent', 'expired', 'not-coalesced'])
+    expect(recording.rescues).toHaveLength(2)
+  })
+
+  // RFC 9111 §4.2: a response is fresh while its freshness lifetime is greater than its age.
+  it('is fresh until its ttl, and not at it', async () => {
+    let calls = 0
+    const router = new Router('/sie-fresh')
+    router
+      .get('/data')
+      .config({ cache: { ttl: 60 * Second, staleIfError: 300 * Second } })
+      .handler(() => ({ n: ++calls }))
+    const { app, recording } = await start(router)
+
+    await app.request('/sie-fresh/data')
+    age(59)
+    const fresh = await app.request('/sie-fresh/data')
+    age(1)
+    const expired = await app.request('/sie-fresh/data')
+
+    expect(fresh.headers.get('x-cache')).toBe('HIT')
+    expect(await fresh.json()).toEqual({ n: 1 })
+    expect(expired.headers.get('x-cache')).toBe('MISS')
+    expect(await expired.json()).toEqual({ n: 2 })
+    expect(recording.misses.map(miss => miss.reason)).toEqual(['absent', 'expired'])
+  })
+
   // RFC 5861 §4: an error is a 500, 502, 503 or 504, and the entry stands in for it up to the end of the window. The
   // `no-cache` the route sends is for the caches downstream, so the header does not announce the window (RFC 9111 §4.2.4).
   it.each([500, 502, 503, 504])(
@@ -857,7 +998,7 @@ describe('stale-if-error, served by the store', () => {
       const { app, recording } = await start()
 
       await app.request('/sie/nocache')
-      age(360)
+      age(359)
       failing = true
       failure = status
 
@@ -865,12 +1006,12 @@ describe('stale-if-error, served by the store', () => {
 
       expect(rescued.status).toBe(200)
       expect(rescued.headers.get('x-cache')).toBe('STALE')
-      expect(rescued.headers.get('age')).toBe('360')
+      expect(rescued.headers.get('age')).toBe('359')
       expect(rescued.headers.get('cache-control')).toBe('no-cache, public, max-age=60')
       expect(await rescued.json()).toEqual({ ok: true })
       expect(recording.rescues).toMatchObject([{ replaced: status }])
 
-      // One second past the window the entry is gone, and the error is the answer.
+      // The window has ended: the error is the answer.
       age(1)
       const late = await app.request('/sie/nocache')
 

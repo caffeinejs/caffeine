@@ -548,7 +548,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           staleAllowed &&
           directives.maxStale !== undefined &&
           age - ttlSeconds! <= directives.maxStale &&
-          age <= retentionSeconds!
+          age < retentionSeconds!
         ) {
           return serve(ctx, cached, age, false, true)
         }
@@ -556,10 +556,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         // Kept for the store hook to replay over a 5xx, and served as it is to whoever arrives while the handler
         // is already running for this key.
         if (!directives.onlyIfCached) {
-          if (sieSeconds !== undefined && age <= ttlSeconds! + sieSeconds) {
+          if (sieSeconds !== undefined && age < ttlSeconds! + sieSeconds) {
             stateOf(ctx).stale = cached
           }
-          if (swrSeconds !== undefined && age <= ttlSeconds! + swrSeconds && lockable && !readFailed) {
+          if (swrSeconds !== undefined && age < ttlSeconds! + swrSeconds && lockable && !readFailed) {
             const flight = flights!.get(key)
             if (flight !== undefined) {
               return serve(ctx, cached, age, false, true)
@@ -582,7 +582,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // A store is trusted to expire its entries, not relied on to: one that hands back an entry past the route's
   // ttl has nothing fresh to offer.
   function expired(age: number): boolean {
-    return ttlSeconds !== undefined && age > ttlSeconds
+    return ttlSeconds !== undefined && age >= ttlSeconds
   }
 
   // RFC 9111 §5.2.1.1 and §5.2.1.3 — a client's max-age caps the age it accepts, and its min-fresh the freshness
@@ -671,7 +671,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           outcome === 'rescued' &&
           sieSeconds !== undefined &&
           expired(age) &&
-          age <= ttlSeconds! + sieSeconds &&
+          age < ttlSeconds! + sieSeconds &&
           requestAccepts(age, directives)
         ) {
           return serve(ctx, again, age, true, true)
