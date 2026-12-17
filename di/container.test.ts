@@ -6,7 +6,7 @@ import { $aop, type JoinPoint, type MethodAspect } from './aop.js'
 import type { Binding } from './binding.js'
 import { CaffeineIoC } from './container.js'
 import { ContextStorage, type ExecutionContext } from './context.js'
-import { ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
+import { ErrInvalidAspect, ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
 import type { Factory } from './factory.js'
 import { $i } from './injection.js'
 import { token, type InjectionToken } from './key.js'
@@ -1172,5 +1172,53 @@ describe("the container's own bindings", function () {
     expect(service.storage).toBe(storage)
     expect(service.refresher).toBe(di.refresher)
     expect(service.requestScopeManager).toBe(di.requestScopeManager)
+  })
+})
+
+describe('an aspect registered by hand', function () {
+  it('is one per container in a container whose default scope is transient', async function () {
+    let built = 0
+    const calls: Array<string | symbol> = []
+    class Audit implements MethodAspect {
+      constructor() {
+        built++
+      }
+
+      before(jp: JoinPoint): void {
+        calls.push(jp.methodName)
+      }
+    }
+    class Service {
+      run(): string {
+        return 'ran'
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    di.bind(Service, t => t.toSelf())
+    di.aspect(Audit, s => s.toSelf().pointcuts($aop.forClass(Service, 'run')))
+    await di.init()
+
+    const first = di.get(Service)
+    const second = di.get(Service)
+    first.run()
+    second.run()
+
+    expect(second).not.toBe(first)
+    expect(calls).toEqual(['run', 'run'])
+    expect(built).toBe(1)
+  })
+
+  it('is refused when it names a lifetime other than singleton', async function () {
+    class Audit implements MethodAspect {}
+    class Service {
+      run(): string {
+        return 'ran'
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Service, t => t.toSelf())
+    di.aspect(Audit, s => s.toSelf().lifetime(Scopes.TRANSIENT).pointcuts($aop.forClass(Service, 'run')))
+
+    await expect(di.compile()).rejects.toThrow(ErrInvalidAspect)
   })
 })

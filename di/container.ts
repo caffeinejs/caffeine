@@ -908,6 +908,9 @@ export class CaffeineIoC implements Container {
   /**
    * Registers an AOP {@link MethodAspect}.
    *
+   * The aspect is a singleton, whatever the container's default scope is: the container refuses to compile one
+   * given another lifetime.
+   *
    * @param cls - The aspect class to register. Must implement {@link MethodAspect}.
    *
    * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile},
@@ -929,7 +932,7 @@ export class CaffeineIoC implements Container {
 
     this.assertNotRegistered('Cannot bind aspect')
 
-    const binding = newBinding<InstanceType<C>>({ type: cls, labels: [kAspectLabel] })
+    const binding = newBinding<InstanceType<C>>({ type: cls, scopeID: Scopes.SINGLETON, labels: [kAspectLabel] })
     const spec = new AspectSpec<InstanceType<C>, C>(cls as unknown as InjectionToken<InstanceType<C>>, binding)
 
     configure(spec)

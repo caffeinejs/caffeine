@@ -27,6 +27,7 @@ const di = new CaffeineIoC({ defaultScopeID: Scopes.TRANSIENT })
 
 Every binding in this container is transient unless it explicitly sets
 `@Lifetime(Scopes.SINGLETON)` or calls `.lifetime(Scopes.SINGLETON)` on the binding.
+An aspect registered with `container.aspect()` is always a singleton.
 
 Built-in scopes: `Scopes.SINGLETON`, `Scopes.TRANSIENT`, `Scopes.REFRESH`, `Scopes.REQUEST`. See the [Scopes reference](../reference/scopes.md).
 
