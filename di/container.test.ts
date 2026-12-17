@@ -13,6 +13,7 @@ import { token, type InjectionToken } from './key.js'
 import { Refresher } from './refresher.js'
 import type { ResolutionContext } from './resolution_context.js'
 import { bindScope, Scopes, unbindScope, type Scope } from './scope.js'
+import { Keys } from './symbols.js'
 
 // No platform entry is loaded here, so no ContextStorageFactory is registered: the container is as it is in a browser.
 describe('the container context storage', function () {
@@ -1149,5 +1150,27 @@ describe('the container refresher', function () {
     await di.init()
 
     expect(di.get(Refresher)).toBe(di.refresher)
+  })
+})
+
+describe("the container's own bindings", function () {
+  // The default scope applies to what names none of its own: these are one per container whatever it is.
+  it('are injected into a singleton in a container whose default scope is transient', async function () {
+    class Service {
+      constructor(
+        readonly storage: unknown,
+        readonly refresher: unknown,
+        readonly requestScopeManager: unknown,
+      ) {}
+    }
+    const storage = new AsyncLocalStorage<ExecutionContext>()
+    const di = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT }).bindContextStorage(storage)
+    di.bind(Service, t => t.toSelf([ContextStorage, Refresher, Keys.kRequestScopeManager]).lifetime(Scopes.SINGLETON))
+    await di.init()
+
+    const service = di.get(Service)
+    expect(service.storage).toBe(storage)
+    expect(service.refresher).toBe(di.refresher)
+    expect(service.requestScopeManager).toBe(di.requestScopeManager)
   })
 })

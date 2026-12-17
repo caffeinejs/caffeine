@@ -169,7 +169,7 @@ export class CaffeineIoC implements Container {
     // Built-in scopes are always registered: `unbindScope` refuses them.
     const refresher = { refresh: this.refresh.bind(this) }
     this.refresher = refresher
-    this.bind(Refresher, t => t.toValue(refresher).byPassPostProcessors().internal())
+    this.bind(Refresher, t => t.toValue(refresher).lifetime(Scopes.SINGLETON).byPassPostProcessors().internal())
 
     // Refuses until the container initializes with a context storage, which points it at its request scope.
     const requestScopeManager: RequestScopeManager = {
@@ -177,7 +177,9 @@ export class CaffeineIoC implements Container {
       enter: () => this.refuseRequestScope(),
     }
     this.requestScopeManager = requestScopeManager
-    this.bind(Keys.kRequestScopeManager, t => t.toValue(requestScopeManager).byPassPostProcessors().internal())
+    this.bind(Keys.kRequestScopeManager, t =>
+      t.toValue(requestScopeManager).lifetime(Scopes.SINGLETON).byPassPostProcessors().internal(),
+    )
 
     this.ownDeclarations = this.declared.length
   }
@@ -1799,7 +1801,7 @@ export class CaffeineIoC implements Container {
     // One storage for the request scope and for whatever injects ContextStorage.
     const storage = this._contextStorage
     if (storage !== undefined) {
-      this.bind(ContextStorage, t => t.toValue(storage).byPassPostProcessors().internal())
+      this.bind(ContextStorage, t => t.toValue(storage).lifetime(Scopes.SINGLETON).byPassPostProcessors().internal())
       const requestScope = new RequestScope(storage)
       this.scopes.set(Scopes.REQUEST, requestScope)
       this.requestScopeManager.run = requestScope.run.bind(requestScope)
