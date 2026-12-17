@@ -1,5 +1,5 @@
 import type { InferConfig } from '@caffeinejs/application/config'
-import { stringSerializer } from '@platformatic/kafka'
+import { ConfluentSchemaRegistry, stringSerializer } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
@@ -65,6 +65,12 @@ expectTypeOf<kafka.KafkaMessage['headers']>().toEqualTypeOf<Map<string, Buffer |
 // @ts-expect-error — `headerValue` is not a member of the key and value serializers.
 const headerSerializer: kafka.KafkaSerializers = { headerValue: stringSerializer }
 void headerSerializer
+
+// The registry is the library's own object: the builder takes it as it is made, and no settings for one.
+kafka.Kafka(k => k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' })))
+
+// @ts-expect-error — settings are not a registry.
+kafka.Kafka(k => k.schemaRegistry({ url: 'http://localhost:8081' }))
 
 // What a configuration block carries is also what k.tls() takes.
 expectTypeOf<kafka.KafkaTLSConfig>().toExtend<kafka.KafkaTLSOptions>()

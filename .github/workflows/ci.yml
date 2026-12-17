@@ -337,7 +337,7 @@ jobs:
           redis_pid=$!
           docker compose -f test/services/postgres/docker-compose.yml up --wait --wait-timeout 120 &
           postgres_pid=$!
-          docker compose -f test/services/kafka/docker-compose.yml up --wait --wait-timeout 120 &
+          docker compose -f test/services/kafka/docker-compose.yml up --wait --wait-timeout 180 &
           kafka_pid=$!
           status=0
           wait "$config_pid" || status=$?

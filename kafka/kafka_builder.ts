@@ -9,6 +9,7 @@ import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import { $i, type Ctor, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
+import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
@@ -63,6 +64,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #groupId?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
+  #schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
   #ackMode?: KafkaAckMode
   #drainTimeout?: Duration
   #fallbackMode?: KafkaFallbackMode
@@ -170,6 +172,52 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /** Overrides the default consumer deserializers (`{ key: string, value: json }`). */
   deserializers(deserializers: KafkaDeserializers): this {
     this.#deserializers = deserializers
+    return this
+  }
+
+  /**
+   * Encodes and decodes record values with the schemas of a Confluent-compatible registry: Avro, Protobuf or JSON
+   * Schema. The registry object holds the URL, the credentials and the retries, and caches each schema it fetched.
+   *
+   * A record names its schema by id, in `metadata.schemas.value` of `sendMessage` and `sendBatch`; without one its value
+   * is written as JSON. A `null` value is written as a tombstone, and a tombstone is read as `undefined`. Keys and
+   * headers never go through the registry: a key written with a schema is not decoded.
+   *
+   * A value whose Avro schema is only `bytes` is a `Buffer`, written and read with no length before it, as Confluent's
+   * Java serializer does. A plain `@platformatic/kafka` client writes the length first, so the two do not exchange values
+   * of such a schema: a value it wrote is read with the bytes of that length in front, and no error, and it can read one
+   * written here as other bytes, with no error either.
+   *
+   * Every listener of the instance then expects values written with a schema; one that reads a topic without schemas
+   * sets its own `deserializers.value`. A value in another format, or whose schema the registry does not know, goes to
+   * {@link onDeserializationError}. Set that handler: without it the record is logged and skipped.
+   *
+   * Any other failure to read a schema, such as a registry that is down or a schema that does not compile, says nothing
+   * about the record: the consumer closes, and reopens after a backoff from the group's committed offset, or by
+   * `fallbackMode` when the group has none (`latest` then skips the record). Under `ackMode: 'auto'` the library may
+   * already have committed it. `timeout` of the registry object is for one attempt, at most `retries` + 1 of them with
+   * `retryDelay` in between; more retries ride out a longer outage without leaving the group.
+   *
+   * Protobuf needs `protobufTypeMapper` on the registry object, to name the message of a schema. Protobuf imports are not
+   * supported, `google/protobuf/timestamp.proto` and the like included: each value of a message that uses an imported type
+   * goes to {@link onDeserializationError}, and so does each value when the mapper names a message the schema lacks.
+   *
+   * A JSON schema does not compile by default when it has the `$id` of another version, or anything that Ajv's strict
+   * mode refuses, such as a `format`, an unknown keyword, a `type` that lists more than one type besides `null`, or a
+   * `required` property that `properties` does not define. With `jsonAjvOptions`, `addUsedSchema: false` allows a
+   * repeated `$id`, and `strict: false` the others. A `format` is then not checked: pass `formats` to check it.
+   *
+   * `@platformatic/kafka` marks its registry as experimental, and prints a process warning when it is used.
+   *
+   * @throws ErrKafkaSchemaRegistryConflict at start, when `serializers` or `deserializers` also sets `value`.
+   *
+   * @example
+   * k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' }))
+   *
+   * template.sendMessage({ topic: 'orders', key: 'o-1', value: order, metadata: { schemas: { value: 42 } } })
+   */
+  schemaRegistry(registry: ConfluentSchemaRegistry<any, any, any, any>): this {
+    this.#schemaRegistry = registry
     return this
   }
 
@@ -536,6 +584,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         lagInterval: this.#lagInterval ?? this.#config?.lagInterval,
         serializers: this.#serializers,
         deserializers: this.#deserializers,
+        schemaRegistry: this.#schemaRegistry,
         retryStrategy: this.#retryStrategy,
         notRetryable: this.#notRetryable,
         retryable: this.#retryable,
