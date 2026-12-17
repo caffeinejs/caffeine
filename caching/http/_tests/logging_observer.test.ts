@@ -133,4 +133,15 @@ describe('loggingCacheObserver', () => {
       { severity: 'error', args: [{ route, operation: 'put', err: error }, 'cache store error'] },
     ])
   })
+
+  it('records the tags of an eviction that failed', () => {
+    const log = new Recorder()
+    const error = new Error('store down')
+
+    loggingCacheObserver(log).onError!({ route, operation: 'evict', error, tags: ['pets', 'catalogue'] })
+
+    const fields = log.written[0].args[0] as { tags: unknown; err: unknown }
+    expect(fields.tags).toEqual(['pets', 'catalogue'])
+    expect(fields.err).toBe(error)
+  })
 })

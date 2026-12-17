@@ -235,6 +235,24 @@ list() {}
 update() {}
 ```
 
+A handler can save its change and then fail, on a message it cannot publish for one. Such an answer evicts nothing
+unless the route sets `evictOnError`, which evicts on a `4xx` and a `5xx` too:
+
+```ts
+@CacheInvalidate({ tags: ['pets'], evictOnError: true })
+@Put('/:id')
+update() {}
+```
+
+- A request that a guard or validation refuses still evicts nothing.
+- A change that fails before it saves anything evicts as well, and every entry under its tags is then a miss. Prefer tags
+  that cover little, such as the one product below.
+- The memory store keeps a small counter for each tag ever evicted, and a change answered with a `404` evicts its tag
+  too. With that store, do not build the tag from an id the client chose: any id that passes validation would add a
+  counter. Use a fixed tag there.
+- When the request times out, the eviction runs as the `503` goes out. A change saved after that is not covered: a read
+  in between can store the old data again.
+
 A function of the request names the tags for each request, so one product's page is evicted alone:
 
 ```ts
@@ -261,10 +279,10 @@ The two functions must name a tag the same way, and they are not handed the same
   `ErrConfiguration`. On a route that evicts, the handler has not run, so nothing has changed.
 - An empty list is allowed. The response is stored under no tag, and a change that names none evicts nothing.
 
-A tag is a key in the store, and the observers hear it in `onStore` and `onInvalidate`. Name tags from a bounded set,
-such as the ids of the products you hold, or set `tagTtl` on the Redis or Keyv store: those two keep a marker for each
-tag a response was stored under, and the memory store a counter for each tag evicted. Never build a tag from personal
-data or a secret.
+A tag is a key in the store, and the observers hear it in `onStore`, `onInvalidate` and `onError`. Name tags from a
+bounded set, such as the ids of the products you hold, or set `tagTtl` on the Redis or Keyv store: those two keep a
+marker for each tag a response was stored under, and the memory store a counter for each tag evicted. Never build a tag
+from personal data or a secret.
 
 A service evicts the same way, through the store. Provide the store under `kHTTPCacheStore` and hand the token
 to `HTTPCaching`; anything can inject it then — a message consumer, a job, another route's handler. Here it is the
@@ -571,6 +589,11 @@ their versions, an eviction while the handler ran could not be told from one bef
 `observer.onError`. Without an observer
 listening for it, the failure is logged on the application logger, at most once a minute for each operation.
 
+An eviction that failed is not retried, so the older response can be served for as long as the route keeps it: its
+`ttl`, and any stale window after it. `onError` hands its `tags`, for the application to pass to `evictByTag` once the
+store is back; evicting twice only costs a miss. An observer with an `onError` replaces the default log: compose it with
+`loggingCacheObserver` to keep one, which then writes every failure.
+
 A store that never answers is bounded by the signal each call carries. A read is bounded by the request's own
 signal — the client gone, or the server's handler timeout — and by `storeTimeout`; a write or an eviction by
 `storeTimeout` alone, since the entry is for the requests that follow and the eviction follows a mutation that
@@ -607,7 +630,7 @@ HTTPCaching((b, { logger }) => b.store(store).observer(composeObservers(metrics,
 | `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream`, `empty` (no body at all), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
 | `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                      |
 | `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                               |
-| `onError`        | A store call rejected or timed out: `get`, `put` or `evict`.                                                                                                                                                                                                  |
+| `onError`        | A store call rejected or timed out: `get`, `put` or `evict`, with its tags for an `evict`.                                                                                                                                                                    |
 
 `event.key` holds the query string and the value of every `vary` header, credentials included when a route
 varies on one. Do not use it as a metric attribute. `loggingCacheObserver` leaves keys out unless

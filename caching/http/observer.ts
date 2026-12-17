@@ -140,7 +140,7 @@ export interface CacheSkipEvent {
   readonly size?: ByteSize
 }
 
-/** An eviction a successful mutating request performed: every entry under any of `tags`, from any route. */
+/** An eviction a mutating request performed: every entry under any of `tags`, from any route. */
 export interface CacheInvalidateEvent {
   readonly route: CacheRoute
   readonly tags: readonly string[]
@@ -157,6 +157,8 @@ export interface CacheErrorEvent {
   readonly route: CacheRoute
   readonly operation: CacheOperation
   readonly error: unknown
+  /** The tags an `evict` failed to evict. Absent for a `get` or a `put`. */
+  readonly tags?: readonly string[]
 }
 
 /**
