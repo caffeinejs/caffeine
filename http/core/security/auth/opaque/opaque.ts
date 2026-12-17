@@ -40,8 +40,8 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
   }
 
   /**
-   * Injected by the authentication builder at configure time (Forward-style), so container-bound
-   * stores are resolved lazily rather than instantiated eagerly at registration.
+   * Called by the authentication feature as the container starts. The store is read from the provider when a request
+   * needs it.
    */
   setStore(store: Provider<OpaqueTokenStore>): void {
     this.#store = store
