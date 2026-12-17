@@ -22,7 +22,7 @@ describe('CredentialsService', () => {
       passwordHash,
       claims: [new Claim('roles', 'admin', '')],
     })
-    const svc = new CredentialsService(provider, hasher)
+    const svc = new CredentialsService(provider, hasher, {})
 
     const principal = await svc.attempt('alice', 'secret')
     expect(principal).not.toBeNull()
@@ -33,7 +33,7 @@ describe('CredentialsService', () => {
 
   it('returns null on a wrong password', async () => {
     const passwordHash = await hasher.hash('secret')
-    const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher)
+    const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher, {})
     expect(await svc.attempt('alice', 'nope')).toBeNull()
   })
 
@@ -44,7 +44,7 @@ describe('CredentialsService', () => {
       needsRehash: vi.fn().mockReturnValue(false),
     } as unknown as PasswordHasher
 
-    const svc = new CredentialsService(providerFor(null), spyHasher)
+    const svc = new CredentialsService(providerFor(null), spyHasher, {})
     expect(await svc.attempt('ghost', 'whatever')).toBeNull()
 
     // Unknown user must not short-circuit before hashing work: a decoy is hashed then verified.
@@ -61,7 +61,7 @@ describe('CredentialsService', () => {
       needsRehash: vi.fn().mockReturnValue(false),
     } as unknown as PasswordHasher
 
-    const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1' }), spyHasher)
+    const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1' }), spyHasher, {})
     expect(await svc.attempt('alice', 'whatever')).toBeNull()
 
     expect(spyHasher.verify).toHaveBeenCalledOnce()
@@ -84,7 +84,7 @@ describe('CredentialsService', () => {
       const weak = new ScryptPasswordHasher({ N: 1024 })
       const strong = new ScryptPasswordHasher({ N: 4096 })
       const passwordHash = await weak.hash('secret')
-      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), strong)
+      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), strong, {})
 
       const result = await svc.attemptWithRehash('alice', 'secret')
 
@@ -95,14 +95,14 @@ describe('CredentialsService', () => {
 
     it('does not flag a hash already at the current parameters', async () => {
       const passwordHash = await hasher.hash('secret')
-      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher)
+      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher, {})
 
       expect((await svc.attemptWithRehash('alice', 'secret'))!.needsRehash).toBe(false)
     })
 
     it('returns null for a bad password, with nothing to rehash', async () => {
       const passwordHash = await hasher.hash('secret')
-      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher)
+      const svc = new CredentialsService(providerFor({ id: 'u1', securityStamp: 'stamp-1', passwordHash }), hasher, {})
 
       expect(await svc.attemptWithRehash('alice', 'wrong')).toBeNull()
     })

@@ -50,14 +50,11 @@ export function healthProbes<C = unknown>(configure?: HTTPPluginConfigurer<Healt
 
 function probesPlugin(options: HealthOptions): HTTPPlugin {
   return context => {
-    // Resolved before the `enabled` check: building the service is what rejects a non-singleton indicator, and that
-    // belongs to start-up whether or not the probes are mounted.
-    const health = context.container.get(ApplicationHealth)
-
     if (!options.enabled) {
       return
     }
 
+    const health = context.container.get(ApplicationHealth)
     const { live, ready, startup } = options.paths
     // Where the probes serve: under the scope's path, as what it mounts nests there, joined as a route's path is.
     const prefix = context.server.prefix

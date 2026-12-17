@@ -165,6 +165,16 @@ describe('error handler dispatch', () => {
   })
 })
 
+describe('global handler enrolment', () => {
+  it('refuses to start when an enrolled handler has no binding', async () => {
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e =>
+      e.globalHandlers(token<ErrorHandler<Error>>('unboundHandler')),
+    )
+
+    await expect(app.bootstrap()).rejects.toThrow(ErrConfiguration)
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Integration — per-controller @Catch methods.
 // The global NotFoundHandler / CatchAllHandler above act as the fallback layer.

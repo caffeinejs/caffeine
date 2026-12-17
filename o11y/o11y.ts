@@ -5,7 +5,7 @@ import {
   type FeatureConfigureKit,
   type FeatureConfigurer,
 } from '@caffeinejs/application'
-import { logToken, type Logger } from '@caffeinejs/application/logger'
+import { Logger } from '@caffeinejs/application/logger'
 import { $aop, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 import {
@@ -168,7 +168,7 @@ export class O11yBuilder<C = unknown> extends FeatureBuilder<C> {
             }
             return telemetry
           },
-          [logToken()],
+          [Logger],
         )
         .lifetime(Scopes.SINGLETON)
         .preDestroy(async () => {

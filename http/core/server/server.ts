@@ -95,7 +95,7 @@ export interface HTTPServerInput {
   readonly settings: ResolvedServerSettings
   readonly basePath: string | undefined
   readonly container: Container
-  /** The slot of each request's frame that holds its context: what the container resolves `kHTTPContext` from. */
+  /** The slot of each request's frame that holds its context: what the container resolves `IContext` from. */
   readonly contextKey: ContextKey<Context>
   readonly logger: Logger
   readonly correlationID: CorrelationIDProvider

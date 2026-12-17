@@ -116,12 +116,11 @@ interface OpaqueTokenRecord {
 }
 
 /** Opaque bearer tokens: random on the wire, a hash in Redis, revocable the moment the key is deleted. */
-export class RedisOpaqueTokenStore extends OpaqueTokenStore {
+export class RedisOpaqueTokenStore implements OpaqueTokenStore {
   readonly #redis: RedisClient
   readonly #prefix: string
 
   constructor(redis: RedisClient, prefix: string) {
-    super()
     this.#redis = redis
     this.#prefix = prefix
   }
@@ -252,14 +251,12 @@ class RedisSeriesTokens implements Pick<
   }
 }
 
-// One implementation behind both: the two base classes exist so an application can bind a store for each, and a
-// class extends only one of them.
+// One implementation behind both: each store has a token of its own, so an application can bind one for each.
 
-export class RedisRememberMeTokenStore extends RememberMeTokenStore {
+export class RedisRememberMeTokenStore implements RememberMeTokenStore {
   readonly #tokens: RedisSeriesTokens
 
   constructor(redis: RedisClient, prefix: string) {
-    super()
     this.#tokens = new RedisSeriesTokens(redis, `${prefix}:remember`)
   }
 
@@ -271,11 +268,10 @@ export class RedisRememberMeTokenStore extends RememberMeTokenStore {
   removeBySubject = (subject: string) => this.#tokens.removeBySubject(subject)
 }
 
-export class RedisRefreshTokenStore extends RefreshTokenStore {
+export class RedisRefreshTokenStore implements RefreshTokenStore {
   readonly #tokens: RedisSeriesTokens
 
   constructor(redis: RedisClient, prefix: string) {
-    super()
     this.#tokens = new RedisSeriesTokens(redis, `${prefix}:refresh`)
   }
 

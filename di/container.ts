@@ -169,7 +169,7 @@ export class CaffeineIoC implements Container {
     // Built-in scopes are always registered: `unbindScope` refuses them.
     const refresher = { refresh: this.refresh.bind(this) }
     this.refresher = refresher
-    this.bind(Keys.kRefresher, t => t.toValue(refresher).byPassPostProcessors().internal())
+    this.bind(Refresher, t => t.toValue(refresher).byPassPostProcessors().internal())
 
     // Refuses until the container initializes with a context storage, which points it at its request scope.
     const requestScopeManager: RequestScopeManager = {
@@ -1002,7 +1002,7 @@ export class CaffeineIoC implements Container {
    * Captures what the container was told to hold: the bindings declared with {@link bind}, {@link rebind} and
    * {@link aspect}, its modules, its profiles, whether it registers decorated bindings, the values bound with
    * {@link bindConfig} and the provider bound with {@link bindScopedConfig}. The container's own bindings
-   * (`Keys.kRefresher`, `Keys.kRequestScopeManager`, `ContextStorage`) are left out: every container binds its own.
+   * (`Refresher`, `Keys.kRequestScopeManager`, `ContextStorage`) are left out: every container binds its own.
    *
    * Restored with {@link restore}, it gives the same bindings whether it was taken before or after {@link init}.
    * For testing purposes.

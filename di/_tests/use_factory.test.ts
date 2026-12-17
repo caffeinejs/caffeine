@@ -6,10 +6,9 @@ import { CaffeineIoC } from '../container.js'
 import { Injectable } from '../decorators/injectable.js'
 import { Lazy } from '../decorators/lazy.js'
 import { Lifetime } from '../decorators/lifetime.js'
+import { Profile } from '../decorators/profile.js'
 import { UseFactory } from '../decorators/use_factory.js'
-import { Factory } from '../factory.js'
-import { classFactory } from '../internal/core/factory/class.js'
-import { ResolutionContext } from '../resolution_context.js'
+import type { FactoryContext } from '../factory.js'
 import { Scopes } from '../scope.js'
 
 describe(`@${UseFactory.name}()`, function () {
@@ -19,9 +18,9 @@ describe(`@${UseFactory.name}()`, function () {
     spy.mockReset()
   })
 
-  function logSetterProvider<T>(inner: () => Factory<T>): Factory<T> {
-    return (ctx: ResolutionContext): T => {
-      const instance = inner()(ctx)
+  function logSetterProvider<T>(inner: () => T): (ctx: FactoryContext) => T {
+    return (): T => {
+      const instance = inner()
       spy()
       return instance
     }
@@ -29,7 +28,7 @@ describe(`@${UseFactory.name}()`, function () {
 
   @Injectable()
   @Lazy()
-  @UseFactory(logSetterProvider(() => classFactory(Loggable)))
+  @UseFactory(logSetterProvider(() => new Loggable()))
   class Loggable {
     static Log() {
       return 'the_log'
@@ -75,8 +74,8 @@ describe(`@${UseFactory.name}()`, function () {
     }
   }
 
-  function repoProvider<T>(): (ctx: ResolutionContext) => Repo<T> {
-    return (ctx: ResolutionContext): Repo<T> => new Repo<T>(ctx.key as any)
+  function repoProvider<T>(): (ctx: FactoryContext) => Repo<T> {
+    return (ctx: FactoryContext): Repo<T> => new Repo<T>(ctx.key as any)
   }
 
   @Injectable()
@@ -124,5 +123,26 @@ describe(`@${UseFactory.name}()`, function () {
     expect(svc).toBeInstanceOf(Svc)
     expect(svc.repo).toBeInstanceOf(Repo)
     expect(svc.repo.name()).toEqual('User')
+  })
+
+  it('should hand the factory the key it builds for and nothing else', async function () {
+    const handed: object[] = []
+
+    @Injectable()
+    @Profile('use-factory-context')
+    @UseFactory(ctx => {
+      handed.push(ctx)
+      return new Keyed()
+    })
+    class Keyed {}
+    const di = new CaffeineIoC({ profiles: ['use-factory-context'] })
+    await di.init()
+
+    expect(di.get(Keyed)).toBeInstanceOf(Keyed)
+    expect(handed).toHaveLength(1)
+    expect((handed[0] as { key: unknown }).key).toBe(Keyed)
+    expect(Reflect.ownKeys(handed[0]!)).toEqual(['key'])
+    expect('container' in handed[0]!).toBe(false)
+    expect('binding' in handed[0]!).toBe(false)
   })
 })

@@ -28,7 +28,7 @@ Complete API documentation for CaffeineIoC.
 - [Scopes](./reference/scopes.md) — built-in scope identifiers, the `Scope` interface, and custom scope registry.
 - [Hooks](./reference/hooks.md) — `HookListener` events emitted during container setup and runtime.
 - [Errors](./reference/errors.md) — all `ErrXxx` error classes with codes and remediation guidance.
-- [Factories](./reference/factories.md) — `Factory`, `AsyncFactory`, `ResolutionContext`.
+- [Factories](./reference/factories.md) — `FactoryContext`, `Factory`, `AsyncFactory`, `ResolutionContext`.
 - [Interceptors](./reference/interceptors.md) — `PostResolutionInterceptor` and `PostProcessor`.
 - [Graph](./reference/graph.md) — five graph renderer functions.
 

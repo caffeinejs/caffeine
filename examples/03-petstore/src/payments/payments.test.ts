@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
+import { IdempotencyStore } from '@caffeinejs/idempotency'
 import { MemoryIdempotencyStore } from '@caffeinejs/idempotency/store/memory'
 import { TestContainer } from '@caffeinejs/testing'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type PetstoreApp, buildApp } from '../app.js'
-import { kIdempotencyStore } from '../util/idempotency/index.js'
 import { sessionHeader, signInWithGithub, stubGithub } from '../util/testing/github.js'
 import { paymentsModule } from './payments.gen.mod.js'
 import { ErrOrderNotFound, PaymentsRepository } from './payments.repository.js'
@@ -86,7 +86,7 @@ describe('payments feature (idempotent via @HTTPIdempotent)', () => {
     const container = new TestContainer()
       .modules(paymentsModule)
       .overrideWithMock(PaymentsRepository, fake)
-      .overrideWithMock(kIdempotencyStore, new MemoryIdempotencyStore())
+      .overrideWithMock(IdempotencyStore, new MemoryIdempotencyStore())
       .build()
 
     app = buildApp(container, { logger: false })

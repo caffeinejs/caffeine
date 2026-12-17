@@ -120,3 +120,27 @@ describe('@UseAsyncFactory() with injections', function () {
     expect(di.get(Pool).config?.url).toBe('bound')
   })
 })
+
+describe('@UseAsyncFactory() without injections', function () {
+  it('hands the factory the key it builds for and nothing else', async function () {
+    const handed: object[] = []
+
+    @UseAsyncFactory(async ctx => {
+      handed.push(ctx)
+      return new Pool()
+    })
+    @Injectable()
+    @Profile('uaf-context')
+    class Pool {}
+    const di = new CaffeineIoC({ profiles: ['uaf-context'] })
+
+    await di.init()
+
+    expect(di.get(Pool)).toBeInstanceOf(Pool)
+    expect(handed).toHaveLength(1)
+    expect((handed[0] as { key: unknown }).key).toBe(Pool)
+    expect(Reflect.ownKeys(handed[0]!)).toEqual(['key'])
+    expect('container' in handed[0]!).toBe(false)
+    expect('binding' in handed[0]!).toBe(false)
+  })
+})

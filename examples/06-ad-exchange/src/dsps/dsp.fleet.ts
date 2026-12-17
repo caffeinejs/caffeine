@@ -1,5 +1,4 @@
-import type { Logger } from '@caffeinejs/application/logger'
-import { logToken } from '@caffeinejs/application/logger'
+import { Logger } from '@caffeinejs/application/logger'
 import { Injectable, type OnDestroy } from '@caffeinejs/di'
 import { type Fetchy, newClient } from '@caffeinejs/fetchy'
 import { UndiciTransportFactory } from '@caffeinejs/fetchy-undici'
@@ -147,7 +146,7 @@ export class DSP {
  * Every DSP of `dsps` in the configuration, each with its own client and its own policies: the preset named after
  * its id, which `Resilience()` built. Built once, when the container first asks for it.
  */
-@Injectable([kConfig, ResilienceRegistry, logToken()])
+@Injectable([kConfig, ResilienceRegistry, Logger])
 export class DSPFleet implements OnDestroy {
   readonly dsps: readonly DSP[]
 

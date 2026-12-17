@@ -10,7 +10,7 @@ npm install -E @caffeinejs/caching
 
 | Import                             | What it holds                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `@caffeinejs/caching/http`         | `HTTPCaching`, `@CacheControl`, `@CacheInvalidate`, `HTTPCacheStore`, `kHTTPCacheStore`, observers            |
+| `@caffeinejs/caching/http`         | `HTTPCaching`, `@CacheControl`, `@CacheInvalidate`, `HTTPCacheStore`, observers                               |
 | `@caffeinejs/caching/store/memory` | `MemoryHTTPCacheStore`, an in-process LRU store                                                               |
 | `@caffeinejs/caching/store/redis`  | `RedisHTTPCacheStore`, for Redis or Valkey, one server or a cluster                                           |
 | `@caffeinejs/caching/store/keyv`   | `KeyvHTTPCacheStore`, on a `Keyv` or a cache-manager cache                                                    |
@@ -284,26 +284,26 @@ bounded set, such as the ids of the products you hold, or set `tagTtl` on the Re
 marker for each tag a response was stored under, and the memory store a counter for each tag evicted. Never build a tag
 from personal data or a secret.
 
-A service evicts the same way, through the store. Provide the store under `kHTTPCacheStore` and hand the token
+A service evicts the same way, through the store. Provide the store under `HTTPCacheStore` and hand the token
 to `HTTPCaching`; anything can inject it then — a message consumer, a job, another route's handler. Here it is the
 Redis store, on the connected `client` from the `RedisHTTPCacheStore` section below:
 
 ```ts
-import { HTTPCaching, kHTTPCacheStore, type HTTPCacheStore } from '@caffeinejs/caching/http'
+import { HTTPCaching, HTTPCacheStore } from '@caffeinejs/caching/http'
 import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
 import { Configuration, Injectable, Provides } from '@caffeinejs/di'
 
 @Configuration()
 class CacheConfig {
-  @Provides(kHTTPCacheStore)
+  @Provides(HTTPCacheStore)
   httpCacheStore(): HTTPCacheStore {
     return new RedisHTTPCacheStore(client)
   }
 }
 
-app.use(HTTPCaching(b => b.store(kHTTPCacheStore)))
+app.use(HTTPCaching(b => b.store(HTTPCacheStore)))
 
-@Injectable([kHTTPCacheStore])
+@Injectable([HTTPCacheStore])
 class PetsConsumer {
   constructor(private readonly cache: HTTPCacheStore) {}
 
@@ -486,7 +486,7 @@ Provide it where the rest of your wiring lives, and hand `HTTPCaching` the token
 a token of its own lets the rest of the application inject it too:
 
 ```ts
-import { HTTPCaching, kHTTPCacheStore, type HTTPCacheStore } from '@caffeinejs/caching/http'
+import { HTTPCaching, HTTPCacheStore } from '@caffeinejs/caching/http'
 import { KeyvHTTPCacheStore } from '@caffeinejs/caching/store/keyv'
 import { Configuration, Provides, token } from '@caffeinejs/di'
 import { createCache, type Cache } from 'cache-manager'
@@ -500,13 +500,13 @@ class CacheConfig {
     return createCache({ stores: [new Keyv({ store: new KeyvRedis(url) })] })
   }
 
-  @Provides(kHTTPCacheStore, [kCacheManager])
+  @Provides(HTTPCacheStore, [kCacheManager])
   httpCacheStore(cache: Cache): HTTPCacheStore {
     return new KeyvHTTPCacheStore(cache)
   }
 }
 
-app.use(HTTPCaching(b => b.store(kHTTPCacheStore)))
+app.use(HTTPCaching(b => b.store(HTTPCacheStore)))
 ```
 
 `Cache` here is cache-manager's, not the `Cache` contract `@caffeinejs/caching` exports.

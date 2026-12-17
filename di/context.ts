@@ -1,4 +1,5 @@
 import { notNil } from './internal/util/assert/index.js'
+import { token } from './key.js'
 
 declare const kContextKeyType: unique symbol
 
@@ -110,18 +111,21 @@ export class ExecutionContext {
  * Carries an {@link ExecutionContext} along asynchronous continuations: the shape of `AsyncLocalStorage` from
  * `node:async_hooks`, which satisfies it as it is, without extending it. Each container takes its own from the
  * registered {@link ContextStorageFactory}, which `container.bindContextStorage(...)` replaces before the container
- * initializes. Once it initializes, the container binds it under this class: inject `ContextStorage`.
+ * initializes. Once it initializes, the container binds it under the token of the same name.
  *
  * A frame meant to keep the caller's slots extends them: `storage.run((storage.getStore() ?? ExecutionContext.ROOT)
  * .with(key, value), fn)`. One started from {@link ExecutionContext.ROOT} hides them, the request scope included.
  */
-export abstract class ContextStorage {
+export interface ContextStorage {
   /** Runs `fn` with `context` as the store of every continuation it starts. */
-  abstract run<R>(context: ExecutionContext, fn: () => R): R
+  run<R>(context: ExecutionContext, fn: () => R): R
 
   /** The context of the current continuation, `undefined` outside every `run`. */
-  abstract getStore(): ExecutionContext | undefined
+  getStore(): ExecutionContext | undefined
 }
+
+/** The injection key of the container's {@link ContextStorage}. The container binds it. */
+export const ContextStorage = token<ContextStorage>(Symbol.for('@caffeinejs/di:context-storage'))
 
 /** Makes the {@link ContextStorage} of one container. */
 export type ContextStorageFactory = () => ContextStorage

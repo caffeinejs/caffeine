@@ -1,8 +1,9 @@
 import { FeatureBuilder, kFeatureName, type BootstrapKit, type FeatureConfigureKit } from '@caffeinejs/application'
-import { Scopes } from '@caffeinejs/di'
+import { $i, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
+import type { CatchByMap } from '../routing/route.js'
 import { ErrConfiguration } from './common.js'
 import { buildCatchByMap, ErrorHandlerProvider, type ErrorHandlerRef } from './handler.js'
 import { kErrorHandlingOptions } from './keys.js'
@@ -84,6 +85,8 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'error-handling'
 
   readonly #handlers: ErrorHandlerRef[] = []
+  // Filled at bootstrap: the handlers are bindings, and nothing is registered while features configure.
+  readonly #catchBy: CatchByMap = new Map()
   #exposeStacktrace = false
   readonly #formats = defaultProblemFormats()
   #validation: ValidationProblemOptions = {}
@@ -199,18 +202,9 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
-    // Built when the provider resolves: the handlers are bindings, and nothing is registered while features configure.
     kit.container.bind(ErrorHandlerProvider, t =>
       t
-        .toFactory(
-          ctx =>
-            new ErrorHandlerProvider(
-              buildCatchByMap(ctx.container, this.#handlers, {
-                owner: 'the application',
-                declaredBy: '"globalHandlers"',
-              }) ?? new Map(),
-            ),
-        )
+        .toSelf([$i.just(this.#catchBy)])
         .lifetime(Scopes.SINGLETON)
         .internal(),
     )
@@ -234,6 +228,14 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override bootstrap(kit: BootstrapKit<C>): void {
+    const catchBy = buildCatchByMap(kit.container, this.#handlers, {
+      owner: 'the application',
+      declaredBy: '"globalHandlers"',
+    })
+    for (const [errorType, handler] of catchBy ?? []) {
+      this.#catchBy.set(errorType, handler)
+    }
+
     if (this.#exposeStacktrace) {
       kit.logger.warn(
         'Error handling is sending stack traces to clients: every error body carries "stacktrace", including ' +

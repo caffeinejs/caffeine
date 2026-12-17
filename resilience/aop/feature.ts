@@ -7,7 +7,7 @@ import {
   kFeatureName,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
-import { $i, type AnyClass, ContextStorage, reflect } from '@caffeinejs/di'
+import { $i, type AnyClass, ContextStorage, reflect, Scopes } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -350,11 +350,21 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
     const order = this.#order ?? config.order
 
     // Disposed at shutdown, so no backoff or queued call holds it.
-    kit.container.bind(ResilienceRegistry, t => t.toValue(registry).preDestroy(instances => instances.dispose()))
+    kit.container.bind(ResilienceRegistry, t =>
+      t
+        .toValue(registry)
+        .lifetime(Scopes.SINGLETON)
+        .preDestroy(instances => instances.dispose()),
+    )
     kit.container.bind(ResilienceContext, t => t.toSelf([$i.optional(ContextStorage)]))
     if (this.#health !== undefined) {
-      const indicator = new ResilienceHealthIndicator(registry, criticalBreakers(this.#health, definitions))
-      kit.container.bind(ResilienceHealthIndicator, t => t.toValue(indicator).extends(HealthIndicator))
+      const critical = criticalBreakers(this.#health, definitions)
+      kit.container.bind(ResilienceHealthIndicator, t =>
+        t
+          .toSelf([ResilienceRegistry, $i.just(critical)])
+          .lifetime(Scopes.SINGLETON)
+          .extends(HealthIndicator),
+      )
     }
     kit.container.aspect(ResilienceAspect, s =>
       s

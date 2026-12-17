@@ -1,3 +1,4 @@
+import type { TokenBrand } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
@@ -187,6 +188,13 @@ export interface CacheObserver {
    */
   onError?(event: CacheErrorEvent): void
 }
+
+// Cast, not `token<CacheObserver>(...)`: `token` refuses a type whose members are all optional.
+/**
+ * A key to bind a {@link CacheObserver} under, then hand to `HTTPCaching(b => b.observer(CacheObserver))`.
+ * `HTTPCaching` never binds it.
+ */
+export const CacheObserver = Symbol.for('@caffeinejs/caching:cache_observer') as symbol & TokenBrand<CacheObserver>
 
 // Written as a `Record` over the interface's keys, so a method added to `CacheObserver` and not here fails to
 // compile instead of being silently dropped by whatever iterates this list.

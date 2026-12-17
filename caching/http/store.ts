@@ -1,3 +1,4 @@
+import { token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 /** What the HTTP cache keeps of a response, and replays on a hit. */
@@ -55,7 +56,7 @@ export interface HTTPCachePutOptions extends HTTPCacheCallOptions {
 /**
  * The store behind the HTTP cache.
  *
- * Pass an instance to `HTTPCaching`, or bind one under {@link kHTTPCacheStore} and pass the token — then any
+ * Pass an instance to `HTTPCaching`, or bind one under the token of the same name and pass it — then any
  * service can inject the store and evict by tag itself.
  *
  * A rejection never fails a request: the HTTP cache treats a failed `get` as a miss and skips a failed `put` or
@@ -74,3 +75,10 @@ export interface HTTPCacheStore {
    */
   evictByTag(tags: string | readonly string[], options?: HTTPCacheCallOptions): Promise<void>
 }
+
+/**
+ * DI key for the {@link HTTPCacheStore}, for an application that binds its store and hands the token to
+ * `.use(HTTPCaching(b => b.store(HTTPCacheStore)))`. Bound that way, a service injects the store and evicts
+ * by tag itself. `HTTPCaching` never binds this key.
+ */
+export const HTTPCacheStore = token<HTTPCacheStore>(Symbol.for('@caffeinejs/caching:http_cache_store'))

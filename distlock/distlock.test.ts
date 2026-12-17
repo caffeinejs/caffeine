@@ -3,15 +3,14 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Minute, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Backend, LockLease } from './backend.js'
+import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import type { DistLock } from './distlock.js'
+import { CaffeineDistLock, DistLock } from './distlock.js'
 import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
-import { kDistLock } from './keys.js'
 import { DistributedLock } from './plugin.js'
 
 /** Records what reached the backend, so the caller's signal can be followed all the way down. */
-class RecordingBackend implements Backend {
+class RecordingBackend implements DistLockBackend {
   readonly signals: Array<AbortSignal | undefined> = []
 
   readonly #inner = new MemoryLockBackend()
@@ -40,7 +39,7 @@ afterEach(async () => {
   close = undefined
 })
 
-async function newLock(backend: Backend = new MemoryLockBackend()): Promise<DistLock> {
+async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Promise<DistLock> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
     DistributedLock(d => d.backend(backend)),
   )
@@ -48,7 +47,7 @@ async function newLock(backend: Backend = new MemoryLockBackend()): Promise<Dist
   await app.bootstrap()
   close = () => app.close()
 
-  return app.container.get(kDistLock)
+  return app.container.get(DistLock)
 }
 
 function sleep(ms: number): Promise<void> {
@@ -121,7 +120,7 @@ describe('distributed lock', () => {
 
     await app.bootstrap()
     close = () => app.close()
-    const lock = app.container.get(kDistLock)
+    const lock = app.container.get(DistLock)
     // The holder's lease outlasts the whole test, so every attempt finds the key taken.
     await lock.acquire('orders:rebuild', { ttl: 4 * MAX_TIMER_DELAY })
     backend.signals.length = 0
@@ -280,5 +279,16 @@ describe('distributed lock', () => {
     setTimeout(() => controller.abort(reason), 20)
 
     await expect(waiting).rejects.toBe(reason)
+  })
+})
+
+describe('DistLock', () => {
+  // A package that loads its own copy of this one still injects the binding the application made.
+  it('is one token across loaded copies of the package', async () => {
+    vi.resetModules()
+    const copy = await import('./distlock.js')
+
+    expect(copy.CaffeineDistLock).not.toBe(CaffeineDistLock)
+    expect(copy.DistLock).toBe(DistLock)
   })
 })

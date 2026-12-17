@@ -58,12 +58,12 @@ export interface SeriesTokenRotation {
  * included, and `rotate` leaves the fields it is not given as they were. The stored stamp is what a restore or a
  * refresh compares with the user's current one.
  */
-export abstract class SeriesTokenStore {
+export interface SeriesTokenStore {
   /** Persists a freshly minted series. */
-  abstract create(record: SeriesTokenRecord): Promise<void> | void
+  create(record: SeriesTokenRecord): Promise<void> | void
 
   /** Looks a series up. `null` for an unknown or a revoked one. */
-  abstract findBySeries(series: string): Promise<SeriesTokenRecord | null> | SeriesTokenRecord | null
+  findBySeries(series: string): Promise<SeriesTokenRecord | null> | SeriesTokenRecord | null
 
   /**
    * Replaces the token of a series **only if its current hash is still `expectedTokenHash`**, and says whether it did.
@@ -78,13 +78,13 @@ export abstract class SeriesTokenStore {
    *
    * @returns `false` when the series is gone or its token is no longer `expectedTokenHash`.
    */
-  abstract rotate(series: string, expectedTokenHash: string, rotation: SeriesTokenRotation): Promise<boolean> | boolean
+  rotate(series: string, expectedTokenHash: string, rotation: SeriesTokenRotation): Promise<boolean> | boolean
 
   /** Revokes one credential: a sign-out, or a detected replay. */
-  abstract remove(series: string): Promise<void> | void
+  remove(series: string): Promise<void> | void
 
   /** Revokes every credential a user holds. Needs a secondary index keyed by subject. */
-  abstract removeBySubject(subject: string): Promise<void> | void
+  removeBySubject(subject: string): Promise<void> | void
 }
 
 export interface SeriesTokenPolicy {

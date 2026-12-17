@@ -5,7 +5,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { CacheControl, CacheInvalidate, HTTPCaching, kHTTPCacheStore, type HTTPCacheStore } from '../index.js'
+import { CacheControl, CacheInvalidate, HTTPCaching, HTTPCacheStore } from '../index.js'
 
 /**
  * Eviction is by tag: a mutating route names the tags it invalidates, and every entry stored under any of them
@@ -169,13 +169,13 @@ describe('@CacheInvalidate reaches the entries stored under its tags', () => {
     @Configuration()
     @Profile('inv-service')
     class CacheConfig {
-      @Provides(kHTTPCacheStore)
+      @Provides(HTTPCacheStore)
       httpCacheStore(): HTTPCacheStore {
         return new MemoryHTTPCacheStore()
       }
     }
 
-    @Injectable([kHTTPCacheStore])
+    @Injectable([HTTPCacheStore])
     @Profile('inv-service')
     class ReportsConsumer {
       constructor(private readonly cache: HTTPCacheStore) {}
@@ -189,7 +189,7 @@ describe('@CacheInvalidate reaches the entries stored under its tags', () => {
     const app = createWebApplication({
       adapter: node(),
       container: new CaffeineIoC({ profiles: ['inv-service'] }),
-    }).use(HTTPCaching(b => b.store(kHTTPCacheStore)))
+    }).use(HTTPCaching(b => b.store(HTTPCacheStore)))
     close = () => app.close()
     await app.bootstrap()
 

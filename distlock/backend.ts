@@ -1,3 +1,4 @@
+import { token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 /**
@@ -9,7 +10,7 @@ import type { Duration } from '@caffeinejs/std/duration'
 export interface LockLease {
   readonly key: string
 
-  /** Identifies the holder. {@link Backend.extend} and {@link Backend.release} must do nothing unless the stored token still matches. */
+  /** Identifies the holder. {@link DistLockBackend.extend} and {@link DistLockBackend.release} must do nothing unless the stored token still matches. */
   readonly token: string
 
   /**
@@ -35,7 +36,7 @@ export interface LockLease {
  * minority cleanup and its drift arithmetic inside {@link tryAcquire} and reports the outcome through
  * {@link LockLease.expiresAt}.
  */
-export interface Backend {
+export interface DistLockBackend {
   /** One attempt, no waiting: the lease, or `undefined` when the key is already held. */
   tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined>
 
@@ -57,3 +58,8 @@ export interface Backend {
   /** Releases the key only while the lease's token still matches. */
   release(lease: LockLease): Promise<void>
 }
+
+/**
+ * A key to bind a backend under, then hand to `.backend(DistLockBackend)`. Nothing binds or resolves it by default.
+ */
+export const DistLockBackend = token<DistLockBackend>(Symbol.for('@caffeinejs/distlock:dist-lock-backend'))

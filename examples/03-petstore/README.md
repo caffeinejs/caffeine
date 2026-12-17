@@ -55,7 +55,7 @@ src/<feature>/html/*.tsx           the feature's JSX components, where it render
 src/util/html/Layout.tsx           the page chrome every rendered page shares
 src/util/customer/                 customerOf(ctx): the signed-in subject that owns orders and payments
 src/util/db/                       the single PrismaClient handle and its @Provides registration
-src/util/idempotency/              the PostgreSQL idempotency store, bound under kIdempotencyStore
+src/util/idempotency/              the PostgreSQL idempotency store, bound under IdempotencyStore
 src/util/errors/                   the global @Catch handlers and the error page
 src/util/testing/                  the stubbed GitHub OAuth flow the specs sign in with
 prisma/schema.prisma               Pet / User / Order / Payment models + enums, and the idempotency table
@@ -340,7 +340,7 @@ The first request runs and answers `201`. A retry with the same key and body ans
 - **Store.** Records live in the `idempotency_records` table of the same database, created by the Prisma migrations
   (it is modelled with `@@ignore`, so Migrate keeps it and the client never sees it). Nothing deletes expired records
   here: a deployment calls `PostgresIdempotencyStore.prune()` on a schedule. The tests swap in
-  `MemoryIdempotencyStore` by overriding `kIdempotencyStore`.
+  `MemoryIdempotencyStore` by overriding `IdempotencyStore`.
 - `GET /payments/:id` needs no key: a safe method is never protected.
 
 ## Pages

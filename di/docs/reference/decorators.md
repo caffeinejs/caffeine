@@ -252,30 +252,37 @@ Excludes this binding from all registered `PostProcessor` hooks.
 ### @UseFactory
 
 ```ts
-@UseFactory(factory: Factory<T>)
+@UseFactory(factory: (ctx: FactoryContext) => T)
 ```
 
 Binds the class key to a synchronous factory function instead of the class
-constructor.
+constructor. The factory receives a `FactoryContext`, whose only member is
+`key`, and resolves nothing. A class whose construction needs dependencies uses
+`@Injectable([deps])` or a `toFunction` binding.
 
 ```ts
-type Factory<T> = (ctx: ResolutionContext) => T
+@UseFactory(() => new ConsoleLogger())
+@Injectable()
+class Logger {}
 ```
 
 ### @UseAsyncFactory
 
 ```ts
-@UseAsyncFactory(factory: AsyncFactory<T>)
+@UseAsyncFactory(factory: (ctx: FactoryContext) => Promise<T>)
 @UseAsyncFactory(factory: (...deps) => Promise<T>, injections: Injection[])
 ```
 
 Binds the class key to an async factory function. The container awaits the
 result during `init()`, after every async binding its injections reach. With
 `injections`, the factory gets one argument per entry, in order, in place of the
-constructor's injections; without, it gets the `ResolutionContext`.
+constructor's injections; without, it gets the `FactoryContext`, which resolves
+nothing.
 
 ```ts
-type AsyncFactory<T> = (ctx: ResolutionContext) => Promise<T>
+@UseAsyncFactory(async (cfg: AppConfig) => createPool(cfg.databaseUrl), [AppConfig])
+@Injectable()
+class DatabasePool {}
 ```
 
 ### @PostConstruct

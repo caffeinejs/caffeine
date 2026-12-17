@@ -34,11 +34,11 @@ export {
   type IdempotentRunOptions,
 } from './idempotency.js'
 export { DEFAULT_IDEMPOTENCY_OPTIONS, type IdempotencyConfig, type IdempotencyOptions } from './options.js'
-export type {
-  IdempotencyAcquireResult,
-  IdempotencyClaim,
-  IdempotencyCompleteOptions,
-  IdempotencyLease,
+export {
   IdempotencyStore,
-  IdempotencyStoreCallOptions,
+  type IdempotencyAcquireResult,
+  type IdempotencyClaim,
+  type IdempotencyCompleteOptions,
+  type IdempotencyLease,
+  type IdempotencyStoreCallOptions,
 } from './store.js'

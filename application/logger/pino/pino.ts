@@ -44,10 +44,7 @@ export class PinoLogger implements Logger {
   }
 
   get levels(): LevelMapping {
-    // Pino's own `values`/`labels` carry an open `string`/`number` index signature — assignable in spirit,
-    // since every one of our level names is one of Pino's, but not structurally to our closed `EmitLevel`
-    // record without a cast.
-    return this.#pino.levels as unknown as LevelMapping
+    return this.#pino.levels
   }
 
   isLevelEnabled(level: string): boolean {

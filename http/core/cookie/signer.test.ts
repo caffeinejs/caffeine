@@ -1,7 +1,17 @@
+import { Injectable } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { createWebApplication } from '../../application.js'
+import { Router } from '../../index.js'
+import { adapter } from '../../platform/adapter.testkit.js'
 import { ErrCookieConfiguration } from './errors.js'
-import { HMACCookieSigner, MIN_COOKIE_SECRET_LENGTH, type CookieSigningAlgorithm } from './signer.js'
+import {
+  CookieSigner,
+  HMACCookieSigner,
+  MIN_COOKIE_SECRET_LENGTH,
+  type CookieSigningAlgorithm,
+  type CookieUnsignResult,
+} from './signer.js'
 
 const SECRET = 'a-cookie-secret-of-at-least-32-characters'
 const OLDER = 'an-older-cookie-secret-of-32-characters-or-more'
@@ -241,5 +251,44 @@ describe('HMACCookieSigner', () => {
     it('accepting a secret of exactly the floor', () => {
       expect(() => new HMACCookieSigner({ secret: 'x'.repeat(MIN_COOKIE_SECRET_LENGTH) })).not.toThrow()
     })
+  })
+})
+
+describe('CookieSigner', () => {
+  @Injectable()
+  class Suffix {
+    readonly value = '.suffixed'
+  }
+
+  @Injectable(CookieSigner, [Suffix])
+  class SuffixSigner implements CookieSigner {
+    constructor(private readonly suffix: Suffix) {}
+
+    sign(value: string): Promise<string> {
+      return Promise.resolve(`${value}${this.suffix.value}`)
+    }
+
+    unsign(): Promise<CookieUnsignResult> {
+      return Promise.resolve({ valid: false, renew: false, value: null })
+    }
+  }
+  void [SuffixSigner]
+
+  it('signs with the class registered under the CookieSigner token', async () => {
+    const app = createWebApplication({ adapter: adapter() })
+      .cookie(k => k.signer(CookieSigner))
+      .mount(
+        new Router('/s').get('/').handler(ctx => {
+          ctx.cookie('s', 'v', { signed: true })
+          return 'ok'
+        }),
+      )
+    await app.bootstrap()
+
+    const res = await app.request('/s')
+    await app.close()
+
+    expect(res.headers.getSetCookie()).toHaveLength(1)
+    expect(res.headers.getSetCookie()[0]).toMatch(/^s=v\.suffixed;/)
   })
 })

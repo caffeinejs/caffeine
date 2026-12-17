@@ -1,3 +1,5 @@
+import { token } from '@caffeinejs/di'
+
 import type { IContext } from '../../context.js'
 
 /**
@@ -89,6 +91,11 @@ export class Claim {
 }
 
 export type PrincipalMapper = (ctx: IContext, principal: Principal) => Promise<Principal> | Principal
+
+/**
+ * A key to bind a mapper under, then hand to `.mapUser(PrincipalMapper)`. Nothing binds or resolves it by default.
+ */
+export const PrincipalMapper = token<PrincipalMapper>(Symbol.for('@caffeinejs/http:principal-mapper'))
 
 /**
  * Who is asking: the identities every scheme that accepted the caller established.

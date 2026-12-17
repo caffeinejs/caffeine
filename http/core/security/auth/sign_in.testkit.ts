@@ -11,7 +11,7 @@ import { AuthenticationService } from './service.js'
 export const SIGN_IN_SECRET = 'sign-in-testkit-secret-at-least-32-chars'
 
 /** An in-memory remember-me store for strategy tests: every record kept as written, readable through `records`. */
-export class MemoryRememberMeTokenStore extends RememberMeTokenStore {
+export class MemoryRememberMeTokenStore implements RememberMeTokenStore {
   readonly records = new Map<string, SeriesTokenRecord>()
 
   create(record: SeriesTokenRecord): void {

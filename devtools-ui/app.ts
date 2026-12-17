@@ -36,7 +36,7 @@ export interface BuildAppOptions {
 export function buildApp(options: BuildAppOptions = {}) {
   const container = options.container ?? new CaffeineIoC()
 
-  container.bind(DevToolsAPI, t => t.toFactory(ctx => new DevToolsAPI(ctx.container.get(kConfig))))
+  container.bind(DevToolsAPI, t => t.toSelf([kConfig]))
 
   return (
     createWebApplication({ adapter: node(), container, config: configuration, logger: options.logger })

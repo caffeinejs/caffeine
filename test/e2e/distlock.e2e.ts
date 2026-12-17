@@ -9,8 +9,8 @@ import {
   DEFAULT_DIST_LOCK_OPTIONS,
   ErrLockNotAcquired,
   DistributedLock,
-  kDistLock,
-  kDistLockBackend,
+  DistLock,
+  DistLockBackend,
   type Lock,
 } from '@caffeinejs/distlock'
 import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
@@ -138,14 +138,14 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
       it('runs behind the feature when bound under a key', async () => {
         const container = new CaffeineIoC({ decorators: false })
-        container.bind(kDistLockBackend, t => t.toValue(new RedisLockBackend(clients[0])))
+        container.bind(DistLockBackend, t => t.toValue(new RedisLockBackend(clients[0])))
 
-        const app = createApplication({ container }).install(DistributedLock(d => d.backend(kDistLockBackend)))
+        const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
         await app.bootstrap()
 
         try {
           const k = key('feature')
-          const lock = await app.container.get(kDistLock).tryAcquire(k)
+          const lock = await app.container.get(DistLock).tryAcquire(k)
 
           expect(await admin.get(k)).toBe(lock!.token)
 

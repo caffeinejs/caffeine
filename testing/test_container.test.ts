@@ -5,11 +5,11 @@ import {
   ErrUnresolvableDependencies,
   Inject,
   Injectable,
-  Keys,
   mod,
   Profile,
   Provides,
   ProvidesAsync,
+  Refresher,
   token,
   type Provider,
 } from '@caffeinejs/di'
@@ -894,7 +894,7 @@ describe('TestContainer', function () {
       await di.compile()
 
       expect(di.has(kMarked)).toBe(false)
-      expect(di.has(Keys.kRefresher)).toBe(false)
+      expect(di.has(Refresher)).toBe(false)
     })
 
     it('is skipped', async function () {

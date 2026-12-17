@@ -18,7 +18,7 @@ export const DEFAULT_STATUS_HEADER = 'X-Cache'
  */
 export interface HTTPCachingOptions {
   /**
-   * The store backing cached responses, or a token to resolve one from the container — `kHTTPCacheStore`, for
+   * The store backing cached responses, or a token to resolve one from the container — `HTTPCacheStore`, for
    * a store other code injects to evict by tag. A real {@link HTTPCacheStore} instance is told apart from an
    * {@link InjectionToken} by shape: a class, a `DeferredCtor`, or a string/symbol is a token, anything else (a
    * plain object) is the store itself. Required — installing `HTTPCaching` without one throws

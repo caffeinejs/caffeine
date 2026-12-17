@@ -13,7 +13,7 @@ import { RefreshTokenStore } from './refresh_token_store.js'
 const jwt = new JWTService({ secret: 'a-very-long-test-secret-key-32-bytes!', issuer: 'test' })
 const USER: CredentialUser = { id: 'u1', securityStamp: 'stamp-1', claims: [new Claim('roles', 'admin', '')] }
 
-class FakeStore extends RefreshTokenStore {
+class FakeStore implements RefreshTokenStore {
   readonly map = new Map<string, SeriesTokenRecord>()
   create = vi.fn((r: SeriesTokenRecord) => {
     this.map.set(r.series, { ...r })

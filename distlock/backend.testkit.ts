@@ -1,10 +1,10 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { Backend, LockLease } from './backend.js'
+import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 
 /** A backend whose failures a test switches on: a key taken behind the holder's back, or a backend that is down. */
-export class FaultyBackend implements Backend {
+export class FaultyBackend implements DistLockBackend {
   stolen = false
   failAcquire = false
   failExtend = false

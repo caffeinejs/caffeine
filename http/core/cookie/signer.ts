@@ -1,3 +1,4 @@
+import { token } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { ErrCookieConfiguration } from './errors.js'
@@ -16,18 +17,31 @@ export type CookieUnsignResult =
 export const MIN_COOKIE_SECRET_LENGTH = 32
 
 /**
- * Signs cookie values and verifies them back. The class a custom signer extends, and the container key it is bound
- * under: `.cookie(k => k.signer(CookieSigner))`.
+ * Signs cookie values and verifies them back. What a custom signer implements.
  *
  * A `secret` handed to either method replaces the signer's own for that call. The first entry signs and any entry
  * verifies, as the configured secrets do.
  */
-export abstract class CookieSigner {
-  abstract sign(value: string, secret?: CookieSecret): Promise<string>
+export interface CookieSigner {
+  sign(value: string, secret?: CookieSecret): Promise<string>
 
   /** Answers `{ valid: false }` for a forged or malformed value; it never rejects over one. */
-  abstract unsign(signed: string, secret?: CookieSecret): Promise<CookieUnsignResult>
+  unsign(signed: string, secret?: CookieSecret): Promise<CookieUnsignResult>
 }
+
+/**
+ * A key to bind a signer under, then hand to `.cookie(k => k.signer(CookieSigner))`. Nothing binds it by default, and a
+ * key with no binding fails at start-up.
+ *
+ * ```ts
+ * @Injectable(CookieSigner, [KeyVault])
+ * class VaultCookieSigner implements CookieSigner {
+ *   constructor(private readonly vault: KeyVault) {}
+ *   // sign and unsign
+ * }
+ * ```
+ */
+export const CookieSigner = token<CookieSigner>(Symbol.for('@caffeinejs/http:cookie-signer'))
 
 export interface HMACCookieSignerOptions {
   /** Optional: a signer without one signs only with the secret a call hands it. */
@@ -66,15 +80,13 @@ export const kSigning = Symbol('caffeine.http.cookies.signing')
  * @throws ErrCookieConfiguration when a secret is shorter than {@link MIN_COOKIE_SECRET_LENGTH} characters, the list
  * is empty, or the algorithm is not one of `SHA-256`, `SHA-384` and `SHA-512`.
  */
-export class HMACCookieSigner extends CookieSigner {
+export class HMACCookieSigner implements CookieSigner {
   readonly #algorithm: CookieSigningAlgorithm
   readonly #secrets: readonly string[] | undefined
   readonly #callKeys = new Map<string, Promise<CryptoKey>>()
   #keys: Promise<CryptoKey[]> | undefined
 
   constructor(options: HMACCookieSignerOptions = {}) {
-    super()
-
     const algorithm = options.algorithm ?? 'SHA-256'
     if (!Object.hasOwn(SIGNATURE_LENGTH, algorithm)) {
       throw new ErrCookieConfiguration(
