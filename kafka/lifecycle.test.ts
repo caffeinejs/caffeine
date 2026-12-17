@@ -23,7 +23,7 @@ import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
-import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
+import { ErrKafkaListenerConfiguration, ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
 import { kafkaListenerContainer, kafkaTemplate } from './symbols.js'
 import type { KafkaTemplate } from './template.js'
 
@@ -139,6 +139,18 @@ class BConsumer {
 @Interceptor<ReplacedConsumer>((_ctx, handler) => ({ on: () => handler.on() }))
 class ReplacedConsumer {
   @KafkaListener({ topic: 'li-replaced', groupId: 'li-replaced' })
+  on(): void {}
+}
+
+// The listener-configuration test: a listener whose configuration callback throws.
+const liConfigBoom = new Error('no topic configured')
+
+@KafkaHandler()
+@Profile('li-config')
+class MisconfiguredConsumer {
+  @KafkaListener(() => {
+    throw liConfigBoom
+  })
   on(): void {}
 }
 
@@ -435,6 +447,22 @@ describe('a handler replaced by an object of another class', () => {
 
     await expect(app.run()).rejects.toBeInstanceOf(ErrKafkaUnknownHandler)
     expect(broker.consumes).toEqual([])
+  })
+})
+
+describe('a listener whose configuration callback throws', () => {
+  it('fails at bootstrap(), when no instance consumes yet', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['li-config'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-config-ghost')))
+      .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
+
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrKafkaListenerConfiguration)
+    expect((error as ErrKafkaListenerConfiguration).cause).toBe(liConfigBoom)
+    expect(broker.consumes).toEqual([])
+    await app.close()
   })
 })
 

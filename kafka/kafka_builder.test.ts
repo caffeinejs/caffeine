@@ -9,7 +9,7 @@ import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/c
 import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
-import { $i, type Container, ErrCircularDependency, Profile, type Provider } from '@caffeinejs/di'
+import { $i, type Container, Profile, type Provider } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
 import { ConfluentSchemaRegistry, UserError } from '@platformatic/kafka'
 import { describe, expect, it } from 'vitest'
@@ -900,13 +900,17 @@ class OwnContainerConsumer {
   }
 }
 
+const kbOwnContainerDirect = deferred<KafkaListenerContainer>()
+
 @KafkaHandler([KafkaListenerContainer])
 @Profile('kb-own-direct')
 class OwnContainerDirectConsumer {
   constructor(readonly container: KafkaListenerContainer) {}
 
   @KafkaListener({ topic: 'kb-own-direct', groupId: 'kb-own-direct' })
-  on(): void {}
+  on(): void {
+    kbOwnContainerDirect.resolve(this.container)
+  }
 }
 
 describe("a handler that uses its instance's listener container", () => {
@@ -923,13 +927,17 @@ describe("a handler that uses its instance's listener container", () => {
     expect(await kbOwnContainer.promise).toBe(app.container.get(KafkaListenerContainer))
   })
 
-  it('cannot inject it directly: the container depends on its handlers', async ({ onTestFinished }) => {
+  it('reaches it injected directly', async ({ onTestFinished }) => {
+    const broker = new FakeBroker()
     const app = createApplication({ profiles: ['kb-own-direct'] }).install(
-      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b:9092')),
     )
     onTestFinished(() => app.close())
+    await app.run()
 
-    await expect(app.run()).rejects.toBeInstanceOf(ErrCircularDependency)
+    broker.produce({ topic: 'kb-own-direct', value: 'v' })
+
+    expect(await kbOwnContainerDirect.promise).toBe(app.container.get(KafkaListenerContainer))
   })
 })
 

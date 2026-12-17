@@ -1,4 +1,4 @@
-import { type Ctor, type InjectionsFor, Injectable, Lifetime, Named, Scopes } from '@caffeinejs/di'
+import { type Ctor, type InjectionsFor, Injectable, Label, Lifetime, Scopes } from '@caffeinejs/di'
 
 import { DEFAULT_INSTANCE, kHandler } from '../symbols.js'
 import { registerHandler } from './registrar.js'
@@ -60,7 +60,7 @@ export function KafkaHandler<A extends unknown[]>(
     } else {
       Injectable(dependencies)(target, context)
     }
-    Named(kHandler)(target, context)
+    Label(kHandler)(target, context)
     Lifetime(Scopes.SINGLETON)(target, context)
 
     registerHandler(context.metadata, target, instance)

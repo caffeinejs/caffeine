@@ -1,7 +1,7 @@
 import { CaffeineIoC, Injectable, Profile } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import { kHandler } from '../symbols.js'
+import { findHandlers } from '../consumer/handlers.js'
 import { KafkaHandler } from './kafka_handler.js'
 import { KafkaListener } from './kafka_listener.js'
 import { getHandlerInstance } from './registrar.js'
@@ -48,10 +48,10 @@ describe('@KafkaHandler', () => {
     const container = new CaffeineIoC({ profiles: ['kh-deps'] })
     await container.init()
 
-    const handler = container.getManyOptional(kHandler).find(h => h instanceof InjectedConsumer)
+    const handler = container.get(InjectedConsumer)
 
-    expect(handler?.first).toBeInstanceOf(First)
-    expect(handler?.second).toBeInstanceOf(Second)
+    expect(handler.first).toBeInstanceOf(First)
+    expect(handler.second).toBeInstanceOf(Second)
     expect(getHandlerInstance(InjectedConsumer)).toBe('orders')
   })
 
@@ -78,7 +78,7 @@ class ProfiledConsumer {
 async function isWired(container: CaffeineIoC): Promise<boolean> {
   await container.init()
 
-  return container.getManyOptional(kHandler).some(handler => handler instanceof ProfiledConsumer)
+  return findHandlers(container).some(handler => handler instanceof ProfiledConsumer)
 }
 
 describe('@KafkaHandler + @Profile', () => {

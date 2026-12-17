@@ -7,7 +7,7 @@ import {
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
-import { $i, type Ctor, Scopes, token } from '@caffeinejs/di'
+import { $i, type Ctor, type NamedToken, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
@@ -28,14 +28,14 @@ import {
 } from './config.js'
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { assertHandlersServed, Handlers } from './consumer/handlers.js'
+import { assertHandlersServed, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kHandler, kListenerContainer } from './symbols.js'
+import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
@@ -54,6 +54,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   #config: Partial<KafkaConfig> | undefined
   readonly #name: string
+  readonly #handlersKey: NamedToken<Handlers>
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientId?: string
@@ -93,6 +94,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     super(configure)
     this.#clients = clients
     this.#name = name
+    this.#handlersKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${name}`))
   }
 
   /**
@@ -488,10 +490,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     const cKey = kafkaListenerContainer(this.#name)
-    const hKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${this.#name}`))
 
-    kit.container.bind(hKey, t =>
-      t.toClass(Handlers, [$i.just(this.#name), $i.just(kit.config), $i.allOf(kHandler)]).lifetime(Scopes.SINGLETON),
+    kit.container.bind(this.#handlersKey, t =>
+      t
+        .toClass(Handlers, [$i.just(this.#name), $i.just(kit.config), $i.just(() => findHandlers(kit.container))])
+        .lifetime(Scopes.SINGLETON),
     )
 
     // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
@@ -500,7 +503,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaListenerContainer, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .toClass(KafkaListenerContainer, [rKey, tKey, this.#handlersKey])
           .names(cKey, kListenerContainer)
           .lifetime(Scopes.SINGLETON)
           .preDestroy(engine => engine.stop()),
@@ -508,7 +511,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     } else {
       kit.container.bind(cKey, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .toClass(KafkaListenerContainer, [rKey, tKey, this.#handlersKey])
           .names(kListenerContainer)
           .lifetime(Scopes.SINGLETON)
           .preDestroy(engine => engine.stop()),
@@ -530,9 +533,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   protected override bootstrap({ container }: BootstrapKit<C>): void {
     // Every install checks every handler, so a wrong one fails start-up before any instance consumes.
     assertHandlersServed(
-      container.has(kHandler) ? container.getMany(kHandler) : [],
+      findHandlers(container),
       container.getMany(kListenerContainer).map(engine => engine.name),
     )
+    // Read here, not at the start: a listener whose configuration throws fails start-up before any instance consumes.
+    container.get(this.#handlersKey).load()
   }
 
   protected override onRun({ container }: BootstrapKit<C>): Promise<void> {
