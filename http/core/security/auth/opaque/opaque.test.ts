@@ -1,4 +1,5 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
+import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
@@ -253,45 +254,45 @@ describe('OpaqueTokenAuthenticationHandler', () => {
   })
 
   describe('DI store resolution via configure()', () => {
-    function makeKit(wrap: ReturnType<typeof vi.fn>): FeatureConfigureKit {
-      const internal = vi.fn()
-      const toValue = vi.fn().mockReturnValue({ internal })
-      const bind = vi.fn().mockReturnValue({ toValue })
-      return {
-        container: { bind, wrap },
-        config: {},
-        store: {},
-      } as unknown as FeatureConfigureKit
+    function makeKit(container: CaffeineIoC): FeatureConfigureKit {
+      return { container, config: {}, store: {} } as unknown as FeatureConfigureKit
     }
 
-    it('wraps the default OpaqueTokenStore token and injects the resolved store', async () => {
-      const store = storeReturning(makePrincipal('u1'))
-      const wrap = vi.fn().mockReturnValue({ get: () => store })
+    it('resolves the store bound under the OpaqueTokenStore token, only when a request needs it', async () => {
+      const container = new CaffeineIoC({ decorators: false })
+      let created = 0
+      container.bind(OpaqueTokenStore, t =>
+        t
+          .toFactory(() => {
+            created++
+            return storeReturning(makePrincipal('u1'))
+          })
+          .lazy(),
+      )
       const handler = new OpaqueTokenAuthenticationHandler('OpaqueToken', { store: OpaqueTokenStore })
 
       const builder = new AuthenticationBuilder()
       builder.addStrategy('OpaqueToken', handler)
-      await builder[kFeatureConfigure](makeKit(wrap))
+      await builder[kFeatureConfigure](makeKit(container))
+      await container.init()
 
-      // The store is looked up when a request needs it, not while features configure.
-      expect(wrap).not.toHaveBeenCalled()
+      expect(created).toBe(0)
 
       const { ctx } = makeCtx('Bearer tok')
       const result = await handler.authenticate(ctx)
       expect(result.succeeded).toBe(true)
-      expect(wrap).toHaveBeenCalledWith(OpaqueTokenStore)
+      expect(created).toBe(1)
     })
 
-    it('injects an inline store instance without touching the container', async () => {
+    it('uses an inline store with nothing bound under the OpaqueTokenStore token', async () => {
       const store = storeReturning(makePrincipal('u1'))
-      const wrap = vi.fn()
+      const container = new CaffeineIoC({ decorators: false })
       const handler = new OpaqueTokenAuthenticationHandler('OpaqueToken', { store })
 
       const builder = new AuthenticationBuilder()
       builder.addStrategy('OpaqueToken', handler)
-      await builder[kFeatureConfigure](makeKit(wrap))
-
-      expect(wrap).not.toHaveBeenCalled()
+      await builder[kFeatureConfigure](makeKit(container))
+      await container.init()
 
       const { ctx } = makeCtx('Bearer tok')
       const result = await handler.authenticate(ctx)

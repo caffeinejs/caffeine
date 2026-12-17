@@ -248,8 +248,8 @@ export abstract class RemoteAuthenticationHandler<
   }
 
   /**
-   * Injected at configure time when `localUsers` is on, so the container-bound provider resolves lazily.
-   * `roleClaimType` is the one password sign-in gives the same users.
+   * Called by the authentication feature as the container starts, when `localUsers` is on. The user provider is read
+   * from `users` when a sign-in needs it. `roleClaimType` is the one password sign-in gives the same users.
    */
   setUserProvider(users: Provider<UserProvider>, roleClaimType = 'roles'): void {
     this.#users = users
