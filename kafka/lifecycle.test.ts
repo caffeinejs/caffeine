@@ -8,8 +8,8 @@ import {
 import {
   $i,
   Injectable,
-  Interceptor,
   Lazy,
+  Lifetime,
   type OnBootstrap,
   type OnDestroy,
   Profile,
@@ -23,13 +23,14 @@ import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
 import type { ConsumerClient, KafkaClients } from './config.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
-import { ErrKafkaUnknownHandler, ErrKafkaUnknownInstance } from './errors.js'
+import { ErrKafkaListenerConfiguration, ErrKafkaUnknownInstance } from './errors.js'
 import { kafkaListenerContainer, kafkaTemplate } from './symbols.js'
 import type { KafkaTemplate } from './template.js'
 
 // Names an instance that no test below configures — isolated in its own file so it does not orphan
 // handlers in other suites.
 @KafkaHandler({ instance: 'ghost' })
+@Lifetime(Scopes.SINGLETON)
 class GhostConsumer {
   @KafkaListener({ topic: 't' })
   on(): void {}
@@ -133,12 +134,15 @@ class BConsumer {
   on(): void {}
 }
 
-// The replaced-handler test: what the container hands over has the listener method, and no `@KafkaHandler` class.
+// The listener-configuration test: a listener whose configuration callback throws.
+const liConfigBoom = new Error('no topic configured')
+
 @KafkaHandler()
-@Profile('li-replaced')
-@Interceptor<ReplacedConsumer>((_ctx, handler) => ({ on: () => handler.on() }))
-class ReplacedConsumer {
-  @KafkaListener({ topic: 'li-replaced', groupId: 'li-replaced' })
+@Profile('li-config')
+class MisconfiguredConsumer {
+  @KafkaListener(() => {
+    throw liConfigBoom
+  })
   on(): void {}
 }
 
@@ -214,6 +218,7 @@ class ReadyConsumer {
 
 // The default instance's handler in the transient-scope test.
 @KafkaHandler()
+@Lifetime(Scopes.SINGLETON)
 @Profile('li-transient')
 class TransientConsumer {
   @KafkaListener({ topic: 'li-transient', groupId: 'li-transient' })
@@ -426,15 +431,19 @@ describe('orphan handler detection', () => {
   })
 })
 
-describe('a handler replaced by an object of another class', () => {
-  it('fails at run(), since its listeners would never be called', async () => {
+describe('a listener whose configuration callback throws', () => {
+  it('fails at bootstrap(), when no instance consumes yet', async () => {
     const broker = new FakeBroker()
-    const app = createApplication({ profiles: ['li-replaced'] })
-      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-replaced-ghost')))
+    const app = createApplication({ profiles: ['li-config'] })
+      .install(KafkaWithClients(broker.clients(), 'ghost', k => k.brokers('b').groupId('li-config-ghost')))
       .install(KafkaWithClients(broker.clients(), k => k.brokers('b')))
 
-    await expect(app.run()).rejects.toBeInstanceOf(ErrKafkaUnknownHandler)
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrKafkaListenerConfiguration)
+    expect((error as ErrKafkaListenerConfiguration).cause).toBe(liConfigBoom)
     expect(broker.consumes).toEqual([])
+    await app.close()
   })
 })
 
@@ -499,7 +508,7 @@ describe('when Kafka starts', () => {
     await app.close()
   })
 
-  // The default applies to what names no scope of its own: Kafka's bindings and its handlers are singletons.
+  // The default applies to what names no scope of its own: Kafka's bindings and these handlers name theirs.
   it('consumes, reports its health and drains in a container whose default scope is transient', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['li-transient'], container: { defaultScopeID: Scopes.TRANSIENT } })

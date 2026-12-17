@@ -18,7 +18,11 @@ describe('KafkaListenerContainer', () => {
       clients: broker.clients(),
       log: newNoopLogger(),
     }
-    const engine = new KafkaListenerContainer(runtime, new KafkaTemplate(runtime), new Handlers('default', {}, []))
+    const engine = new KafkaListenerContainer(
+      runtime,
+      new KafkaTemplate(runtime),
+      new Handlers('default', {}, () => []),
+    )
 
     await engine.stop()
 
