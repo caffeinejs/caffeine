@@ -1,5 +1,5 @@
-import { CaffeineIoC } from '@caffeinejs/di'
-import { describe, it, expect } from 'vitest'
+import { CaffeineIoC, ErrNoResolutionForKey, Injectable } from '@caffeinejs/di'
+import { describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../../../../application.js'
 import { authentication } from '../../../../core/security/security.js'
@@ -13,13 +13,15 @@ import {
   OpaqueTokenStore,
   Args,
   Principal,
+  Router,
   $p,
   Authentication,
   Authorization,
 } from '../../../../index.js'
 import { adapter } from '../../../../platform/adapter.testkit.js'
 
-class FakeOpaqueStore extends OpaqueTokenStore {
+@Injectable(OpaqueTokenStore)
+class FakeOpaqueStore implements OpaqueTokenStore {
   validate(token: string): Principal | null {
     if (token === 'good-token') {
       return new Principal(
@@ -39,7 +41,6 @@ class FakeOpaqueStore extends OpaqueTokenStore {
 
 function opaqueBuilder() {
   const container = new CaffeineIoC()
-  container.bind(OpaqueTokenStore, t => t.toClass(FakeOpaqueStore))
   const builder = createWebApplication({ adapter: adapter(), container })
   // Only the policy this file's own controller references — no cross-section superset needed, since
   // each test file has an isolated decorator registrar.
@@ -137,5 +138,29 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
 
     const denied = await app.request('/opaque-scope', { headers: { authorization: 'Bearer reader-token' } })
     expect(denied.status).toBe(403)
+  })
+
+  // A wiring mistake answered as a bad token would send the application's author looking at their tokens.
+  it('fails the request, rather than refusing the token, when no store is bound', async () => {
+    const onFail = vi.fn()
+    const onError = vi.fn()
+    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC({ decorators: false }) })
+      .install(Authentication(auth => auth.addOpaqueToken(o => o.onFail(onFail))))
+      .install(Authorization())
+      .use(authentication())
+      .onError((_ctx, err) => onError(err))
+      .mount(
+        new Router('/opaque-unbound')
+          .authorize()
+          .get('/')
+          .handler(() => 'ok'),
+      )
+    await app.bootstrap()
+
+    const res = await app.request('/opaque-unbound', { headers: { authorization: 'Bearer good-token' } })
+
+    expect(res.status).toBe(500)
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(ErrNoResolutionForKey))
+    expect(onFail).not.toHaveBeenCalled()
   })
 })

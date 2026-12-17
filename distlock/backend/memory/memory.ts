@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { Backend, LockLease } from '../../backend.js'
+import type { DistLockBackend, LockLease } from '../../backend.js'
 
 interface Held {
   token: string
@@ -16,7 +16,7 @@ interface Held {
  * applications to the same object. Use it for tests and for a deployment that genuinely runs a single
  * replica; anything else needs a backend backed by something the replicas share.
  */
-export class MemoryLockBackend implements Backend {
+export class MemoryLockBackend implements DistLockBackend {
   readonly #held = new Map<string, Held>()
 
   tryAcquire(key: string, ttl: Duration): Promise<LockLease | undefined> {

@@ -26,8 +26,8 @@ export interface CredentialUser {
  *
  * Abstract class rather than an interface so it is a runtime value: it doubles as the DI token and the
  * base class. Extend it and bind the concrete type to the `UserProvider` token
- * (`bind(DbUserProvider).toSelf().extends()`), exactly like `OpaqueTokenStore`. The provider only
- * *finds*; `CredentialsService` runs the password verification.
+ * (`container.bind(DbUserProvider, t => t.toSelf().extends())`). The provider only *finds*; `CredentialsService` runs
+ * the password verification.
  */
 export abstract class UserProvider {
   abstract findByIdentifier(identifier: string): Promise<CredentialUser | null> | CredentialUser | null

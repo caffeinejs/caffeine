@@ -20,7 +20,7 @@ The following documents cover the APIs you will use most often:
   and all injection helpers: `allOf`, `optional`, `provide`, `mapped`,
   `object`, `defer`, `useValue`, `compose`.
 
-- [Factories](./factories.md) — `Factory`, `AsyncFactory`, and `ResolutionContext`.
+- [Factories](./factories.md) — `FactoryContext`, `Factory`, `AsyncFactory`, and `ResolutionContext`.
 
 - [Interceptors](./interceptors.md) — `PostResolutionInterceptor` (per-binding) and `PostProcessor` (global).
 
@@ -43,7 +43,7 @@ The following documents cover the APIs you will use most often:
 - [Errors](./errors.md) — all `ErrXxx` error classes with error codes and
   remediation guidance.
 
-- [Factories](./factories.md) — factory function types and resolution context.
+- [Factories](./factories.md) — factory context and function types, and resolution context.
 
 - [Interceptors](./interceptors.md) — per-binding and global instance interceptors.
 

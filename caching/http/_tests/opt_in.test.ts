@@ -5,7 +5,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { CacheControl, HTTPCaching, kETagGenerator, type HTTPCacheStore } from '../index.js'
+import { CacheControl, ETagGenerator, HTTPCaching, type HTTPCacheStore } from '../index.js'
 
 describe('caching is opt-in', () => {
   let close: (() => Promise<unknown>) | undefined
@@ -61,13 +61,14 @@ describe('caching is opt-in', () => {
   // A generator someone named and forgot to bind is a mistake, not a request for the default one.
   it('throws ErrConfiguration when the etagGenerator token resolves to nothing', async () => {
     const app = createWebApplication({ adapter: node() }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(kETagGenerator)),
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).etagGenerator(ETagGenerator)),
     )
     close = () => app.close()
 
-    await expect(app.bootstrap()).rejects.toThrow(
-      'Cannot install HTTP caching: no binding registered for the given etagGenerator token',
-    )
+    const failure = app.bootstrap()
+
+    await expect(failure).rejects.toBeInstanceOf(ErrConfiguration)
+    await expect(failure).rejects.toMatchObject({ code: 'ERR_CONFIGURATION' })
   })
 
   // A token someone named and bound nothing to is a mistake to surface, not a reason to run without a store.

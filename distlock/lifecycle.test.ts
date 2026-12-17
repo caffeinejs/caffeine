@@ -3,10 +3,9 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { Minute, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { Backend, LockLease } from './backend.js'
+import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import type { DistLock } from './distlock.js'
-import { kDistLock } from './keys.js'
+import { DistLock } from './distlock.js'
 import { DistributedLock } from './plugin.js'
 
 /**
@@ -15,7 +14,7 @@ import { DistributedLock } from './plugin.js'
  * `extend` takes real time on purpose: a renewal that is already on the wire is the case shutdown has to
  * handle, and a backend answering synchronously never produces one.
  */
-class CountingBackend implements Backend {
+class CountingBackend implements DistLockBackend {
   /** Renewals sent. */
   extensions = 0
 
@@ -51,7 +50,7 @@ afterEach(async () => {
   }
 })
 
-async function newApp(backend: Backend): Promise<{ lock: DistLock; close: () => Promise<void> }> {
+async function newApp(backend: DistLockBackend): Promise<{ lock: DistLock; close: () => Promise<void> }> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
     DistributedLock(d => d.backend(backend)),
   )
@@ -59,7 +58,7 @@ async function newApp(backend: Backend): Promise<{ lock: DistLock; close: () => 
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return { lock: app.container.get(kDistLock), close: () => app.close() }
+  return { lock: app.container.get(DistLock), close: () => app.close() }
 }
 
 function sleep(ms: number): Promise<void> {

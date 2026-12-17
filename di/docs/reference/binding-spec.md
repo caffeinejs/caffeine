@@ -107,23 +107,26 @@ toFactory(factory)
 ```
 
 Binds the key to a synchronous factory function. The factory receives a
-`ResolutionContext` and must return the instance synchronously.
+`FactoryContext`, whose only member is `key`, and must return the instance
+synchronously. It resolves nothing: a function that needs dependencies is bound
+with `toFunction`.
 
 ```ts
-di.bind(Logger, t => t.toFactory(ctx => new ConsoleLogger(ctx.container.get(AppConfig))))
+di.bind(Logger, t => t.toFactory(() => new ConsoleLogger('app')))
+di.bind(kAuditLog, t => t.toFactory(({ key }) => new ConsoleLogger(String(key))))
 ```
 
 ### toAsyncFactory
 
 ```ts
-toAsyncFactory(factory)
+toAsyncFactory(factory: (ctx: FactoryContext) => Promise<T>)
 toAsyncFactory(factory, injections)
 ```
 
 Binds the key to an async factory function that returns a `Promise`. The
 container awaits the promise during `init()`, after every async binding its
 injections reach. With `injections`, the factory gets one argument per entry, in
-order; without, it gets the `ResolutionContext`.
+order; without, it gets the `FactoryContext`, which resolves nothing.
 
 ```ts
 di.bind(DatabasePool, t => t.toAsyncFactory(async (cfg: AppConfig) => connectToDatabase(cfg.databaseUrl), [AppConfig]))
@@ -136,8 +139,9 @@ toFunction(fn, injections?)
 ```
 
 Binds the key to the _result_ of calling `fn` with resolved dependencies.
-Unlike `toFactory`, the function does not receive a `ResolutionContext` — it
-receives the resolved dependency values directly.
+The function receives the resolved dependency values directly, one argument per
+entry of `injections`, in order. It is how a synchronous factory that needs
+dependencies declares them; `toFactory` takes none.
 
 ```ts
 di.bind(Greeter, t => t.toFunction((name: string) => `Hello, ${name}!`, ['app.name']))

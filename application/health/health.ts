@@ -36,7 +36,9 @@ export interface ProbeOptions {
  * Readiness and startup stay failing until the application runs: `run()` is what marks it started and accepting.
  * An application its host serves calls `runHosted()` from `@caffeinejs/http` instead, with the same effect.
  *
- * No method rejects. An indicator that throws or overruns its budget is reported `down`.
+ * No method rejects. An indicator that throws or overruns its budget is reported `down`. When the indicators cannot be
+ * resolved, such as a request-scoped one outside a request, readiness fails, liveness and startup do not, and the cause
+ * is logged.
  */
 export class ApplicationHealth {
   readonly #availability: ApplicationAvailability
@@ -52,8 +54,8 @@ export class ApplicationHealth {
    * deadlocked, which is the entire question the orchestrator is asking. It fails only on an explicit
    * `markBroken()` or on an indicator a user deliberately placed in the `liveness` group.
    *
-   * Nothing here touches a dependency. A liveness probe that can fail because a database blinked converts a
-   * dependency outage into a restart storm.
+   * Only the indicators of the `liveness` group are checked. A liveness probe that can fail because a database
+   * blinked converts a dependency outage into a restart storm.
    */
   async liveness(options: ProbeOptions = {}): Promise<ProbeResult> {
     const outcome = this.#livenessChecks().every(check => check.ok)
@@ -106,11 +108,7 @@ export class ApplicationHealth {
     ]
   }
 
-  #evaluate(group: HealthGroup, options: ProbeOptions): Promise<GroupOutcome> | undefined {
-    if (!this.#registry.has(group)) {
-      return undefined
-    }
-
+  #evaluate(group: HealthGroup, options: ProbeOptions): Promise<GroupOutcome> {
     return this.#registry.evaluate(group, options.exclude === undefined ? undefined : new Set(options.exclude))
   }
 }

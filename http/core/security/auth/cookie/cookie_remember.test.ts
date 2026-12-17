@@ -14,7 +14,7 @@ import { RememberMeTokenStore } from './remember_me_token_store.js'
 
 const SECRET = 'session-secret-that-is-at-least-32-bytes!'
 
-class FakeStore extends RememberMeTokenStore {
+class FakeStore implements RememberMeTokenStore {
   readonly map = new Map<string, SeriesTokenRecord>()
   create = vi.fn((r: SeriesTokenRecord) => {
     this.map.set(r.series, { ...r })

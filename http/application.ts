@@ -104,7 +104,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   readonly #customizers: ServerCustomizer<C, never>[] = []
   /** What the first `run(options)` or `runHosted()` asked for, read as the servers start. */
   #run: { readonly hosted: boolean; readonly options: object | undefined } | undefined
-  /** The slot every engine sets in each request's frame, read by the request-scoped `kHTTPContext` binding. */
+  /** The slot every engine sets in each request's frame, read by the request-scoped `IContext` binding. */
   readonly #contextKey: ContextKey<Context>
   /** What the application's own server is built from: what its fluent methods registered. */
   readonly #own = new ServerDefinition<C>()

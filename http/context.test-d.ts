@@ -1,7 +1,8 @@
+import { Injectable } from '@caffeinejs/di'
 import { expectTypeOf } from 'vitest'
 
 import { createWebApplication } from './application.js'
-import type { IContext } from './context.js'
+import { IContext } from './context.js'
 
 /** A request reads the options `onRoute` hooks wrote, frozen once they returned: a write is a type error, not a throw. */
 declare const ctx: IContext
@@ -49,3 +50,9 @@ ctx.vars.testDeclared = 1
 
 // An application's hook, which names no variables, writes an augmented entry.
 createWebApplication().onRequest(hooked => hooked.vars.set('testDeclared', 1))
+
+// A class injects the context with the token and types the parameter as the context.
+@Injectable([IContext])
+class _Reader {
+  constructor(readonly ctx: IContext) {}
+}

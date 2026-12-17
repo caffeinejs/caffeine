@@ -13,7 +13,7 @@ import {
   ErrHTTPNotFound,
   ErrInvalidPayloadType,
   Get,
-  kHTTPContext,
+  IContext,
   Post,
   Router,
   constraint,
@@ -22,7 +22,6 @@ import {
   type ActionResult,
   type ErrorHandler,
   type HTTPPlugin,
-  type IContext,
   type WebApplication,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
@@ -2631,7 +2630,7 @@ describe('HTTPIdempotencyContext', () => {
 
     const [execution, context] = await app.container.requestScopeManager.run(() => [
       app.container.get(HTTPIdempotencyContext).execution,
-      app.container.get(kHTTPContext) as IContext | undefined,
+      app.container.get(IContext) as IContext | undefined,
     ])
 
     expect(execution).toBe(undefined)

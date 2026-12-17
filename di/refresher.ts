@@ -1,4 +1,5 @@
 import type { Binding } from './binding.js'
+import { token } from './key.js'
 
 /**
  * Refresher allows refreshing refresh-scoped instances within a {@link Container} instance.
@@ -25,6 +26,9 @@ export interface Refresher {
    */
   refresh(target?: symbol | Binding): Promise<void>
 }
+
+/** The injection key of the container's {@link Refresher}, the one `container.refresher` gives. */
+export const Refresher = token<Refresher>(Symbol.for('@caffeinejs/di:refresher'))
 
 /**
  * Symbol key for the `SelfRefreshable` interface.

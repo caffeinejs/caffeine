@@ -1,6 +1,6 @@
 import { ErrFeatureNotInstalled } from '@caffeinejs/application'
 import { Conditional, Injectable, Lifetime, Scopes } from '@caffeinejs/di'
-import { kHTTPContext, RouteOptions, type HTTPPlugin, type HTTPPluginConfigurer, type IContext } from '@caffeinejs/http'
+import { IContext, RouteOptions, type HTTPPlugin, type HTTPPluginConfigurer } from '@caffeinejs/http'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -99,12 +99,12 @@ export interface HTTPIdempotentExecution {
  * kept execution's `complete` rejects with `ErrIdempotencyLeaseLost`; once the request's end hooks have run,
  * resolving this class throws `ErrOutOfScope`.
  *
- * Registered by its decorator in a container that binds {@link kHTTPContext}, as an HTTP application does. A container
+ * Registered by its decorator in a container that binds {@link IContext}, as an HTTP application does. A container
  * built with `decorators: false` binds it with
- * `container.bind(HTTPIdempotencyContext, t => t.toSelf([kHTTPContext]).lifetime(Scopes.REQUEST))`.
+ * `container.bind(HTTPIdempotencyContext, t => t.toSelf([IContext]).lifetime(Scopes.REQUEST))`.
  */
-@Conditional(c => c.present(kHTTPContext))
-@Injectable([kHTTPContext])
+@Conditional(c => c.present(IContext))
+@Injectable([IContext])
 @Lifetime(Scopes.REQUEST)
 export class HTTPIdempotencyContext {
   readonly #ctx: IContext | undefined

@@ -10,6 +10,7 @@ import { ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } 
 import type { Factory } from './factory.js'
 import { $i } from './injection.js'
 import { token, type InjectionToken } from './key.js'
+import { Refresher } from './refresher.js'
 import type { ResolutionContext } from './resolution_context.js'
 import { bindScope, Scopes, unbindScope, type Scope } from './scope.js'
 
@@ -1139,5 +1140,14 @@ describe('resetting async bindings', function () {
     await di.resetInstances()
 
     expect(pools).toBe(1)
+  })
+})
+
+describe('the container refresher', function () {
+  it('is bound under the Refresher token', async function () {
+    const di = new CaffeineIoC({ decorators: false })
+    await di.init()
+
+    expect(di.get(Refresher)).toBe(di.refresher)
   })
 })

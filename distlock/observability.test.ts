@@ -5,13 +5,12 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Backend } from './backend.js'
+import type { DistLockBackend } from './backend.js'
 import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
-import type { DistLock } from './distlock.js'
+import { DistLock } from './distlock.js'
 import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
-import { kDistLock } from './keys.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
   DIST_LOCK_CHANNELS,
@@ -47,7 +46,7 @@ afterEach(async () => {
 })
 
 async function newApp(
-  backend: Backend = new MemoryLockBackend(),
+  backend: DistLockBackend = new MemoryLockBackend(),
   configure?: (d: DistLockBuilder) => void,
 ): Promise<{ lock: DistLock; log: RecordingLogger }> {
   const log = new RecordingLogger()
@@ -61,7 +60,7 @@ async function newApp(
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return { lock: app.container.get(kDistLock), log }
+  return { lock: app.container.get(DistLock), log }
 }
 
 /** Everything published on every channel, in order, kept to one lock service. */

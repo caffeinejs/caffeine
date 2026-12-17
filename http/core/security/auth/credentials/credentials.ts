@@ -61,7 +61,7 @@ export class CredentialsService {
   // a fresh decoy every call. Derived from the bound hasher, so it tracks a custom hasher's cost.
   #decoy: string | undefined
 
-  constructor(provider: UserProvider, hasher: PasswordHasher, options: CredentialsServiceOptions = {}) {
+  constructor(provider: UserProvider, hasher: PasswordHasher, options: CredentialsServiceOptions) {
     this.#provider = provider
     this.#hasher = hasher
     this.#scheme = options.scheme ?? 'Credentials'

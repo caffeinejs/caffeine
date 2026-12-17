@@ -3,17 +3,16 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { Minute, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { Backend, LockLease } from './backend.js'
+import type { DistLockBackend, LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
-import type { DistLock } from './distlock.js'
-import { kDistLock } from './keys.js'
+import { DistLock } from './distlock.js'
 import { DistributedLock } from './plugin.js'
 
 /**
  * Counts renewals and takes 50ms answering them, so an action that ends while one is on the wire — the
  * case a cleared timer cannot reach — is reproducible.
  */
-class SlowRenewalBackend implements Backend {
+class SlowRenewalBackend implements DistLockBackend {
   extensions = 0
   settled = 0
 
@@ -48,7 +47,7 @@ afterEach(async () => {
   }
 })
 
-async function newLock(backend: Backend = new MemoryLockBackend()): Promise<DistLock> {
+async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Promise<DistLock> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
     DistributedLock(d => d.backend(backend)),
   )
@@ -56,7 +55,7 @@ async function newLock(backend: Backend = new MemoryLockBackend()): Promise<Dist
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return app.container.get(kDistLock)
+  return app.container.get(DistLock)
 }
 
 function sleep(ms: number): Promise<void> {

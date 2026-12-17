@@ -61,7 +61,7 @@ describe('series-token helpers', () => {
 })
 
 /** A store whose swap is atomic, as the contract asks: a single synchronous step cannot be interleaved. */
-class MemoryStore extends SeriesTokenStore {
+class MemoryStore implements SeriesTokenStore {
   readonly records = new Map<string, SeriesTokenRecord>()
 
   create(record: SeriesTokenRecord): void {

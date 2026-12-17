@@ -5,7 +5,7 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { CacheControl, HTTPCaching, type CacheMissEvent, type CacheObserver } from '../index.js'
+import { CacheControl, CacheObserver, HTTPCaching, type CacheMissEvent } from '../index.js'
 
 class MissCounter implements CacheObserver {
   readonly misses: CacheMissEvent[] = []
@@ -35,17 +35,17 @@ describe('HTTPCaching observer option', () => {
     void [TokenController]
 
     const container = new CaffeineIoC()
-    container.bind(MissCounter, t => t.toClass(MissCounter))
+    container.bind(CacheObserver, t => t.toClass(MissCounter))
 
     const app = createWebApplication({ adapter: node(), container }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(MissCounter)),
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(CacheObserver)),
     )
     close = () => app.close()
     await app.bootstrap()
 
     await app.request('/obs-opt-token/data')
 
-    expect((app.container.get(MissCounter) as MissCounter).misses).toHaveLength(1)
+    expect((app.container.get(CacheObserver) as MissCounter).misses).toHaveLength(1)
   })
 
   // Unlike `etagGenerator`, there is no default to fall back to: carrying on without the observer someone named

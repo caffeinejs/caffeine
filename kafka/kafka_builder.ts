@@ -6,8 +6,8 @@ import {
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
-import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { $i, type ContainerOps, type Ctor, Scopes, token } from '@caffeinejs/di'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
+import { $i, type Ctor, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
@@ -408,12 +408,15 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     // Every binding here names its scope: each is one per instance, whatever the container's default scope.
     kit.container.bind(rKey, t =>
       t
-        .toFactory((ctx): KafkaRuntime => ({
-          name: this.#name,
-          config,
-          clients: this.#clients,
-          log: resolveLogger(logger, ctx.container, this[kFeatureName]),
-        }))
+        .toFunction(
+          (appLogger): KafkaRuntime => ({
+            name: this.#name,
+            config,
+            clients: this.#clients,
+            log: resolveLogger(logger, appLogger, this[kFeatureName]),
+          }),
+          [Logger],
+        )
         .lifetime(Scopes.SINGLETON),
     )
 
@@ -551,10 +554,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
 // Resolved inside the runtime factory, at `init()`, so it reads the logger `.logger(...)` on the application settled on
 // during `bootstrap()` rather than the one it started with.
-function resolveLogger(logger: Logger | false | undefined, container: ContainerOps, name: string): Logger {
+function resolveLogger(logger: Logger | false | undefined, appLogger: Logger, name: string): Logger {
   if (logger === false) {
     return newNoopLogger()
   }
 
-  return logger ?? container.get(logToken()).child({ name })
+  return logger ?? appLogger.child({ name })
 }

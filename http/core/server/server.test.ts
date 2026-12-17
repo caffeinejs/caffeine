@@ -17,7 +17,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
-import { ErrWaitUntilClosed, kHTTPContext, type IContext } from '../../context.js'
+import { ErrWaitUntilClosed, IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
@@ -806,11 +806,11 @@ describe('HTTPServer', () => {
     expect(await res.json()).toEqual({ caught: 'boom' })
   })
 
-  it('resolves kHTTPContext from the container within the request', async () => {
+  it('resolves IContext from the container within the request', async () => {
     let same: boolean | undefined
     const served = await serve(
       new Router('/s').get('/').handler(ctx => {
-        same = served.container.get(kHTTPContext) === (ctx as unknown as Context)
+        same = served.container.get(IContext) === (ctx as unknown as Context)
         return 'ok'
       }),
     )
@@ -829,7 +829,7 @@ describe('HTTPServer', () => {
       new Router('/s').get('/').handler(ctx => {
         served.container.get(RequestEnd)
         late = ended.promise.then(() =>
-          served.container.requestScopeManager.run(() => served.container.get(kHTTPContext) as IContext | undefined),
+          served.container.requestScopeManager.run(() => served.container.get(IContext) as IContext | undefined),
         )
         ctx.server.waitUntil!(late)
         return 'ok'
@@ -860,7 +860,7 @@ describe('HTTPServer', () => {
       new Router('/s').get('/').handler(() => 'ok'),
       a =>
         a.onRequestEnd(ctx => {
-          same = served.container.get(kHTTPContext) === (ctx as unknown as Context)
+          same = served.container.get(IContext) === (ctx as unknown as Context)
           endRan.release()
         }),
     )
@@ -1713,10 +1713,10 @@ describe('HTTPServer', () => {
   })
 
   it('drains and reports rejected work when the container does not expose context storage', async () => {
-    // The request scope owns its storage. This container exposes neither the storage nor its dependent kHTTPContext
+    // The request scope owns its storage. This container exposes neither the storage nor its dependent IContext
     // binding.
     const container = new CaffeineIoC().overrides(ops => {
-      ops.unbind(kHTTPContext)
+      ops.unbind(IContext)
       ops.unbind(ContextStorage)
     })
     const work = Promise.withResolvers<void>()
@@ -3354,7 +3354,7 @@ describe('HTTPServer completion', () => {
       const started = latch()
       const held = latch()
       const onSend = vi.fn()
-      class Slow extends CookieSigner {
+      class Slow implements CookieSigner {
         async sign(value: string): Promise<string> {
           started.release()
           await held.promise

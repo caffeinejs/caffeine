@@ -48,8 +48,8 @@ Task-oriented documentation for common CaffeineIoC workflows. Start with
 - [Functions](./functions.md) — bind plain functions with `toFunction()` to produce closures,
   plain objects, or objects with methods, with dependencies injected positionally.
 
-- [Factory](./factory.md) — bind a raw factory function with `toFactory()` to access the
-  container directly at resolution time; useful for dynamic or conditional dependencies.
+- [Factory](./factory.md) — bind a function that builds a value without dependencies, or
+  from only its key, with `toFactory()`; dependencies are declared with `toFunction()`.
 
 - [Conditional Bindings](./conditional-bindings.md) — register implementations only
   when their conditions pass: env vars, configuration flags, presence of another
