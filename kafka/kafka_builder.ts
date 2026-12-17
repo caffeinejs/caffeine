@@ -4,6 +4,7 @@ import {
   type BootstrapKit,
   type FeatureConfigureKit,
   type FeatureConfigurer,
+  type StopKit,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
@@ -243,7 +244,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * How long `stop()` waits for in-flight records and their commits before closing the consumers. Default
-   * `20 * Second`; keep it inside the application's `shutdownTimeout`.
+   * `20 * Second`. It waits less when the application's `shutdownTimeout` leaves less, keeping 2 seconds of it to close.
    */
   drainTimeout(timeout: Duration): this {
     this.#drainTimeout = timeout
@@ -555,8 +556,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return container.get(kafkaListenerContainer(this.#name)).start()
   }
 
-  protected override onStop({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(kafkaListenerContainer(this.#name)).stop()
+  protected override onStop({ container, timeLeft }: StopKit<C>): Promise<void> {
+    return container.get(kafkaListenerContainer(this.#name)).stop(timeLeft)
   }
 
   /**

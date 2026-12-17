@@ -194,6 +194,39 @@ describe('settings', () => {
     await Promise.all([requeued, closing])
   })
 
+  it('abort the running jobs 2 seconds before the shutdown timeout ends, when that is sooner than the drain timeout', async () => {
+    const bull = fakeBullMQ()
+    const app = createApplication()
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(
+        BullMQ(b =>
+          b
+            .backend(bull.classes)
+            .connection(connection)
+            .queue(Emails)
+            .worker(Emails, {
+              welcome: (_job, _token, signal) =>
+                new Promise((_resolve, reject) => {
+                  signal!.addEventListener('abort', () => reject(new Error('aborted')))
+                }),
+            }),
+        ),
+      )
+    await app.run()
+    const running = bull.workers[0]!.deliver({ name: 'welcome', moveToWait: async () => 0 })
+    const requeued = expect(running).rejects.toBeInstanceOf(WaitingError)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    onTestFinished(() => void vi.useRealTimers())
+
+    const closing = app.close()
+    await vi.advanceTimersByTimeAsync(8 * Second - 1)
+    expect(bull.workers[0]!.cancelled).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(bull.workers[0]!.cancelled).toHaveLength(1)
+    await Promise.all([requeued, closing])
+  })
+
   it('start no worker when the configuration block says so', async () => {
     const { app, workers } = await boot(b =>
       b

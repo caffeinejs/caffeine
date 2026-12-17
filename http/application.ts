@@ -734,9 +734,13 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     return address === undefined ? super.runInfo() : { ...super.runInfo(), address }
   }
 
-  // Tolerates a server that was never built: `close()` runs `stop()` whether or not `bootstrap()` got that far.
+  // Tolerates a server that was never built: `close()` runs `drain()` and `stop()` whether or not `bootstrap()` got
+  // that far.
+  protected override async drain(): Promise<void> {
+    await this.#servers?.drain()
+  }
+
   protected override async stop(): Promise<void> {
-    // The application's own server first, so probes and metrics on a listener answer throughout its drain.
     const failures = (await this.#servers?.teardown()) ?? []
 
     if (failures.length === 1) {

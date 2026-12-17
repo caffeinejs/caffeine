@@ -194,7 +194,8 @@ export interface KafkaConfig {
    * How long `stop()` waits for in-flight records and their commits before closing the consumers. After it, the
    * container issues nothing more of its own: records still running stay uncommitted and are redelivered. Closing can
    * still wait for a commit already in flight. Under `ackMode: 'auto'`, the library may already have committed records
-   * still running. Keep it inside the application's `shutdownTimeout`. Default 20 seconds.
+   * still running. It waits less when the application's `shutdownTimeout` leaves less, keeping 2 seconds of it to close.
+   * Default 20 seconds.
    */
   drainTimeout?: Duration
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */

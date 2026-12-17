@@ -302,8 +302,10 @@ BullMQ(b =>
 
 ## Stopping
 
-`app.close()` stops taking jobs and waits for the running ones. After `drainTimeout` it aborts their `signal` and puts them
-back in the queue, and 2 seconds later it stops waiting.
+`app.close()` lets the HTTP servers finish their requests first, then stops taking jobs and waits for the running ones.
+After `drainTimeout` it aborts their `signal` and puts them back in the queue, and 2 seconds later it stops waiting. When
+the application's `shutdownTimeout` leaves less than `drainTimeout`, the abort comes sooner: `drainTimeout` is an upper
+limit, and 2 seconds of the time left are kept to put the jobs back. Event listeners close once the workers have.
 
 - A job put back this way uses none of its `attempts`. It does count toward BullMQ's `maxStartedAttempts`.
 - Pass the `signal` to what a long handler awaits. BullMQ recovers the job of a handler that ignores it as stalled, once, unless
