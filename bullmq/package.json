@@ -1,0 +1,51 @@
+{
+  "name": "@caffeinejs/bullmq",
+  "version": "0.0.0",
+  "description": "BullMQ integration for CaffeineJS",
+  "license": "MIT",
+  "private": true,
+  "author": "Vitor Hugo Salgado (https://github.com/vitorsalgado)",
+  "homepage": "https://github.com/caffeinejs/caffeine/tree/main/bullmq#readme",
+  "bugs": {
+    "url": "https://github.com/caffeinejs/caffeine/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/caffeinejs/caffeine.git",
+    "directory": "bullmq"
+  },
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo",
+    "!dist/**/*.d.ts.map",
+    "!dist/**/_spectypes"
+  ],
+  "engines": {
+    "node": "^24.22.0 || >=26.10.0"
+  },
+  "scripts": {
+    "build": "tsc --build tsconfig.build.json",
+    "clean:dist": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "bullmq": "^6.7.14",
+    "ioredis": "^6.2.0",
+    "zod": "^4.6.5"
+  },
+  "peerDependencies": {
+    "@caffeinejs/application": "0.0.0",
+    "@caffeinejs/di": "0.0.0",
+    "@caffeinejs/std": "0.0.0",
+    "bullmq": "^6.7.14"
+  }
+}

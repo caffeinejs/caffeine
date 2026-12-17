@@ -1,0 +1,146 @@
+import type { Logger } from '@caffeinejs/application/logger'
+import { errMessage } from '@caffeinejs/std/err'
+import type { FlowProducer, Queue, QueueEvents, Worker } from 'bullmq'
+
+import type { QueueRef } from '../contract.js'
+import { ErrBullMQConfiguration } from '../errors.js'
+import { settledWithin, subscribe, type Subscription } from './events.js'
+import type { InstancePlan, InstanceSettings, QueuePlan } from './plan.js'
+import { WorkerHost } from './worker_host.js'
+
+interface Listener {
+  readonly queue: QueueRef
+  readonly events: QueueEvents
+  readonly subscription: Subscription
+  stopped?: Promise<void>
+}
+
+/** One BullMQ instance: creates its objects, starts what takes in work, and stops it. */
+export class BullMQRuntime {
+  readonly #settings: InstanceSettings
+  readonly #plan: InstancePlan
+  readonly #log: Logger
+  readonly #hosts = new Map<QueueRef, WorkerHost>()
+  readonly #listeners: Listener[] = []
+
+  constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger) {
+    this.#settings = settings
+    this.#plan = plan
+    this.#log = log
+  }
+
+  registers(queue: QueueRef): boolean {
+    return this.#plan.queues.has(queue)
+  }
+
+  startedWorkers(): readonly Worker[] {
+    return [...this.#hosts.values()].filter(({ started }) => started).map(({ worker }) => worker)
+  }
+
+  /** A new queue each time. The container keeps it, and closes it. */
+  createQueue(ref: QueueRef): Queue {
+    const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
+    queue.on('error', err => this.#log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
+
+    return queue
+  }
+
+  /** A new flow producer each time. The container keeps it, and closes it. */
+  createFlowProducer(): FlowProducer {
+    const producer = new this.#settings.classes.FlowProducer(this.#plan.flowProducerOptions()) as FlowProducer
+    producer.on('error', err => this.#log.error({ err }, 'The BullMQ flow producer reported an error'))
+
+    return producer
+  }
+
+  /** The queue's only worker, created on first use: {@link start} runs it and {@link stop} closes it. */
+  worker(ref: QueueRef): Worker {
+    return this.#host(ref).worker
+  }
+
+  /** Starts taking in work. It does not wait for the connection: BullMQ keeps trying until the server answers. */
+  async start(): Promise<void> {
+    const queues = [...this.#plan.queues.values()]
+
+    try {
+      // Everything is created before anything starts, so a wrong option on one queue takes no job from another.
+      const hosts = queues
+        .filter(
+          ({ worker }) => this.#settings.startWorkers && worker !== undefined && worker.settings.autorun !== false,
+        )
+        .map(({ ref }) => this.#host(ref))
+      const listeners = queues.filter(({ listeners }) => listeners.length > 0).map(queue => this.#listen(queue))
+
+      hosts.forEach(host => host.start())
+      listeners.forEach(listener => this.#run(listener))
+    } catch (error) {
+      await this.stop()
+      throw error
+    }
+  }
+
+  /** Stops every worker and event listener created so far, at once. The container closes the queues after it. */
+  async stop(): Promise<void> {
+    await Promise.all([
+      ...[...this.#hosts.values()].map(host => host.stop()),
+      ...this.#listeners.map(listener => (listener.stopped ??= this.#close(listener))),
+    ])
+  }
+
+  #host(queue: QueueRef): WorkerHost {
+    let host = this.#hosts.get(queue)
+    if (host === undefined) {
+      const { classes, around, notRetryable, drainTimeout } = this.#settings
+      const plan = this.#plan.queues.get(queue)?.worker
+      if (plan === undefined) {
+        throw new ErrBullMQConfiguration(
+          errMessage(`Cannot get the worker of queue "${queue.name}": nothing processes the queue`)
+            .solutions(
+              'Declare a class with @QueueProcessor for it',
+              'Or pass its handlers to b.worker(...) where the queue is registered',
+            )
+            .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
+            .build(),
+        )
+      }
+
+      host = new WorkerHost({
+        plan,
+        create: processor => new classes.Worker(queue.name, processor, this.#plan.workerOptions(queue)) as Worker,
+        around,
+        notRetryable,
+        drainTimeout,
+        log: this.#log,
+      })
+      this.#hosts.set(queue, host)
+    }
+
+    return host
+  }
+
+  #listen({ ref, listeners }: QueuePlan): Listener {
+    const events = new this.#settings.classes.QueueEvents(ref.name, this.#plan.eventsOptions(ref)) as QueueEvents
+    const listener = { queue: ref, events, subscription: subscribe(events, listeners, this.#log) }
+    this.#listeners.push(listener)
+
+    return listener
+  }
+
+  #run({ queue, events }: Listener): void {
+    // Resolves only once the listener closes, so nothing waits for it.
+    events.run().catch((err: unknown) => this.#log.error({ err, queue: queue.name }, 'BullMQ queue events stopped'))
+  }
+
+  async #close({ queue, events, subscription }: Listener): Promise<void> {
+    const { drainTimeout } = this.#settings
+    const log = this.#log
+    const closed = events
+      .close()
+      .catch((err: unknown) => log.error({ err, queue: queue.name }, 'Cannot close the BullMQ queue events'))
+      .then(() => subscription.settled())
+
+    if (!(await settledWithin(closed, drainTimeout))) {
+      log.warn({ queue: queue.name, drainTimeoutMs: drainTimeout }, 'Cannot close the BullMQ queue events in time')
+    }
+  }
+}

@@ -96,6 +96,11 @@ describe('module graph parse', () => {
     expect(parseDecoratedClasses(`${HTTP}\n@Catch(Error)\nexport class Handler {}`).exported).toEqual(['Handler'])
   })
 
+  it.each(['QueueProcessor', 'QueueEventsHandler'])('registers a BullMQ @%s class', decorator => {
+    const text = `import { ${decorator} } from '@caffeinejs/bullmq'\n@${decorator}(Emails)\nexport class Emailer {}`
+    expect(parseDecoratedClasses(text).exported).toEqual(['Emailer'])
+  })
+
   it('resolves an aliased and a namespaced decorator import', () => {
     const aliased = "import { Controller as Ctrl } from '@caffeinejs/http'"
     expect(parseDecoratedClasses(`${aliased}\n@Ctrl('/cats')\nexport class Cats {}`).exported).toEqual(['Cats'])

@@ -30,6 +30,7 @@ export default defineConfig({
       './static/vitest.config.ts',
       './openapi/vitest.config.ts',
       './kafka/vitest.config.ts',
+      './bullmq/vitest.config.ts',
       './distlock/vitest.config.ts',
       './resilience/vitest.config.ts',
       './idempotency/vitest.config.ts',
