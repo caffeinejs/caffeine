@@ -98,8 +98,8 @@ export interface CatchByOwner {
  * type another reference in the same list already handles.
  */
 export function buildCatchByMap(
-  // Only what resolving a reference needs, so both callers fit: the factory of the application-wide provider, which
-  // has the container its feature configures, and route compilation, handed the whole container.
+  // Only what resolving a reference needs, so both callers fit: the error handling feature as it bootstraps, and route
+  // compilation, handed the whole container.
   container: Pick<Container, 'getBinding' | 'wrapBinding'>,
   refs: readonly ErrorHandlerRef[] | undefined,
   { owner, declaredBy }: CatchByOwner,
