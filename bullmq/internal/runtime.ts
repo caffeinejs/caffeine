@@ -1,4 +1,5 @@
 import type { Logger } from '@caffeinejs/application/logger'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import type { FlowProducer, Queue, QueueEvents, Worker } from 'bullmq'
 
@@ -79,12 +80,25 @@ export class BullMQRuntime {
     }
   }
 
-  /** Stops every worker and event listener created so far, at once. The container closes the queues after it. */
-  async stop(): Promise<void> {
-    await Promise.all([
-      ...[...this.#hosts.values()].map(host => host.stop()),
-      ...this.#listeners.map(listener => (listener.stopped ??= this.#close(listener))),
-    ])
+  /**
+   * Stops every worker, then every event listener, so the listeners still report what the workers finish. The container
+   * closes the queues after it.
+   *
+   * `timeLeft` is what the application has left to close, `Infinity` when it has no limit: workers abort their jobs in
+   * time to put them back, and no listener waits past it.
+   */
+  async stop(timeLeft: Duration = Infinity): Promise<void> {
+    const deadline = performance.now() + timeLeft
+    await Promise.all([...this.#hosts.values()].map(host => host.stop(timeLeft)))
+    await Promise.all(
+      this.#listeners.map(
+        listener =>
+          (listener.stopped ??= this.#close(
+            listener,
+            Math.min(this.#settings.drainTimeout, Math.max(0, deadline - performance.now())),
+          )),
+      ),
+    )
   }
 
   #host(queue: QueueRef): WorkerHost {
@@ -131,8 +145,7 @@ export class BullMQRuntime {
     events.run().catch((err: unknown) => this.#log.error({ err, queue: queue.name }, 'BullMQ queue events stopped'))
   }
 
-  async #close({ queue, events, subscription }: Listener): Promise<void> {
-    const { drainTimeout } = this.#settings
+  async #close({ queue, events, subscription }: Listener, drainTimeout: Duration): Promise<void> {
     const log = this.#log
     const closed = events
       .close()

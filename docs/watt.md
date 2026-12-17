@@ -187,9 +187,12 @@ before `bootstrap()`.
 ## Shutting down
 
 `export async function close() { await app.close() }` is what runs Caffeine's shutdown under Watt: readiness
-refuses, the drain delay passes, the server closes while the features drain — a Kafka consumer commits and leaves its
-group — and then the container disposes, running every `OnDestroy` hook, such as a pool closing. Leave it out and Watt
-only closes the server: none of that runs.
+refuses, the drain delay passes, the server finishes the requests in flight, and only then do the features drain — a
+Kafka consumer commits and leaves its group. Last, the container disposes, running every `OnDestroy` hook, such as a pool
+closing. Leave it out and Watt only closes the server: none of that runs.
+
+Everything after the drain delay shares one budget, `shutdownTimeout`. A request that uses it up leaves the features no
+time: they begin to stop as `close()` resolves, and Watt may end the worker before they have.
 
 Watt then closes the server itself. That second close does nothing: Watt skips a server that is no longer
 listening. `app.close()` is equally safe to reach

@@ -110,6 +110,36 @@ describe('WorkerHost', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('aborts the running jobs 2 seconds before the application has no time left, not before', async () => {
+    const { host, worker } = setup(functions(abortable))
+    host.start()
+    void worker.deliver({ name: 'welcome', moveToWait: async () => 0 }).catch(() => undefined)
+
+    const stopped = host.stop(10 * Second)
+    await vi.advanceTimersByTimeAsync(8 * Second - 1)
+    expect(worker.cancelled).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(worker.cancelled).toHaveLength(1)
+    await stopped
+  })
+
+  it('aborts the running jobs at once, and puts them back, when the application has no time left', async () => {
+    const moveToWait = vi.fn(async () => 0)
+    const { host, worker } = setup(functions(abortable))
+    host.start()
+    const running = worker.deliver({ name: 'welcome', moveToWait })
+    const outcome = expect(running).rejects.toBeInstanceOf(WaitingError)
+
+    const stopped = host.stop(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(worker.cancelled).toHaveLength(1)
+
+    await outcome
+    expect(moveToWait).toHaveBeenCalledExactlyOnceWith('token')
+    await stopped
+  })
+
   it('gives up on a handler that ignores its signal, so the application can close', async () => {
     const { host, worker, log } = setup(functions(() => new Promise(() => undefined)))
     host.start()

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { Second } from '@caffeinejs/std/duration'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents, instanceSettings } from '../bullmq.testkit.js'
 import type { BullMQClasses, QueueSettings, WorkerSettings } from '../config.js'
@@ -203,6 +204,53 @@ describe('start and stop', () => {
     await stopping
     await runtime.stop()
     expect([workers[0]!.closes, queueEvents[0]!.closes, queues[0]!.closes]).toEqual([1, 1, 0])
+  })
+
+  it('closes the listeners only once the workers have finished their jobs, whose events they still report', async () => {
+    const gate = deferred()
+    const { runtime, workers, queueEvents } = setup({
+      registrations: [
+        { ...worker(Emails), work: { kind: 'functions', handlers: new Map([['welcome', () => gate.promise]]) } },
+      ],
+      listeners: [listener(Emails)],
+    })
+    await runtime.start()
+    const running = workers[0]!.deliver({ name: 'welcome' })
+
+    const stopping = runtime.stop()
+    await new Promise(setImmediate)
+    expect(queueEvents[0]!.closed).toBe(false)
+
+    gate.resolve()
+    await running
+    await stopping
+    expect(queueEvents[0]!.closed).toBe(true)
+  })
+
+  it('gives the listeners only the time the workers left them', async () => {
+    const gate = deferred()
+    const { runtime, workers, queueEvents } = setup({
+      registrations: [
+        { ...worker(Emails), work: { kind: 'functions', handlers: new Map([['welcome', () => gate.promise]]) } },
+      ],
+      listeners: [listener(Emails, () => new Promise(() => undefined))],
+    })
+    await runtime.start()
+    void workers[0]!.deliver({ name: 'welcome' })
+    queueEvents[0]!.emit('completed')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    onTestFinished(() => void vi.useRealTimers())
+    let stopped = false
+
+    const stopping = runtime.stop(5 * Second).then(() => (stopped = true))
+    await vi.advanceTimersByTimeAsync(2 * Second)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(3 * Second - 1)
+    expect(stopped).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(stopped).toBe(true)
+    await stopping
   })
 
   it('closes a worker that was only run by hand', async () => {

@@ -8,8 +8,7 @@ import { createDispatcher } from './dispatcher.js'
 import { settledWithin, subscribe, type Subscription } from './events.js'
 import type { WorkerPlan } from './plan.js'
 
-// What a handler gets to answer its abort. With the default `drainTimeout` it stays inside the time an application has
-// to close on Kubernetes.
+// What a handler gets to answer its abort, kept out of the time the application has left.
 const ABORT_GRACE: Duration = 2 * Second
 
 export interface WorkerHostOptions {
@@ -57,29 +56,34 @@ export class WorkerHost {
   }
 
   /**
-   * Takes no new job and waits for the running ones, up to `drainTimeout`. Past it, aborts them, which puts them back
-   * in their queue, and waits a little longer. It never waits for a handler that ignores its signal: BullMQ recovers
-   * that job as stalled once the process ends.
+   * Takes no new job and waits for the running ones, up to `drainTimeout`, or less when `timeLeft` leaves less: the
+   * wait ends 2 seconds before the time is up. Past it, aborts them, which puts them back in their queue, and waits up
+   * to 2 seconds longer, past `timeLeft` too when that leaves less: what the container closes next may still be needed to
+   * put them back. It never waits for a handler that ignores its signal: BullMQ recovers that job as stalled once the
+   * process ends.
+   *
+   * `timeLeft` is what the application has left to close, `Infinity` when it has no limit. Only the first call counts.
    */
-  stop(): Promise<void> {
-    this.#stopped ??= this.#stop()
+  stop(timeLeft: Duration = Infinity): Promise<void> {
+    this.#stopped ??= this.#stop(timeLeft)
     return this.#stopped
   }
 
-  async #stop(): Promise<void> {
+  async #stop(timeLeft: Duration): Promise<void> {
+    const drainTimeout = Math.max(0, Math.min(this.#drainTimeout, timeLeft - ABORT_GRACE))
     const closed = this.worker
       .close()
       .catch((err: unknown) => this.#log.error({ err, ...this.#fields() }, 'Cannot close the BullMQ worker'))
       .then(() => this.#subscription.settled())
 
-    if (await settledWithin(closed, this.#drainTimeout)) {
+    if (await settledWithin(closed, drainTimeout)) {
       return
     }
 
     // The job of a sandboxed file cannot be put back from here: its abort would fail it.
     if (this.#plan.work.kind !== 'file') {
       this.#log.warn(
-        { ...this.#fields(), drainTimeoutMs: this.#drainTimeout },
+        { ...this.#fields(), drainTimeoutMs: drainTimeout },
         'Cannot drain the BullMQ worker in time: aborting its jobs, which go back to their queue',
       )
       this.#stopping = true

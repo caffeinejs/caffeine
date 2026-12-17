@@ -4,6 +4,7 @@ import {
   type FeatureConfigureKit,
   type FeatureConfigurer,
   kFeatureName,
+  type StopKit,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
@@ -205,7 +206,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * How long stopping waits for running jobs before it aborts them, which puts them back in their queue. Default
-   * `20 * Second`. Stopping can take 2 seconds more: keep both inside the application's `shutdownTimeout`.
+   * `20 * Second`. Jobs are aborted sooner when the application's `shutdownTimeout` leaves less, keeping 2 seconds to
+   * put them back.
    */
   drainTimeout(timeout: Duration): this {
     this.#drainTimeout = timeout
@@ -372,8 +374,8 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     return container.get(this.#runtime).start()
   }
 
-  protected override onStop({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(this.#runtime).stop()
+  protected override onStop({ container, timeLeft }: StopKit<C>): Promise<void> {
+    return container.get(this.#runtime).stop(timeLeft)
   }
 
   #resolveDrainTimeout(): Duration {

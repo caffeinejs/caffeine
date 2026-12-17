@@ -18,8 +18,18 @@ import {
   QueueProcessor,
 } from '@caffeinejs/bullmq'
 import { Profile, token } from '@caffeinejs/di'
-import { Millisecond } from '@caffeinejs/std/duration'
-import { createPostgresBackend, DelayedError, type Job, Queue, UnrecoverableError, withBackend } from 'bullmq'
+import { createWebApplication, Router } from '@caffeinejs/http'
+import { node } from '@caffeinejs/http-node'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
+import {
+  createPostgresBackend,
+  DelayedError,
+  type Job,
+  Queue,
+  QueueEvents,
+  UnrecoverableError,
+  withBackend,
+} from 'bullmq'
 import { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -186,6 +196,52 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     await start(b => b.queue(Slow).worker(Slow, { work: () => 'done' }))
     await finished(left!)
     expect((await plainQueue('slow').getJob(added.id!))!.returnvalue).toBe('done')
+  })
+
+  it('answers a request that waits for a job while the application closes', async () => {
+    const Reports = queue('reports', { build: job<{ id: number }, string>() })
+    const events = new QueueEvents('reports', { connection: { url: REDIS_URL }, prefix: PREFIX })
+    onTestFinished(() => events.close())
+    await events.waitUntilReady()
+
+    const handling = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const router = new Router('/')
+    router.get('/report').handler(async () => {
+      handling.resolve()
+      await release.promise
+      const added = await app.container.get($queue(Reports)).add('build', { id: 1 })
+      return { report: await added.waitUntilFinished(events, 10 * Second) }
+    })
+    router.get('/other').handler(() => ({ ok: true }))
+    const app = createWebApplication({ adapter: node(), logger: false })
+      .install(
+        BullMQ(b =>
+          b
+            .connection({ url: REDIS_URL })
+            .prefix(PREFIX)
+            .queue(Reports)
+            .worker(Reports, { build: ({ data }) => `report ${data.id}` }),
+        ),
+      )
+      .mount(router)
+    onTestFinished(() => app.close())
+    await app.run({ host: '127.0.0.1', port: 0 })
+
+    const answer = app.request('/report')
+    await handling.promise
+    const closing = app.close()
+    try {
+      // The job is added only once the application is closing, for a worker that must still be there.
+      await vi.waitFor(async () => expect((await app.request('/other')).status).toBe(503))
+    } finally {
+      release.resolve()
+    }
+
+    const response = await answer
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ report: 'report 1' })
+    await closing
   })
 
   it("schedules every run of a job scheduler with the queue's own repeat strategy", async () => {

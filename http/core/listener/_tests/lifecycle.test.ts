@@ -1,7 +1,13 @@
 import { connect } from 'node:http2'
 import { createServer } from 'node:net'
 
-import { ErrApplicationNotReady } from '@caffeinejs/application'
+import {
+  ErrApplicationNotReady,
+  type Feature,
+  kFeatureConfigure,
+  kFeatureName,
+  kFeatureStop,
+} from '@caffeinejs/application'
 import { newNoopLogger, type LogFn, type Logger } from '@caffeinejs/application/logger'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -154,6 +160,53 @@ describe('the lifecycle of a listener', () => {
     vi.useRealTimers()
     await closing
     expect(await accepts(origin)).toBe(false)
+    app = undefined
+  })
+
+  it('stops the features only once the requests in flight on a listener are answered', async () => {
+    const events: string[] = []
+    const handling = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const work: Feature = {
+      [kFeatureName]: 'work',
+      [kFeatureConfigure]() {},
+      [kFeatureStop]() {
+        events.push('stopped')
+      },
+    }
+
+    app = createWebApplication({ adapter: adapter() })
+      .listener('admin', l =>
+        l
+          .server(() => ({ listen: listener }))
+          .mount(
+            jobs(),
+            new Router('/held').get('/', async () => {
+              handling.resolve()
+              await release.promise
+              events.push('answered')
+              return { ok: true }
+            }),
+          ),
+      )
+      .server(() => ({ listen: listener }))
+      .install(work) as WebApplication<never, never, unknown, NodeAdapter>
+
+    await app.run()
+    const admin = app.listeners.get('admin')!
+    const answer = admin.request('/held')
+    await handling.promise
+    const closing = app.close()
+    try {
+      await vi.waitFor(async () => expect((await admin.request('/jobs')).status).toBe(503))
+      expect(events).toEqual([])
+    } finally {
+      release.resolve()
+    }
+
+    expect((await answer).status).toBe(200)
+    await closing
+    expect(events).toEqual(['answered', 'stopped'])
     app = undefined
   })
 
