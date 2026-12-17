@@ -12,7 +12,13 @@ import { Named } from '../decorators/named.js'
 import { Primary } from '../decorators/primary.js'
 import { Profile } from '../decorators/profile.js'
 import { Provides } from '../decorators/provides.js'
-import { ErrInvalidContainerState, ErrUnresolvableDependencies } from '../errors.js'
+import {
+  ErrInvalidContainerState,
+  ErrNoResolutionForKey,
+  ErrNoUniqueInjectionForKey,
+  ErrNoValuesProvider,
+  ErrUnresolvableDependencies,
+} from '../errors.js'
 import { Factory } from '../factory.js'
 import { $i } from '../injection.js'
 import { SingletonScope } from '../internal/core/scope/singleton.js'
@@ -510,14 +516,14 @@ describe('async singleton resolution timing (L-3)', function () {
     @Profile(kArfrPrimaryNs)
     class ArfrSecondaryImpl {}
 
-    describe('assertFullyResolvable', function () {
+    describe('compile()', function () {
       it('should not throw when all dependencies are resolvable', async function () {
         const kDep = token<string>(Symbol('arfr-dep-1'))
         const di = new CaffeineIoC({ decorators: false })
         di.bind(kDep, t => t.toValue('value'))
         di.bind(token<Record<string, unknown>>('svc'), t => t.toFunction((_: unknown) => ({}), [kDep]))
 
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('should throw when a required constructor dependency is missing', async function () {
@@ -527,7 +533,7 @@ describe('async singleton resolution timing (L-3)', function () {
 
         let caught: ErrUnresolvableDependencies | undefined
         try {
-          await di.assertResolvable()
+          await di.compile()
         } catch (e) {
           caught = e as ErrUnresolvableDependencies
         }
@@ -544,7 +550,7 @@ describe('async singleton resolution timing (L-3)', function () {
           t.toFunction((_: unknown) => ({}), [$i.optional(kOptional)]),
         )
 
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('should not throw when injectAll has multiple candidates', async function () {
@@ -558,7 +564,7 @@ describe('async singleton resolution timing (L-3)', function () {
           t.toFunction((_: unknown) => ({}), [$i.allOf(kShared)]),
         )
 
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('should throw when multiple candidates exist for a non-injectAll injection', async function () {
@@ -572,22 +578,21 @@ describe('async singleton resolution timing (L-3)', function () {
 
         let caught: ErrUnresolvableDependencies | undefined
         try {
-          await di.assertResolvable()
+          await di.compile()
         } catch (e) {
           caught = e as ErrUnresolvableDependencies
         }
 
         expect(caught).toBeInstanceOf(ErrUnresolvableDependencies)
         expect(caught!.issues).toHaveLength(1)
-        expect(caught!.issues[0]).toContain('Ambiguous')
+        expect(caught!.errors).toEqual([expect.any(ErrNoUniqueInjectionForKey)])
       })
 
       it('should not throw when a primary binding disambiguates multiple candidates', async function () {
         const di = new CaffeineIoC({ profiles: [kArfrPrimaryNs] })
         di.bind(token<Record<string, unknown>>('consumer'), t => t.toFunction((_: unknown) => ({}), [kArfrPrimaryKey]))
 
-        await di.compile()
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('should not throw when a deferred dependency is resolvable', async function () {
@@ -598,7 +603,7 @@ describe('async singleton resolution timing (L-3)', function () {
           t.toFunction((_: unknown) => ({}), [$i.defer(() => kDeferred)]),
         )
 
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('should throw when a deferred dependency is missing', async function () {
@@ -608,7 +613,7 @@ describe('async singleton resolution timing (L-3)', function () {
           t.toFunction((_: unknown) => ({}), [$i.defer(() => kDeferred)]),
         )
 
-        await expect(di.assertResolvable()).rejects.toThrow(ErrUnresolvableDependencies)
+        await expect(di.compile()).rejects.toThrow(ErrUnresolvableDependencies)
       })
 
       it('should throw when a property injection dependency is missing', async function () {
@@ -616,7 +621,7 @@ describe('async singleton resolution timing (L-3)', function () {
 
         let caught: ErrUnresolvableDependencies | undefined
         try {
-          await di.assertResolvable()
+          await di.compile()
         } catch (e) {
           caught = e as ErrUnresolvableDependencies
         }
@@ -634,13 +639,122 @@ describe('async singleton resolution timing (L-3)', function () {
 
         let caught: ErrUnresolvableDependencies | undefined
         try {
-          await di.assertResolvable()
+          await di.compile()
         } catch (e) {
           caught = e as ErrUnresolvableDependencies
         }
 
         expect(caught).toBeInstanceOf(ErrUnresolvableDependencies)
         expect(caught!.issues).toHaveLength(2)
+      })
+
+      describe('given a key nothing is bound to', function () {
+        const kNone = token<string>(Symbol('arfr-none'))
+        const kConsumer = token<{ dep: unknown }>(Symbol('arfr-none-consumer'))
+        const consuming = (injection: unknown): CaffeineIoC => {
+          const di = new CaffeineIoC({ decorators: false })
+          di.bind(kConsumer, t => t.toFunction((dep: unknown) => ({ dep }), [injection as never]))
+          return di
+        }
+
+        it.each([
+          ['$i.allOf(key)', $i.allOf(kNone)],
+          ['$i.ordered(key)', $i.ordered(kNone)],
+          ['$i.optional($i.allOf(key))', $i.optional($i.allOf(kNone))],
+        ])('should resolve %s to an empty array', async function (_label, injection) {
+          const di = consuming(injection)
+          await di.init()
+
+          expect(di.get(kConsumer).dep).toEqual([])
+        })
+
+        it('should resolve $i.allOf($i.provide(key)) to a provider of an empty array', async function () {
+          const di = consuming($i.allOf($i.provide(kNone)))
+          await di.init()
+
+          expect((di.get(kConsumer).dep as { get(): unknown }).get()).toEqual([])
+        })
+
+        it.each([
+          ['$i.mapped(key)', $i.mapped(kNone)],
+          ['$i.provide(key)', $i.provide(kNone)],
+          ['the key alone', kNone],
+        ])('should reject %s, which needs a binding', async function (_label, injection) {
+          await expect(consuming(injection).compile()).rejects.toMatchObject({
+            code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+            errors: [expect.any(ErrNoResolutionForKey)],
+          })
+        })
+      })
+
+      it('should report every kind of failure across bindings, with the error each one failed with', async function () {
+        const kMissing = token<string>(Symbol('arfr-kinds-missing'))
+        const kShared = token<string>(Symbol('arfr-kinds-shared'))
+        const di = new CaffeineIoC({ decorators: false })
+        di.bind(token<string>('one'), t => t.toValue('1').names(kShared))
+        di.bind(token<string>('two'), t => t.toValue('2').names(kShared))
+        di.bind(token<Record<string, unknown>>('first'), t =>
+          t.toFunction((_a: string, _b: string) => ({}), [kMissing, kShared]),
+        )
+        di.bind(token<Record<string, unknown>>('second'), t =>
+          t.toFunction((_: string) => ({}), [$i.config<{ host: string }>(c => c.host)]),
+        )
+
+        const error = await di.compile().catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+        expect((error as ErrUnresolvableDependencies).issues).toEqual([
+          expect.stringContaining(kMissing.toString()),
+          expect.stringContaining(kShared.toString()),
+          expect.stringContaining('"second"'),
+        ])
+        expect((error as ErrUnresolvableDependencies).errors).toEqual([
+          expect.any(ErrNoResolutionForKey),
+          expect.any(ErrNoUniqueInjectionForKey),
+          expect.any(ErrNoValuesProvider),
+        ])
+      })
+
+      it('should report the first broken field of an object injection, beside the other injections', async function () {
+        const kA = token<string>(Symbol('arfr-object-a'))
+        const kB = token<string>(Symbol('arfr-object-b'))
+        const kNone = token<string>(Symbol('arfr-object-none'))
+        const di = new CaffeineIoC({ decorators: false })
+        di.bind(token<Record<string, unknown>>('svc'), t =>
+          t.toFunction(
+            (_a: unknown, _b: string) => ({}),
+            [$i.object({ all: $i.allOf(kNone), a: { b: kA }, c: kB }), kB],
+          ),
+        )
+
+        await expect(di.compile()).rejects.toMatchObject({
+          code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+          issues: [expect.stringContaining(kA.toString()), expect.stringContaining(kB.toString())],
+        })
+      })
+
+      it('should fail init() with the same error as an earlier compile()', async function () {
+        const di = new CaffeineIoC({ decorators: false })
+        di.bind(token<Record<string, unknown>>('svc'), t =>
+          t.toFunction((_: unknown) => ({}), [token<string>(Symbol('arfr-same-error'))]),
+        )
+
+        const error = await di.compile().catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+        expect(await di.init().catch((e: unknown) => e)).toBe(error)
+      })
+
+      it('should build nothing when init() fails on an unresolvable dependency', async function () {
+        const factory = vi.fn(() => 'built')
+        const di = new CaffeineIoC({ decorators: false, lazy: false })
+        di.bind(token<string>('eager'), t => t.toFactory(factory))
+        di.bind(token<Record<string, unknown>>('svc'), t =>
+          t.toFunction((_: unknown) => ({}), [token<string>(Symbol('arfr-builds-nothing'))]),
+        )
+
+        await expect(di.init()).rejects.toBeInstanceOf(ErrUnresolvableDependencies)
+        expect(factory).not.toHaveBeenCalled()
       })
     })
   })

@@ -186,16 +186,12 @@ export const liveConfigStage: InjectionMiddleware = (ctx, _next, args) => {
 /**
  * The terminal a chain gets when it names none: resolve the one binding for the key.
  *
- * A deferred key resolves through a proxy instead, because a genuine constructor cycle cannot be resolved at the
- * moment the consumer is built. An optional deferred key does not: the caller asked to be handed `undefined`
- * rather than a stand-in.
+ * A deferred key is checked like any other, but resolves through a proxy, because a genuine constructor cycle cannot
+ * be resolved at the moment the consumer is built. An optional deferred key does not: the caller asked to be handed
+ * `undefined` rather than a stand-in.
  */
 export const uniqueStage: InjectionMiddleware = ctx => {
   const rawKey = ctx.descriptor.key
-
-  if (rawKey instanceof DeferredCtor && !ctx.descriptor.optional) {
-    return () => rawKey.createProxy(target => ctx.container.get(target as TypedKey<unknown>))
-  }
 
   if (!rawKey) {
     throw new ErrMissingInjectionKey(
@@ -220,6 +216,10 @@ export const uniqueStage: InjectionMiddleware = ctx => {
         .reference('@caffeinejs/di', ErrNoResolutionForKey)
         .build(),
     )
+  }
+
+  if (rawKey instanceof DeferredCtor && !ctx.descriptor.optional) {
+    return () => rawKey.createProxy(target => ctx.container.get(target as TypedKey<unknown>))
   }
 
   return () => binding.factory(binding.ctx!)

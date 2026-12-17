@@ -34,6 +34,36 @@ requested key.
 
 ---
 
+### ErrUnresolvableDependencies
+
+**Code:** `ERR_UNRESOLVABLE_DEPENDENCIES`
+
+Thrown by `di.init()` and `di.compile()` when injections cannot be resolved, for
+one as for many. It reports all of them at once:
+
+- `issues` has one line for each, naming what is missing and the component that
+  requires it. An `$i.object()` counts as one injection, reported by its first
+  field that cannot be resolved.
+- `errors` has what each one failed with, in the same order: an
+  `ErrNoResolutionForKey` for a missing binding, an `ErrNoUniqueInjectionForKey`
+  for an ambiguous one, an `ErrNoValuesProvider` for a `$i.config()` without
+  values, or the error a custom stage or resolver threw.
+
+```ts
+try {
+  await di.init()
+} catch (err) {
+  if (err instanceof ErrUnresolvableDependencies) {
+    err.issues.forEach(issue => console.error(issue))
+  }
+}
+```
+
+**Fix:** Bind each missing key, or wrap the injection in `$i.optional()` when the
+dependency may be absent.
+
+---
+
 ### ErrNoUniqueInjectionForKey
 
 **Code:** `ERR_NO_UNIQUE_INJECTION_FOR_KEY`
@@ -151,7 +181,7 @@ a component listed among its own dependencies.
 
 Thrown when an operation is called in the wrong phase — for example, calling
 `di.get()` before `await di.init()`, `bind()` after the container has registered
-its bindings (`compile()`, `init()` or `assertResolvable()` has run), or `addProfiles()`, `addModules()`, `restore()` or `overrides()` once it has
+its bindings (`compile()` or `init()` has run), or `addProfiles()`, `addModules()`, `restore()` or `overrides()` once it has
 started compiling. `bind()` and `bindConfig()` are refused too while the
 container decides conditions, as from a `config()` test.
 
@@ -202,7 +232,8 @@ import.
 
 Thrown when the values are read but `di.bindConfig()` was never called: by the
 container's `values` getter, and when a `$i.config()` injection that is neither optional nor
-has a default is compiled — by `init()` for a component, or by `resolver()` and `builder()`.
+has a default is compiled — by `resolver()` and `builder()`, or by `init()` for a component, which
+reports it in the `errors` of [`ErrUnresolvableDependencies`](#errunresolvabledependencies).
 The second names the injection that needed the values. The same holds for `di.bindScopedConfig()`:
 the `scopedConfig` getter, and a `$i.liveConfig()` injection, throw it when no provider was bound,
 and the message names `bindScopedConfig()`.
@@ -240,7 +271,8 @@ Thrown by `bindResolver()` when the resolver symbol is already bound.
 **Code:** `ERR_UNKNOWN_RESOLVER`
 
 Thrown during injection compilation when an `InjectionDescriptor` references a
-resolver symbol that is not registered.
+resolver symbol that is not registered. `init()` reports it in the `errors` of
+[`ErrUnresolvableDependencies`](#errunresolvabledependencies).
 
 **Fix:** Call `bindResolver(symbol, factory)` before `di.init()`.
 

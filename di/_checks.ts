@@ -1,11 +1,11 @@
 import { kAspectPointcuts, Pointcut } from './aop.js'
 import { Binding, injectedBindings } from './binding.js'
 import { DeferredCtor } from './deferred_ctor.js'
-import { ErrCircularDependency, ErrInvalidAspect, ErrUnresolvableDependencies } from './errors.js'
-import { collectsMany, InjectionDescriptor, namesStage, ObjectInjections, stageArgs } from './injection.js'
+import { ErrCircularDependency, ErrInvalidAspect } from './errors.js'
+import { collectsMany, InjectionDescriptor, namesStage } from './injection.js'
 import { BuiltInStages } from './injection_resolver.js'
 import { errMessage } from './internal/util/errutil/index.js'
-import { keyStr, InjectionToken, Identifier, TypedKey } from './key.js'
+import { keyStr, InjectionToken, Identifier } from './key.js'
 import { Scopes } from './scope.js'
 
 /**
@@ -99,84 +99,6 @@ export function checkCircularReferences(
   for (const key of adj.keys()) {
     if (color.get(key) === WHITE) {
       dfs(key, [])
-    }
-  }
-}
-
-/**
- * Check if the container's entire dependency graph is resolvable.
- */
-export function checkIfContainerIsResolvable(
-  registry: Map<InjectionToken, Binding>,
-  getBindings: <T>(key: TypedKey<T>) => Binding<T>[],
-): void {
-  const issues: string[] = []
-
-  for (const [key, binding] of registry.entries()) {
-    const owner = keyStr(key)
-
-    for (let i = 0; i < binding.injections.length; i++) {
-      checkInjection(binding.injections[i], `"${owner}" constructor param[${i}]`, issues, getBindings)
-    }
-
-    for (const [propName, inj] of binding.injectableProperties) {
-      checkInjection(inj, `"${owner}".${String(propName)}`, issues, getBindings)
-    }
-  }
-
-  if (issues.length > 0) {
-    throw new ErrUnresolvableDependencies(issues)
-  }
-}
-
-function checkInjection(
-  inj: InjectionDescriptor,
-  location: string,
-  issues: string[],
-  getBindings: <T>(key: TypedKey<T>) => Binding<T>[],
-): void {
-  if (namesStage(inj, BuiltInStages.OBJECT)) {
-    checkObjectInjections(stageArgs(inj, BuiltInStages.OBJECT) as ObjectInjections, location, issues, getBindings)
-    return
-  }
-
-  if (!inj.key) {
-    return
-  }
-
-  const actualKey = inj.key instanceof DeferredCtor ? inj.key.unwrap() : inj.key
-  const bindings = getBindings(actualKey as TypedKey<unknown>)
-
-  if (bindings.length === 0) {
-    if (!inj.optional) {
-      issues.push(`Cannot resolve "${keyStr(actualKey)}" required by ${location}`)
-    }
-    return
-  }
-
-  if (!collectsMany(inj) && bindings.length > 1 && !bindings[0].primary) {
-    issues.push(
-      `Ambiguous resolution for "${keyStr(actualKey)}" required by ${location}: ${bindings.length} candidates found`,
-    )
-  }
-}
-
-function checkObjectInjections(
-  obj: ObjectInjections,
-  location: string,
-  issues: string[],
-  getBindings: <T>(key: TypedKey<T>) => Binding<T>[],
-): void {
-  const props: Array<string | symbol> = [...Object.keys(obj.children), ...Object.getOwnPropertySymbols(obj.children)]
-
-  for (const prop of props) {
-    const child = obj.children[prop]
-    const childLocation = `${location}.${String(prop)}`
-
-    if ('children' in child) {
-      checkObjectInjections(child as ObjectInjections, childLocation, issues, getBindings)
-    } else {
-      checkInjection(child as InjectionDescriptor, childLocation, issues, getBindings)
     }
   }
 }

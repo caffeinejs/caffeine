@@ -239,6 +239,10 @@ Defers key resolution until the container constructs the instance. Use this
 when a circular module import would cause the key to be `undefined` at class
 declaration time.
 
+Only the resolution is deferred: `init()` still fails when the key has no
+binding, or several and none is primary. Wrap it in `$i.optional` when the
+dependency may be absent.
+
 ```ts
 import { $i } from '@caffeinejs/di'
 
@@ -300,7 +304,8 @@ class DatabaseClient {
 absence. When no values were bound at all, the injection resolves to `defaultValue` if it has
 one, and to `undefined` if it is wrapped in `$i.optional`. Otherwise compiling the injection
 throws [`ErrNoValuesProvider`](./errors.md#errnovaluesprovider), naming the injection that
-needed the values; for a component, that happens at `init()`.
+needed the values; for a component, that happens at `init()`, which reports it in the `errors` of
+[`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies).
 
 ### liveConfig
 

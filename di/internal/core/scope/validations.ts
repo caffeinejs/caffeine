@@ -119,7 +119,14 @@ function checkInjection(
     return
   }
 
-  const depKey = inj.key instanceof DeferredCtor ? inj.key.unwrap() : inj.key
+  let depKey: InjectionToken
+  try {
+    depKey = inj.key instanceof DeferredCtor ? inj.key.unwrap() : inj.key
+  } catch {
+    // The callback of a deferred key threw: compiling the injection reports it, with every other failure.
+    return
+  }
+
   const depBindings = ctx.getBindings(depKey as TypedKey<unknown>)
 
   for (const dep of depBindings) {

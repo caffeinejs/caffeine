@@ -34,8 +34,6 @@
 - [Ad-hoc Construction](#ad-hoc-construction)
   - [build](#build)
   - [builder](#builder)
-- [Validation](#validation)
-  - [assertResolvable](#assertresolvable)
 - [Testing](#testing)
   - [snapshot](#snapshot)
   - [restore](#restore)
@@ -180,8 +178,7 @@ under its own key, or give one of them a profile or a condition.
 
 Decorators are not read: a decorated class bound here gets only what its binding declares.
 
-Once the container has registered its bindings — `compile()`, `init()` or `assertResolvable()`
-has run — `bind()`, `rebind()` and `aspect()` throw `ErrInvalidContainerState`: a binding
+Once the container has registered its bindings — `compile()` or `init()` has run — `bind()`, `rebind()` and `aspect()` throw `ErrInvalidContainerState`: a binding
 declared then would miss its conditions, the overrides and the hooks.
 
 ### rebind
@@ -311,7 +308,7 @@ di.overrides(ops => {
 ## Inspection
 
 Nothing is registered before the container compiles, so these read an empty
-container until `compile()`, `init()` or `assertResolvable()` has run.
+container until `compile()` or `init()` has run.
 
 ### getBinding
 
@@ -408,14 +405,27 @@ the factories. Profiles are matched as each binding is registered.
 compilation, its failure included. Throws `ErrDuplicateBinding` when a key ends
 up with more than one binding.
 
+Every injection is checked by the [stages](./injection-resolvers.md) that
+resolve it, the ones an application registers included. When some cannot be
+resolved, it throws one
+[`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies)
+reporting all of them. Since no instance is created, a test can call it to check
+the wiring of a container:
+
+```ts
+await di.compile()
+```
+
 ### init
 
 ```ts
 init(): Promise<void>
 ```
 
-Initializes the container: validates the dependency graph, compiles injection
-resolvers, and eagerly instantiates non-lazy singletons.
+Initializes the container: runs [`compile()`](#compile), which validates the
+dependency graph and every injection, then eagerly instantiates non-lazy
+singletons. What `compile()` refuses fails `init()` before any instance is
+created.
 
 **Must be called before any resolution.** Calling `get()` before `init()`
 throws `ErrInvalidContainerState`.
@@ -493,29 +503,6 @@ builder<T>(ctor: Ctor<T>, injections?: Injection[]): () => T
 
 Returns a compiled factory function that creates instances of `ctor` using
 dependencies from the container. Faster than calling `build()` in a hot path.
-
----
-
-## Validation
-
-### assertResolvable
-
-```ts
-assertResolvable(): Promise<void>
-```
-
-Verifies that every binding in the container can be resolved: all required
-dependencies exist, and there are no missing keys. Throws
-`ErrUnresolvableDependencies` listing every violation, not only the first.
-
-It registers the bindings first, as `compile()` does, without compiling them, so
-call it before `init()`: `init()` fails on the first missing dependency. Once it
-has run, the container takes no more bindings.
-
-```ts
-await di.assertResolvable()
-await di.init()
-```
 
 ---
 

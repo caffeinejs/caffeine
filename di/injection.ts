@@ -406,6 +406,9 @@ function mapped<K extends InjectionToken<any>>(key: K): InjectionResult<Map<stri
  * defer creates an injection descriptor that defers the resolution of the dependency.
  * This is dedicated to solve circular dependencies.
  *
+ * Only the resolution is deferred: `init()` still fails when the key has no binding, or several and none is primary.
+ * Wrap it with `$i.optional` when the dependency may be absent.
+ *
  * @param keyFn - The function to defer the resolution of the dependency.
  *
  * @example

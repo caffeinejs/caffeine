@@ -96,7 +96,10 @@ describe('Class', function () {
       const di = new CaffeineIoC({ decorators: false })
       di.bind(Service, t => t.toSelf([Repo]))
 
-      await expect(di.init()).rejects.toThrow(ErrNoResolutionForKey)
+      await expect(di.init()).rejects.toMatchObject({
+        code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+        errors: [expect.any(ErrNoResolutionForKey)],
+      })
     })
   })
 

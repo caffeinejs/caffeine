@@ -1,9 +1,14 @@
 import { Binding } from './binding.js'
 import { Container } from './container_interface.js'
-import { ErrConfigurationBindingNotFound, ErrInvalidBinding } from './errors.js'
+import {
+  ErrConfigurationBindingNotFound,
+  ErrInvalidBinding,
+  ErrNoResolutionForKey,
+  ErrNoUniqueInjectionForKey,
+} from './errors.js'
 import { Factory, AsyncFactory } from './factory.js'
 import { InjectionDescriptor } from './injection.js'
-import { InjectionResolver } from './injection_resolver.js'
+import { InjectionResolver, InjectionResolverFactoryContext } from './injection_resolver.js'
 import {
   chainedFactory,
   scopedFactory,
@@ -34,26 +39,86 @@ export function compileDescriptorResolver(
   return compileChain({ container, key, descriptor: injection, kind, member, index })
 }
 
-export function compileInjectionResolvers(container: Container, key: InjectionToken, binding: Binding): void {
+/** An injection that cannot be resolved: the line that names it, and what resolving it failed with. */
+export type UnresolvedInjection = { issue: string; error: unknown }
+
+type InjectionSite = Omit<InjectionResolverFactoryContext, 'descriptor'>
+
+/**
+ * Compiles the resolvers of a binding's injections, adding the ones that cannot be resolved to `unresolved`.
+ */
+export function compileInjectionResolvers(
+  container: Container,
+  key: InjectionToken,
+  binding: Binding,
+  unresolved: UnresolvedInjection[],
+): void {
   if (binding.injections.length > 0) {
     binding.injectionResolvers = new Array(binding.injections.length)
     for (let i = 0; i < binding.injections.length; i++) {
-      binding.injectionResolvers[i] = compileDescriptorResolver(
-        container,
-        key,
-        binding.injections[i],
-        'constructor',
-        '',
-        i,
-      )
+      const site: InjectionSite = { container, key, kind: 'constructor', member: '', index: i }
+      const resolver = compileOrReport(site, binding.injections[i], unresolved)
+      if (resolver !== undefined) {
+        binding.injectionResolvers[i] = resolver
+      }
     }
   }
 
   for (const [prop, desc] of binding.injectableProperties) {
-    binding.propertyResolvers.set(
-      prop,
-      compileDescriptorResolver(container, key, desc, 'property', prop as Identifier, -1),
-    )
+    const site: InjectionSite = { container, key, kind: 'property', member: prop, index: -1 }
+    const resolver = compileOrReport(site, desc, unresolved)
+    if (resolver !== undefined) {
+      binding.propertyResolvers.set(prop, resolver)
+    }
+  }
+}
+
+// The stages alone decide what can be resolved, the ones an application registers included: nothing here reads the
+// descriptor to guess it.
+function compileOrReport(
+  site: InjectionSite,
+  injection: InjectionDescriptor,
+  unresolved: UnresolvedInjection[],
+): InjectionResolver | undefined {
+  try {
+    return compileChain({ ...site, descriptor: injection })
+  } catch (error) {
+    unresolved.push({ issue: describeIssue(error, site, injection), error })
+    return undefined
+  }
+}
+
+function describeIssue(error: unknown, site: InjectionSite, injection: InjectionDescriptor): string {
+  const owner = `"${keyStr(site.key)}"`
+  const location =
+    site.kind === 'constructor' ? `${owner} constructor param[${site.index}]` : `${owner}.${String(site.member)}`
+  const key = describeKey(injection)
+  const subject = key === undefined ? location : `"${key}" required by ${location}`
+
+  if (key !== undefined && error instanceof ErrNoUniqueInjectionForKey) {
+    return `Ambiguous resolution for ${subject}: more than one candidate found and none is primary`
+  }
+
+  if (key !== undefined && error instanceof ErrNoResolutionForKey) {
+    return `Cannot resolve ${subject}`
+  }
+
+  // Without a key of its own, as for an object injection, only the error names what is missing.
+  const reason = error instanceof Error ? error.message : String(error)
+
+  return `Cannot resolve ${subject}: ${reason.split('\n', 1)[0]}`
+}
+
+function describeKey({ key }: InjectionDescriptor): string | undefined {
+  if (key === undefined || key === null) {
+    return undefined
+  }
+
+  try {
+    return keyStr(key)
+  } catch {
+    // The callback of a deferred key threw, which is the failure being described.
+    return undefined
   }
 }
 

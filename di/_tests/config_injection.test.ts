@@ -288,8 +288,11 @@ describe('$i.config', function () {
 
       const init = di.init()
 
-      await expect(init).rejects.toThrow(ErrNoValuesProvider)
-      await expect(init).rejects.toThrow('Error resolving "Svc"')
+      await expect(init).rejects.toMatchObject({
+        code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+        errors: [expect.any(ErrNoValuesProvider)],
+      })
+      await expect(init).rejects.toMatchObject({ issues: [expect.stringContaining('"Svc"')] })
     })
   })
 

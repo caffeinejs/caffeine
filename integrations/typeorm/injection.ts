@@ -50,8 +50,9 @@ registerStage(kRepositoryStage, repositoryStage, { terminal: true })
  *   to. Defaults to TypeORM's `DataSource`, where an unnamed feature binds it. A string is always read as
  *   an instance name, so a DataSource the application provides itself needs a symbol token.
  *
- * @throws {@link ErrNoDataSource} while the container compiles, when nothing is bound to the key.
- * @throws {@link ErrNoUniqueDataSource} while the container compiles, when several are and none is primary.
+ * `init()` fails with `ErrUnresolvableDependencies` when several DataSources are bound to the key and none is primary,
+ * or when none is bound and the injection is not optional. Its `errors` hold an {@link ErrNoUniqueDataSource} or an
+ * {@link ErrNoDataSource}.
  */
 export function $repository<E extends ObjectLiteral>(
   target: EntityTarget<E>,

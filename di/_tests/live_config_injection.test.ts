@@ -152,8 +152,13 @@ describe('$i.liveConfig', function () {
     di.bind(Repo, t => t.toClass(Repo, [$i.liveConfig<Cfg>(c => c.database.host)]))
     const init = di.init()
 
-    await expect(init).rejects.toThrow(ErrNoValuesProvider)
-    await expect(init).rejects.toThrow(/bindScopedConfig\(\)/)
+    await expect(init).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoValuesProvider)],
+    })
+    await expect(init).rejects.toMatchObject({
+      issues: [expect.stringMatching(/"Repo".*bindScopedConfig\(\)/)],
+    })
   })
 
   it('still delivers a provider when nothing is bound and the injection is optional or has a default', async function () {

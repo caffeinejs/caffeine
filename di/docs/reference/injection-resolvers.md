@@ -60,6 +60,10 @@ The third kind is **terminal**: it decides what the injection resolves to. A cha
 and a second throws `ErrConflictingInjectionStages` naming both — `allOf(mapped(key))` asks for an array
 and a map at once, so it is refused.
 
+A stage that cannot resolve its injection throws while the chain is folded. `init()` and `compile()` gather
+what every stage and custom resolver threw, and report it in one
+[`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies) before any instance is built.
+
 Stages keep the order they were written in, except that the terminal always runs last. That is why
 nesting order does not matter:
 

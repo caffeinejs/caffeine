@@ -395,14 +395,25 @@ export class ErrInvalidContainerState extends CaffeineIoCError {
 }
 
 /**
- * ErrUnresolvableDependencies is an error that is thrown when a component dependency is unresolvable.
+ * ErrUnresolvableDependencies is thrown when the container compiles, which `init()` does, and injections cannot be
+ * resolved. It reports all of them at once, and is thrown for a single one too. An `$i.object` counts as one
+ * injection, reported by its first field that cannot be resolved.
  */
 export class ErrUnresolvableDependencies extends CaffeineIoCError {
-  constructor(readonly issues: string[]) {
+  /**
+   * @param issues - One line for each injection, naming what is missing and the component that requires it.
+   * @param errors - What each injection failed with, in the order of `issues`, such as
+   * {@link ErrNoResolutionForKey} or the error a custom stage threw.
+   */
+  constructor(
+    readonly issues: string[],
+    readonly errors: unknown[],
+  ) {
     super(
       errMessage(
-        `Found ${issues.length} unresolvable ${issues.length === 1 ? 'dependency' : 'dependencies'}:\n${issues.join('\n')}`,
+        `Found ${issues.length} unresolvable ${issues.length === 1 ? 'dependency' : 'dependencies'}: ${issues.join('\n')}`,
       )
+        .solutions('Bind each missing key, or inject it with $i.optional(key) when it may be absent')
         .reference('@caffeinejs/di', ErrUnresolvableDependencies)
         .build(),
       'ERR_UNRESOLVABLE_DEPENDENCIES',

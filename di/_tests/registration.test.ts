@@ -265,7 +265,7 @@ describe('registration', function () {
     })
   })
 
-  describe('assertResolvable()', function () {
+  describe('compile() without init()', function () {
     it('checks the bindings modules register, before init()', async function () {
       const kMissing = token<string>(Symbol('reg-missing'))
       const kSvc = token<string>(Symbol('reg-svc'))
@@ -273,17 +273,17 @@ describe('registration', function () {
       const di = new CaffeineIoC({ decorators: false })
       di.addModules(mod('needs', c => c.bind(kSvc, t => t.toFunction((v: string) => v, [kMissing]))))
 
-      await expect(di.assertResolvable()).rejects.toThrow(ErrUnresolvableDependencies)
+      await expect(di.compile()).rejects.toThrow(ErrUnresolvableDependencies)
       expect(di.ready).toBe(false)
     })
 
-    // It registers every binding, so one declared afterwards would miss its conditions, the overrides and the
-    // hooks, and init() would go on without it.
+    // A binding declared afterwards would miss its conditions, the overrides and the hooks, and init() would go on
+    // without it.
     it('refuses a binding declared after it has run', async function () {
-      const kKey = token<string>(Symbol('reg-after-assert'))
+      const kKey = token<string>(Symbol('reg-after-compile'))
 
       const di = new CaffeineIoC({ decorators: false })
-      await di.assertResolvable()
+      await di.compile()
 
       expect(() => di.bind(kKey, t => t.toValue('late').conditional(always))).toThrow(ErrInvalidContainerState)
       expect(() => di.rebind(kKey, t => t.toValue('late'))).toThrow(ErrInvalidContainerState)

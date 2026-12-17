@@ -166,7 +166,10 @@ describe('two stages that both decide the result', function () {
     const di = withPlugins()
     di.bind(Holder, t => t.toSelf([$i.allOf($i.mapped(kPlug))]))
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrConflictingInjectionStages)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrConflictingInjectionStages)],
+    })
   })
 })
 

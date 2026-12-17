@@ -1,6 +1,11 @@
 import './_polyfill.js'
-import { checkCircularReferences, checkIfContainerIsResolvable, checkAspects } from './_checks.js'
-import { compileDescriptorResolver, compileFactory, compileInjectionResolvers } from './_compile.js'
+import { checkCircularReferences, checkAspects } from './_checks.js'
+import {
+  compileDescriptorResolver,
+  compileFactory,
+  compileInjectionResolvers,
+  type UnresolvedInjection,
+} from './_compile.js'
 import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
 import { newBinding, Binding, configurationOf, injectedBindings } from './binding.js'
@@ -30,6 +35,7 @@ import {
   ErrNoContextStorage,
   ErrNoValuesProvider,
   ErrNotRefreshable,
+  ErrUnresolvableDependencies,
 } from './errors.js'
 import { HookListener } from './hooks.js'
 import {
@@ -768,8 +774,8 @@ export class CaffeineIoC implements Container {
    * @param key - The key to bind the type to.
    * @param configure - Describes the binding on the {@link BindingSpec} it receives.
    *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile},
-   * {@link init} or {@link assertResolvable} has run
+   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
+   * or {@link init} has run
    *
    * @example
    * ```ts
@@ -888,8 +894,8 @@ export class CaffeineIoC implements Container {
    * @param key - The key to rebind.
    * @param configure - Describes the replacement binding on the {@link BindingSpec} it receives.
    *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile},
-   * {@link init} or {@link assertResolvable} has run
+   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
+   * or {@link init} has run
    */
   rebind<K extends InjectionToken<any>>(key: K, configure: (spec: BindingSpec<TokenValue<K>, K>) => void): this {
     notNil(key)
@@ -913,8 +919,8 @@ export class CaffeineIoC implements Container {
    *
    * @param cls - The aspect class to register. Must implement {@link MethodAspect}.
    *
-   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile},
-   * {@link init} or {@link assertResolvable} has run
+   * @throws {@link ErrInvalidContainerState} if the container has already registered its bindings: {@link compile}
+   * or {@link init} has run
    *
    * @example
    * ```ts
@@ -1187,6 +1193,9 @@ export class CaffeineIoC implements Container {
    * instance already created still resolves. A promise an eager factory returns is awaited with the others, so every
    * eager factory may have started before one of them rejects. Calling `init()` again after a failed start-up rejects
    * with the error of the binding that failed it.
+   *
+   * @throws {@link ErrUnresolvableDependencies} if injections cannot be resolved, reporting all of them before any
+   * instance is built
    */
   async init(): Promise<void> {
     if (this._ready) {
@@ -1358,20 +1367,6 @@ export class CaffeineIoC implements Container {
     if (errors.length > 0) {
       throw new AggregateError(errors, `${errors.length} component(s) failed during disposal`)
     }
-  }
-
-  /**
-   * Asserts that all bindings are resolvable, reporting every missing dependency at once.
-   *
-   * Registers the bindings first, as {@link compile} does, without compiling them: call it before {@link init}.
-   * Once it has run, the container takes no more bindings.
-   *
-   * @throws {@link ErrUnresolvableDependencies} if any binding is not resolvable
-   */
-  async assertResolvable(): Promise<void> {
-    await this.registerAll()
-
-    checkIfContainerIsResolvable(this.registry, this.getBindings.bind(this))
   }
 
   /**
@@ -1733,11 +1728,13 @@ export class CaffeineIoC implements Container {
    * the {@link overrides}, and then checks the graph and compiles the factories. Profiles are matched as each binding
    * is registered. A key takes one binding.
    *
-   * May be called before {@link init} to pre-warm the container (e.g. for benchmarking).
+   * May be called before {@link init} to pre-warm the container (e.g. for benchmarking), or instead of it to check, as
+   * in a test, that every injection can be resolved: no instance is built.
    * Calling {@link init} after `compile()` will skip recompilation automatically.
    * Subsequent calls return the same compilation, including its failure.
    *
    * @throws {@link ErrDuplicateBinding} if a key ends up with more than one binding
+   * @throws {@link ErrUnresolvableDependencies} if injections cannot be resolved, reporting all of them
    */
   compile(): Promise<void> {
     this._compilation ??= this.compileOnce()
@@ -1777,9 +1774,21 @@ export class CaffeineIoC implements Container {
 
     this._aspectScopeCache = this.computeAspectScopeCache()
 
+    const unresolved: UnresolvedInjection[] = []
     for (const [key, binding] of this.registry.entries()) {
-      compileInjectionResolvers(this, key, binding)
-      compileFactory(this, this.scopes, key, binding)
+      compileInjectionResolvers(this, key, binding, unresolved)
+      // Each factory before the next binding's injections, whose stages may read it. Once one injection has failed,
+      // the rest are compiled only to be reported.
+      if (unresolved.length === 0) {
+        compileFactory(this, this.scopes, key, binding)
+      }
+    }
+
+    if (unresolved.length > 0) {
+      throw new ErrUnresolvableDependencies(
+        unresolved.map(({ issue }) => issue),
+        unresolved.map(({ error }) => error),
+      )
     }
 
     // Here, so a bulk reset before `init()` rebuilds them in order too.

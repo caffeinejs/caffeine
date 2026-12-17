@@ -7,8 +7,9 @@ import {
   ErrNoResolutionForKey,
   ErrResolverAlreadyRegistered,
   ErrUnknownResolver,
+  ErrUnresolvableDependencies,
 } from '../errors.js'
-import { $i } from '../injection.js'
+import { $i, defineInjection } from '../injection.js'
 import {
   BuiltInStages,
   bindResolver,
@@ -140,7 +141,10 @@ describe('a custom resolver composed with stages', function () {
       t.toSelf([{ key: kPlug, resolver: kTestResolver, stages: [{ name: BuiltInStages.MANY }] } as never]),
     )
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrConflictingInjectionStages)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrConflictingInjectionStages)],
+    })
   })
 
   it('runs a custom transforming stage before the terminal', async function () {
@@ -172,6 +176,154 @@ describe('a custom resolver composed with stages', function () {
   })
 })
 
+describe('init() with custom stages and resolvers', function () {
+  const kPlug = token<string>(Symbol('custom-init-plug'))
+
+  class Holder {
+    constructor(readonly dep: unknown) {}
+  }
+
+  function holding(injection: unknown): CaffeineIoC {
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Holder, t => t.toSelf([injection as never]))
+    return di
+  }
+
+  it('accepts a terminal stage that has a value for a key nothing is bound to', async function () {
+    registerStage(kTestStage, ctx => () => (ctx.bindings.length === 0 ? 'fallback' : 'bound'), { terminal: true })
+    const di = holding({ key: kPlug, stages: [{ name: kTestStage }] })
+    await di.init()
+
+    expect(di.get(Holder).dep).toBe('fallback')
+  })
+
+  it('accepts a terminal stage that takes several bindings, none of them primary', async function () {
+    registerStage(kTestStage, ctx => () => ctx.bindings.length, { terminal: true })
+    const di = holding({ key: kPlug, stages: [{ name: kTestStage }] })
+    di.bind(token<string>('custom-init-a'), t => t.toValue('a').names(kPlug))
+    di.bind(token<string>('custom-init-b'), t => t.toValue('b').names(kPlug))
+    await di.init()
+
+    expect(di.get(Holder).dep).toBe(2)
+  })
+
+  it('accepts a custom resolver that does not need its key bound', async function () {
+    bindResolver(kTestResolver, () => () => sentinel)
+    const di = holding({ key: kPlug, resolver: kTestResolver })
+    await di.init()
+
+    expect(di.get(Holder).dep).toBe(sentinel)
+  })
+
+  it('reports the very error a stage refuses with, although its key is bound', async function () {
+    const refusal = new Error('refused')
+    registerStage(
+      kTestStage,
+      () => {
+        throw refusal
+      },
+      { terminal: true },
+    )
+    const di = holding({ key: kPlug, stages: [{ name: kTestStage }] })
+    di.bind(kPlug, t => t.toValue('bound'))
+
+    const error = await di.init().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toHaveLength(1)
+    expect((error as ErrUnresolvableDependencies).errors[0]).toBe(refusal)
+    expect((error as ErrUnresolvableDependencies).issues[0]).toContain(kPlug.toString())
+  })
+
+  it('reports the very error a stage threw inside an object, running the stage once', async function () {
+    const thrown: Error[] = []
+    registerStage(
+      kTestStage,
+      () => {
+        thrown.push(new Error('refused'))
+        throw thrown.at(-1)
+      },
+      { terminal: true },
+    )
+    const refusing = defineInjection<string>({ key: kPlug, stages: [{ name: kTestStage }] })
+    const di = holding($i.object({ refusing }))
+
+    const error = await di.init().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toHaveLength(1)
+    expect(thrown).toHaveLength(1)
+    expect((error as ErrUnresolvableDependencies).errors[0]).toBe(thrown[0])
+  })
+
+  it('lets a stage around an object fall back when a field has no binding', async function () {
+    const fallback = { plug: 'fallback' }
+    registerStage(kTestStage, (ctx, next) => {
+      try {
+        return next(ctx)
+      } catch (error) {
+        if (error instanceof ErrNoResolutionForKey) {
+          return () => fallback
+        }
+        throw error
+      }
+    })
+    const object = $i.object({ plug: kPlug })
+    const di = holding({ ...object, stages: [{ name: kTestStage }, ...object.stages!] })
+    await di.init()
+
+    expect(di.get(Holder).dep).toBe(fallback)
+  })
+
+  it('reports the error of a stage that refuses an object, although a field has no binding either', async function () {
+    const refusal = new Error('refused')
+    registerStage(kTestStage, () => {
+      throw refusal
+    })
+    const object = $i.object({ plug: kPlug })
+    const di = holding({ ...object, stages: [{ name: kTestStage }, ...object.stages!] })
+
+    const error = await di.init().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toHaveLength(1)
+    expect((error as ErrUnresolvableDependencies).errors[0]).toBe(refusal)
+  })
+
+  it('hands a stage the compiled factory of a dependency registered before its consumer', async function () {
+    registerStage(
+      kTestStage,
+      ctx => {
+        const { factory, ctx: factoryContext } = ctx.bindings[0]
+        return () => factory(factoryContext!)
+      },
+      { terminal: true },
+    )
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(kPlug, t => t.toFactory(() => 'plugged'))
+    di.bind(Holder, t => t.toSelf([{ key: kPlug, stages: [{ name: kTestStage }] } as never]))
+    await di.init()
+
+    expect(di.get(Holder).dep).toBe('plugged')
+  })
+
+  it('reports a stage that refuses an object whose fields all resolve', async function () {
+    const refusal = new Error('refused')
+    registerStage(kTestStage, () => {
+      throw refusal
+    })
+    const object = $i.object({ plug: kPlug })
+    const di = holding({ ...object, stages: [{ name: kTestStage }, ...object.stages!] })
+    di.bind(kPlug, t => t.toValue('bound'))
+
+    const error = await di.init().catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toHaveLength(1)
+    expect((error as ErrUnresolvableDependencies).errors[0]).toBe(refusal)
+  })
+})
+
 describe('unregisterStage()', function () {
   it('removes a registered stage', function () {
     registerStage(kTestStage, (ctx, next) => next(ctx))
@@ -181,7 +333,7 @@ describe('unregisterStage()', function () {
 })
 
 describe('providerResolverFactory — missing binding (L-2)', function () {
-  it('should throw ErrNoResolutionForKey at init() time when the injected key is not registered', async function () {
+  it('should report the missing target of a provider at init(), before anything calls get()', async function () {
     const kMissing = token<Record<string, unknown>>(Symbol('missing-l2'))
 
     class Consumer {
@@ -191,7 +343,10 @@ describe('providerResolverFactory — missing binding (L-2)', function () {
     const di = new CaffeineIoC({ decorators: false })
     di.bind(Consumer, t => t.toSelf([$i.provide(kMissing)]))
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrNoResolutionForKey)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoResolutionForKey)],
+    })
   })
 
   it('should return a Provider whose get() is undefined when $i.provide() target is optional and missing', async function () {
@@ -266,6 +421,9 @@ describe('custom resolver end-to-end', function () {
       t.toSelf([{ resolver: token<Record<string, unknown>>(Symbol('no-such-resolver')) } as never]),
     )
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrUnknownResolver)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrUnknownResolver)],
+    })
   })
 })

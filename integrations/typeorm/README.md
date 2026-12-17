@@ -105,7 +105,7 @@ $i.provide($repository(UserEntity)) // Provider<Repository<User>>
 ```
 
 `$i.allOf` and `$i.mapped` do not: each decides what an injection resolves to, and so does this one, so the
-combination throws `ErrConflictingInjectionStages`.
+combination fails `init()` with an `ErrConflictingInjectionStages` in its `ErrUnresolvableDependencies`.
 
 ## Entities
 
@@ -136,6 +136,9 @@ project.
 
 Everything this package can detect is decided while the container compiles, so a misconfigured application
 fails `bootstrap()` instead of one request at a time.
+
+The container reports every injection it cannot resolve at once, so `ErrNoDataSource` and `ErrNoUniqueDataSource`
+arrive in the `errors` of its `ErrUnresolvableDependencies`.
 
 | Error                         | Cause                                                        |
 | ----------------------------- | ------------------------------------------------------------ |
