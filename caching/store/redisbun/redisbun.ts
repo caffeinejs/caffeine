@@ -27,6 +27,11 @@ import {
  * connected, and this store never connects, closes, or reconnects it. It takes no signal: a call that is aborted sends
  * no further command, and one already handed to the client runs to completion.
  *
+ * Construct the client with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`. By default it queues commands
+ * while the server is away, so a call waits instead of rejecting, and it stops reconnecting after 20 attempts, about
+ * half a minute: from then on every call rejects, even once the server is back, until something calls the client's
+ * `connect()`.
+ *
  * An entry is one string, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
  * each of its tags had when its versions were read, and reads as absent once one of them has changed.
  * `evictByTag` is one `SET` per tag, whatever the tags cover; the entry itself goes when it is next overwritten

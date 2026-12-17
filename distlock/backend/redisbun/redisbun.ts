@@ -14,6 +14,11 @@ const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call
  * The client is the caller's, a `RedisClient` from `bun`: it is expected connected, and this backend never connects,
  * closes, or reconnects it. Closing it is the application's job, after the lock service has been disposed.
  *
+ * Construct the client with `{ enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 }`. By default it queues commands
+ * while the server is away, so a call waits instead of rejecting, and it stops reconnecting after 20 attempts, about
+ * half a minute: from then on every call rejects, even once the server is back, until something calls the client's
+ * `connect()`.
+ *
  * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
  * hand that key to a second holder while the first still believes it holds it.
  */
