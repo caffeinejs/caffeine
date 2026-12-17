@@ -4,12 +4,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 import { CaffeineIoC } from '@caffeinejs/di'
 import { Router, createWebApplication } from '@caffeinejs/http'
-import { node } from '@caffeinejs/http-node'
 /**
  * `RedisHTTPCacheStore` against real servers: Redis and Valkey, each as one server and as a cluster. The cluster rows are
  * what prove the store never names keys from two slots — a one-node cluster still answers CROSSSLOT.
  *
  *   make redis-up && npx vitest run --config test/e2e/vitest.config.ts redis.e2e
+ *
+ * Under Bun (`npm run test:e2e:bun`) the store runs on Bun's own client, which knows no cluster.
  *
  * It lives beside the store, not under `test/e2e`, so it can run the contract every `HTTPCacheStore` passes; the
  * e2e Vitest project picks up every `*.e2e.ts` in the repository.
@@ -20,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { HTTPCaching } from '../../http/index.js'
 import { describeHTTPCacheStoreContract, versionsOf } from '../../http/store.testkit.js'
-import { RedisHTTPCacheStore, type RedisHTTPCacheClient } from './index.js'
+import { RedisHTTPCacheStore, type BunRedisHTTPCacheClient, type RedisHTTPCacheClient } from './index.js'
 
 // Copies of `test/e2e/internal`'s two helpers: this spec is inside the package's check project, which takes no
 // file from outside the package.
@@ -49,15 +50,42 @@ function required(service: string, up: boolean): boolean {
   return up
 }
 
-type Connection = RedisHTTPCacheClient & {
+type AnyClient = RedisHTTPCacheClient | BunRedisHTTPCacheClient
+
+interface Connected {
   connect(): Promise<unknown>
   close(): Promise<unknown> | void
 }
 
-// Every server the suite runs against. Adding a server is adding a row; the cases below run once per row.
-const SERVERS: { name: string; url: string; connect: (url: string) => Connection }[] = [
-  { name: 'Redis', url: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379', connect: url => createClient({ url }) },
-  { name: 'Valkey', url: process.env.VALKEY_URL ?? 'redis://127.0.0.1:6380', connect: url => createClient({ url }) },
+type Connection = AnyClient & Connected
+
+interface Server {
+  name: string
+  url: string
+  connect: (url: string) => Connection
+}
+
+const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:6379'
+const VALKEY_URL = process.env.VALKEY_URL ?? 'redis://127.0.0.1:6380'
+
+const onBun = 'Bun' in globalThis
+
+function bunClient(url: string): Connection {
+  const { Bun } = globalThis as unknown as {
+    Bun: { RedisClient: new (url: string) => BunRedisHTTPCacheClient & Connected }
+  }
+
+  return new Bun.RedisClient(url)
+}
+
+const BUN_SERVERS: Server[] = [
+  { name: 'Redis, Bun client', url: REDIS_URL, connect: bunClient },
+  { name: 'Valkey, Bun client', url: VALKEY_URL, connect: bunClient },
+]
+
+const NODE_SERVERS: Server[] = [
+  { name: 'Redis', url: REDIS_URL, connect: url => createClient({ url }) },
+  { name: 'Valkey', url: VALKEY_URL, connect: url => createClient({ url }) },
   {
     name: 'Redis cluster',
     url: process.env.REDIS_CLUSTER_URL ?? 'redis://127.0.0.1:6381',
@@ -69,6 +97,9 @@ const SERVERS: { name: string; url: string; connect: (url: string) => Connection
     connect: url => createCluster({ rootNodes: [{ url }] }),
   },
 ]
+
+// Every server the suite runs against. Adding a server is adding a row; the cases below run once per row.
+const SERVERS = onBun ? BUN_SERVERS : NODE_SERVERS
 
 // Probed once, up front, so a row whose server is down skips on its own and the others still run.
 const targets = await Promise.all(SERVERS.map(async server => ({ ...server, up: await reachable(server.url) })))
@@ -88,7 +119,7 @@ const FORBIDDEN = [
 ]
 
 /** Hands the store its commands through a recorder, so a test can say what went to the server and what never did. */
-function recording(client: RedisHTTPCacheClient) {
+function recording(client: AnyClient): { client: AnyClient; sent: { command: string; key: unknown }[] } {
   const sent: { command: string; key: unknown }[] = []
 
   // A view bound to a signal is a view like any other: what it sends is recorded the same way.
@@ -109,6 +140,10 @@ function recording(client: RedisHTTPCacheClient) {
         }
       },
     }) as unknown as T
+
+  if (!('withTypeMapping' in client)) {
+    return { client: record(client), sent }
+  }
 
   const wrapped: RedisHTTPCacheClient = {
     withTypeMapping: mapping => record(client.withTypeMapping(mapping)),
@@ -237,6 +272,53 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       expect((await store.get('k', { tags: ['pets'] })).entry?.payload).toBe('v')
     })
 
+    // Its marker is already on its way when the signal aborts: the entry is the command that must not follow.
+    it('stores nothing for a put aborted before its entry is written', async () => {
+      const { store } = newStore()
+      const versions = await versionsOf(store, 'pets')
+      const controller = new AbortController()
+
+      const putting = store.put('k', httpEntry('v'), {
+        ttl: 60 * Second,
+        tags: versions,
+        signal: controller.signal,
+      })
+      controller.abort()
+
+      await expect(putting).rejects.toThrow()
+      expect((await store.get('k')).entry).toBeUndefined()
+    })
+
+    // The read does not name the entry's tag, so its marker is a second command, which must not follow the abort.
+    it('reads nothing more for a get aborted while its entry is on its way', async () => {
+      const { store, sent: commands, prefix } = newStore()
+      await store.put('k', httpEntry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
+      commands.length = 0
+      const controller = new AbortController()
+
+      const getting = store.get('k', { signal: controller.signal })
+      controller.abort()
+
+      await expect(getting).rejects.toThrow()
+      expect(commands.map(item => item.key)).toEqual([`${prefix}e:k`])
+    })
+
+    // The marker a put creates is the one command that carries both an expiry and a condition.
+    it('lets the marker a put created lapse after tagTtl, and the entry with it', async () => {
+      const store = new RedisHTTPCacheStore(client, {
+        prefix: `caffeine:cache:e2e:${randomUUID()}:`,
+        tagTtl: 1 * Second,
+      })
+      await store.put('k', httpEntry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
+      expect((await store.get('k', { tags: ['pets'] })).entry?.payload).toBe('v')
+
+      await sleep(1.2 * Second)
+
+      const read = await store.get('k', { tags: ['pets'] })
+      expect(read.versions.get('pets')).toBeUndefined()
+      expect(read.entry).toBeUndefined()
+    })
+
     it('backs the HTTP cache: a miss, a hit with the same response, a miss again once the tag is evicted', async () => {
       const { store } = newStore()
       let calls = 0
@@ -251,7 +333,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
         .config({ cacheInvalidate: { tags: ['pets'] } })
         .handler(() => ({ created: true }))
 
-      const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+      const app = createWebApplication({ container: new CaffeineIoC({ decorators: false }) })
         .use(HTTPCaching(b => b.store(store)))
         .mount(pets)
       await app.bootstrap()
@@ -279,7 +361,7 @@ describe.each(targets)('RedisHTTPCacheStore over $name', ({ name, url, up, conne
       expect(sent.length).toBeGreaterThan(0)
       expect(sent.filter(item => FORBIDDEN.includes(item.command))).toEqual([])
       // Each of these was handed one key, never a list of them, so nothing the store sent could cross a slot.
-      expect(new Set(sent.map(item => item.command))).toEqual(new Set(['get', 'set']))
+      expect(new Set(sent.map(item => item.command))).toEqual(new Set([onBun ? 'getBuffer' : 'get', 'set']))
       expect(sent.filter(item => typeof item.key !== 'string')).toEqual([])
     })
   })

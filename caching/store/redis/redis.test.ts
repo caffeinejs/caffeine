@@ -521,6 +521,25 @@ describe('RedisHTTPCacheStore and a signal', () => {
   })
 })
 
+// `@redis/client` is an optional peer: an application on Bun's own client does not install it.
+describe('the module', () => {
+  it('loads where @redis/client is not installed', async () => {
+    vi.resetModules()
+    vi.doMock('@redis/client', () => {
+      throw new Error('not installed')
+    })
+
+    try {
+      const loaded = await import('./index.js')
+
+      expect(typeof loaded.RedisHTTPCacheStore).toBe('function')
+    } finally {
+      vi.doUnmock('@redis/client')
+      vi.resetModules()
+    }
+  })
+})
+
 describe('RedisHTTPCacheClient', () => {
   it('is satisfied by a node-redis client and by a node-redis cluster client', () => {
     expectTypeOf<ReturnType<typeof createClient>>().toExtend<RedisHTTPCacheClient>()

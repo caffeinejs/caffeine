@@ -424,8 +424,10 @@ is what lets a pre-built `LRUCache` you construct be recognised as one.
 
 ### `RedisHTTPCacheStore`
 
-For Redis 7.2 or later, the oldest version `@redis/client` supports, or Valkey 8 or later. Needs `@redis/client`, an
-optional peer that is loaded only when you import this path.
+For Redis 7.2 or later, the oldest version either client supports, or Valkey 8 or later. Runs on a client from
+`@redis/client`, an optional peer, or on the one built into Bun, which needs no package.
+
+With `@redis/client`:
 
 ```ts
 import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
@@ -438,8 +440,7 @@ client.connect().catch(() => {})
 const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 ```
 
-- The client is yours. The store never connects, closes or reconnects it. A client from `createClient()` and
-  one from `createCluster()` both fit.
+- A client from `createClient()` and one from `createCluster()` both fit.
 - Set `disableOfflineQueue: true`. By default the client queues commands while the server is away, so each store
   call lasts until `storeTimeout`, and a request waits for each one it makes: a read and a write on a miss. With
   it, a call fails at once, and the request goes on as "When the store fails" says.
@@ -447,16 +448,41 @@ const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
   not start either. The client keeps connecting in the background.
 - Listen for `error`. The client emits it each time the connection fails, and Node.js ends the process on an
   `error` event nobody listens for. The cache reports the calls that fail meanwhile.
+- Every call carries the signal the cache hands it, so a command a request gave up on is taken out of the
+  client's queue. On a single-server client that keeps the client's own command options; a cluster client has
+  no way to bind a signal without replacing them, so there a call runs under `storeTimeout` and not the client's
+  command timeout.
+
+With Bun's own client:
+
+```ts
+import { RedisHTTPCacheStore } from '@caffeinejs/caching/store/redis'
+import { RedisClient } from 'bun'
+
+const client = new RedisClient(process.env.REDIS_URL, { enableOfflineQueue: false, maxRetries: 2 ** 31 - 1 })
+client.connect().catch(() => {})
+
+const store = new RedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
+```
+
+- Set `enableOfflineQueue: false`, for the reason `disableOfflineQueue` is set above. Do not wait for `connect()`
+  either.
+- Set `maxRetries`. By default the client stops reconnecting after 20 attempts, about half a minute. From then on every
+  command fails, even once the server is back, until something calls `connect()` again.
+- Leave `idleTimeout` unset: the client does not reconnect after it closes an idle connection.
+- It reaches one server. It does not support a cluster.
+- It takes no signal. A request that gives up stops waiting and sends no further command, but a command already handed
+  to the client still runs.
+
+With either client:
+
+- The client is yours. The store never connects, closes or reconnects it.
 - An entry is one string: its metadata, then the payload as the bytes it was given. A tag is a marker: a random value under a
   key of its own, which an eviction replaces. A read is one round trip: the entry and the markers of the
   request's tags go out together. It is two when the entry carries a tag the request does not name. A write is one when it has no tags or every tag has a marker, and two when one is new: that marker is
   created first. An eviction is one.
 - It never sends `SCAN`, `KEYS`, `FLUSHDB`, `FLUSHALL`, `MULTI`, a script, or a command naming two keys, so it
   is safe on a cluster and on a shared server.
-- Every call carries the signal the cache hands it, so a command a request gave up on is taken out of the
-  client's queue. On a single-server client that keeps the client's own command options; a cluster client has
-  no way to bind a signal without replacing them, so there a call runs under `storeTimeout` and not the client's
-  command timeout.
 - `tagTtl` is how long a tag marker is kept, and defaults to never expiring, as `0` does; anything but a
   non-negative duration is refused with `ErrRedisCache`. Set it only to bound how many markers the server holds, and
   keep it well above your longest `ttl` plus the longest stale window: a marker that lapses takes every entry recorded

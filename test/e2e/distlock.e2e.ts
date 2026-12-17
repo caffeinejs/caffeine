@@ -13,7 +13,7 @@ import {
   DistLockBackend,
   type Lock,
 } from '@caffeinejs/distlock'
-import { RedisLockBackend } from '@caffeinejs/distlock/backend/redis'
+import { RedisLockBackend, type BunRedisLockClient, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
 import { Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -49,7 +49,23 @@ async function connected(url: string): Promise<Client> {
   return client
 }
 
-function newLock(client: Client): CaffeineDistLock {
+type LockClient = (RedisLockClient | BunRedisLockClient) & { close(): Promise<unknown> | void }
+
+// The client the backend runs on: Bun's own under Bun (`npm run test:e2e:bun`), node-redis elsewhere.
+async function connectedLockClient(url: string): Promise<LockClient> {
+  if (!('Bun' in globalThis)) {
+    return connected(url)
+  }
+
+  const { Bun } = globalThis as unknown as {
+    Bun: { RedisClient: new (url: string) => BunRedisLockClient & { connect(): Promise<unknown>; close(): void } }
+  }
+  const client = new Bun.RedisClient(url)
+  await client.connect()
+  return client
+}
+
+function newLock(client: LockClient): CaffeineDistLock {
   return new CaffeineDistLock(new RedisLockBackend(client), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
 }
 
@@ -58,13 +74,13 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
   describe.skipIf(!up)(url, () => {
     let admin: Client
-    const clients: Client[] = []
+    const clients: LockClient[] = []
     const locks: CaffeineDistLock[] = []
 
     beforeAll(async () => {
       admin = await connected(url)
       for (let i = 0; i < CLIENTS; i++) {
-        const client = await connected(url)
+        const client = await connectedLockClient(url)
         clients.push(client)
         locks.push(newLock(client))
       }
@@ -72,7 +88,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
     afterAll(async () => {
       await Promise.all(locks.map(lock => lock.onDestroy()))
-      await Promise.all([admin, ...clients].map(client => client?.close()))
+      await Promise.all([admin, ...clients].map(async client => client?.close()))
     })
 
     describe('RedisLockBackend', () => {
@@ -167,7 +183,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
         // The pause between GET and SET makes a lost update near-certain the moment two sections overlap.
         await Promise.all(
-          locks.map(async (lock, i) => {
+          locks.map(async lock => {
             for (let round = 0; round < ROUNDS; round++) {
               await lock.withLock(
                 lockKey,
@@ -175,9 +191,9 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
                   inside++
                   maxInside = Math.max(maxInside, inside)
 
-                  const n = Number((await clients[i].get(counterKey)) ?? 0)
+                  const n = Number((await admin.get(counterKey)) ?? 0)
                   await sleep(Math.random() * 5)
-                  await clients[i].set(counterKey, String(n + 1))
+                  await admin.set(counterKey, String(n + 1))
 
                   inside--
                 },
@@ -260,10 +276,10 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
       it('recovers a key whose holder died without releasing, once its lease lapses', async () => {
         const k = key('crash')
-        const doomed = await connected(url)
+        const doomed = await connectedLockClient(url)
         const dead = await newLock(doomed).tryAcquire(k, { ttl: 500 })
 
-        doomed.destroy()
+        await doomed.close()
 
         const won: Array<{ lock: Lock; at: number }> = []
         const failed: unknown[] = []

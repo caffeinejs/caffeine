@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 
 import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
-import { RESP_TYPES } from '@redis/client'
 
 import type {
   HTTPCacheCallOptions,
@@ -26,10 +25,13 @@ export class ErrRedisCache extends Error {
 
 const DEFAULT_PREFIX = 'caffeine:cache:'
 
-type BufferMapping = { [RESP_TYPES.BLOB_STRING]: typeof Buffer }
+// `RESP_TYPES.BLOB_STRING` of `@redis/client`, an optional peer that an application on Bun's own client does not install.
+const BLOB_STRING = 36
+
+type BufferMapping = { [BLOB_STRING]: typeof Buffer }
 
 // One view whose bulk replies are Buffers, so a payload comes back as the bytes that went in.
-const BUFFER_MAPPING: BufferMapping = { [RESP_TYPES.BLOB_STRING]: Buffer }
+const BUFFER_MAPPING: BufferMapping = { [BLOB_STRING]: Buffer }
 
 /** The commands {@link RedisHTTPCacheStore} sends. Every one of them names a single key. */
 export interface RedisHTTPCacheCommands {
@@ -59,6 +61,17 @@ export interface RedisHTTPCacheView extends RedisHTTPCacheCommands {
 export interface RedisHTTPCacheClient {
   withTypeMapping(typeMapping: BufferMapping): RedisHTTPCacheView
   withCommandOptions(options: { typeMapping: BufferMapping; abortSignal: AbortSignal }): RedisHTTPCacheCommands
+}
+
+/**
+ * The part of Bun's own Redis client this store calls. A `RedisClient` from `bun` satisfies it.
+ *
+ * Bun's client takes no signal: a call that is aborted sends no further command, and one already handed to the
+ * client runs to completion.
+ */
+export interface BunRedisHTTPCacheClient {
+  getBuffer(key: string): Promise<Uint8Array | null>
+  set(key: string, value: string | Buffer, ...options: string[]): Promise<unknown>
 }
 
 export interface RedisHTTPCacheStoreOptions {
@@ -93,8 +106,8 @@ interface HTTPMeta {
 /**
  * An {@link HTTPCacheStore} on one Redis or Valkey server, or on a cluster of them.
  *
- * The client is the caller's, from `createClient()` or `createCluster()`: it is expected connected, and this
- * store never connects, closes, or reconnects it.
+ * The client is the caller's, from `createClient()` or `createCluster()`, or Bun's own `RedisClient`, which reaches one
+ * server and not a cluster. It is expected connected, and this store never connects, closes, or reconnects it.
  *
  * An entry is one string, its payload stored as the bytes it was given. A tag is a marker: an entry records the one
  * each of its tags had when its versions were read, and reads as absent once one of them has changed.
@@ -118,7 +131,7 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
   readonly #prefix: string
   readonly #markerExpiry: { expiration?: { type: 'PX'; value: number } }
 
-  constructor(client: RedisHTTPCacheClient, options?: RedisHTTPCacheStoreOptions) {
+  constructor(client: RedisHTTPCacheClient | BunRedisHTTPCacheClient, options?: RedisHTTPCacheStoreOptions) {
     this.#prefix = options?.prefix ?? DEFAULT_PREFIX
 
     // Redis hashes the first `{...}` of a key, so a brace would decide the slot.
@@ -132,8 +145,8 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
     const tagTtl = tagTtlOf(options?.tagTtl)
     this.#markerExpiry = tagTtl === 0 ? {} : { expiration: { type: 'PX', value: tagTtl } }
-    this.#client = client
-    this.#view = client.withTypeMapping(BUFFER_MAPPING)
+    this.#client = 'withTypeMapping' in client ? client : bunClient(client)
+    this.#view = this.#client.withTypeMapping(BUFFER_MAPPING)
   }
 
   // The entry and the markers of the named tags are read together. Only a tag the entry carries that the call
@@ -248,6 +261,35 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
   #tagKey(tag: string): string {
     return `${this.#prefix}t:${tag}`
+  }
+}
+
+// Bun's client in the shape of a node-redis one: options by position, bytes through a method of their own.
+function bunClient(client: BunRedisHTTPCacheClient): RedisHTTPCacheClient {
+  const commands = (signal?: AbortSignal): RedisHTTPCacheCommands => ({
+    get: async key => {
+      signal?.throwIfAborted()
+      const bytes = await client.getBuffer(key)
+
+      return bytes === null ? null : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    },
+    set: async (key, value, options) => {
+      signal?.throwIfAborted()
+      const args: string[] = []
+      if (options?.expiration !== undefined) {
+        args.push(options.expiration.type, String(options.expiration.value))
+      }
+      if (options?.condition !== undefined) {
+        args.push(options.condition)
+      }
+
+      return client.set(key, value, ...args)
+    },
+  })
+
+  return {
+    withTypeMapping: () => commands(),
+    withCommandOptions: ({ abortSignal }) => commands(abortSignal),
   }
 }
 

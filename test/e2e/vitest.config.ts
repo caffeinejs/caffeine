@@ -13,7 +13,8 @@ import { defineConfig } from 'vitest/config'
 // none either, and idempotency against the dockerized PostgreSQL (test/services/postgres): its store
 // (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts), and the Kafka
 // producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts). Specs skip when their
-// service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead.
+// service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead. `npm run test:e2e:bun` runs the caching
+// Redis store and the distlock specs under Bun, on Bun's own Redis client.
 export default defineConfig({
   plugins: [
     swc.vite({
