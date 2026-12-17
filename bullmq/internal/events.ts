@@ -2,7 +2,7 @@ import type { Logger } from '@caffeinejs/application/logger'
 import type { Duration } from '@caffeinejs/std/duration'
 import type { QueueEvents, Worker } from 'bullmq'
 
-import { type ClassTarget, withInstance } from './instance.js'
+import { type ClassSource, withInstance } from './instance.js'
 
 export interface Subscription {
   /** Resolves once no method is running. */
@@ -10,7 +10,7 @@ export interface Subscription {
 }
 
 interface EventMethods {
-  readonly target: ClassTarget
+  readonly target: ClassSource
   readonly events: ReadonlyMap<string | symbol, string>
 }
 

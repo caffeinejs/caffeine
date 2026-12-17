@@ -1,26 +1,35 @@
-import { CaffeineIoC, Lifetime, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, Scopes } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
-import { job, queue } from '../contract.js'
-import { JobHandler, QueueProcessor } from '../decorators/index.js'
+import { ErrBullMQConfiguration } from '../errors.js'
 import { RecordingLogger } from '../log.testkit.js'
-import { withInstance } from './instance.js'
-import { planWorkers } from './plan.js'
+import { kProcessor } from '../symbols.js'
+import { $classSources, type ClassSource, withInstance } from './instance.js'
 
-// A processor of a queue of its own, as the planner hands it over, so the container's real provider is what is tested.
+class Consumer {
+  constructor(readonly sources: readonly ClassSource[]) {}
+}
+
+// A container with the classes `bind` binds with the processor label, and a singleton that injects their sources.
+async function consumerOf(bind: (container: CaffeineIoC) => void): Promise<Consumer> {
+  const container = new CaffeineIoC()
+  bind(container)
+  container.bind(Consumer, t => t.toSelf([$classSources(kProcessor)]).lifetime(Scopes.SINGLETON))
+  await container.init()
+
+  return container.get(Consumer)
+}
+
+// A processor bound as the builder binds one, so the container's real provider is what is tested.
 async function processor(scope: typeof Scopes.SINGLETON, { destroy }: { destroy?: () => void | Promise<void> } = {}) {
-  const Emails = queue('emails', { welcome: job() })
   const made: object[] = []
   const destroyed: object[] = []
 
-  @QueueProcessor(Emails)
-  @Lifetime(scope)
   class Processor {
     constructor() {
       made.push(this)
     }
 
-    @JobHandler(Emails.jobs.welcome)
     welcome(): void {}
 
     onDestroy(): void | Promise<void> {
@@ -28,19 +37,15 @@ async function processor(scope: typeof Scopes.SINGLETON, { destroy }: { destroy?
       return destroy?.()
     }
   }
-  void Processor
 
-  const container = new CaffeineIoC()
-  await container.init()
-  const { work } = planWorkers(container, new Set([Emails]), [], {}).get(Emails)!
-  if (work.kind !== 'class') {
-    throw new Error(`planned as ${work.kind}`)
-  }
+  const consumer = await consumerOf(container =>
+    container.bind(Processor, t => t.toSelf().lifetime(scope).labels(kProcessor)),
+  )
 
   // A singleton already exists: only what the calls create counts.
   made.length = 0
 
-  return { target: work.target, made, destroyed }
+  return { target: consumer.sources[0]!, made, destroyed }
 }
 
 describe('withInstance', () => {
@@ -96,5 +101,36 @@ describe('withInstance', () => {
     expect(first).toBe(second)
     expect(made).toEqual([])
     expect(destroyed).toEqual([])
+  })
+})
+
+describe('$classSources', () => {
+  it('names every class that carries the label, in the order they were bound', async () => {
+    class First {}
+    class Second {}
+
+    const consumer = await consumerOf(container => {
+      container.bind(First, t => t.toSelf().lifetime(Scopes.SINGLETON).labels(kProcessor))
+      container.bind(Second, t => t.toSelf().lifetime(Scopes.TRANSIENT).labels(kProcessor))
+    })
+
+    expect(consumer.sources.map(({ type }) => type)).toEqual([First, Second])
+  })
+
+  it('is empty when no class carries the label', async () => {
+    const consumer = await consumerOf(() => undefined)
+
+    expect(consumer.sources).toEqual([])
+  })
+
+  it.each([
+    ['request-scoped class: a job has no HTTP request', Scopes.REQUEST],
+    ['refreshable class: a refresh would destroy it under a running job', Scopes.REFRESH],
+  ])('refuses a %s', async (_why, scope) => {
+    class Processor {}
+
+    await expect(
+      consumerOf(container => container.bind(Processor, t => t.toSelf().lifetime(scope).labels(kProcessor))),
+    ).rejects.toBeInstanceOf(ErrBullMQConfiguration)
   })
 })

@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events'
 
+import { Second } from '@caffeinejs/std/duration'
 import type { Job } from 'bullmq'
 
 import type { BullMQClasses, JobProcessor } from './config.js'
+import type { InstanceSettings } from './internal/index.js'
 
 /** A promise a test settles itself, for holding a handler or a close until it says so. */
 export function deferred<T = void>() {
@@ -153,4 +155,23 @@ export function fakeBullMQ({ closeGate }: { closeGate?: Promise<void> } = {}): F
   }
 
   return { classes: classes as unknown as BullMQClasses, queues, workers, queueEvents, flowProducers }
+}
+
+/** What the builder settles on for an instance with nothing set but the fake BullMQ classes. */
+export function instanceSettings(given: Partial<InstanceSettings> = {}): InstanceSettings {
+  return {
+    label: 'bullmq',
+    config: {},
+    flags: {},
+    classes: fakeBullMQ().classes,
+    defaultJobOptions: {},
+    defaultWorkerOptions: {},
+    queues: new Map(),
+    registrations: [],
+    around: [],
+    notRetryable: [],
+    startWorkers: true,
+    drainTimeout: 20 * Second,
+    ...given,
+  }
 }

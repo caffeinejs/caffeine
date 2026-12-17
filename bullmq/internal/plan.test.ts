@@ -1,7 +1,8 @@
-import { CaffeineIoC, Lifetime, Scopes } from '@caffeinejs/di'
+import type { Telemetry } from 'bullmq'
 import { describe, expect, it } from 'vitest'
 
-import type { JobProcessor } from '../config.js'
+import { instanceSettings } from '../bullmq.testkit.js'
+import type { JobProcessor, QueueSettings } from '../config.js'
 import { job, queue, type JobOf, type QueueRef } from '../contract.js'
 import {
   JobHandler,
@@ -12,17 +13,34 @@ import {
   QueueProcessor,
 } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
-import { planQueueEvents, planWorkers, queuesOfClasses, type WorkerRegistration } from './plan.js'
+import { InstancePlan, type InstanceSettings, type WorkerRegistration } from './plan.js'
 
-// Every container here holds every class this file has decorated so far. A queue of its own keeps each test apart.
-async function container(): Promise<CaffeineIoC> {
-  const ioc = new CaffeineIoC()
-  await ioc.init()
-  return ioc
+const connection = { host: 'redis.example.com' }
+
+interface Given extends Partial<InstanceSettings> {
+  processors?: Function[]
+  listeners?: Function[]
 }
 
-async function plan(queues: QueueRef[], registrations: WorkerRegistration[] = [], config: object = {}) {
-  return planWorkers(await container(), new Set(queues), registrations, config)
+// The classes stand for what the container would hand over: the plan reads their decorators, never builds them.
+function planOf({ processors = [], listeners = [], ...settings }: Given = {}): InstancePlan {
+  const sources = (types: Function[]) => types.map(type => ({ type, provider: { get: () => ({}) } }))
+
+  return new InstancePlan(instanceSettings(settings), connection, sources(processors), sources(listeners))
+}
+
+function queuesOf(...refs: QueueRef[]): Map<QueueRef, QueueSettings> {
+  return new Map(refs.map(ref => [ref, {}]))
+}
+
+function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+  } catch (error) {
+    return error
+  }
+
+  return undefined
 }
 
 function emails() {
@@ -31,8 +49,8 @@ function emails() {
 
 const noop: JobProcessor = async () => undefined
 
-describe('planWorkers', () => {
-  it('maps each job, error and event to the method that takes it', async () => {
+describe('the worker of each queue', () => {
+  it('maps each job, error and event to the method that takes it', () => {
     const Emails = emails()
     class ErrBounced extends Error {}
     class ErrThrottled extends Error {}
@@ -56,9 +74,8 @@ describe('planWorkers', () => {
       @OnWorkerEvent('completed')
       onCompleted(): void {}
     }
-    void EmailProcessor
 
-    const worker = (await plan([Emails])).get(Emails)!
+    const worker = planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] }).queues.get(Emails)!.worker!
 
     expect(worker).toMatchObject({ queue: Emails, owner: 'EmailProcessor', settings: { concurrency: 5 } })
     expect(worker.notRetryable).toEqual([ErrBounced])
@@ -79,7 +96,7 @@ describe('planWorkers', () => {
     })
   })
 
-  it('leaves a class of a queue this instance does not register to another instance', async () => {
+  it('leaves a class of a queue this instance does not register to another instance', () => {
     const Emails = emails()
     const Media = queue('media', { resize: job() })
 
@@ -88,13 +105,16 @@ describe('planWorkers', () => {
       @JobHandler(Media.jobs.resize)
       resize(): void {}
     }
-    void MediaProcessor
 
-    expect((await plan([Emails])).size).toBe(0)
-    expect((await plan([Emails, Media])).get(Media)!.owner).toBe('MediaProcessor')
+    const own = planOf({ queues: queuesOf(Emails), processors: [MediaProcessor] })
+    expect(own.queues.get(Emails)!.worker).toBeUndefined()
+    expect(own.queues.has(Media)).toBe(false)
+    expect(
+      planOf({ queues: queuesOf(Emails, Media), processors: [MediaProcessor] }).queues.get(Media)!.worker!.owner,
+    ).toBe('MediaProcessor')
   })
 
-  it('takes the handlers a processor inherits, the nearest declaration of a method first', async () => {
+  it('takes the handlers a processor inherits, the nearest declaration of a method first', () => {
     const Emails = emails()
 
     class Base {
@@ -114,9 +134,10 @@ describe('planWorkers', () => {
         return 2
       }
     }
-    void EmailProcessor
 
-    expect((await plan([Emails])).get(Emails)!.work).toMatchObject({
+    expect(
+      planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] }).queues.get(Emails)!.worker!.work,
+    ).toMatchObject({
       handlers: new Map([
         ['digest', 'digest'],
         ['welcome', 'welcome'],
@@ -124,7 +145,7 @@ describe('planWorkers', () => {
     })
   })
 
-  it('writes the worker options from the application configuration', async () => {
+  it('writes the worker options from the application configuration', () => {
     const Emails = queue('emails', { welcome: job() })
     const config = { emails: { concurrency: 7 } }
     let seen: unknown
@@ -139,13 +160,32 @@ describe('planWorkers', () => {
       @JobHandler(Emails.jobs.welcome)
       welcome(): void {}
     }
-    void EmailProcessor
 
-    expect((await plan([Emails], [], config)).get(Emails)!.settings).toEqual({ concurrency: 7 })
+    const plan = planOf({ queues: queuesOf(Emails), processors: [EmailProcessor], config })
+
+    expect(plan.workerOptions(Emails)).toEqual({ connection, concurrency: 7, settings: {}, autorun: false })
     expect(seen).toBe(config)
   })
 
-  it('keeps what a worker function threw as the cause', async () => {
+  it('runs a worker function only for the instance that registers its queue, so once per application', () => {
+    const Emails = queue('emails', { welcome: job() })
+    const Media = queue('media', { resize: job() })
+    let runs = 0
+
+    @QueueProcessor(Emails, { worker: () => void runs++ })
+    class EmailProcessor {
+      @JobHandler(Emails.jobs.welcome)
+      welcome(): void {}
+    }
+
+    planOf({ queues: queuesOf(Media), processors: [EmailProcessor] })
+    expect(runs).toBe(0)
+
+    planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] })
+    expect(runs).toBe(1)
+  })
+
+  it('keeps what a worker function threw as the cause', () => {
     const Emails = queue('emails', { welcome: job() })
     const failure = new TypeError('no such key')
 
@@ -158,32 +198,14 @@ describe('planWorkers', () => {
       @JobHandler(Emails.jobs.welcome)
       welcome(): void {}
     }
-    void EmailProcessor
 
-    const error = await plan([Emails]).catch((thrown: unknown) => thrown)
+    const error = thrownBy(() => planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] }))
 
     expect(error).toBeInstanceOf(ErrBullMQConfiguration)
     expect((error as Error).cause).toBe(failure)
   })
 
-  it.each([
-    ['request-scoped processor: a job has no HTTP request', Scopes.REQUEST],
-    ['refreshable processor: a refresh would destroy it under a running job', Scopes.REFRESH],
-  ])('refuses a %s', async (_why, scope) => {
-    const Emails = queue('emails', { welcome: job() })
-
-    @QueueProcessor(Emails)
-    @Lifetime(scope)
-    class EmailProcessor {
-      @JobHandler(Emails.jobs.welcome)
-      welcome(): void {}
-    }
-    void EmailProcessor
-
-    await expect(plan([Emails])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
-  })
-
-  it('refuses a second processor of a queue, which would take the jobs of the first', async () => {
+  it('refuses a second processor of a queue, which would take the jobs of the first', () => {
     const Emails = queue('emails', { welcome: job() })
     const work = { kind: 'functions' as const, handlers: new Map([['welcome', noop]]) }
     const registration = { queue: Emails, work, settings: {} }
@@ -193,17 +215,20 @@ describe('planWorkers', () => {
       @JobHandler(Emails.jobs.welcome)
       welcome(): void {}
     }
-    void First
 
-    await expect(plan([Emails], [registration])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Emails), processors: [First], registrations: [registration] })).toThrow(
+      ErrBullMQConfiguration,
+    )
 
     const Others = queue('others', { welcome: job() })
     const other = { ...registration, queue: Others }
-    await expect(plan([Others], [other])).resolves.toHaveProperty('size', 1)
-    await expect(plan([Others], [other, other])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(planOf({ queues: queuesOf(Others), registrations: [other] }).queues.get(Others)!.worker!.owner).toBe(
+      'b.worker(...)',
+    )
+    expect(() => planOf({ queues: queuesOf(Others), registrations: [other, other] })).toThrow(ErrBullMQConfiguration)
   })
 
-  it('refuses a contract job nobody handles', async () => {
+  it('refuses a contract job nobody handles', () => {
     const Emails = emails()
 
     @QueueProcessor(Emails)
@@ -211,16 +236,17 @@ describe('planWorkers', () => {
       @JobHandler(Emails.jobs.welcome)
       welcome(): void {}
     }
-    void EmailProcessor
 
-    await expect(plan([Emails])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] })).toThrow(ErrBullMQConfiguration)
 
     const Others = emails()
     const work = { kind: 'functions' as const, handlers: new Map([['welcome', noop]]) }
-    await expect(plan([Others], [{ queue: Others, work, settings: {} }])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Others), registrations: [{ queue: Others, work, settings: {} }] })).toThrow(
+      ErrBullMQConfiguration,
+    )
   })
 
-  it('refuses a handler of another contract, even one of the same name', async () => {
+  it('refuses a handler of another contract, even one of the same name', () => {
     const Emails = queue('emails', { welcome: job() })
     const Copy = queue('emails', { welcome: job() })
 
@@ -229,12 +255,11 @@ describe('planWorkers', () => {
       @JobHandler(Copy.jobs.welcome)
       welcome(): void {}
     }
-    void EmailProcessor
 
-    await expect(plan([Emails])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] })).toThrow(ErrBullMQConfiguration)
   })
 
-  it('refuses two handlers of one job', async () => {
+  it('refuses two handlers of one job', () => {
     const Emails = queue('emails', { welcome: job() })
 
     @QueueProcessor(Emails)
@@ -245,12 +270,11 @@ describe('planWorkers', () => {
       @JobHandler(Emails.jobs.welcome)
       again(): void {}
     }
-    void EmailProcessor
 
-    await expect(plan([Emails])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] })).toThrow(ErrBullMQConfiguration)
   })
 
-  it('refuses two error methods of one error class', async () => {
+  it('refuses two error methods of one error class', () => {
     const Emails = queue('emails', { welcome: job() })
 
     @QueueProcessor(Emails)
@@ -264,14 +288,13 @@ describe('planWorkers', () => {
       @OnJobError(RangeError)
       two(): void {}
     }
-    void EmailProcessor
 
-    await expect(plan([Emails])).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+    expect(() => planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] })).toThrow(ErrBullMQConfiguration)
   })
 })
 
-describe('planQueueEvents', () => {
-  it('plans every class of a registered queue, and only those', async () => {
+describe('the listeners of each queue', () => {
+  it('plans every class of a registered queue, and only those', () => {
     const Emails = queue('emails', { welcome: job() })
     const Media = queue('media', { resize: job() })
 
@@ -292,49 +315,130 @@ describe('planQueueEvents', () => {
       @OnQueueEvent('failed')
       onFailed(): void {}
     }
-    void [Audit, Metrics, Elsewhere]
 
-    const plans = planQueueEvents(await container(), new Set([Emails]))
+    const plan = planOf({ queues: queuesOf(Emails), listeners: [Audit, Metrics, Elsewhere] })
 
-    expect([...plans.keys()]).toEqual([Emails])
-    expect(plans.get(Emails)!.map(({ events }) => events)).toEqual([
+    expect([...plan.queues.keys()]).toEqual([Emails])
+    expect(plan.queues.get(Emails)!.listeners.map(({ events }) => events)).toEqual([
       new Map([['onCompleted', 'completed']]),
       new Map([['onFailed', 'failed']]),
     ])
   })
-
-  it('refuses a request-scoped class', async () => {
-    const Emails = queue('emails', { welcome: job() })
-
-    @QueueEventsHandler(Emails)
-    @Lifetime(Scopes.REQUEST)
-    class Audit {
-      @OnQueueEvent('completed')
-      onCompleted(): void {}
-    }
-    void Audit
-
-    const ioc = await container()
-
-    expect(() => planQueueEvents(ioc, new Set([Emails]))).toThrow(ErrBullMQConfiguration)
-  })
 })
 
-describe('queuesOfClasses', () => {
-  it('names every class with a queue, whichever instance registers it', async () => {
-    const Emails = queue('emails', { welcome: job() })
-    const Media = queue('media', { resize: job() })
+describe('what each BullMQ object is constructed with', () => {
+  const Emails = queue('emails', { welcome: job() })
+  const Media = queue('media', { resize: job() })
+  const telemetry = {} as Telemetry
 
-    @QueueProcessor(Emails)
-    class EmailProcessor {}
+  // A worker declared with `b.worker(...)`, which every job of the queue needs a handler for.
+  function declared(ref: QueueRef, settings: WorkerRegistration['settings'] = {}): WorkerRegistration {
+    const handlers = new Map(Object.keys(ref.jobs).map(name => [name, noop]))
+    return { queue: ref, work: { kind: 'functions', handlers }, settings }
+  }
 
-    @QueueEventsHandler(Media)
-    class MediaEvents {}
-    void [EmailProcessor, MediaEvents]
+  it('is the connection alone when nothing else is set, so every BullMQ default holds', () => {
+    const plan = planOf({ queues: queuesOf(Emails), registrations: [declared(Emails)] })
 
-    const found = queuesOfClasses(await container())
+    const options = {
+      queue: plan.queueOptions(Emails),
+      worker: plan.workerOptions(Emails),
+      events: plan.eventsOptions(Emails),
+      flow: plan.flowProducerOptions(),
+    }
 
-    expect(found).toContainEqual({ owner: 'EmailProcessor', queue: Emails })
-    expect(found).toContainEqual({ owner: 'MediaEvents', queue: Media })
+    expect(options.queue).toEqual({ connection, defaultJobOptions: {} })
+    expect(options.worker).toEqual({ connection, settings: {}, autorun: false })
+    expect(options.events).toEqual({ connection, autorun: false })
+    expect(options.flow).toEqual({ connection })
+    for (const opts of Object.values(options)) {
+      expect(Object.values(opts)).not.toContain(undefined)
+      expect(opts.connection).toBe(connection)
+    }
+  })
+
+  it('carries the prefix, the telemetry and the connection flags to every object that takes them', () => {
+    const plan = planOf({
+      prefix: 'staging',
+      telemetry,
+      flags: { skipVersionCheck: true },
+      queues: queuesOf(Emails),
+      registrations: [declared(Emails)],
+    })
+
+    for (const opts of [plan.queueOptions(Emails), plan.workerOptions(Emails), plan.flowProducerOptions()]) {
+      expect(opts).toMatchObject({ prefix: 'staging', telemetry, skipVersionCheck: true })
+    }
+    expect(plan.eventsOptions(Emails)).toEqual({
+      connection,
+      prefix: 'staging',
+      skipVersionCheck: true,
+      autorun: false,
+    })
+  })
+
+  it('lets a queue, its events and its worker set their own connection flags', () => {
+    const own = { skipVersionCheck: false }
+    const plan = planOf({
+      flags: { skipVersionCheck: true, skipWaitingForReady: true },
+      queues: new Map([[Emails, { ...own, queueEvents: own }]]),
+      registrations: [declared(Emails, own)],
+    })
+
+    for (const opts of [plan.queueOptions(Emails), plan.workerOptions(Emails), plan.eventsOptions(Emails)]) {
+      expect(opts).toMatchObject({ skipVersionCheck: false, skipWaitingForReady: true })
+    }
+  })
+
+  it('merges the job options key by key, the queue over the instance, and ignores undefined', () => {
+    const settings: QueueSettings = {
+      streams: { events: { maxLen: 10 } },
+      defaultJobOptions: { attempts: 5, delay: undefined },
+      queueEvents: { lastEventId: '0' },
+    }
+    const plan = planOf({
+      defaultJobOptions: { attempts: 3, delay: 100, removeOnComplete: true },
+      queues: new Map([[Emails, settings]]),
+    })
+
+    expect(plan.queueOptions(Emails)).toEqual({
+      connection,
+      streams: { events: { maxLen: 10 } },
+      defaultJobOptions: { attempts: 5, delay: 100, removeOnComplete: true },
+    })
+  })
+
+  it('merges the worker options key by key, the processor over the instance, and ignores undefined', () => {
+    const plan = planOf({
+      defaultWorkerOptions: { concurrency: 2, lockDuration: 60_000, maxStalledCount: 3 },
+      queues: queuesOf(Emails),
+      registrations: [declared(Emails, { concurrency: 10, lockDuration: undefined })],
+    })
+
+    expect(plan.workerOptions(Emails)).toEqual({
+      connection,
+      concurrency: 10,
+      lockDuration: 60_000,
+      maxStalledCount: 3,
+      settings: {},
+      autorun: false,
+    })
+  })
+
+  it('hands a worker the repeat strategy of its queue, which schedules every run but the first', () => {
+    const repeatStrategy = async () => 1
+    const instance = async () => 2
+    const backoffStrategy = () => 3
+    const plan = planOf({
+      defaultWorkerOptions: { settings: { repeatStrategy: instance, backoffStrategy } },
+      queues: new Map<QueueRef, QueueSettings>([
+        [Emails, { settings: { repeatStrategy } }],
+        [Media, { settings: { repeatStrategy } }],
+      ]),
+      registrations: [declared(Emails), declared(Media, { settings: { repeatStrategy: instance } })],
+    })
+
+    expect(plan.workerOptions(Emails).settings).toEqual({ repeatStrategy, backoffStrategy })
+    expect(plan.workerOptions(Media).settings).toEqual({ repeatStrategy: instance, backoffStrategy })
   })
 })

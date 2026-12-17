@@ -11,7 +11,7 @@ function setup(method: (...args: any[]) => unknown) {
   const instance: Instance = { onCompleted: method }
   const subscription = subscribe(
     worker as never,
-    [{ target: { provider: { get: () => instance } }, events: new Map([['onCompleted', 'completed']]) }],
+    [{ target: { type: Object, provider: { get: () => instance } }, events: new Map([['onCompleted', 'completed']]) }],
     log,
   )
 

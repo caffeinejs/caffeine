@@ -7,7 +7,7 @@ import {
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { type Logger, logToken, newNoopLogger } from '@caffeinejs/application/logger'
-import { $i, type ContainerOps, type Ctor, type InjectionToken, isValidKey, Scopes, token } from '@caffeinejs/di'
+import { type Ctor, type InjectionToken, isValidKey, type NamedToken, reflect, Scopes, token } from '@caffeinejs/di'
 import { type Duration, formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 import { type DefaultJobOptions, FlowProducer, Queue, QueueEvents, type Telemetry, Worker } from 'bullmq'
@@ -26,13 +26,13 @@ import type { JobDefinitions, JobHandlers, QueueRef } from './contract.js'
 import { ErrBullMQConfiguration } from './errors.js'
 import { BullMQHealthIndicator } from './health.js'
 import {
+  $classSources,
   BullMQRuntime,
-  planQueueEvents,
-  planWorkers,
-  queuesOfClasses,
+  InstancePlan,
+  type InstanceSettings,
   type WorkerRegistration,
 } from './internal/index.js'
-import { DEFAULT_INSTANCE, kRuntime } from './symbols.js'
+import { DEFAULT_INSTANCE, kProcessor, kQueueEvents, kRuntime } from './symbols.js'
 import { $flowProducer, $queue, $worker } from './tokens.js'
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
@@ -46,6 +46,7 @@ const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
  */
 export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #name: string
+  readonly #runtime: NamedToken<BullMQRuntime>
   readonly #queues = new Map<QueueRef, QueueSettings>()
   readonly #registrations: WorkerRegistration[] = []
   readonly #around: JobWrapper[] = []
@@ -66,6 +67,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   constructor(name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
     super(configure)
     this.#name = name
+    this.#runtime = token<BullMQRuntime>(Symbol(`@caffeinejs/bullmq:runtime:${name}`))
   }
 
   get [kFeatureName](): string {
@@ -251,33 +253,54 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
       }
     }
 
-    const key = token<BullMQRuntime>(Symbol(`@caffeinejs/bullmq:runtime:${this.#name}`))
+    const label = this[kFeatureName]
+    const settings: InstanceSettings = {
+      label,
+      config,
+      flags: this.#flags,
+      prefix: this.#prefix ?? this.#config.prefix,
+      telemetry: this.#telemetry,
+      classes: this.#classes,
+      defaultJobOptions: this.#defaultJobOptions,
+      defaultWorkerOptions: this.#defaultWorkerOptions,
+      queues: this.#queues,
+      registrations: this.#registrations,
+      around: this.#around,
+      notRetryable: this.#notRetryable,
+      startWorkers: this.#workers ?? this.#config.workers ?? true,
+      drainTimeout,
+    }
+    const logger = this.#logger
+    const kSettings = token<InstanceSettings>(Symbol(`@caffeinejs/bullmq:settings:${this.#name}`))
+    const kLog = token<Logger>(Symbol(`@caffeinejs/bullmq:logger:${this.#name}`))
+    const kPlan = token<InstancePlan>(Symbol(`@caffeinejs/bullmq:plan:${this.#name}`))
 
     // Every binding here names its scope: each is one per instance, whatever the container's default scope.
-    container.bind(key, t =>
+    container.bind(kSettings, t => t.toValue(settings).lifetime(Scopes.SINGLETON))
+    let connectionKey: InjectionToken<BullMQConnection>
+    // A connection is always an object; a key is a class or a branded string or symbol.
+    if (isValidKey<BullMQConnection>(connection)) {
+      connectionKey = connection
+    } else {
+      connectionKey = Symbol(`@caffeinejs/bullmq:connection:${this.#name}`) as NamedToken<BullMQConnection>
+      container.bind(connectionKey, t => t.toValue(connection).lifetime(Scopes.SINGLETON))
+    }
+    // Resolved at `init()`, so it reads the logger `.logger(...)` on the application settled on during `bootstrap()`
+    // rather than the one it started with.
+    container.bind(kLog, t =>
+      (logger === undefined
+        ? t.toFunction(app => app.child({ name: label }), [logToken()])
+        : t.toValue(logger || newNoopLogger())
+      ).lifetime(Scopes.SINGLETON),
+    )
+    container.bind(kPlan, t =>
       t
-        .toFactory(({ container: ops }) => {
-          const queues = new Set(this.#queues.keys())
-
-          return new BullMQRuntime({
-            name: this.#name,
-            connection: resolveConnection(connection, ops, this[kFeatureName]),
-            flags: this.#flags,
-            prefix: this.#prefix ?? this.#config.prefix,
-            telemetry: this.#telemetry,
-            classes: this.#classes,
-            defaultJobOptions: this.#defaultJobOptions,
-            defaultWorkerOptions: this.#defaultWorkerOptions,
-            queues: this.#queues,
-            workers: planWorkers(ops, queues, this.#registrations, config),
-            queueEvents: planQueueEvents(ops, queues),
-            around: this.#around,
-            notRetryable: this.#notRetryable,
-            startWorkers: this.#workers ?? this.#config.workers ?? true,
-            drainTimeout,
-            log: resolveLogger(this.#logger, ops, this[kFeatureName]),
-          })
-        })
+        .toClass(InstancePlan, [kSettings, connectionKey, $classSources(kProcessor), $classSources(kQueueEvents)])
+        .lifetime(Scopes.SINGLETON),
+    )
+    container.bind(this.#runtime, t =>
+      t
+        .toClass(BullMQRuntime, [kSettings, kPlan, kLog])
         .names(kRuntime)
         .lifetime(Scopes.SINGLETON)
         .preDestroy(runtime => runtime.stop()),
@@ -287,21 +310,21 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     for (const queue of this.#queues.keys()) {
       container.bind($queue(queue), t =>
         t
-          .toFunction(runtime => runtime.createQueue(queue) as never, [key])
+          .toFunction(runtime => runtime.createQueue(queue) as never, [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy()
           .preDestroy(bound => bound.close()),
       )
       container.bind($worker(queue), t =>
         t
-          .toFunction(runtime => runtime.worker(queue), [key])
+          .toFunction(runtime => runtime.worker(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy(),
       )
     }
     container.bind($flowProducer(this.#name), t =>
       t
-        .toFunction(runtime => runtime.createFlowProducer(), [key])
+        .toFunction(runtime => runtime.createFlowProducer(), [this.#runtime])
         .lifetime(Scopes.SINGLETON)
         .lazy()
         .preDestroy(producer => producer.close()),
@@ -310,7 +333,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#health) {
       container.bind(token<BullMQHealthIndicator>(Symbol(`@caffeinejs/bullmq:health:${this.#name}`)), t =>
         t
-          .toClass(BullMQHealthIndicator, [key, $i.just(this[kFeatureName])])
+          .toClass(BullMQHealthIndicator, [this.#runtime, kSettings])
           .lifetime(Scopes.SINGLETON)
           .extends(HealthIndicator),
       )
@@ -321,27 +344,27 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   protected override bootstrap({ container }: BootstrapKit<C>): void {
     const runtimes = container.getMany(kRuntime)
 
-    for (const { owner, queue } of queuesOfClasses(container)) {
-      if (!runtimes.some(runtime => runtime.registers(queue))) {
-        throw refused(
-          `Cannot use "${owner}": no BullMQ instance registers its queue "${queue.name}"`,
-          'Register the contract the class names, with .queue(...)',
-          'Or remove the class from the application',
-        )
+    for (const label of [kProcessor, kQueueEvents]) {
+      for (const { binding } of container.getBindingsByLabel(label)) {
+        const type = binding.type!
+        const { queue } = reflect.get<{ queue: QueueRef }>(type, label)!
+        if (!runtimes.some(runtime => runtime.registers(queue))) {
+          throw refused(
+            `Cannot use "${type.name}": no BullMQ instance registers its queue "${queue.name}"`,
+            'Register the contract the class names, with .queue(...)',
+            'Or remove the class from the application',
+          )
+        }
       }
     }
   }
 
   protected override onRun({ container }: BootstrapKit<C>): Promise<void> {
-    return this.#runtimeOf(container).start()
+    return container.get(this.#runtime).start()
   }
 
   protected override onStop({ container }: BootstrapKit<C>): Promise<void> {
-    return this.#runtimeOf(container).stop()
-  }
-
-  #runtimeOf(container: ContainerOps): BullMQRuntime {
-    return container.getMany(kRuntime).find(({ name }) => name === this.#name)!
+    return container.get(this.#runtime).stop()
   }
 
   #resolveDrainTimeout(): Duration {
@@ -364,36 +387,4 @@ function refused(message: string, ...solutions: string[]): ErrBullMQConfiguratio
       .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
       .build(),
   )
-}
-
-// Resolved inside the runtime factory, at `init()`, so it reads the logger `.logger(...)` on the application settled on
-// during `bootstrap()` rather than the one it started with.
-function resolveLogger(logger: Logger | false | undefined, container: ContainerOps, name: string): Logger {
-  if (logger === false) {
-    return newNoopLogger()
-  }
-
-  return logger ?? container.get(logToken()).child({ name })
-}
-
-function resolveConnection(
-  value: BullMQConnection | InjectionToken<BullMQConnection>,
-  container: ContainerOps,
-  name: string,
-): BullMQConnection {
-  // A connection is always an object; every valid key is a class, a `DeferredCtor`, or a branded string or symbol.
-  if (!isValidKey<BullMQConnection>(value)) {
-    return value
-  }
-
-  const resolved = container.getOptional(value)
-  if (resolved === undefined) {
-    throw refused(
-      `Cannot install "${name}": no binding registered for the given connection key`,
-      'Bind the client under that key',
-      'Or pass the connection itself, for example .connection({ url: "redis://localhost" })',
-    )
-  }
-
-  return resolved
 }

@@ -153,7 +153,10 @@ describe('WorkerHost', () => {
     const gate = deferred()
     const { host, worker } = setup({
       kind: 'class',
-      target: { provider: { get: () => ({ welcome: () => undefined, onCompleted: () => gate.promise }) } },
+      target: {
+        type: Object,
+        provider: { get: () => ({ welcome: () => undefined, onCompleted: () => gate.promise }) },
+      },
       handlers: new Map([['welcome', 'welcome']]),
       errors: new Map(),
       events: new Map([['onCompleted', 'completed']]),
@@ -173,7 +176,10 @@ describe('WorkerHost', () => {
     const gate = deferred()
     const { host, worker, log } = setup({
       kind: 'class',
-      target: { provider: { get: () => ({ welcome: () => undefined, onCompleted: () => gate.promise }) } },
+      target: {
+        type: Object,
+        provider: { get: () => ({ welcome: () => undefined, onCompleted: () => gate.promise }) },
+      },
       handlers: new Map([['welcome', 'welcome']]),
       errors: new Map(),
       events: new Map([['onCompleted', 'completed']]),

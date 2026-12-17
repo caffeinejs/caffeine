@@ -1,179 +1,70 @@
-import { Second } from '@caffeinejs/std/duration'
-import type { Telemetry } from 'bullmq'
 import { describe, expect, it } from 'vitest'
 
-import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents } from '../bullmq.testkit.js'
+import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents, instanceSettings } from '../bullmq.testkit.js'
 import type { BullMQClasses, QueueSettings, WorkerSettings } from '../config.js'
 import { job, queue, type QueueRef } from '../contract.js'
+import { OnQueueEvent, QueueEventsHandler } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { RecordingLogger } from '../log.testkit.js'
-import type { QueueEventsPlan, WorkerPlan } from './plan.js'
-import { BullMQRuntime, type RuntimeOptions } from './runtime.js'
+import type { ClassSource } from './instance.js'
+import { InstancePlan, type InstanceSettings, type WorkerRegistration } from './plan.js'
+import { BullMQRuntime } from './runtime.js'
 
 const Emails = queue('emails', { welcome: job() })
 const Media = queue('media', { resize: job() })
 
 const connection = { host: 'redis.example.com' }
-const telemetry = {} as Telemetry
 
-interface Given extends Partial<RuntimeOptions> {
+interface Given extends Partial<InstanceSettings> {
   bull?: FakeBullMQ
+  listeners?: ClassSource[]
 }
 
-function setup({ bull = fakeBullMQ(), ...given }: Given = {}) {
+function setup({ bull = fakeBullMQ(), listeners = [], ...given }: Given = {}) {
   const log = new RecordingLogger()
-  const runtime = new BullMQRuntime({
-    name: 'default',
-    connection,
-    flags: {},
-    classes: bull.classes,
-    defaultJobOptions: {},
-    defaultWorkerOptions: {},
-    queues: new Map([[Emails, {}]]),
-    workers: new Map(),
-    queueEvents: new Map(),
-    around: [],
-    notRetryable: [],
-    startWorkers: true,
-    drainTimeout: 20 * Second,
-    log,
-    ...given,
-  })
+  const settings = instanceSettings({ classes: bull.classes, queues: new Map([[Emails, {}]]), ...given })
+  const plan = new InstancePlan(settings, connection, [], listeners)
+  const runtime = new BullMQRuntime(settings, plan, log)
 
-  return { runtime, log, ...bull }
+  return { runtime, plan, log, ...bull }
 }
 
-function worker(ref: QueueRef, settings: WorkerSettings = {}): [QueueRef, WorkerPlan] {
+function worker(ref: QueueRef, settings: WorkerSettings = {}): WorkerRegistration {
   const handlers = new Map(Object.keys(ref.jobs).map(name => [name, async () => undefined]))
-  return [ref, { queue: ref, owner: 'test', settings, notRetryable: [], work: { kind: 'functions', handlers } }]
+  return { queue: ref, work: { kind: 'functions', handlers }, settings }
 }
 
-function listener(ref: QueueRef, onCompleted: () => unknown = () => undefined): [QueueRef, QueueEventsPlan[]] {
-  const target = { provider: { get: () => ({ onCompleted }) } }
-  return [ref, [{ queue: ref, target, events: new Map([['onCompleted', 'completed']]) }]]
+function listener(ref: QueueRef, onCompleted: () => unknown = () => undefined): ClassSource {
+  @QueueEventsHandler(ref)
+  class Handler {
+    @OnQueueEvent('completed')
+    onCompleted(): void {}
+  }
+
+  return { type: Handler, provider: { get: () => ({ onCompleted }) } }
 }
-
-describe('what each BullMQ object is constructed with', () => {
-  it('is the connection alone when nothing else is set, so every BullMQ default holds', async () => {
-    const { runtime, queues, workers, queueEvents, flowProducers } = setup({
-      workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails)]),
-    })
-
-    runtime.createQueue(Emails)
-    runtime.createFlowProducer()
-    await runtime.start()
-
-    expect(queues.map(({ name, opts }) => [name, opts])).toEqual([['emails', { connection, defaultJobOptions: {} }]])
-    expect(workers.map(({ name, opts }) => [name, opts])).toEqual([
-      ['emails', { connection, settings: {}, autorun: false }],
-    ])
-    expect(queueEvents.map(({ name, opts }) => [name, opts])).toEqual([['emails', { connection, autorun: false }]])
-    expect(flowProducers.map(({ opts }) => opts)).toEqual([{ connection }])
-    for (const { opts } of [...queues, ...workers, ...queueEvents, ...flowProducers]) {
-      expect(Object.values(opts)).not.toContain(undefined)
-      expect(opts.connection).toBe(connection)
-    }
-  })
-
-  it('carries the prefix, the telemetry and the connection flags to every object that takes them', async () => {
-    const { runtime, queues, workers, queueEvents, flowProducers } = setup({
-      prefix: 'staging',
-      telemetry,
-      flags: { skipVersionCheck: true },
-      workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails)]),
-    })
-
-    runtime.createQueue(Emails)
-    runtime.createFlowProducer()
-    await runtime.start()
-
-    for (const { opts } of [...queues, ...workers, ...flowProducers]) {
-      expect(opts).toMatchObject({ prefix: 'staging', telemetry, skipVersionCheck: true })
-    }
-    expect(queueEvents[0]!.opts).toEqual({ connection, prefix: 'staging', skipVersionCheck: true, autorun: false })
-  })
-
-  it('lets a queue, its events and its worker set their own connection flags', async () => {
-    const own = { skipVersionCheck: false }
-    const { runtime, queues, workers, queueEvents } = setup({
-      flags: { skipVersionCheck: true, skipWaitingForReady: true },
-      queues: new Map([[Emails, { ...own, queueEvents: own }]]),
-      workers: new Map([worker(Emails, own)]),
-      queueEvents: new Map([listener(Emails)]),
-    })
-
-    runtime.createQueue(Emails)
-    await runtime.start()
-
-    for (const { opts } of [...queues, ...workers, ...queueEvents]) {
-      expect(opts).toMatchObject({ skipVersionCheck: false, skipWaitingForReady: true })
-    }
-  })
-
-  it('merges the job options key by key, the queue over the instance, and ignores undefined', () => {
-    const settings: QueueSettings = {
-      streams: { events: { maxLen: 10 } },
-      defaultJobOptions: { attempts: 5, delay: undefined },
-      queueEvents: { lastEventId: '0' },
-    }
-    const { runtime, queues } = setup({
-      defaultJobOptions: { attempts: 3, delay: 100, removeOnComplete: true },
-      queues: new Map([[Emails, settings]]),
-    })
-
-    runtime.createQueue(Emails)
-
-    expect(queues[0]!.opts).toEqual({
-      connection,
-      streams: { events: { maxLen: 10 } },
-      defaultJobOptions: { attempts: 5, delay: 100, removeOnComplete: true },
-    })
-  })
-
-  it('merges the worker options key by key, the processor over the instance, and ignores undefined', () => {
-    const { runtime, workers } = setup({
-      defaultWorkerOptions: { concurrency: 2, lockDuration: 60_000, maxStalledCount: 3 },
-      workers: new Map([worker(Emails, { concurrency: 10, lockDuration: undefined })]),
-    })
-
-    runtime.worker(Emails)
-
-    expect(workers[0]!.opts).toEqual({
-      connection,
-      concurrency: 10,
-      lockDuration: 60_000,
-      maxStalledCount: 3,
-      settings: {},
-      autorun: false,
-    })
-  })
-
-  it('hands a worker the repeat strategy of its queue, which schedules every run but the first', () => {
-    const repeatStrategy = async () => 1
-    const instance = async () => 2
-    const backoffStrategy = () => 3
-    const { runtime, workers } = setup({
-      defaultWorkerOptions: { settings: { repeatStrategy: instance, backoffStrategy } },
-      queues: new Map<QueueRef, QueueSettings>([
-        [Emails, { settings: { repeatStrategy } }],
-        [Media, { settings: { repeatStrategy } }],
-      ]),
-      workers: new Map([worker(Emails), worker(Media, { settings: { repeatStrategy: instance } })]),
-    })
-
-    runtime.worker(Emails)
-    runtime.worker(Media)
-
-    expect(workers[0]!.opts.settings).toEqual({ repeatStrategy, backoffStrategy })
-    expect(workers[1]!.opts.settings).toEqual({ repeatStrategy: instance, backoffStrategy })
-  })
-})
 
 describe('objects', () => {
+  it('constructs each object with the options of its plan', async () => {
+    const { runtime, plan, queues, workers, queueEvents, flowProducers } = setup({
+      queues: new Map([[Emails, { queueEvents: { lastEventId: '0' } }]]),
+      registrations: [worker(Emails)],
+      listeners: [listener(Emails)],
+    })
+
+    runtime.createQueue(Emails)
+    runtime.createFlowProducer()
+    await runtime.start()
+
+    expect(queues.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.queueOptions(Emails)]])
+    expect(workers.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.workerOptions(Emails)]])
+    expect(queueEvents.map(({ name, opts }) => [name, opts])).toEqual([['emails', plan.eventsOptions(Emails)]])
+    expect(queueEvents[0]!.opts.lastEventId).toBe('0')
+    expect(flowProducers.map(({ opts }) => opts)).toEqual([plan.flowProducerOptions()])
+  })
+
   it('include one worker per queue, created on first use and kept, so a queue is never processed twice', () => {
-    const { runtime, workers } = setup({ workers: new Map([worker(Emails)]) })
+    const { runtime, workers } = setup({ registrations: [worker(Emails)] })
     expect(workers).toEqual([])
 
     expect(runtime.worker(Emails)).toBe(runtime.worker(Emails))
@@ -216,7 +107,7 @@ describe('start and stop', () => {
         [Emails, {}],
         [Media, {}],
       ]),
-      workers: new Map([worker(Emails), worker(Media, { autorun: false })]),
+      registrations: [worker(Emails), worker(Media, { autorun: false })],
     })
 
     await runtime.start()
@@ -230,7 +121,7 @@ describe('start and stop', () => {
   it('lets a processor run in spite of the instance default', async () => {
     const { runtime, workers } = setup({
       defaultWorkerOptions: { autorun: false },
-      workers: new Map([worker(Emails, { autorun: true })]),
+      registrations: [worker(Emails, { autorun: true })],
     })
 
     await runtime.start()
@@ -241,8 +132,8 @@ describe('start and stop', () => {
   it('listens to queue events in a process that starts no worker', async () => {
     const { runtime, workers, queueEvents } = setup({
       startWorkers: false,
-      workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails)]),
+      registrations: [worker(Emails)],
+      listeners: [listener(Emails)],
     })
 
     await runtime.start()
@@ -250,6 +141,20 @@ describe('start and stop', () => {
     expect(workers).toEqual([])
     expect(queueEvents.map(fake => fake.isRunning())).toEqual([true])
     expect(runtime.startedWorkers()).toEqual([])
+  })
+
+  it('opens no queue events for a queue nobody listens to, which would hold a connection for nothing', async () => {
+    const { runtime, queueEvents } = setup({
+      queues: new Map<QueueRef, QueueSettings>([
+        [Emails, {}],
+        [Media, {}],
+      ]),
+      listeners: [listener(Media)],
+    })
+
+    await runtime.start()
+
+    expect(queueEvents.map(({ name }) => name)).toEqual(['media'])
   })
 
   it('closes what it created when a later one cannot be, and throws the same error', async () => {
@@ -272,7 +177,7 @@ describe('start and stop', () => {
         [Emails, {}],
         [Media, {}],
       ]),
-      workers: new Map([worker(Emails), worker(Media)]),
+      registrations: [worker(Emails), worker(Media)],
     })
 
     await expect(runtime.start()).rejects.toBe(failure)
@@ -282,8 +187,8 @@ describe('start and stop', () => {
   it('stops every worker and listener once, the event methods included, and leaves the queues open', async () => {
     const gate = deferred()
     const { runtime, queues, workers, queueEvents } = setup({
-      workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails, () => gate.promise)]),
+      registrations: [worker(Emails)],
+      listeners: [listener(Emails, () => gate.promise)],
     })
     runtime.createQueue(Emails)
     await runtime.start()
@@ -301,7 +206,7 @@ describe('start and stop', () => {
   })
 
   it('closes a worker that was only run by hand', async () => {
-    const { runtime, workers } = setup({ startWorkers: false, workers: new Map([worker(Emails)]) })
+    const { runtime, workers } = setup({ startWorkers: false, registrations: [worker(Emails)] })
     void runtime.worker(Emails).run()
     await runtime.start()
     expect(workers[0]!.isRunning()).toBe(true)
@@ -319,7 +224,7 @@ describe('start and stop', () => {
       }
     }
     const classes = { ...fakeBullMQ().classes, QueueEvents: Stopping as unknown as BullMQClasses['QueueEvents'] }
-    const { runtime, log } = setup({ classes, queueEvents: new Map([listener(Emails)]) })
+    const { runtime, log } = setup({ classes, listeners: [listener(Emails)] })
 
     await runtime.start()
     await new Promise(setImmediate)
@@ -332,8 +237,8 @@ describe('start and stop', () => {
     const failure = new Error('connection lost')
     const gate = deferred()
     const { runtime, workers, queueEvents, log } = setup({
-      workers: new Map([worker(Emails)]),
-      queueEvents: new Map([listener(Emails, () => gate.promise)]),
+      registrations: [worker(Emails)],
+      listeners: [listener(Emails, () => gate.promise)],
     })
     await runtime.start()
     queueEvents[0]!.close = () => Promise.reject(failure)
@@ -354,7 +259,7 @@ describe('start and stop', () => {
     const { runtime, log } = setup({
       bull: fakeBullMQ({ closeGate: new Promise(() => undefined) }),
       drainTimeout: 1,
-      queueEvents: new Map([listener(Emails)]),
+      listeners: [listener(Emails)],
     })
     await runtime.start()
 

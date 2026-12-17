@@ -1,53 +1,12 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import type { Ctor } from '@caffeinejs/di'
-import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
-import type {
-  DefaultJobOptions,
-  FlowProducer,
-  FlowProducerOptions,
-  Queue,
-  QueueEvents,
-  QueueEventsOptions,
-  QueueOptions,
-  Telemetry,
-  Worker,
-  WorkerOptions,
-} from 'bullmq'
+import type { FlowProducer, Queue, QueueEvents, Worker } from 'bullmq'
 
-import {
-  type BullMQClasses,
-  type BullMQConnection,
-  type ConnectionFlags,
-  definedOnly,
-  type JobWrapper,
-  type QueueSettings,
-  type WorkerSettings,
-} from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { settledWithin, subscribe, type Subscription } from './events.js'
-import type { QueueEventsPlan, WorkerPlan } from './plan.js'
+import type { InstancePlan, InstanceSettings, QueuePlan } from './plan.js'
 import { WorkerHost } from './worker_host.js'
-
-export interface RuntimeOptions {
-  readonly name: string
-  readonly connection: BullMQConnection
-  readonly flags: ConnectionFlags
-  readonly prefix?: string
-  readonly telemetry?: Telemetry
-  readonly classes: BullMQClasses
-  readonly defaultJobOptions: DefaultJobOptions
-  readonly defaultWorkerOptions: WorkerSettings
-  readonly queues: ReadonlyMap<QueueRef, QueueSettings>
-  readonly workers: ReadonlyMap<QueueRef, WorkerPlan>
-  readonly queueEvents: ReadonlyMap<QueueRef, readonly QueueEventsPlan[]>
-  readonly around: readonly JobWrapper[]
-  readonly notRetryable: readonly Ctor<Error>[]
-  readonly startWorkers: boolean
-  readonly drainTimeout: Duration
-  readonly log: Logger
-}
 
 interface Listener {
   readonly queue: QueueRef
@@ -58,18 +17,20 @@ interface Listener {
 
 /** One BullMQ instance: creates its objects, starts what takes in work, and stops it. */
 export class BullMQRuntime {
-  readonly name: string
-  readonly #options: RuntimeOptions
+  readonly #settings: InstanceSettings
+  readonly #plan: InstancePlan
+  readonly #log: Logger
   readonly #hosts = new Map<QueueRef, WorkerHost>()
   readonly #listeners: Listener[] = []
 
-  constructor(options: RuntimeOptions) {
-    this.name = options.name
-    this.#options = options
+  constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger) {
+    this.#settings = settings
+    this.#plan = plan
+    this.#log = log
   }
 
   registers(queue: QueueRef): boolean {
-    return this.#options.queues.has(queue)
+    return this.#plan.queues.has(queue)
   }
 
   startedWorkers(): readonly Worker[] {
@@ -78,19 +39,16 @@ export class BullMQRuntime {
 
   /** A new queue each time. The container keeps it, and closes it. */
   createQueue(ref: QueueRef): Queue {
-    const { classes, log } = this.#options
-    const queue = new classes.Queue(ref.name, this.#queueOptions(ref)) as Queue
-    queue.on('error', err => log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
+    const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
+    queue.on('error', err => this.#log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
 
     return queue
   }
 
   /** A new flow producer each time. The container keeps it, and closes it. */
   createFlowProducer(): FlowProducer {
-    const { classes, log } = this.#options
-    const options: FlowProducerOptions = this.#baseOptions({})
-    const producer = new classes.FlowProducer(options) as FlowProducer
-    producer.on('error', err => log.error({ err }, 'The BullMQ flow producer reported an error'))
+    const producer = new this.#settings.classes.FlowProducer(this.#plan.flowProducerOptions()) as FlowProducer
+    producer.on('error', err => this.#log.error({ err }, 'The BullMQ flow producer reported an error'))
 
     return producer
   }
@@ -102,14 +60,16 @@ export class BullMQRuntime {
 
   /** Starts taking in work. It does not wait for the connection: BullMQ keeps trying until the server answers. */
   async start(): Promise<void> {
-    const { workers, queueEvents, startWorkers } = this.#options
+    const queues = [...this.#plan.queues.values()]
 
     try {
       // Everything is created before anything starts, so a wrong option on one queue takes no job from another.
-      const hosts = [...workers.values()]
-        .filter(plan => startWorkers && this.#mergedSettings(plan).autorun !== false)
-        .map(plan => this.#host(plan.queue))
-      const listeners = [...queueEvents].map(([queue, plans]) => this.#listen(queue, plans))
+      const hosts = queues
+        .filter(
+          ({ worker }) => this.#settings.startWorkers && worker !== undefined && worker.settings.autorun !== false,
+        )
+        .map(({ ref }) => this.#host(ref))
+      const listeners = queues.filter(({ listeners }) => listeners.length > 0).map(queue => this.#listen(queue))
 
       hosts.forEach(host => host.start())
       listeners.forEach(listener => this.#run(listener))
@@ -130,8 +90,8 @@ export class BullMQRuntime {
   #host(queue: QueueRef): WorkerHost {
     let host = this.#hosts.get(queue)
     if (host === undefined) {
-      const { workers, classes, around, notRetryable, drainTimeout, log } = this.#options
-      const plan = workers.get(queue)
+      const { classes, around, notRetryable, drainTimeout } = this.#settings
+      const plan = this.#plan.queues.get(queue)?.worker
       if (plan === undefined) {
         throw new ErrBullMQConfiguration(
           errMessage(`Cannot get the worker of queue "${queue.name}": nothing processes the queue`)
@@ -146,11 +106,11 @@ export class BullMQRuntime {
 
       host = new WorkerHost({
         plan,
-        create: processor => new classes.Worker(queue.name, processor, this.#workerOptions(plan)) as Worker,
+        create: processor => new classes.Worker(queue.name, processor, this.#plan.workerOptions(queue)) as Worker,
         around,
         notRetryable,
         drainTimeout,
-        log,
+        log: this.#log,
       })
       this.#hosts.set(queue, host)
     }
@@ -158,12 +118,9 @@ export class BullMQRuntime {
     return host
   }
 
-  #listen(queue: QueueRef, plans: readonly QueueEventsPlan[]): Listener {
-    const { classes, queues, log } = this.#options
-    const { telemetry: _, ...base } = this.#baseOptions(queues.get(queue)?.queueEvents)
-    const options: QueueEventsOptions = { ...base, autorun: false }
-    const events = new classes.QueueEvents(queue.name, options) as QueueEvents
-    const listener = { queue, events, subscription: subscribe(events, plans, log) }
+  #listen({ ref, listeners }: QueuePlan): Listener {
+    const events = new this.#settings.classes.QueueEvents(ref.name, this.#plan.eventsOptions(ref)) as QueueEvents
+    const listener = { queue: ref, events, subscription: subscribe(events, listeners, this.#log) }
     this.#listeners.push(listener)
 
     return listener
@@ -171,13 +128,12 @@ export class BullMQRuntime {
 
   #run({ queue, events }: Listener): void {
     // Resolves only once the listener closes, so nothing waits for it.
-    events
-      .run()
-      .catch((err: unknown) => this.#options.log.error({ err, queue: queue.name }, 'BullMQ queue events stopped'))
+    events.run().catch((err: unknown) => this.#log.error({ err, queue: queue.name }, 'BullMQ queue events stopped'))
   }
 
   async #close({ queue, events, subscription }: Listener): Promise<void> {
-    const { drainTimeout, log } = this.#options
+    const { drainTimeout } = this.#settings
+    const log = this.#log
     const closed = events
       .close()
       .catch((err: unknown) => log.error({ err, queue: queue.name }, 'Cannot close the BullMQ queue events'))
@@ -185,47 +141,6 @@ export class BullMQRuntime {
 
     if (!(await settledWithin(closed, drainTimeout))) {
       log.warn({ queue: queue.name, drainTimeoutMs: drainTimeout }, 'Cannot close the BullMQ queue events in time')
-    }
-  }
-
-  // The connection's flags come first, so a queue or a worker may set its own. What the instance decides comes last.
-  #baseOptions<T extends object>(own: T | undefined) {
-    const { connection, flags, prefix, telemetry } = this.#options
-
-    return {
-      ...definedOnly(flags),
-      ...definedOnly(own),
-      connection: connection as QueueOptions['connection'],
-      ...definedOnly({ prefix, telemetry }),
-    }
-  }
-
-  #queueOptions(ref: QueueRef): QueueOptions {
-    const { queueEvents: _, defaultJobOptions, ...own } = this.#options.queues.get(ref)!
-
-    return {
-      ...this.#baseOptions(own),
-      defaultJobOptions: { ...definedOnly(this.#options.defaultJobOptions), ...definedOnly(defaultJobOptions) },
-    }
-  }
-
-  #workerOptions(plan: WorkerPlan): WorkerOptions {
-    return { ...this.#baseOptions(this.#mergedSettings(plan)), autorun: false }
-  }
-
-  #mergedSettings({ queue, settings }: WorkerPlan): WorkerSettings {
-    const { defaultWorkerOptions, queues } = this.#options
-
-    return {
-      ...definedOnly(defaultWorkerOptions),
-      ...definedOnly(settings),
-      // A worker schedules the next run of a job scheduler itself, with its own `repeatStrategy`: the queue's must
-      // reach it, or the first run follows one schedule and the rest another.
-      settings: {
-        ...definedOnly(defaultWorkerOptions.settings),
-        ...definedOnly(queues.get(queue)?.settings),
-        ...definedOnly(settings.settings),
-      },
     }
   }
 }

@@ -1,5 +1,5 @@
 import { createApplication } from '@caffeinejs/application'
-import { $i, Injectable, Profile, token } from '@caffeinejs/di'
+import { $i, ErrNoResolutionForKey, ErrScopeMismatch, Injectable, Profile, Scopes, token } from '@caffeinejs/di'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { FlowProducer, Queue, type Telemetry, WaitingError, Worker } from 'bullmq'
 import type { Redis } from 'ioredis'
@@ -43,7 +43,6 @@ describe('a wrong setting fails start-up', () => {
     ['no connection at all', b => b.queue(Emails)],
     ['an empty connection block', b => b.config({ connection: {} })],
     ['a connection block that names no server', b => b.config({ connection: { password: 'secret', tls: true } })],
-    ['a connection key nothing is bound to', b => b.connection(token<Redis>(Symbol('missing')))],
     ['a queue registered twice', b => b.connection(connection).queue(Emails).queue(Emails)],
     ['two contracts of one name', b => b.connection(connection).queue(Emails).queue(Copy)],
     ['a worker of a queue not registered here', b => b.connection(connection).worker(Emails, { welcome: () => {} })],
@@ -105,6 +104,42 @@ describe('connection', () => {
 
     expect(queues[0]!.opts.connection).toBe(client)
     expect(queues[0]!.opts.skipVersionCheck).toBe(true)
+    await app.close()
+  })
+
+  it.each([
+    ['transient', Scopes.TRANSIENT],
+    ['refreshable', Scopes.REFRESH],
+  ])('refuses a %s client, which the instance would keep for good', async (_scope, scope) => {
+    const kRedis = token<Redis>(Symbol('redis'))
+    const error = await refusal((b, { container }) => {
+      container.bind(kRedis, t => t.toFunction(() => ({}) as Redis).lifetime(scope))
+      b.connection(kRedis).queue(Emails)
+    })
+
+    expect(error).toBeInstanceOf(ErrScopeMismatch)
+    expect((error as ErrScopeMismatch).code).toBe('ERR_SCOPE_MISMATCH')
+  })
+
+  it("fails start-up with the container's own error when nothing is bound to its key", async () => {
+    const error = await refusal(b => b.connection(token<Redis>(Symbol('missing'))))
+
+    expect(error).toBeInstanceOf(ErrNoResolutionForKey)
+  })
+
+  it('may be a client bound to an async factory, wherever it is bound', async () => {
+    const client = {} as Redis
+    const kRedis = token<Redis>(Symbol('redis'))
+    const kWarmed = token<{ queue: unknown }>(Symbol('warmed'))
+    const { app, queues } = await boot((b, { container }) => {
+      // The component that needs the queue while the container starts comes before the client the queue needs.
+      container.bind(kWarmed, t => t.toAsyncFactory(async emails => ({ queue: emails }), [$queue(Emails)]))
+      container.bind(kRedis, t => t.toAsyncFactory(async () => client))
+      b.connection(kRedis).queue(Emails)
+    })
+
+    expect(app.container.get(kWarmed).queue).toBe(queues[0])
+    expect(queues[0]!.opts.connection).toBe(client)
     await app.close()
   })
 })

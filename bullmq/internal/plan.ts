@@ -1,20 +1,39 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
-import { type Binding, type ContainerOps, type Ctor, reflect, Scopes } from '@caffeinejs/di'
+import { type Ctor, reflect } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
-import type { QueueEventsListener, WorkerListener } from 'bullmq'
+import type {
+  DefaultJobOptions,
+  FlowProducerOptions,
+  QueueEventsListener,
+  QueueEventsOptions,
+  QueueOptions,
+  Telemetry,
+  WorkerListener,
+  WorkerOptions,
+} from 'bullmq'
 
-import type { JobProcessor, WorkerSettings } from '../config.js'
+import {
+  type BullMQClasses,
+  type BullMQConnection,
+  type ConnectionFlags,
+  definedOnly,
+  type JobProcessor,
+  type JobWrapper,
+  type QueueSettings,
+  type WorkerSettings,
+} from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { JobHandler, OnJobError, OnQueueEvent, OnWorkerEvent, type QueueProcessorOptions } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { kProcessor, kQueueEvents } from '../symbols.js'
-import type { ClassTarget, Instance } from './instance.js'
+import type { ClassSource } from './instance.js'
 
 type Method = string | symbol
 
 export interface ClassWork {
   readonly kind: 'class'
-  readonly target: ClassTarget
+  readonly target: ClassSource
   readonly handlers: ReadonlyMap<string, Method>
   readonly errors: ReadonlyMap<Function, Method>
   readonly events: ReadonlyMap<Method, keyof WorkerListener>
@@ -41,7 +60,7 @@ export interface WorkerPlan {
 
 export interface QueueEventsPlan {
   readonly queue: QueueRef
-  readonly target: ClassTarget
+  readonly target: ClassSource
   readonly events: ReadonlyMap<Method, keyof QueueEventsListener>
 }
 
@@ -52,18 +71,94 @@ export interface WorkerRegistration {
   readonly settings: WorkerSettings
 }
 
-interface LabelledClass<T> {
-  readonly type: Function
-  readonly binding: Binding
-  readonly options: T & { readonly queue: QueueRef }
+/** What the builder settled on for one instance. */
+export interface InstanceSettings {
+  readonly label: string
+  readonly config: ConfigSnapshot<unknown>
+  readonly flags: ConnectionFlags
+  readonly prefix?: string
+  readonly telemetry?: Telemetry
+  readonly classes: BullMQClasses
+  readonly defaultJobOptions: DefaultJobOptions
+  readonly defaultWorkerOptions: WorkerSettings
+  readonly queues: ReadonlyMap<QueueRef, QueueSettings>
+  readonly registrations: readonly WorkerRegistration[]
+  readonly around: readonly JobWrapper[]
+  readonly notRetryable: readonly Ctor<Error>[]
+  readonly startWorkers: boolean
+  readonly drainTimeout: Duration
 }
 
-/** Plans the one worker each of `queues` may have. A class of another instance's queue is left to that instance. */
-export function planWorkers(
-  container: ContainerOps,
-  queues: ReadonlySet<QueueRef>,
-  registrations: readonly WorkerRegistration[],
-  config: ConfigSnapshot<unknown>,
+export interface QueuePlan {
+  readonly ref: QueueRef
+  readonly worker?: WorkerPlan
+  readonly listeners: readonly QueueEventsPlan[]
+}
+
+export class InstancePlan {
+  readonly queues: ReadonlyMap<QueueRef, QueuePlan>
+  readonly #settings: InstanceSettings
+  readonly #connection: BullMQConnection
+
+  constructor(
+    settings: InstanceSettings,
+    connection: BullMQConnection,
+    processors: readonly ClassSource[],
+    listeners: readonly ClassSource[],
+  ) {
+    this.#settings = settings
+    this.#connection = connection
+
+    const workers = planWorkers(settings, processors)
+    const events = planListeners(settings, listeners)
+    this.queues = new Map(
+      [...settings.queues.keys()].map(ref => [
+        ref,
+        { ref, worker: workers.get(ref), listeners: events.get(ref) ?? [] },
+      ]),
+    )
+  }
+
+  queueOptions(ref: QueueRef): QueueOptions {
+    const { queueEvents: _, defaultJobOptions, ...own } = this.#settings.queues.get(ref)!
+
+    return {
+      ...this.#baseOptions(own),
+      defaultJobOptions: { ...definedOnly(this.#settings.defaultJobOptions), ...definedOnly(defaultJobOptions) },
+    }
+  }
+
+  workerOptions(ref: QueueRef): WorkerOptions {
+    return { ...this.#baseOptions(this.queues.get(ref)!.worker!.settings), autorun: false }
+  }
+
+  eventsOptions(ref: QueueRef): QueueEventsOptions {
+    const { telemetry: _, ...base } = this.#baseOptions(this.#settings.queues.get(ref)!.queueEvents)
+
+    return { ...base, autorun: false }
+  }
+
+  flowProducerOptions(): FlowProducerOptions {
+    return this.#baseOptions({})
+  }
+
+  // The connection's flags come first, so a queue or a worker may set its own. What the instance decides comes last.
+  #baseOptions<T extends object>(own: T | undefined) {
+    const { flags, prefix, telemetry } = this.#settings
+
+    return {
+      ...definedOnly(flags),
+      ...definedOnly(own),
+      connection: this.#connection as QueueOptions['connection'],
+      ...definedOnly({ prefix, telemetry }),
+    }
+  }
+}
+
+/** Plans the one worker each queue may have. A class of another instance's queue is left to that instance. */
+function planWorkers(
+  settings: InstanceSettings,
+  processors: readonly ClassSource[],
 ): ReadonlyMap<QueueRef, WorkerPlan> {
   const plans = new Map<QueueRef, WorkerPlan>()
 
@@ -79,13 +174,14 @@ export function planWorkers(
     plans.set(plan.queue, plan)
   }
 
-  for (const found of labelled<QueueProcessorOptions>(container, kProcessor)) {
-    if (queues.has(found.options.queue)) {
-      add(planClass(container, found, config))
+  for (const source of processors) {
+    const options = reflect.get<QueueProcessorOptions & { queue: QueueRef }>(source.type, kProcessor)!
+    if (settings.queues.has(options.queue)) {
+      add(planClass(source, options, settings))
     }
   }
 
-  for (const { queue, work, settings } of registrations) {
+  for (const { queue, work, settings: own } of settings.registrations) {
     const owner = 'b.worker(...)'
     if (work.kind === 'functions') {
       assertEveryJobHandled(queue, owner, work.handlers, 'Add a function under its name')
@@ -93,7 +189,7 @@ export function planWorkers(
     add({
       queue,
       owner,
-      settings,
+      settings: mergeWorkerSettings(settings, queue, own),
       notRetryable: [],
       work: work.kind === 'functions' ? declaredOnly(queue, work) : work,
     })
@@ -102,16 +198,16 @@ export function planWorkers(
   return plans
 }
 
-export function planQueueEvents(
-  container: ContainerOps,
-  queues: ReadonlySet<QueueRef>,
+function planListeners(
+  { queues }: InstanceSettings,
+  listeners: readonly ClassSource[],
 ): ReadonlyMap<QueueRef, readonly QueueEventsPlan[]> {
   const plans = new Map<QueueRef, QueueEventsPlan[]>()
 
-  for (const { type, binding, options } of labelled(container, kQueueEvents)) {
-    const { queue } = options
+  for (const target of listeners) {
+    const { queue } = reflect.get<{ queue: QueueRef }>(target.type, kQueueEvents)!
     if (queues.has(queue)) {
-      const plan = { queue, target: targetOf(container, type, binding), events: reflect.members(type, OnQueueEvent) }
+      const plan = { queue, target, events: reflect.members(target.type, OnQueueEvent) }
       plans.set(queue, [...(plans.get(queue) ?? []), plan])
     }
   }
@@ -119,28 +215,12 @@ export function planQueueEvents(
   return plans
 }
 
-/** Every class that names a queue, whichever instance the queue belongs to. */
-export function queuesOfClasses(container: ContainerOps): ReadonlyArray<{ owner: string; queue: QueueRef }> {
-  return [...labelled(container, kProcessor), ...labelled(container, kQueueEvents)].map(({ type, options }) => ({
-    owner: type.name,
-    queue: options.queue,
-  }))
-}
-
-// The decorators label a class and store its options under one symbol, so a class with the label has the options.
-function labelled<T = object>(container: ContainerOps, label: symbol): LabelledClass<T>[] {
-  return container.getBindingsByLabel(label).map(({ key, binding }) => {
-    const type = key as Function
-
-    return { type, binding, options: reflect.get<LabelledClass<T>['options']>(type, label)! }
-  })
-}
-
 function planClass(
-  container: ContainerOps,
-  { type, binding, options }: LabelledClass<QueueProcessorOptions>,
-  config: ConfigSnapshot<unknown>,
+  source: ClassSource,
+  options: QueueProcessorOptions & { queue: QueueRef },
+  settings: InstanceSettings,
 ): WorkerPlan {
+  const { type } = source
   const { queue } = options
   const handlers = handlersOf(type, queue)
   assertEveryJobHandled(queue, type.name, handlers, 'Add a method with @JobHandler for it')
@@ -148,11 +228,11 @@ function planClass(
   return {
     queue,
     owner: type.name,
-    settings: settingsOf(type, options.worker, config),
+    settings: mergeWorkerSettings(settings, queue, settingsOf(type, options.worker, settings.config)),
     notRetryable: options.notRetryable ?? [],
     work: {
       kind: 'class',
-      target: targetOf(container, type, binding),
+      target: source,
       handlers,
       errors: errorsOf(type),
       events: reflect.members(type, OnWorkerEvent),
@@ -160,26 +240,25 @@ function planClass(
   }
 }
 
+function mergeWorkerSettings(settings: InstanceSettings, queue: QueueRef, own: WorkerSettings): WorkerSettings {
+  const { defaultWorkerOptions, queues } = settings
+
+  return {
+    ...definedOnly(defaultWorkerOptions),
+    ...definedOnly(own),
+    // A worker schedules the next run of a job scheduler itself, with its own `repeatStrategy`: the queue's must
+    // reach it, or the first run follows one schedule and the rest another.
+    settings: {
+      ...definedOnly(defaultWorkerOptions.settings),
+      ...definedOnly(queues.get(queue)?.settings),
+      ...definedOnly(own.settings),
+    },
+  }
+}
+
 // A handler object may hold functions of other queues, or of a job since removed. Only the contract says what runs.
 function declaredOnly(queue: QueueRef, { kind, handlers }: FunctionWork): FunctionWork {
   return { kind, handlers: new Map([...handlers].filter(([job]) => Object.hasOwn(queue.jobs, job))) }
-}
-
-function targetOf(container: ContainerOps, type: Function, binding: Binding): ClassTarget {
-  if (binding.scopeID !== Scopes.SINGLETON && binding.scopeID !== Scopes.TRANSIENT) {
-    throw refused(
-      `Cannot use "${type.name}" with a BullMQ queue: it is neither a singleton nor transient, so nothing keeps its instance for as long as a job runs`,
-      'Use @Lifetime(Scopes.TRANSIENT) for one instance per job',
-      'Or use @Lifetime(Scopes.SINGLETON) for one instance in all',
-    )
-  }
-
-  const provider = container.wrapBinding(binding) as ClassTarget['provider']
-  const { preDestroy } = binding
-
-  return binding.scopeID === Scopes.TRANSIENT && preDestroy !== undefined
-    ? { provider, destroy: (instance: Instance) => preDestroy(instance) }
-    : { provider }
 }
 
 function handlersOf(type: Function, queue: QueueRef): ReadonlyMap<string, Method> {

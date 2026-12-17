@@ -1,6 +1,6 @@
 import { down, HealthIndicator, type HealthReport, up } from '@caffeinejs/application/health'
 
-import type { BullMQRuntime } from './internal/index.js'
+import type { BullMQRuntime, InstanceSettings } from './internal/index.js'
 
 /**
  * Reports to the readiness probe whether the workers of one instance run and reach their store. A paused worker is
@@ -8,16 +8,16 @@ import type { BullMQRuntime } from './internal/index.js'
  */
 export class BullMQHealthIndicator extends HealthIndicator {
   readonly #runtime: Pick<BullMQRuntime, 'startedWorkers'>
-  readonly #name: string
+  readonly #settings: Pick<InstanceSettings, 'label'>
 
-  constructor(runtime: Pick<BullMQRuntime, 'startedWorkers'>, name: string) {
+  constructor(runtime: Pick<BullMQRuntime, 'startedWorkers'>, settings: Pick<InstanceSettings, 'label'>) {
     super()
     this.#runtime = runtime
-    this.#name = name
+    this.#settings = settings
   }
 
   get name(): string {
-    return this.#name
+    return this.#settings.label
   }
 
   async check(): Promise<HealthReport> {

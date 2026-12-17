@@ -36,6 +36,7 @@ function classOf(handler: JobProcessor, errors: [Function, (...args: any[]) => u
   const work: ClassWork = {
     kind: 'class',
     target: {
+      type: Object,
       provider: {
         get: () => {
           const instance: Instance = { welcome: handler }

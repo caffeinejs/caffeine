@@ -22,7 +22,7 @@ function worker({ running = true, paused = false } = {}): FakeWorker {
 
 /** What the readiness probe makes of an instance with these workers. */
 async function readiness(...workers: FakeWorker[]) {
-  const indicator = new BullMQHealthIndicator({ startedWorkers: () => workers as never }, 'bullmq')
+  const indicator = new BullMQHealthIndicator({ startedWorkers: () => workers as never }, { label: 'bullmq' })
   const registry = new HealthRegistry([indicator], {
     indicatorTimeout: 10 * Second,
     probeDeadline: 10 * Second,
