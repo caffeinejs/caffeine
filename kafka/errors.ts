@@ -63,6 +63,23 @@ export class ErrKafkaListenerConfiguration extends ErrKafka {
   }
 }
 
+/** Thrown at start-up when a handler is transient, by its own `@Lifetime` or by the container's default scope. */
+export class ErrKafkaInvalidHandlerLifetime extends ErrKafka {
+  constructor(handler: string) {
+    super(
+      errMessage(`Cannot start Kafka handler "${handler}": its lifetime is transient`)
+        .solutions(
+          'Give the handler a lifetime: @Lifetime(Scopes.SINGLETON)',
+          'Or, for an object per delivery, use @Lifetime(Scopes.REQUEST) and open a request scope in k.wrap(...)',
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidHandlerLifetime)
+        .build(),
+      'ERR_KAFKA_INVALID_HANDLER_LIFETIME',
+    )
+    this.name = 'ErrKafkaInvalidHandlerLifetime'
+  }
+}
+
 /** Thrown when a handler names a kafka instance that was never configured. */
 export class ErrKafkaUnknownInstance extends ErrKafka {
   constructor(handler: string, instance: string, configured: string[]) {
@@ -96,26 +113,6 @@ export class ErrKafkaUnknownGroup extends ErrKafka {
       'ERR_KAFKA_UNKNOWN_GROUP',
     )
     this.name = 'ErrKafkaUnknownGroup'
-  }
-}
-
-/**
- * Thrown at start when the object of a `@KafkaHandler` is not an instance of the decorated class, as when an
- * `@Interceptor` returned another object: its listeners cannot be told, so none would be called.
- */
-export class ErrKafkaUnknownHandler extends ErrKafka {
-  constructor(className: string) {
-    super(
-      errMessage(`Cannot start a Kafka handler: its object is of class "${className}", which has no @KafkaHandler`)
-        .solutions(
-          'Return a Proxy of the handler from its @Interceptor, not another object',
-          'Return an instance of the decorated class from its @UseFactory',
-        )
-        .reference('@caffeinejs/kafka', ErrKafkaUnknownHandler)
-        .build(),
-      'ERR_KAFKA_UNKNOWN_HANDLER',
-    )
-    this.name = 'ErrKafkaUnknownHandler'
   }
 }
 

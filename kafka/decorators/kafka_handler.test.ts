@@ -78,7 +78,7 @@ class ProfiledConsumer {
 async function isWired(container: CaffeineIoC): Promise<boolean> {
   await container.init()
 
-  return findHandlers(container).some(handler => handler instanceof ProfiledConsumer)
+  return findHandlers(container).some(({ type }) => type === ProfiledConsumer)
 }
 
 describe('@KafkaHandler + @Profile', () => {

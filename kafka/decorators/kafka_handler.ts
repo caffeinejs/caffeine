@@ -1,4 +1,4 @@
-import { type Ctor, type InjectionsFor, Injectable, Label, Lifetime, Scopes } from '@caffeinejs/di'
+import { type Ctor, type InjectionsFor, Injectable, Label } from '@caffeinejs/di'
 
 import { DEFAULT_INSTANCE, kHandler } from '../symbols.js'
 import { registerHandler } from './registrar.js'
@@ -11,8 +11,15 @@ export interface KafkaHandlerOptions {
 
 /**
  * Marks a class as a Kafka message handler. It is registered as an injectable DI component and belongs to one kafka
- * instance, whose `KafkaListenerContainer` calls its `@KafkaListener` methods. A handler is a singleton, whatever the
- * container's default scope: one object handles every record. Plays the same role for Kafka that `@Controller` plays for HTTP.
+ * instance, whose `KafkaListenerContainer` calls its `@KafkaListener` methods. Plays the same role for Kafka that
+ * `@Controller` plays for HTTP.
+ *
+ * Its lifetime is the one `@Lifetime` gives it, else the container's default. A transient one is refused at start-up with
+ * `ErrKafkaInvalidHandlerLifetime`.
+ *
+ * A handler of `Scopes.REQUEST` needs a request scope open around each delivery, which `KafkaBuilder.wrap` can open.
+ * Without one, the application starts and every record fails with `ErrOutOfScope`: a record that no retry topic,
+ * dead-letter topic or recoverer takes is logged and skipped.
  *
  * ```ts
  * @KafkaHandler({ instance: 'orders' })
@@ -27,8 +34,15 @@ export function KafkaHandler(
 ): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
 /**
  * Marks a class as a Kafka message handler. It is registered as an injectable DI component and belongs to one kafka
- * instance, whose `KafkaListenerContainer` calls its `@KafkaListener` methods. A handler is a singleton, whatever the
- * container's default scope: one object handles every record. Plays the same role for Kafka that `@Controller` plays for HTTP.
+ * instance, whose `KafkaListenerContainer` calls its `@KafkaListener` methods. Plays the same role for Kafka that
+ * `@Controller` plays for HTTP.
+ *
+ * Its lifetime is the one `@Lifetime` gives it, else the container's default. A transient one is refused at start-up with
+ * `ErrKafkaInvalidHandlerLifetime`.
+ *
+ * A handler of `Scopes.REQUEST` needs a request scope open around each delivery, which `KafkaBuilder.wrap` can open.
+ * Without one, the application starts and every record fails with `ErrOutOfScope`: a record that no retry topic,
+ * dead-letter topic or recoverer takes is logged and skipped.
  *
  * ```ts
  * @KafkaHandler([OrderRepository], { instance: 'orders' })
@@ -61,7 +75,6 @@ export function KafkaHandler<A extends unknown[]>(
       Injectable(dependencies)(target, context)
     }
     Label(kHandler)(target, context)
-    Lifetime(Scopes.SINGLETON)(target, context)
 
     registerHandler(context.metadata, target, instance)
   }

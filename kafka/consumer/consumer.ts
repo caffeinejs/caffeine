@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import type { Provider } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -112,10 +113,11 @@ interface RouteErrorHandling {
   ackMode: KafkaAckMode
 }
 
-/** A resolved dispatch target: which object, which method, and how to pick args. */
+/** A resolved dispatch target: which handler, which method, and how to pick args. */
 interface Route {
   handlerName: string | symbol
-  target: HandlerObject
+  // Asked for the object on each call, so the handler's scope decides which one a record gets.
+  provider: Provider<HandlerObject>
   extract: (message: KafkaMessage, context: KafkaContext) => unknown[] | Promise<unknown[]>
   errorHandling: RouteErrorHandling
   /** Set for a batch listener: how its arguments are picked from a batch, and its retry policy. */
@@ -990,7 +992,11 @@ export class KafkaListenerContainer {
     const topicReaders = new Map<string, { handler: string; batch: boolean }>()
     const batchTopics: Array<{ handler: string; topic: string; groupId: string }> = []
 
-    for (const { target, listeners } of this.#handlers) {
+    for (const { provider, shared, listeners } of this.#handlers) {
+      // A lazy handler that cannot be built fails the start, not its first record.
+      if (shared) {
+        provider.get()
+      }
       for (const spec of listeners) {
         if (spec.topics.length === 0) {
           throw new ErrKafkaMissingTopic(String(spec.handlerName))
@@ -1045,7 +1051,7 @@ export class KafkaListenerContainer {
 
         const route: Route = {
           handlerName: spec.handlerName,
-          target,
+          provider,
           extract: compileArgs(spec.parameters),
           errorHandling,
           ...(batch === undefined
@@ -1570,7 +1576,7 @@ export class KafkaListenerContainer {
           if (!this.#acts(w, s, rest[0])) {
             return
           }
-          await route.target[route.handlerName](...args)
+          await route.provider.get()[route.handlerName](...args)
         } catch (error) {
           state.failed = true
           throw error
@@ -2126,7 +2132,7 @@ export class KafkaListenerContainer {
     if (!this.#acts(w, s, message)) {
       return
     }
-    await route.target[route.handlerName](...args)
+    await route.provider.get()[route.handlerName](...args)
   }
 
   // Runs the route's recoverer, if it has one, on a record whose failure was reported. Rejects when the recoverer does,

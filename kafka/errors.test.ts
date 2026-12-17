@@ -14,6 +14,7 @@ import {
   ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
+  ErrKafkaInvalidHandlerLifetime,
   ErrKafkaListenerConfiguration,
   ErrKafkaSchemaFetch,
   ErrKafkaSchemaFormat,
@@ -21,7 +22,6 @@ import {
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   ErrKafkaUnknownGroup,
-  ErrKafkaUnknownHandler,
   ErrKafkaUnknownInstance,
 } from './errors.js'
 
@@ -51,12 +51,12 @@ describe('ErrKafkaUnknownGroup', () => {
   })
 })
 
-describe('ErrKafkaUnknownHandler', () => {
+describe('ErrKafkaInvalidHandlerLifetime', () => {
   it('carries its code and name', () => {
-    const err = new ErrKafkaUnknownHandler('Object')
+    const err = new ErrKafkaInvalidHandlerLifetime('OrdersConsumer')
 
-    expect(err.code).toBe('ERR_KAFKA_UNKNOWN_HANDLER')
-    expect(err.name).toBe('ErrKafkaUnknownHandler')
+    expect(err.code).toBe('ERR_KAFKA_INVALID_HANDLER_LIFETIME')
+    expect(err.name).toBe('ErrKafkaInvalidHandlerLifetime')
   })
 })
 

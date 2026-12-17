@@ -28,7 +28,7 @@ import {
 } from './config.js'
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { assertHandlersServed, findHandlers, Handlers } from './consumer/handlers.js'
+import { assertHandlers, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
@@ -427,6 +427,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * @example
    * const origin = new AsyncLocalStorage<string>()
    * k.wrap((event, fn) => origin.run(`${event.topic}/${event.partition}`, fn))
+   *
+   * @example
+   * // Opens a request scope per delivery, for handlers of `Scopes.REQUEST`. `Keys` comes from `@caffeinejs/di`.
+   * // Kafka does not wait for the scope to end: an asynchronous `onDestroy` may still run when the record is committed,
+   * // and its failure is not reported. Do in the listener what must finish first.
+   * const app = createApplication()
+   * app.install(
+   *   Kafka(k =>
+   *     k.wrap((_event, fn) => app.container.get(Keys.kRequestScopeManager).run(fn) as ReturnType<typeof fn>),
+   *   ),
+   * )
    */
   wrap(wrapper: <T>(event: KafkaRecordEvent, fn: () => T) => T): this {
     this.#wrap = wrapper
@@ -532,7 +543,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   protected override bootstrap({ container }: BootstrapKit<C>): void {
     // Every install checks every handler, so a wrong one fails start-up before any instance consumes.
-    assertHandlersServed(
+    assertHandlers(
       findHandlers(container),
       container.getMany(kListenerContainer).map(engine => engine.name),
     )
