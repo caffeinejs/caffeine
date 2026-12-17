@@ -1,5 +1,5 @@
 import { FeatureBuilder, kFeatureName, type BootstrapKit, type FeatureConfigureKit } from '@caffeinejs/application'
-import { $i, Scopes } from '@caffeinejs/di'
+import { Scopes, token } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
@@ -15,6 +15,9 @@ import {
   type ProblemFormat,
   type ProblemSerializer,
 } from './serializer.js'
+
+/** The handlers `globalHandlers` enrolled, by the error type each renders. */
+const kGlobalCatchBy = token<CatchByMap>(Symbol('caffeine:http:global-catch-by'))
 
 /**
  * Rewrites one entry of a validation problem before it is sent, such as to rename its code or translate its detail.
@@ -202,12 +205,8 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
-    kit.container.bind(ErrorHandlerProvider, t =>
-      t
-        .toSelf([$i.just(this.#catchBy)])
-        .lifetime(Scopes.SINGLETON)
-        .internal(),
-    )
+    kit.container.bind(kGlobalCatchBy, t => t.toValue(this.#catchBy).lifetime(Scopes.SINGLETON).internal())
+    kit.container.bind(ErrorHandlerProvider, t => t.toSelf([kGlobalCatchBy]).lifetime(Scopes.SINGLETON).internal())
 
     // What the engine installs the server's error handler with, ahead of everything `.use(...)` registers.
     kit.container.bind(kErrorHandlingOptions, t =>
