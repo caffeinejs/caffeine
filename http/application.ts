@@ -264,7 +264,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    * Adds a hook that runs once the request is routed, for a request no route matched too, with `ctx.route` undefined.
    * Like every `on…` method, it adds to the application's own server, at its place among the `.use(...)` calls: a
    * request hook covers every route the server serves, and a server hook runs at its point, `onContext` for every
-   * request as soon as its context exists, `onRoute` once for each route, `onReady` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
+   * request as soon as its context exists, `onRoute` once for each route, `onReady`, `onListen` and `onClose` once. A listener takes its own, `.listener(name, l => l.onRequest(...))`. A hook
    * runs at its point, answers with `ctx.body(...)`, and fails by throwing.
    *
    * ```ts
@@ -366,6 +366,15 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
    */
   onReady(fn: HookFn<'onReady', C>): this {
     return this.#hook('onReady', fn)
+  }
+
+  /**
+   * Adds a hook that runs in the background once the servers listen: see {@link ServerHookMethods.onListen}.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onListen(fn: HookFn<'onListen', C>): this {
+    return this.#hook('onListen', fn)
   }
 
   /**
