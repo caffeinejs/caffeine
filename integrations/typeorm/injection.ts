@@ -1,19 +1,18 @@
 import {
-  type Binding,
+  bindResolver,
   defineInjection,
-  type InjectionMiddleware,
+  type InjectionResolverFactory,
   type InjectionResult,
   type NamedToken,
-  registerStage,
 } from '@caffeinejs/di'
 import { DataSource, type EntityTarget, type ObjectLiteral, type Repository } from 'typeorm'
 
 import { ErrNoDataSource, ErrNoUniqueDataSource } from './errors.js'
 import { dataSourceKey } from './keys.js'
 
-const kRepositoryStage: unique symbol = Symbol('@caffeinejs/typeorm:stage.repository')
+const kRepositoryResolver: unique symbol = Symbol('@caffeinejs/typeorm:resolver.repository')
 
-const repositoryStage: InjectionMiddleware = (ctx, _next, args) => {
+const repositoryResolver: InjectionResolverFactory = (ctx, _next, args) => {
   const target = args as EntityTarget<ObjectLiteral>
   const key = ctx.descriptor.key
 
@@ -32,12 +31,12 @@ const repositoryStage: InjectionMiddleware = (ctx, _next, args) => {
   }
 
   // Built once, while the container compiles, so resolution is one provider read.
-  const provider = ctx.container.wrapBinding(ctx.bindings[0] as Binding<DataSource>)
+  const provider = ctx.container.wrapBinding<DataSource>(ctx.bindings[0])
 
   return () => provider.get().getRepository(target)
 }
 
-registerStage(kRepositoryStage, repositoryStage, { terminal: true })
+bindResolver(kRepositoryResolver, repositoryResolver, { terminal: true })
 
 /**
  * Injects the TypeORM repository for an entity.
@@ -50,8 +49,9 @@ registerStage(kRepositoryStage, repositoryStage, { terminal: true })
  *   to. Defaults to TypeORM's `DataSource`, where an unnamed feature binds it. A string is always read as
  *   an instance name, so a DataSource the application provides itself needs a symbol token.
  *
- * @throws {@link ErrNoDataSource} while the container compiles, when nothing is bound to the key.
- * @throws {@link ErrNoUniqueDataSource} while the container compiles, when several are and none is primary.
+ * `init()` fails with `ErrUnresolvableDependencies` when several DataSources are bound to the key and none is primary,
+ * or when none is bound and the injection is not optional. Its `errors` hold an {@link ErrNoUniqueDataSource} or an
+ * {@link ErrNoDataSource}.
  */
 export function $repository<E extends ObjectLiteral>(
   target: EntityTarget<E>,
@@ -59,6 +59,6 @@ export function $repository<E extends ObjectLiteral>(
 ): InjectionResult<Repository<E>> {
   return defineInjection({
     key: typeof dataSource === 'string' ? dataSourceKey(dataSource) : (dataSource ?? DataSource),
-    stages: [{ name: kRepositoryStage, args: target }],
+    resolvers: [{ name: kRepositoryResolver, args: target }],
   })
 }

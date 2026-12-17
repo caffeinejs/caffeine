@@ -1,40 +1,36 @@
-import { Binding } from '../../../binding.js'
+import { Binding, BindingLookup, selectedBindings } from '../../../binding.js'
 import { ScopeCheckMode } from '../../../container_interface.js'
-import { DeferredCtor } from '../../../deferred_ctor.js'
 import { ErrScopeMismatch } from '../../../errors.js'
-import { InjectionDescriptor, namesStage, ObjectInjections, stageArgs } from '../../../injection.js'
-import { BuiltInStages } from '../../../injection_resolver.js'
-import { InjectionToken, keyStr, NamedToken, TypedKey } from '../../../key.js'
+import { InjectionDescriptor, namesResolver, ObjectInjections, resolverArgs } from '../../../injection.js'
+import { BuiltInResolvers } from '../../../injection_resolver.js'
+import { InjectionToken, keyStr, NamedToken } from '../../../key.js'
 import { Scope, Scopes, scopeLabel } from '../../../scope.js'
 
 interface ScopeValidationContext {
   mode: ScopeCheckMode
   scopes: Map<NamedToken<Scope>, Scope>
-  getBindings<T>(key: TypedKey<T>): Binding<T>[]
+  registry: Map<InjectionToken, Binding>
+  lookup: BindingLookup
 }
 
-export function checkScopes(ctx: ScopeValidationContext, entries: IterableIterator<[InjectionToken, Binding]>): void {
+export function checkScopes(ctx: ScopeValidationContext): void {
   if (ctx.mode === 'off') {
     return
   }
 
   if (ctx.mode === 'no-mix') {
-    checkNoMix(ctx, entries)
+    checkNoMix(ctx)
   } else if (ctx.mode === 'compatible-scopes-only') {
-    checkCompatibleScopes(ctx, entries)
+    checkCompatibleScopes(ctx)
   }
 }
 
-function checkNoMix(ctx: ScopeValidationContext, entries: IterableIterator<[InjectionToken, Binding]>): void {
-  runCheck(entries, ctx, (ownerScopeID, depScopeID) => ownerScopeID !== depScopeID)
+function checkNoMix(ctx: ScopeValidationContext): void {
+  runCheck(ctx, (ownerScopeID, depScopeID) => ownerScopeID !== depScopeID)
 }
 
-function checkCompatibleScopes(
-  ctx: ScopeValidationContext,
-  entries: IterableIterator<[InjectionToken, Binding]>,
-): void {
+function checkCompatibleScopes(ctx: ScopeValidationContext): void {
   runCheck(
-    entries,
     ctx,
     (ownerScopeID, depScopeID) =>
       isDurable(ownerScopeID, ctx) &&
@@ -51,13 +47,12 @@ function isDurable(scopeID: NamedToken<Scope>, ctx: ScopeValidationContext): boo
 }
 
 function runCheck(
-  entries: IterableIterator<[InjectionToken, Binding]>,
   ctx: ScopeValidationContext,
   isViolation: (ownerScopeID: NamedToken<Scope>, depScopeID: NamedToken<Scope>) => boolean,
 ): void {
   const violations: string[] = []
 
-  for (const [ownerKey, binding] of entries) {
+  for (const [ownerKey, binding] of ctx.registry) {
     for (let i = 0; i < binding.injections.length; i++) {
       checkInjection(
         ownerKey,
@@ -98,15 +93,15 @@ function checkInjection(
   isViolation: (ownerScopeID: NamedToken<Scope>, depScopeID: NamedToken<Scope>) => boolean,
 ): void {
   // A provider re-resolves on every read, so its target's scope is never captured by the consumer's.
-  if (namesStage(inj, BuiltInStages.PROVIDER)) {
+  if (namesResolver(inj, BuiltInResolvers.PROVIDER)) {
     return
   }
 
-  if (namesStage(inj, BuiltInStages.OBJECT)) {
+  if (namesResolver(inj, BuiltInResolvers.OBJECT)) {
     checkObjectInjection(
       ownerKey,
       ownerScopeID,
-      stageArgs(inj, BuiltInStages.OBJECT) as ObjectInjections,
+      resolverArgs(inj, BuiltInResolvers.OBJECT) as ObjectInjections,
       location,
       violations,
       ctx,
@@ -115,20 +110,32 @@ function checkInjection(
     return
   }
 
-  if (!inj.key) {
+  let selected: Binding[]
+  try {
+    selected = selectedBindings(ctx.lookup, inj, ownerKey)
+  } catch {
+    // The callback of a deferred key threw: compiling the injection reports it, with every other failure.
     return
   }
 
-  const depKey = inj.key instanceof DeferredCtor ? inj.key.unwrap() : inj.key
-  const depBindings = ctx.getBindings(depKey as TypedKey<unknown>)
-
-  for (const dep of depBindings) {
+  for (const dep of selected) {
     if (isViolation(ownerScopeID, dep.scopeID)) {
       violations.push(
-        `"${keyStr(ownerKey)}" (${scopeLabel(ownerScopeID)}) depends on "${keyStr(depKey)}" (${scopeLabel(dep.scopeID)}) at ${location}`,
+        `"${keyStr(ownerKey)}" (${scopeLabel(ownerScopeID)}) depends on "${keyStr(inj.key ?? keyOf(ctx, dep))}" (${scopeLabel(dep.scopeID)}) at ${location}`,
       )
     }
   }
+}
+
+// What to call a binding that was found by a label or an annotation.
+function keyOf(ctx: ScopeValidationContext, binding: Binding): InjectionToken | undefined {
+  for (const [key, registered] of ctx.registry) {
+    if (registered === binding) {
+      return key
+    }
+  }
+
+  return undefined
 }
 
 function checkObjectInjection(

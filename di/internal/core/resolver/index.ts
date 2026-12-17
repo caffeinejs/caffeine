@@ -1,2 +1,2 @@
 export * from './chain.js'
-export * from './stages.js'
+export * from './resolvers.js'

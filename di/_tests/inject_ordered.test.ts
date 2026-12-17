@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { CaffeineIoC } from '../container.js'
+import { Configuration } from '../decorators/configuration.js'
 import { Injectable } from '../decorators/injectable.js'
+import { Named } from '../decorators/named.js'
 import { Order } from '../decorators/order.js'
+import { Provides } from '../decorators/provides.js'
 import { $i } from '../injection.js'
 import { token } from '../key.js'
 import { mod } from '../module.js'
@@ -157,6 +160,48 @@ describe('$i.ordered() injection', function () {
 })
 
 describe('$i.ordered() with .order() binder option', function () {
+  describe('given @Order on @Provides methods', function () {
+    abstract class Provided {
+      constructor(readonly id: string) {}
+    }
+
+    class Second extends Provided {}
+
+    class First extends Provided {}
+
+    const kProvided = token<Provided>(Symbol('handler-ordered-provided'))
+
+    @Configuration()
+    class Handlers {
+      @Order(2)
+      @Named(kProvided)
+      @Provides(Second)
+      second(): Second {
+        return new Second('second')
+      }
+
+      @Order(1)
+      @Named(kProvided)
+      @Provides(First)
+      first(): First {
+        return new First('first')
+      }
+    }
+
+    @Injectable([$i.ordered(kProvided)])
+    class Pipeline {
+      constructor(readonly handlers: Provided[]) {}
+    }
+
+    it('sorts what the methods provide', async function () {
+      const di = new CaffeineIoC()
+      await di.init()
+
+      expect(di.has(Handlers)).toBe(true)
+      expect(di.get(Pipeline).handlers.map(h => h.id)).toEqual(['first', 'second'])
+    })
+  })
+
   it('sorts injected array by .order() value', async function () {
     abstract class Plugin {
       abstract id(): string

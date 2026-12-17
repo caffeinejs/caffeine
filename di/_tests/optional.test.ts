@@ -47,7 +47,10 @@ describe('Optional Injections', function () {
 
     it('should throw at init when a non-optional injection has no binding', async function () {
       const di = new CaffeineIoC({ profiles: ['opt-non-optional'] })
-      await expect(di.init()).rejects.toThrow(ErrNoResolutionForKey)
+      await expect(di.init()).rejects.toMatchObject({
+        code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+        errors: [expect.any(ErrNoResolutionForKey)],
+      })
     })
   })
 

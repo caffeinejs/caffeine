@@ -1,7 +1,8 @@
 import type { Condition } from './conditional.js'
 import { ContainerOps } from './container_interface.js'
+import { DeferredCtor } from './deferred_ctor.js'
 import { Factory, AsyncFactory, FactoryCreator } from './factory.js'
-import { InjectionDescriptor } from './injection.js'
+import { collectsMany, InjectionDescriptor } from './injection.js'
 import { InjectionResolver } from './injection_resolver.js'
 import { Identifier, InjectionToken, NamedToken } from './key.js'
 import { PostResolutionInterceptor } from './post_resolution_interceptor.js'
@@ -271,58 +272,55 @@ export function injectedBindings(
   return all
 }
 
+/** The lookups behind the three things an injection can ask for: a key, a label or an annotation. */
+export type BindingLookup = Pick<ContainerOps, 'getBindings' | 'getBindingsByLabel' | 'getBindingsByAnnotation'>
+
 /**
- * Returns the unique binding from the given bindings.
- * If no unique binding is found, the onKeyNoFound callback will be called.
- * If no unique binding is found, the onNoUniqueFound callback will be called.
- *
- * @param bindings - The bindings to get the unique binding from.
- * @param onKeyNoFound - The callback to call if the key is not found.
- * @param onNoUniqueFound - The callback to call if the unique binding is not found.
+ * The bindings an injection asks for: those of its key, a deferred one unwrapped, or else those carrying its label or
+ * its annotation, without the ones answering to the consumer's key.
  */
-export function getUniqueBinding<T>(
-  container: ContainerOps,
-  key: InjectionToken<T>,
-  onKeyNoFound?: () => void,
-  onNoUniqueFound?: () => void,
-): Binding<T> | undefined {
-  const bindings = container.getBindings(key)
-  if (bindings.length === 1) {
-    return bindings[0]
+export function selectedBindings(
+  lookup: BindingLookup,
+  injection: InjectionDescriptor,
+  consumer?: InjectionToken,
+): Binding[] {
+  const { key, label, annotation } = injection
+
+  if (key !== undefined && key !== null) {
+    return lookup.getBindings(key instanceof DeferredCtor ? key.unwrap() : key)
   }
 
-  if (bindings.length === 0) {
-    onKeyNoFound?.()
-    return undefined as unknown as Binding<T>
+  if (label === undefined && annotation === undefined) {
+    return []
   }
 
-  const unique = uniqueBinding(bindings)
-  if (unique) {
-    return unique
-  }
+  const members = label !== undefined ? lookup.getBindingsByLabel(label) : lookup.getBindingsByAnnotation(annotation!)
+  const own = consumer === undefined ? [] : lookup.getBindings(consumer)
 
-  onNoUniqueFound?.()
-  return undefined as unknown as Binding<T>
+  return injectedBindings(
+    members.map(({ binding }) => binding),
+    true,
+    own,
+  )
+}
+
+/** The bindings resolution hands an injection, out of the ones it asks for. */
+export function receivedBindings(
+  lookup: BindingLookup,
+  injection: InjectionDescriptor,
+  consumer?: InjectionToken,
+): Binding[] {
+  const collects = collectsMany(injection)
+  // Against the key as written, as resolution compares it: a deferred one never equals the consumer's.
+  const own = collects && consumer !== undefined && consumer !== injection.key ? lookup.getBindings(consumer) : []
+
+  return injectedBindings(selectedBindings(lookup, injection, consumer), collects, own)
 }
 
 /**
- * Returns the unique binding from the given bindings.
- * If no unique binding is found, undefined is returned.
+ * The only one of the given bindings, or the primary among several, wherever it stands. `undefined` when there is
+ * none, or several and none is primary.
  */
-function uniqueBinding<T>(bindings: Binding<T>[]): Binding<T> | undefined {
-  if (bindings.length === 0) {
-    return undefined as unknown as Binding<T>
-  }
-
-  if (bindings.length === 1) {
-    return bindings[0]
-  }
-
-  if (bindings.length > 1) {
-    if (bindings[0].primary) {
-      return bindings[0]
-    }
-  }
-
-  return undefined
+export function uniqueBinding<T>(bindings: readonly Binding<T>[]): Binding<T> | undefined {
+  return bindings.length === 1 ? bindings[0] : bindings.find(b => b.primary)
 }

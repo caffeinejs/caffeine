@@ -1,10 +1,11 @@
 import { createApplication, type Application } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, Scopes } from '@caffeinejs/di'
 import { context, createContextKey, metrics, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { Traced } from './aop/traced.js'
 import { O11y, type O11yBuilder, type O11yConfigurer, type TelemetrySDK } from './o11y.js'
 import { telemetryHarness, type TelemetryHarness } from './otel.testkit.js'
 import { Telemetry } from './telemetry.js'
@@ -74,6 +75,28 @@ describe('O11y', () => {
     booted.container.get(Telemetry).tracer('t').startSpan('s').end()
 
     expect((await h.spans(1)).map(span => span.name)).toEqual(['s'])
+  })
+
+  it('traces an annotated method in a container whose default scope is transient', async () => {
+    class Orders {
+      @Traced()
+      place(): string {
+        return 'placed'
+      }
+    }
+    const booted = createApplication({
+      container: { decorators: false, defaultScopeID: Scopes.TRANSIENT },
+      logger: false,
+    }).install(O11y(o => void o.tracerProvider(h.tracerProvider)))
+    app = booted
+    booted.container.bind(Orders, t => t.toSelf())
+    await booted.bootstrap()
+    const orders = booted.container.get(Orders)
+
+    orders.place()
+
+    expect((await h.spans(1)).map(span => span.name)).toEqual(['Orders.place'])
+    expect(booted.container.get(Orders)).not.toBe(orders)
   })
 
   it('shuts the SDK down once when the application closes', async () => {

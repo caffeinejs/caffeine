@@ -1,5 +1,6 @@
 import { DeferredCtor } from '@caffeinejs/di'
 import type { Binding, InjectionToken } from '@caffeinejs/di'
+import { buildBindingGraph } from '@caffeinejs/di/graph'
 
 export function resolveKey(key: InjectionToken): InjectionToken {
   return key instanceof DeferredCtor ? key.unwrap() : key
@@ -53,7 +54,26 @@ export function allTransitiveDeps(
   entries: Iterable<[InjectionToken, Binding]>,
   roots: Set<InjectionToken>,
 ): Set<InjectionToken> {
+  return reachable(buildForwardMap(entries), roots)
+}
+
+/**
+ * Everything the roots depend on, the members of the collections they receive included.
+ */
+export function focusedDeps(entries: [InjectionToken, Binding][], roots: Set<InjectionToken>): Set<InjectionToken> {
   const forward = buildForwardMap(entries)
+  const keys = new Map(entries.map(([key, binding]) => [binding.id, key]))
+
+  for (const { fromID, toID, kind } of buildBindingGraph(entries).edges) {
+    if (kind === 'injection' || kind === 'property-injection') {
+      forward.get(keys.get(fromID)!)!.add(keys.get(toID)!)
+    }
+  }
+
+  return reachable(forward, roots)
+}
+
+function reachable(forward: Map<InjectionToken, Set<InjectionToken>>, roots: Set<InjectionToken>): Set<InjectionToken> {
   const result = new Set<InjectionToken>()
   const queue: InjectionToken[] = [...roots].flatMap(k => [...(forward.get(k) ?? [])])
   for (let i = 0; i < queue.length; i++) {

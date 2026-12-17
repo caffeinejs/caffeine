@@ -1,7 +1,7 @@
-import { InjectionResolverFactoryContext } from '../../../injection_resolver.js'
 import { keyStr } from '../../../key.js'
+import type { InjectionSite } from './context.js'
 
-export function describeContext(ctx: InjectionResolverFactoryContext): string {
+export function describeContext(ctx: InjectionSite): string {
   let message = ''
   if (ctx.key !== undefined && ctx.key !== null) {
     message += `Error resolving "${keyStr(ctx.key)}": `

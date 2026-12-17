@@ -45,7 +45,7 @@ condition says what to check, and the container checks it, once every binding is
 
 :::warning
 A binding that fails its condition is completely absent from the container. Any
-hard injection of that key will throw `ErrNoResolutionForKey`. Use `optional()`
+hard injection of that key makes `init()` throw `ErrUnresolvableDependencies`. Use `optional()`
 for dependencies that may not be present.
 :::
 

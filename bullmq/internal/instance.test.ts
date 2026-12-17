@@ -4,17 +4,19 @@ import { describe, expect, it } from 'vitest'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { RecordingLogger } from '../log.testkit.js'
 import { kProcessor } from '../symbols.js'
-import { $classSources, type ClassSource, withInstance } from './instance.js'
+import { type ClassSource, classSources, withInstance } from './instance.js'
 
 class Consumer {
   constructor(readonly sources: readonly ClassSource[]) {}
 }
 
-// A container with the classes `bind` binds with the processor label, and a singleton that injects their sources.
+// A container with the classes `bind` binds with the processor label, and a singleton built with their sources.
 async function consumerOf(bind: (container: CaffeineIoC) => void): Promise<Consumer> {
   const container = new CaffeineIoC()
   bind(container)
-  container.bind(Consumer, t => t.toSelf([$classSources(kProcessor)]).lifetime(Scopes.SINGLETON))
+  container.bind(Consumer, t =>
+    t.toFunction(() => new Consumer(classSources(container, kProcessor)), []).lifetime(Scopes.SINGLETON),
+  )
   await container.init()
 
   return container.get(Consumer)
@@ -104,7 +106,7 @@ describe('withInstance', () => {
   })
 })
 
-describe('$classSources', () => {
+describe('classSources', () => {
   it('names every class that carries the label, in the order they were bound', async () => {
     class First {}
     class Second {}

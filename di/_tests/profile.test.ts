@@ -128,7 +128,11 @@ describe('Profile', function () {
 
   it('should throw at init when a component depends on a component from a different profile', async function () {
     const di = new CaffeineIoC({ profiles: ['prof-cross'] })
-    await expect(di.init()).rejects.toThrow(ErrNoResolutionForKey)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      issues: [expect.stringContaining('"ProfCrossRef"'), expect.stringContaining(`"${kDiffRef.toString()}"`)],
+      errors: [expect.any(ErrNoResolutionForKey), expect.any(ErrNoResolutionForKey)],
+    })
   })
 
   describe('using profiles in configuration providers', function () {

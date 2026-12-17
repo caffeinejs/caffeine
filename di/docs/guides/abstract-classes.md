@@ -95,7 +95,7 @@ Order follows registration order unless you control it explicitly through module
 
 :::warning
 Injecting the abstract key directly — without `allOf` — when multiple implementations
-are registered throws `ErrNoUniqueInjectionForKey`. You must disambiguate: mark one
+are registered makes `init()` throw `ErrUnresolvableDependencies`. You must disambiguate: mark one
 implementation `@Primary`, use `@Conditional` so only one survives at runtime, or
 inject a specific concrete class by its own key instead of the abstract one.
 :::

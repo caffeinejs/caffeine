@@ -190,8 +190,6 @@ export interface Container extends AsyncDisposable {
 
   restore(snap: Snapshot): void
 
-  assertResolvable(): Promise<void>
-
   toString(): string
 }
 

@@ -297,58 +297,26 @@ export class ErrResolverAlreadyRegistered extends CaffeineIoCError {
 }
 
 /**
- * ErrUnknownInjectionStage is thrown when a descriptor names an injection stage that is not registered.
- */
-export class ErrUnknownInjectionStage extends CaffeineIoCError {
-  constructor(name: symbol) {
-    super(
-      errMessage(
-        `Cannot resolve injection: stage "${name.description ?? String(name)}" is not registered: use registerStage() to register it`,
-      )
-        .reference('@caffeinejs/di', ErrUnknownInjectionStage)
-        .build(),
-      'ERR_UNKNOWN_INJECTION_STAGE',
-    )
-    this.name = 'ErrUnknownInjectionStage'
-  }
-}
-
-/**
- * ErrInjectionStageAlreadyRegistered is thrown when an injection stage name is registered twice.
- */
-export class ErrInjectionStageAlreadyRegistered extends CaffeineIoCError {
-  constructor(name: symbol) {
-    super(
-      errMessage(`Injection stage "${name.description ?? String(name)}" is already registered`)
-        .reference('@caffeinejs/di', ErrInjectionStageAlreadyRegistered)
-        .build(),
-      'ERR_INJECTION_STAGE_ALREADY_REGISTERED',
-    )
-    this.name = 'ErrInjectionStageAlreadyRegistered'
-  }
-}
-
-/**
- * ErrConflictingInjectionStages is thrown when an injection names two stages that both produce the value.
+ * ErrConflictingResolvers is thrown when an injection names two resolvers that both produce the value.
  *
- * Only one stage in a chain may be terminal, because a terminal decides what the injection resolves to. Two of
+ * Only one resolver of an injection may be terminal, because a terminal one decides what the injection resolves to. Two of
  * them means the injection asks for two different results, e.g. `allOf(mapped(key))` asks for an array and a map.
  */
-export class ErrConflictingInjectionStages extends CaffeineIoCError {
+export class ErrConflictingResolvers extends CaffeineIoCError {
   constructor(first: symbol, second: symbol) {
     super(
       errMessage(
-        `Cannot compose injection stages "${first.description ?? String(first)}" and "${second.description ?? String(second)}": both decide what the injection resolves to`,
+        `Cannot compose injection resolvers "${first.description ?? String(first)}" and "${second.description ?? String(second)}": both decide what the injection resolves to`,
       )
         .solutions(
           `Keep only one of them`,
-          `Stages that transform or wrap, such as ordered and provide, compose with any of them`,
+          `Resolvers that transform or wrap, such as ordered and provide, compose with any of them`,
         )
-        .reference('@caffeinejs/di', ErrConflictingInjectionStages)
+        .reference('@caffeinejs/di', ErrConflictingResolvers)
         .build(),
-      'ERR_CONFLICTING_INJECTION_STAGES',
+      'ERR_CONFLICTING_RESOLVERS',
     )
-    this.name = 'ErrConflictingInjectionStages'
+    this.name = 'ErrConflictingResolvers'
   }
 }
 
@@ -395,14 +363,25 @@ export class ErrInvalidContainerState extends CaffeineIoCError {
 }
 
 /**
- * ErrUnresolvableDependencies is an error that is thrown when a component dependency is unresolvable.
+ * ErrUnresolvableDependencies is thrown when the container compiles, which `init()` does, and injections cannot be
+ * resolved. It reports all of them at once, and is thrown for a single one too. An `$i.object` counts as one
+ * injection, reported by its first field that cannot be resolved.
  */
 export class ErrUnresolvableDependencies extends CaffeineIoCError {
-  constructor(readonly issues: string[]) {
+  /**
+   * @param issues - One line for each injection, naming what is missing and the component that requires it.
+   * @param errors - What each injection failed with, in the order of `issues`, such as
+   * {@link ErrNoResolutionForKey} or the error a custom resolver threw.
+   */
+  constructor(
+    readonly issues: string[],
+    readonly errors: unknown[],
+  ) {
     super(
       errMessage(
-        `Found ${issues.length} unresolvable ${issues.length === 1 ? 'dependency' : 'dependencies'}:\n${issues.join('\n')}`,
+        `Found ${issues.length} unresolvable ${issues.length === 1 ? 'dependency' : 'dependencies'}: ${issues.join('\n')}`,
       )
+        .solutions('Bind each missing key, or inject it with $i.optional(key) when it may be absent')
         .reference('@caffeinejs/di', ErrUnresolvableDependencies)
         .build(),
       'ERR_UNRESOLVABLE_DEPENDENCIES',

@@ -124,7 +124,10 @@ describe('connection', () => {
   it("fails start-up with the container's own error when nothing is bound to its key", async () => {
     const error = await refusal(b => b.connection(token<Redis>(Symbol('missing'))))
 
-    expect(error).toBeInstanceOf(ErrNoResolutionForKey)
+    expect(error).toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoResolutionForKey)],
+    })
   })
 
   it('may be a client bound to an async factory, wherever it is bound', async () => {
