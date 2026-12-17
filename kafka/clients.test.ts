@@ -12,12 +12,15 @@ import { testTLS } from '@caffeinejs/testing/tls'
 import {
   Admin,
   AuthenticationError,
+  ConfluentSchemaRegistry,
   Consumer,
   instancesChannel,
   MessagesStream,
   MultipleErrors,
   NetworkError,
   ProtocolError,
+  stringDeserializer,
+  stringSerializer,
   UserError,
 } from '@platformatic/kafka'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -35,7 +38,7 @@ import {
   sendFailure,
 } from './clients.js'
 import { type KafkaSettings, resolveConfig } from './config.js'
-import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
+import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
 const PASSWORD = 'clients-test-password'
@@ -65,6 +68,9 @@ const resolve = (settings: Omit<KafkaSettings, 'brokers'> = {}) =>
   )
 
 const config = resolve()
+
+// An instance with a schema registry: its object makes no request until a record names a schema.
+const registered = resolve({ schemaRegistry: new ConfluentSchemaRegistry({ url: 'http://127.0.0.1:1' }) })
 
 // The real library consumer, with only its `consume` watched: what matters is the options the adapter hands it.
 const consumeWith = async (autocommit: boolean | number) => {
@@ -131,6 +137,37 @@ describe('defaultKafkaClients consumer', () => {
 
     const [options] = consume.mock.calls[0] as [{ deserializers: Record<string, unknown> }]
     expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
+  })
+
+  it('hands the library the registry hook of the instance, with the header codec unchanged', async () => {
+    const consume = vi
+      .spyOn(Consumer.prototype, 'consume')
+      .mockImplementation(((_options: unknown, callback: (error: null, stream: object) => void) =>
+        callback(null, {})) as never)
+    const client = defaultKafkaClients.createConsumer(registered, 'clients-test', 'default')
+    try {
+      await client.consume({
+        topics: ['t'],
+        beforeDeserialization: registered.registry!.beforeDeserialization,
+        fallbackMode: 'earliest',
+      })
+    } finally {
+      await client.close(true)
+    }
+
+    const [options] = consume.mock.calls[0] as [
+      { beforeDeserialization: unknown; deserializers: Record<string, unknown> },
+    ]
+    expect(options.beforeDeserialization).toBe(registered.registry!.beforeDeserialization)
+    expect(options.deserializers.headerKey).toBe(stringDeserializer)
+    expect(options.deserializers.headerValue).toBe(headerValueDeserializer)
+  })
+
+  it('hands the library no hook when the listener gives none', async () => {
+    const consume = await consumeWith(false)
+
+    const [options] = consume.mock.calls[0] as [object]
+    expect(options).not.toHaveProperty('beforeDeserialization')
   })
 
   it('rejects with the error the library gives when it cannot consume', async () => {
@@ -221,6 +258,20 @@ describe('client options', () => {
       expect(options.sasl).toBe(shared.sasl)
       expect(options.tls).toBe(shared.tls)
     }
+  })
+
+  it('hands the producer the send hook of the registry, and none without one', () => {
+    expect(producerOptions(registered).beforeSerialization).toBe(registered.registry!.beforeSerialization)
+    expect(producerOptions(config)).not.toHaveProperty('beforeSerialization')
+  })
+
+  it('keeps the header codec of the producer when the instance has a registry', () => {
+    const { serializers } = producerOptions(registered)
+
+    expect(serializers?.headerKey).toBe(stringSerializer)
+    expect(serializers?.headerValue).toBe(headerValueSerializer)
+    expect(serializers?.key).toBe(registered.serializers.key)
+    expect(serializers?.value).toBe(registered.registry!.serializer)
   })
 
   it('rounds durations up to whole milliseconds', () => {
@@ -399,6 +450,13 @@ describe('sendFailure', () => {
     ['any other error', new UserError('cannot write secret-value'), 'the producer rejected the records'],
   ])('names %s without its message', (_case, error, expected) => {
     expect(sendFailure(error)).toBe(expected)
+  })
+
+  it('names the schema that could not be read, not the broker, whatever the registry failure was', () => {
+    const cause = new NetworkError('Failed to fetch a schema.')
+
+    expect(sendFailure(new ErrKafkaSchemaFetch(42, { cause }))).not.toBe(sendFailure(cause))
+    expect(sendFailure(new ErrKafkaSchemaFetch(42, { cause }))).toContain('42')
   })
 })
 

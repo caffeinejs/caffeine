@@ -1,5 +1,6 @@
 import type { Feature } from '@caffeinejs/application'
 import type { Duration } from '@caffeinejs/std/duration'
+import type { BeforeDeserializationHook } from '@platformatic/kafka'
 
 import type {
   AdminClient,
@@ -69,6 +70,15 @@ function toBytes(data: unknown): Buffer | undefined {
 
 type RawDeserializer = (data?: unknown, headers?: unknown, message?: unknown) => unknown
 
+interface RecordInput {
+  topic: string
+  partition: number
+  offset: bigint
+  key?: Buffer
+  value: unknown
+  metadata?: object
+}
+
 interface StreamHooks {
   /** `gone` tells, when the commit is issued and again when it lands, whether its stream was closed or destroyed. */
   onCommit(message: KafkaMessage, gone: () => boolean): Promise<void>
@@ -88,6 +98,9 @@ class FakeStream implements ConsumerStream {
   generation = 0
   readonly #hooks: StreamHooks
   readonly #deserializers?: KafkaDeserializers
+  readonly #beforeDeserialization?: BeforeDeserializationHook
+  // With a hook, a record waits here for the ones before it: they reach the queue in the order they were delivered.
+  #hooked: Promise<void> = Promise.resolve()
   #queue: KafkaMessage[] = []
   #waiters: Array<{ resolve: (r: IteratorResult<KafkaMessage>) => void; reject: (error: unknown) => void }> = []
   #closed = false
@@ -98,11 +111,18 @@ class FakeStream implements ConsumerStream {
   #ended = false
   #failure?: { error: unknown }
 
-  constructor(groupId: string, topics: string[], hooks: StreamHooks, deserializers?: KafkaDeserializers) {
+  constructor(
+    groupId: string,
+    topics: string[],
+    hooks: StreamHooks,
+    deserializers?: KafkaDeserializers,
+    beforeDeserialization?: BeforeDeserializationHook,
+  ) {
     this.groupId = groupId
     this.topics = new Set(topics)
     this.#hooks = hooks
     this.#deserializers = deserializers
+    this.#beforeDeserialization = beforeDeserialization
   }
 
   get isClosed(): boolean {
@@ -133,8 +153,42 @@ class FakeStream implements ConsumerStream {
       this.#unfetched.push({ out, offset })
       return
     }
+    if (this.#beforeDeserialization === undefined || this.#deserializers === undefined) {
+      this.#accept(out, offset)
+      return
+    }
 
-    // As consumed: every header value is bytes, and a null one stays `undefined`.
+    // Differs from the library, which runs the hook over every record of a fetch before it delivers any: here each
+    // record is hooked in turn, and a failure ends the stream before the records after it.
+    const hook = this.#beforeDeserialization
+    this.#hooked = this.#hooked.then(async () => {
+      if (this.#closed || this.#ended) {
+        return
+      }
+      const mtc = this.#input(out, offset)
+      try {
+        const run = (data: unknown, type: 'key' | 'value' | 'headerKey' | 'headerValue'): Promise<void> =>
+          new Promise((resolve, reject) => {
+            void hook(data as Buffer | null, type, mtc as never, error => (error ? reject(error) : resolve()))
+          })
+        await run(mtc.key ?? null, 'key')
+        await run(mtc.value ?? null, 'value')
+        for (const [name, value] of this.#headersOf(out)) {
+          await run(Buffer.from(name), 'headerKey')
+          await run(value ?? null, 'headerValue')
+        }
+      } catch (error) {
+        this.fail(error)
+        return
+      }
+      if (!this.#closed && !this.#ended) {
+        this.#accept(out, offset, mtc)
+      }
+    })
+  }
+
+  // As consumed: every header value is bytes, and a null one stays `undefined`.
+  #headersOf(out: KafkaOutboundMessage): Map<string, Buffer | undefined> {
     const headers = new Map<string, Buffer | undefined>()
     if (out.headers instanceof Map) {
       for (const [k, v] of out.headers) {
@@ -145,6 +199,16 @@ class FakeStream implements ConsumerStream {
         headers.set(k, toBytes(v))
       }
     }
+    return headers
+  }
+
+  // The per-record object the library hands its hooks and its key and value deserializers, whose metadata they merge.
+  #input(out: KafkaOutboundMessage, offset: bigint): RecordInput {
+    return { topic: out.topic, partition: out.partition ?? 0, offset, key: toBytes(out.key), value: out.value }
+  }
+
+  #accept(out: KafkaOutboundMessage, offset: bigint, input?: RecordInput): void {
+    const headers = this.#headersOf(out)
     const partition = out.partition ?? 0
     const message: KafkaMessage = {
       key: out.key ?? '',
@@ -170,14 +234,7 @@ class FakeStream implements ConsumerStream {
       }
     } else {
       // As the library does: the key deserializer, then the value one, over the same `mtc`, whose metadata is merged.
-      const mtc: { topic: string; partition: number; offset: bigint; key?: Buffer; value: unknown; metadata?: object } =
-        {
-          topic: out.topic,
-          partition,
-          offset,
-          key,
-          value: out.value,
-        }
+      const mtc = input ?? this.#input(out, offset)
       const deserializeKey = this.#deserializers.key as RawDeserializer | undefined
       if (deserializeKey !== undefined) {
         message.key = deserializeKey(mtc.key, headers, mtc) as never
@@ -505,6 +562,7 @@ export class FakeBroker {
                 },
               },
               this.#applyDeserializers ? options.deserializers : undefined,
+              this.#applyDeserializers ? options.beforeDeserialization : undefined,
             )
             this.streams.push(stream)
             this.#replay(stream, groupId, options.topics, options.fallbackMode)

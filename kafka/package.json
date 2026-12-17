@@ -42,7 +42,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@platformatic/kafka": "^2.20.0"
+    "@platformatic/kafka": "~2.22.0"
   },
   "devDependencies": {
     "@caffeinejs/testing": "0.0.0",

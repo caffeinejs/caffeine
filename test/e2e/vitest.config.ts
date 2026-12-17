@@ -12,7 +12,8 @@ import { defineConfig } from 'vitest/config'
 // (resilience_*.e2e.ts), which needs no service, multipart uploads from real clients (multipart.e2e.ts), which needs
 // none either, and idempotency against the dockerized PostgreSQL (test/services/postgres): its store
 // (idempotency/store/postgres/postgres.e2e.ts) and a payments API (idempotency_payments.e2e.ts), and the Kafka
-// producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts). Specs skip when their
+// producer and topic provisioning against the dockerized Kafka (test/services/kafka, kafka.e2e.ts), and its schema
+// registry support against the dockerized Confluent schema registry (kafka_schema_registry.e2e.ts). Specs skip when their
 // service is not up, unless CAFFEINE_E2E_STRICT=1, which fails them instead.
 export default defineConfig({
   plugins: [
