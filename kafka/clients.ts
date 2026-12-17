@@ -30,7 +30,7 @@ import {
   type ResolvedKafkaConfig,
   type TopicSpec,
 } from './config.js'
-import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
+import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
 /** Default producer serializers: string keys and JSON values. */
@@ -90,6 +90,7 @@ export function producerOptions(
   return {
     ...connectionOptions(config),
     serializers: { ...config.serializers, headerKey: stringSerializer, headerValue: headerValueSerializer },
+    ...(config.registry === undefined ? {} : { beforeSerialization: config.registry.beforeSerialization }),
     idempotent: producer.idempotent,
     compression: producer.compression,
     retries: 3,
@@ -159,6 +160,9 @@ function reason(error: unknown): string {
  * message, which may quote a record.
  */
 export function sendFailure(error: unknown): string {
+  if (error instanceof ErrKafkaSchemaFetch) {
+    return `schema ${error.schemaID} could not be read from the schema registry`
+  }
   const id = brokerErrorID(error)
   if (id !== undefined) {
     return id
@@ -200,6 +204,9 @@ export const defaultKafkaClients: KafkaClients = {
             headerKey: stringDeserializer,
             headerValue: headerValueDeserializer,
           },
+          ...(options.beforeDeserialization === undefined
+            ? {}
+            : { beforeDeserialization: options.beforeDeserialization }),
         }
         // A consumer closed while it joins its group still hands over a stream, whose first offset lookup then fails
         // before anyone can listen for its error. Closed in the callback, before that lookup runs, the stream just ends.

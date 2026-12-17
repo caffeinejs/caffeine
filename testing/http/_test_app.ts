@@ -3,7 +3,7 @@ import {
   type Container,
   type Injection,
   type InjectionDescriptor,
-  type InjectionStage,
+  type InjectionResolverRef,
   type ObjectInjection,
   type ObjectInjections,
 } from '@caffeinejs/di'
@@ -181,28 +181,28 @@ function isStarted(app: TestApplication): boolean {
 /**
  * Marks every replaced name optional, leaving the rest of the injection exactly as it was.
  *
- * Only the object stage is touched, and only its direct children: a nested bag names its own properties and a
+ * Only the object resolver is touched, and only its direct children: a nested bag names its own properties and a
  * replacement is keyed by the name the handler reads, which is a property of the outermost one.
  */
 function relaxOverridden(injection: Injection, overrides: Record<string, unknown>): Injection {
-  if (injection === null || typeof injection !== 'object' || !('stages' in injection)) {
+  if (injection === null || typeof injection !== 'object' || !('resolvers' in injection)) {
     return injection
   }
 
   const descriptor = injection as InjectionDescriptor
-  const stages = descriptor.stages
+  const resolvers = descriptor.resolvers
 
-  if (stages === undefined) {
+  if (resolvers === undefined) {
     return injection
   }
 
   let touched = false
 
-  const relaxed: InjectionStage[] = stages.map(stage => {
-    const children = (stage.args as ObjectInjections | undefined)?.children
+  const relaxed: InjectionResolverRef[] = resolvers.map(resolver => {
+    const children = (resolver.args as ObjectInjections | undefined)?.children
 
     if (children === undefined) {
-      return stage
+      return resolver
     }
 
     const next: Record<string | symbol, ObjectInjection> = { ...children }
@@ -216,8 +216,8 @@ function relaxOverridden(injection: Injection, overrides: Record<string, unknown
       }
     }
 
-    return touched ? { ...stage, args: { ...(stage.args as ObjectInjections), children: next } } : stage
+    return touched ? { ...resolver, args: { ...(resolver.args as ObjectInjections), children: next } } : resolver
   })
 
-  return touched ? { ...descriptor, stages: relaxed } : injection
+  return touched ? { ...descriptor, resolvers: relaxed } : injection
 }

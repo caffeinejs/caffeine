@@ -33,13 +33,6 @@ import { parseSync } from '@swc/core'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-// Peers a package declares for the application's own code, which the package itself never imports.
-// Each is a required peer.
-const LOADED_BY_THE_APPLICATION = {
-  // The JSX runtime: the application's compiled `.tsx` imports it.
-  '@caffeinejs/html': ['@kitajs/html'],
-}
-
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'coverage'])
 const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']
 const FILES = ['dist', '!dist/**/*.tsbuildinfo', '!dist/**/*.d.ts.map', '!dist/**/_spectypes']
@@ -213,7 +206,6 @@ function check({ dir, manifest }, rootManifest, unpublished) {
   const meta = manifest.peerDependenciesMeta ?? {}
   const devDependencies = manifest.devDependencies ?? {}
   const isApplication = manifest.bin !== undefined
-  const loadedByApplication = new Set(LOADED_BY_THE_APPLICATION[manifest.name])
   const declared = name => name in dependencies || name in peers
 
   const buildProject = readJSON(join(dir, 'tsconfig.build.json'))
@@ -334,7 +326,7 @@ function check({ dir, manifest }, rootManifest, unpublished) {
   ]) {
     for (const name of Object.keys(entries)) {
       const optionalPeer = entries === peers && meta[name]?.optional === true
-      if (!used.has(name) && !loadedByApplication.has(name) && !satisfiesPeer.has(name) && !optionalPeer) {
+      if (!used.has(name) && !satisfiesPeer.has(name) && !optionalPeer) {
         fail(
           `${field} declares "${name}" but nothing the package ships imports it: remove it, or move it to devDependencies if its tests need it`,
         )
@@ -382,8 +374,8 @@ function check({ dir, manifest }, rootManifest, unpublished) {
 
     const reached = new Set([...reach(graph, sources), ...reach(declarations, types)])
 
-    for (const name of Object.keys(peers).filter(name => used.has(name) || loadedByApplication.has(name))) {
-      const required = loadedByApplication.has(name) || reached.has(name)
+    for (const name of Object.keys(peers).filter(name => used.has(name))) {
+      const required = reached.has(name)
       const optional = meta[name]?.optional === true
       if (required && optional) {
         fail(`peer "${name}" is marked optional but the "." export imports it: remove its peerDependenciesMeta entry`)

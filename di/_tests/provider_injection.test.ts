@@ -358,7 +358,7 @@ describe('$i.provide() — missing and ambiguous targets', function () {
     await di.dispose()
   })
 
-  it('rejects init() with ErrNoResolutionForKey when the target is missing', async function () {
+  it('reports a missing target at init(), before anything calls get()', async function () {
     class Holder {
       constructor(readonly dep: Provider<{ id: string }>) {}
     }
@@ -366,10 +366,13 @@ describe('$i.provide() — missing and ambiguous targets', function () {
     const di = new CaffeineIoC({ decorators: false })
     di.bind(Holder, t => t.toSelf([$i.provide(kMissing)]))
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrNoResolutionForKey)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoResolutionForKey)],
+    })
   })
 
-  it('rejects init() with ErrNoUniqueInjectionForKey when the key has more than one binding', async function () {
+  it('reports a target with several bindings at init(), before anything calls get()', async function () {
     const kAmbiguous = token<{ id: string }>(Symbol('provider-injection-ambiguous'))
 
     class First {
@@ -389,11 +392,43 @@ describe('$i.provide() — missing and ambiguous targets', function () {
     di.bind(Second, t => t.toSelf().names(kAmbiguous))
     di.bind(Holder, t => t.toSelf([$i.provide(kAmbiguous)]))
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrNoUniqueInjectionForKey)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoUniqueInjectionForKey)],
+    })
   })
 
-  it('throws ErrMissingInjectionKey for a descriptor carrying no key', function () {
-    expect(() => $i.provide({ stages: [] } as never)).toThrow(ErrMissingInjectionKey)
+  it('throws ErrMissingInjectionKey for a descriptor asking for nothing', function () {
+    expect(() => $i.provide({ resolvers: [] } as never)).toThrow(ErrMissingInjectionKey)
+  })
+
+  it('wraps an injection that has no key of its own', async function () {
+    const kRegion = token<string>('provided-region')
+
+    class Holder {
+      constructor(
+        readonly object: Provider<{ region: string }>,
+        readonly config: Provider<string>,
+        readonly constant: Provider<number>,
+      ) {}
+    }
+
+    const di = new CaffeineIoC({ decorators: false })
+    di.bindConfig({ region: 'eu' })
+    di.bind(kRegion, t => t.toValue('us'))
+    di.bind(Holder, t =>
+      t.toSelf([
+        $i.provide($i.object({ region: kRegion })),
+        $i.provide($i.config<{ region: string }, string>(c => c.region)),
+        $i.provide($i.just(1)),
+      ]),
+    )
+    await di.init()
+
+    const { object, config, constant } = di.get(Holder)
+    expect(object.get().region).toBe('us')
+    expect(config.get()).toBe('eu')
+    expect(constant.get()).toBe(1)
   })
 })
 

@@ -1,5 +1,14 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { $i, isValidKey, Provider, Scopes, type InjectionToken, type NamedToken } from '@caffeinejs/di'
+import {
+  $i,
+  type BindingSpec,
+  type InjectionToken,
+  isValidKey,
+  type NamedToken,
+  type Provider,
+  Scopes,
+  token,
+} from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { IContext } from '../../../context.js'
@@ -30,7 +39,6 @@ import { UserProvider } from './credentials/user_provider.js'
 import type { AuthSchemeDescriptor, AuthSchemeFlows } from './descriptor.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from './errors.js'
 import { ForwardAuthenticationHandler } from './forward/forward.js'
-import { AuthenticationGates } from './gates.js'
 import { type AuthenticationHandler, isSignInHandler } from './handler.js'
 import { RemoteAuthenticationHandler } from './internal/remote/remote.js'
 import { JWTAuthenticationHandler } from './jwt/jwt.js'
@@ -46,7 +54,7 @@ import {
 } from './oauth/index.js'
 import type { GithubPresetOptions } from './oauth/provider/github.js'
 import { GOOGLE_ISSUER, OIDCAuthenticationHandler, OIDCAuthenticationOptionsBuilder } from './oidc/index.js'
-import type { OAuthCallbackHandler, OIDCMeta } from './oidc/index.js'
+import type { OAuthCallbackHandler } from './oidc/index.js'
 import { OIDCRoutesRef } from './oidc/oidc_routes_ref.js'
 import { OpaqueTokenAuthenticationHandler } from './opaque/opaque.js'
 import { OpaqueTokenAuthenticationOptionsBuilder } from './opaque/opaque_options.js'
@@ -203,7 +211,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly #options: Partial<AuthenticationOptions> = {}
   readonly #oidcHandlers: OAuthCallbackHandler[] = []
   // How each scheme expects credentials, recorded here because this is the one place that knows: `addStrategy`
-  // receives a handler it cannot interrogate, and by configure time everything is a Provider wrapper.
+  // receives a handler it cannot interrogate.
   readonly #descriptors: Map<string, AuthSchemeDescriptor> = new Map()
   // How each OAuth-family strategy's sign-in is obtained, kept until its sign-in scheme is known.
   readonly #obtainedBy: Map<string, ObtainedBy> = new Map()
@@ -574,72 +582,54 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       }
     }
 
-    const schemes = new Map<string, Provider<AuthenticationHandler>>()
+    this.#checkSignIn(defaultScheme)
+
+    // The key each scheme's handler resolves under: the application's own, or one made here for a built handler.
+    const keys = new Map<string, InjectionToken<AuthenticationHandler>>()
     for (const [name, keyOrHandler] of this.#schemes) {
-      // A key of any spelling — a class, a named token — resolves from the container. Only what is left is the
-      // handler itself.
-      const handler: Provider<AuthenticationHandler> = isValidKey<AuthenticationHandler>(keyOrHandler)
-        ? wrapLazily(kit.container, keyOrHandler)
-        : { get: () => keyOrHandler }
-      schemes.set(name, handler)
+      keys.set(
+        name,
+        isValidKey<AuthenticationHandler>(keyOrHandler)
+          ? keyOrHandler
+          : token<AuthenticationHandler>(Symbol(`caffeinejs.authentication.scheme.${name}`)),
+      )
     }
 
-    const mapper =
-      this.#mapper === undefined
-        ? undefined
-        : typeof this.#mapper === 'string' || typeof this.#mapper === 'symbol'
-          ? wrapLazily(kit.container, this.#mapper as InjectionToken<PrincipalMapper>)
-          : { get: () => this.#mapper as PrincipalMapper }
-    const schemeProvider = new AuthenticationSchemeProvider(schemes, options)
-    const service = new AuthenticationService(schemeProvider, mapper)
-
-    // Iterate the raw registrations, not `schemes`: those hold Provider wrappers, and an
-    // instanceof against the wrapper never matches — which left every forwarded handler
-    // without a scheme provider. Reading the raw value also avoids `provider.get()`, which
-    // would eagerly instantiate every container-bound handler at configure time.
-    for (const keyOrHandler of this.#schemes.values()) {
-      if (keyOrHandler instanceof ForwardAuthenticationHandler) {
-        keyOrHandler.setSchemeProvider(schemeProvider)
-        keyOrHandler.setService(service)
-      }
-
-      // Resolve each opaque-token store to a Provider and inject it. Reading the raw registration
-      // (not the wrapped `schemes` map) and deferring `.get()` keeps container-bound stores lazy,
-      // exactly as the Forward wiring above does. A missing `store` defaults to the
-      // `OpaqueTokenStore` token.
-      if (keyOrHandler instanceof OpaqueTokenAuthenticationHandler) {
-        const store = keyOrHandler.options.store ?? OpaqueTokenStore
-        const provider: Provider<OpaqueTokenStore> = isValidKey<OpaqueTokenStore>(store)
-          ? wrapLazily<OpaqueTokenStore>(kit.container, store)
-          : { get: () => store }
-        keyOrHandler.setStore(provider)
-      }
-
-      // Durable cookie remember-me needs a server-side token store and a user provider to reload the
-      // user on refresh. Wrapped lazily like the stores above: an unbound key surfaces as a resolution
-      // error the first time remember-me is used.
-      if (keyOrHandler instanceof CookieAuthenticationHandler && keyOrHandler.options.rememberMe) {
-        keyOrHandler.setRememberDeps(
-          wrapLazily<RememberMeTokenStore>(kit.container, RememberMeTokenStore),
-          wrapLazily<UserProvider>(kit.container, UserProvider),
-          this.#localRoleClaimType(),
+    for (const [name, keyOrHandler] of this.#schemes) {
+      if (!isValidKey<AuthenticationHandler>(keyOrHandler)) {
+        kit.container.bind(keys.get(name)!, t =>
+          this.#wire(t, keyOrHandler, keys, defaultScheme).lifetime(Scopes.SINGLETON).internal(),
         )
-      }
-
-      // A strategy that signs in the application's own users looks them up through the bound user provider, and reads
-      // their roles the way password sign-in does.
-      if (keyOrHandler instanceof RemoteAuthenticationHandler && keyOrHandler.options.localUsers) {
-        keyOrHandler.setUserProvider(wrapLazily<UserProvider>(kit.container, UserProvider), this.#localRoleClaimType())
       }
     }
 
     // The scheme provider carries the resolved options — the default authenticate, challenge and forbid
     // schemes, and the registered names — so binding it is the whole of publishing them.
-    kit.container.bind(AuthenticationService, t => t.toValue(service).internal())
-    kit.container.bind(AuthenticationSchemeProvider, t => t.toValue(schemeProvider).internal())
+    const names = [...keys.keys()]
+    kit.container.bind(AuthenticationSchemeProvider, t =>
+      t
+        .toFunction(
+          (...handlers: Provider<AuthenticationHandler>[]) =>
+            new AuthenticationSchemeProvider(new Map(names.map((name, i) => [name, handlers[i]])), options),
+          [...keys.values()].map(key => $i.provide(key)),
+        )
+        .lifetime(Scopes.SINGLETON)
+        .internal(),
+    )
+
+    const mapper = this.#mapper
+    kit.container.bind(AuthenticationService, t =>
+      t
+        .toSelf([
+          AuthenticationSchemeProvider,
+          typeof mapper === 'string' || typeof mapper === 'symbol'
+            ? $i.provide(mapper)
+            : $i.just(mapper === undefined ? undefined : { get: () => mapper }),
+        ])
+        .lifetime(Scopes.SINGLETON)
+        .internal(),
+    )
     kit.container.bind(kAuthSchemeDescriptors, t => t.toValue(this.#descriptors).internal())
-    // Unconditional: with no gate registered at all, the start-up check still has a list to find none in.
-    kit.container.bind(AuthenticationGates, t => t.toValue(new AuthenticationGates()).internal())
 
     // Share each JWT scheme's service (verify + sign) for injection into token-issuing controllers.
     // Every JWT scheme is reachable via its keyed token; the default JWT scheme (or the first, if the
@@ -692,21 +682,90 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#oidcHandlers.length > 0) {
       this.#assertOIDCIsolation()
 
-      const meta: OIDCMeta = {
-        handlers: this.#oidcHandlers.map(h => ({ callbackPath: h.callbackPath, handler: h })),
-      }
-
       // Bound only here, so "no OIDC strategy was configured" is expressed as the binding not existing rather
       // than as a flag to read back and check. The first authentication gate to install claims the routes
       // through the ref.
-      kit.container.bind(OIDCRoutesRef, t => t.toValue(new OIDCRoutesRef(meta)).internal())
+      kit.container.bind(OIDCRoutesRef, t =>
+        t
+          .toFunction(
+            (...handlers: OAuthCallbackHandler[]) =>
+              new OIDCRoutesRef({
+                handlers: handlers.map(handler => ({ callbackPath: handler.callbackPath, handler })),
+              }),
+            this.#oidcHandlers.map(
+              h => keys.get(h.schemeName)! as InjectionToken<AuthenticationHandler & OAuthCallbackHandler>,
+            ),
+          )
+          .lifetime(Scopes.SINGLETON)
+          .internal(),
+      )
+    }
+  }
+
+  /** Binds a built handler with what it needs from the container, handed over through its setters. */
+  #wire(
+    t: BindingSpec<AuthenticationHandler, InjectionToken<AuthenticationHandler>>,
+    handler: AuthenticationHandler,
+    keys: ReadonlyMap<string, InjectionToken<AuthenticationHandler>>,
+    defaultScheme: string,
+  ): BindingSpec<AuthenticationHandler, InjectionToken<AuthenticationHandler>> {
+    if (handler instanceof ForwardAuthenticationHandler) {
+      return t.toFunction(
+        (schemeProvider, service) => {
+          handler.setSchemeProvider(schemeProvider)
+          handler.setService(service)
+          return handler
+        },
+        [AuthenticationSchemeProvider, AuthenticationService],
+      )
     }
 
-    this.#wireSignIn(service, schemeProvider, defaultScheme)
+    if (handler instanceof OpaqueTokenAuthenticationHandler) {
+      const store = handler.options.store ?? OpaqueTokenStore
+      return t.toFunction(
+        provider => {
+          handler.setStore(provider)
+          return handler
+        },
+        [isValidKey<OpaqueTokenStore>(store) ? $i.provide(store) : $i.just({ get: () => store })],
+      )
+    }
+
+    // Durable remember-me needs a server-side token store, and a user provider to reload the user on refresh.
+    if (handler instanceof CookieAuthenticationHandler && handler.options.rememberMe) {
+      return t.toFunction(
+        (store, users) => {
+          handler.setRememberDeps(store, users, this.#localRoleClaimType())
+          return handler
+        },
+        [$i.provide(RememberMeTokenStore), $i.provide(UserProvider)],
+      )
+    }
+
+    if (handler instanceof RemoteAuthenticationHandler) {
+      const scheme = handler.options.signInScheme ?? defaultScheme
+      return t.toFunction(
+        (service, target, users) => {
+          handler.setSignIn(service, scheme, target)
+          // A strategy that signs in the application's own users reads their roles the way password sign-in does.
+          if (users !== undefined) {
+            handler.setUserProvider(users, this.#localRoleClaimType())
+          }
+          return handler
+        },
+        [
+          AuthenticationService,
+          $i.provide(keys.get(scheme)!),
+          handler.options.localUsers ? $i.provide(UserProvider) : $i.just(undefined),
+        ],
+      )
+    }
+
+    return t.toValue(handler)
   }
 
   /**
-   * Gives every OAuth-family strategy the scheme its callback signs users in to — its `signInScheme`, or else the
+   * Checks the scheme every OAuth-family strategy's callback signs users in to — its `signInScheme`, or else the
    * default authenticate scheme — and describes the strategy by that scheme's credential.
    *
    * A strategy keeps no session of its own, so one whose sign-in scheme cannot keep one would sign nobody in: refused
@@ -717,11 +776,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
    * @throws ErrAuthConfiguration when the sign-in scheme forwards or keeps no session, or when the strategy saves
    * tokens and its cookie sign-in scheme has no session store.
    */
-  #wireSignIn(
-    service: AuthenticationService,
-    schemeProvider: AuthenticationSchemeProvider,
-    defaultScheme: string,
-  ): void {
+  #checkSignIn(defaultScheme: string): void {
     for (const [strategyName, strategy] of this.#schemes) {
       if (!(strategy instanceof RemoteAuthenticationHandler)) {
         continue
@@ -770,8 +825,6 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
             .build(),
         )
       }
-
-      strategy.setSignIn(service, name, schemeProvider.schemeFor(name)!)
 
       // The strategy's credential is its sign-in scheme's; how one is obtained rides along. A sign-in scheme that
       // says nothing of itself still leaves a cookie credential, so a gate refuses a server whose cookies are off.
@@ -865,21 +918,6 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     for (const handler of this.#oidcHandlers) {
       claim(states, handler.schemeName, 'state cookie name', handler.stateCookieName)
     }
-  }
-}
-
-/**
- * Wraps a key in a provider that looks its binding up on the first `get()`. Nothing is registered while features
- * configure, so the lookup waits until a request asks for the instance.
- */
-function wrapLazily<T>(container: FeatureConfigureKit['container'], key: InjectionToken<T>): Provider<T> {
-  let provider: Provider<T> | undefined
-
-  return {
-    get: () => {
-      provider ??= container.wrap(key)
-      return provider.get()
-    },
   }
 }
 

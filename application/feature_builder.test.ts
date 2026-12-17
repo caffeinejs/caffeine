@@ -1,9 +1,10 @@
 import { CaffeineIoC, token } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
 import { CONFIG_REFRESH_LABEL, type ConfigSource } from './config/index.js'
 import { InlineConfigSource } from './config/sources/inline/index.js'
-import { kFeatureName, type BootstrapKit, type FeatureConfigureKit } from './feature.js'
+import { kFeatureName, type BootstrapKit, type FeatureConfigureKit, type StopKit } from './feature.js'
 import { FeatureBuilder, type FeatureConfigurer } from './feature_builder.js'
 import { createApplication, newConfiguration } from './index.js'
 import { $t } from './schema/t.js'
@@ -225,10 +226,11 @@ describe('FeatureBuilder', () => {
     expect(g.resolved?.size).toBe(5)
   })
 
-  // Run and stop are handed the same kit as bootstrap, so a feature finds what its `configure` bound in each.
-  it('hands run and stop a kit whose container resolves what configure bound', async () => {
+  // Stop is also told the time it has: one budget covers the whole teardown.
+  it('hands run and stop a kit whose container resolves what configure bound, and stop the time it has', async () => {
     const kBound = token<string>(Symbol('gadget.run.bound'))
     const seen: Array<string | undefined> = []
+    let timeLeft: Duration | undefined
 
     class Running extends FeatureBuilder {
       readonly [kFeatureName] = 'running'
@@ -241,15 +243,19 @@ describe('FeatureBuilder', () => {
         seen.push(kit.container.get(kBound))
       }
 
-      protected override onStop(kit: BootstrapKit): void {
+      protected override onStop(kit: StopKit): void {
         seen.push(kit.container.get(kBound))
+        timeLeft = kit.timeLeft
       }
     }
 
-    const app = headless().install(new Running())
+    const app = headless()
+      .shutdown(s => s.shutdownTimeout(0))
+      .install(new Running())
     await app.run()
     await app.close()
 
     expect(seen).toEqual(['bound', 'bound'])
+    expect(timeLeft).toBe(Infinity)
   })
 })

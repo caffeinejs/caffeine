@@ -67,12 +67,13 @@ const json = graphToJSON(container)
 
 ## Validating the graph
 
-Call `assertResolvable()` before rendering to ensure every dependency can be
-resolved. It registers the bindings, then throws listing every required key that
-is missing or resolves to more than one binding with none of them primary.
+Call `compile()` before rendering to ensure every dependency can be resolved. It
+creates no instance, and throws `ErrUnresolvableDependencies` listing every
+injection that cannot be resolved, such as one whose key is missing or has more
+than one binding with none of them primary.
 
 ```ts
-await container.assertResolvable()
+await container.compile()
 console.log(graphToText(container))
 ```
 
@@ -88,7 +89,6 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import { graphToMermaid } from '@caffeinejs/di/graph'
 
 const container = new CaffeineIoC()
-await container.assertResolvable()
 await container.init()
 
 if (process.env.GENERATE_GRAPH) {

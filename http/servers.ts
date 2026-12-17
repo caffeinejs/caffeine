@@ -63,6 +63,8 @@ export interface ServerSetupInput {
  */
 export class ServerSet {
   readonly #entries: Entry[]
+  /** One per server whose close has begun: resolves to what failed, and never rejects. */
+  readonly #closing: Promise<unknown[]>[] = []
   /** Set by {@link forceTeardown}: no server starts from then on. */
   #forced = false
 
@@ -220,30 +222,40 @@ export class ServerSet {
       }
       await entry.server?.run(entry.definition.name === undefined ? options : undefined)
     }
+
+    // Once all of them listen, so one that fails to start has started no hook. A server with no address never listens.
+    for (const { server, engine } of this.#entries) {
+      if (server?.address !== undefined) {
+        void engine?.listening()
+      }
+    }
   }
 
   /**
+   * Begins closing every server, one after another, each once the one before it has finished what it had in flight: the
+   * application's own first, so probes and metrics on a listener answer until then. Resolves once all have. Never
+   * rejects: {@link teardown} reports what failed, and waits for the connections still open.
+   *
    * Closes every server built, and the engine of a server whose build failed after its engine was built. For a server
    * whose build failed before then, runs the `onClose` of the plugins that had registered, once. Closes the rest even
-   * when one fails. Resolves to what failed: every `onClose` of those plugins that failed, where a built engine logs
-   * each and rejects with the first.
+   * when one fails.
+   */
+  async drain(): Promise<void> {
+    for (const entry of this.#entries) {
+      const closing = closeEntry(entry)
+      this.#closing.push(closing)
+      // Joins the close that has just begun.
+      await (entry.engine === undefined ? closing : entry.engine.close().catch(() => undefined))
+    }
+  }
+
+  /**
+   * Waits for every server {@link drain} began closing to be down, its connections ended. Called once that has settled.
+   * Resolves to what failed: every `onClose` that failed of the plugins of a server never built, where a built engine
+   * logs each and rejects with the first.
    */
   async teardown(): Promise<unknown[]> {
-    const failures: unknown[] = []
-
-    for (const entry of this.#entries) {
-      try {
-        if (entry.server !== undefined || entry.engine !== undefined) {
-          await (entry.server?.teardown() ?? entry.engine?.close())
-        } else {
-          failures.push(...(await closeStranded(entry)))
-        }
-      } catch (err) {
-        failures.push(err)
-      }
-    }
-
-    return failures
+    return (await Promise.all(this.#closing)).flat()
   }
 
   /** Forces every server at once: none waits for another's forced stop. */
@@ -310,6 +322,19 @@ async function strandOnFailure(
   } catch (err) {
     entry.stranded = [...root, ...scoped.batches]
     throw err
+  }
+}
+
+/** Closes what was built of a server. Its engine has begun closing once this returns. Resolves to what failed. */
+async function closeEntry(entry: Entry): Promise<unknown[]> {
+  try {
+    if (entry.server === undefined && entry.engine === undefined) {
+      return await closeStranded(entry)
+    }
+    await (entry.server?.teardown() ?? entry.engine?.close())
+    return []
+  } catch (err) {
+    return [err]
   }
 }
 

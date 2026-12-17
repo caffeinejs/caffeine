@@ -93,6 +93,19 @@ class DefaultGroupConsumer {
   }
 }
 
+@KafkaHandler([KafkaListenerContainer])
+@Profile('pr-constructor')
+class PausedFromConstructorConsumer {
+  constructor(engine: KafkaListenerContainer) {
+    engine.pause('pr-constructor')
+  }
+
+  @KafkaListener({ topic: 'pr-constructor', groupId: 'pr-constructor' })
+  async on(message: KafkaMessage): Promise<void> {
+    await journal.handle(message.value)
+  }
+}
+
 @KafkaHandler()
 @Profile('pr-batch')
 class BatchConsumer {
@@ -439,6 +452,18 @@ describe('pausing a consumer group', () => {
     engine.resume('pr-main')
 
     expect(await journal.received(2)).toEqual(['a', 'b'])
+  })
+
+  it('may be asked for by a handler as it is constructed', async context => {
+    const { app, engine, produce } = await boot(context, 'pr-constructor')
+    await app.run()
+    produce('pr-constructor', 'a')
+    await flush()
+    expect(journal.values).toEqual([])
+
+    engine.resume('pr-constructor')
+
+    expect(await journal.received(1)).toEqual(['a'])
   })
 
   it('may be ended while the consumer is still opening', async context => {

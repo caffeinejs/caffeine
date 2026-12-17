@@ -13,7 +13,10 @@ export class ErrTypeORM extends Error {
   }
 }
 
-/** Thrown while the container compiles, when a repository injection names a key no DataSource is bound to. */
+/**
+ * A repository injection names a key no DataSource is bound to. `init()` reports it in the `errors` of its
+ * `ErrUnresolvableDependencies`.
+ */
 export class ErrNoDataSource extends ErrTypeORM {
   constructor(key: InjectionToken | undefined, target: EntityTarget<ObjectLiteral>) {
     super(
@@ -33,7 +36,10 @@ export class ErrNoDataSource extends ErrTypeORM {
   }
 }
 
-/** Thrown while the container compiles, when several DataSources answer to the key and none is primary. */
+/**
+ * Several DataSources answer to the key a repository injection names, and none is primary. `init()` reports it in the
+ * `errors` of its `ErrUnresolvableDependencies`.
+ */
 export class ErrNoUniqueDataSource extends ErrTypeORM {
   constructor(key: InjectionToken | undefined, target: EntityTarget<ObjectLiteral>) {
     super(

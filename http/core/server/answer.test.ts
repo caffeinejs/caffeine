@@ -2356,6 +2356,47 @@ describe('an iterable answer whose first chunk comes after the route timed out',
     expect((await pending).status).toBe(503)
   })
 
+  // Nobody reads an answer that came too late, so what is behind it, a file or an upstream, is let go at once.
+  it.each<[string, (released: () => void) => unknown]>([
+    ['a web stream', released => new ReadableStream({ cancel: released })],
+    [
+      'a Node stream',
+      released =>
+        new Readable({
+          read: () => undefined,
+          destroy(err, done) {
+            released()
+            done(err)
+          },
+        }),
+    ],
+    ['a Response', released => new Response(new ReadableStream({ cancel: released }))],
+  ])('releases %s the handler returns once the 503 has gone out', async (_, body) => {
+    const held = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const late = new Router('/t')
+    late
+      .get('/body')
+      .timeout(1 * Second)
+      .handler(async () => {
+        await held.promise
+        return body(released.resolve) as object
+      })
+    const application = createWebApplication()
+      .logger(b => b.use(newNoopLogger()))
+      .mount(late)
+    await application.bootstrap()
+    served = application
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = Promise.resolve(application.fetch(new Request('http://localhost/t/body')))
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    expect((await pending).status).toBe(503)
+    held.resolve()
+
+    await released.promise
+  })
+
   it('sends the rows a catch handler answers the timeout with', async () => {
     const never = Promise.withResolvers<void>()
 

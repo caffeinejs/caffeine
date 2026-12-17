@@ -2,20 +2,21 @@
 sidebar_label: Injection Resolvers
 ---
 
-# Injection Stages and Resolvers
+# Injection Resolvers
 
 - [How an injection resolves](#how-an-injection-resolves)
-- [InjectionResolver](#injectionresolver)
-- [InjectionContext](#injectioncontext)
-- [InjectionMiddleware](#injectionmiddleware)
-- [BuiltInStages](#builtinstages)
-- [Stage functions](#stage-functions)
-  - [registerStage](#registerstage)
-  - [unregisterStage](#unregisterstage)
-  - [hasStage](#hasstage)
-- [Custom resolvers](#custom-resolvers)
+- [Writing a resolver](#writing-a-resolver)
+  - [Choosing a binding](#choosing-a-binding)
+  - [Changing the value](#changing-the-value)
+  - [Deciding the value](#deciding-the-value)
+  - [Using several components](#using-several-components)
+  - [Collecting by label](#collecting-by-label)
+- [What a resolver can reach](#what-a-resolver-can-reach)
+- [Reference](#reference)
+  - [InjectionResolver](#injectionresolver)
   - [InjectionResolverFactory](#injectionresolverfactory)
   - [InjectionResolverFactoryContext](#injectionresolverfactorycontext)
+  - [BuiltInResolvers](#builtinresolvers)
   - [bindResolver](#bindresolver)
   - [unbindResolver](#unbindresolver)
   - [hasResolver](#hasresolver)
@@ -24,18 +25,17 @@ All types and functions are exported from the main package:
 
 ```ts
 import {
-  BuiltInStages,
+  BuiltInResolvers,
   bindResolver,
+  defineInjection,
   hasResolver,
-  hasStage,
-  registerStage,
   unbindResolver,
-  unregisterStage,
-  type InjectionContext,
-  type InjectionMiddleware,
   type InjectionResolver,
   type InjectionResolverFactory,
   type InjectionResolverFactoryContext,
+  type InjectionResolverRef,
+  type ResolverBinding,
+  type ResolverOps,
 } from '@caffeinejs/di'
 ```
 
@@ -43,37 +43,187 @@ import {
 
 ## How an injection resolves
 
-An `InjectionDescriptor` names **stages**. When the container compiles, it folds them into a single
-`InjectionResolver` and calls that on every resolution. The fold happens once; the stages are not
-walked again.
+An `InjectionDescriptor` names the **resolvers** it goes through. When the container compiles, it folds
+them into a single function and calls that on every resolution. The fold happens once; the resolvers are
+not walked again.
 
-The bindings selected for the injection travel down the chain, so a stage can rearrange them before
-anything is built. Each stage acts in one of three ways:
+The bindings selected for the injection travel down the chain, so a resolver can rearrange them before
+anything is built. Each one acts in one of three ways:
 
-| Acts by       | Doing                                               | Used by                                       |
-| ------------- | --------------------------------------------------- | --------------------------------------------- |
-| transforming  | changing `ctx.bindings`, then returning `next(...)` | `ordered`                                     |
-| wrapping      | wrapping the resolver `next` returns                | `provide`                                     |
-| materializing | ignoring `next` and producing the resolver          | `allOf`, `mapped`, `just`, `config`, `object` |
+| Acts by  | Doing                                               | Used by                                       |
+| -------- | --------------------------------------------------- | --------------------------------------------- |
+| choosing | changing `ctx.bindings`, then returning `next(...)` | `ordered`                                     |
+| wrapping | wrapping the function `next` returns                | `provide`                                     |
+| deciding | ignoring `next` and producing the value itself      | `allOf`, `mapped`, `just`, `config`, `object` |
 
-The third kind is **terminal**: it decides what the injection resolves to. A chain accepts exactly one,
-and a second throws `ErrConflictingInjectionStages` naming both — `allOf(mapped(key))` asks for an array
-and a map at once, so it is refused.
+The third kind is **terminal**. An injection accepts exactly one, and a second fails with
+[`ErrConflictingResolvers`](./errors.md#errconflictingresolvers) naming both: `defineInjection` with
+`MANY` and `MAP` asks for an array and a map at once.
 
-Stages keep the order they were written in, except that the terminal always runs last. That is why
-nesting order does not matter:
+An injection with no terminal resolver resolves to the one binding of its key, or to an array of
+everything carrying its label or annotation.
+
+Resolvers keep the order they were written in, the first one outermost, except that the terminal always
+runs last. That is why nesting order does not matter:
 
 ```ts
 $i.ordered($i.provide(kPlugin)) // Provider<Plugin[]>
-$i.provide($i.ordered(kPlugin)) // the same chain, the same result
+$i.provide($i.ordered(kPlugin)) // the same injection, the same result
 ```
 
-`optional` is a flag rather than a stage, because only the terminal knows what an empty selection means:
-`undefined` for `mapped`, an empty array for `allOf`.
+A resolver that cannot resolve its injection throws while the chain is folded. `init()` and `compile()`
+gather what every resolver threw, and report it in one
+[`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies) before any instance is built.
 
 ---
 
-## InjectionResolver
+## Writing a resolver
+
+Bind a factory to a symbol with `bindResolver`, and name that symbol in a descriptor. `defineInjection`
+marks the descriptor, so the result is accepted wherever the `$i` helpers are.
+
+### Choosing a binding
+
+Pass other bindings to `next`. This one takes the binding named in the configuration:
+
+```ts
+const kConfigured = Symbol('my-app:resolver.configured')
+
+bindResolver(kConfigured, (ctx, next) => {
+  const { storage } = ctx.container.values as { storage: string }
+
+  return next({ ...ctx, bindings: ctx.bindings.filter(binding => binding.names.includes(storage)) })
+})
+
+function configured<T>(key: InjectionToken<T>): InjectionResult<T> {
+  return defineInjection({ key, resolvers: [{ name: kConfigured }] })
+}
+
+@Injectable([configured(Storage)])
+class Uploads {
+  constructor(readonly storage: Storage) {}
+}
+```
+
+A name that matches nothing fails `init()` with an `ErrNoResolutionForKey`, as a key nothing is bound to does.
+
+Read `values` while the factory runs, as above, not inside the function it returns. `init()` then reports
+missing configuration, naming the component that needs it.
+
+The start-up checks do not know which binding a resolver chooses. The scope check looks at every binding
+of the key; the cycle check and the start-up order of async bindings follow the primary, or every
+binding when there is none. So a binding the resolver leaves out can still fail `init()`, and an async
+consumer may start before the async binding the resolver chose for it.
+
+### Changing the value
+
+Wrap the function `next` returns:
+
+```ts
+const kUpperCase = Symbol('my-app:resolver.upper-case')
+
+bindResolver(kUpperCase, (ctx, next) => {
+  const inner = next(ctx) as () => string
+
+  return () => inner().toUpperCase()
+})
+
+const upperCase = (key: InjectionToken<string>): InjectionResult<string> =>
+  defineInjection({ key, resolvers: [{ name: kUpperCase }] })
+
+$i.provide(upperCase(kRegion)) // Provider<string>, upper-cased on every get()
+```
+
+The factory runs once; the function it returns runs on every resolution. Create what the resolver needs
+in the factory.
+
+### Deciding the value
+
+A resolver that ignores `next` decides what the injection resolves to. Bind it with `{ terminal: true }`:
+
+```ts
+const kCount = Symbol('my-app:resolver.count')
+
+bindResolver(kCount, ctx => () => ctx.bindings.length, { terminal: true })
+```
+
+Without `terminal`, such a resolver silently wins over a function that decides the value too, such as
+`$i.allOf`. With it, combining the two is an error. `$i.provide` wraps it either way.
+
+`ctx.container.wrapBinding` gives a provider of one of the bindings. Call its `get()` only inside the
+function the factory returns: nothing is built yet while the factory runs.
+
+```ts
+const kRepository = Symbol('my-app:resolver.repository')
+
+bindResolver(
+  kRepository,
+  (ctx, _next, entity) => {
+    const database = ctx.container.wrapBinding<Database>(ctx.bindings[0])
+
+    return () => database.get().repositoryOf(entity as Entity)
+  },
+  { terminal: true },
+)
+```
+
+### Using several components
+
+A resolver reaches only the injection it resolves. When it needs several components, put it around an
+`$i.object`: the container then knows every one of them, checks them at `init()` and shows them in the
+graph. This one takes the first component that is bound:
+
+```ts
+const kFirstOf = Symbol('my-app:resolver.first-of')
+
+bindResolver(kFirstOf, (ctx, next) => {
+  const fields = next(ctx) as () => Record<string, unknown>
+
+  return () => Object.values(fields()).find(value => value !== undefined)
+})
+
+function firstOf<T>(first: InjectionToken<T>, second: InjectionToken<T>): InjectionResult<T | undefined> {
+  const { resolvers = [] } = $i.object({ first: $i.optional(first), second: $i.optional(second) })
+
+  return defineInjection({ resolvers: [{ name: kFirstOf }, ...resolvers] })
+}
+```
+
+### Collecting by label
+
+Name a `label` or an `annotation` in place of the key. `ctx.bindings` then holds everything that carries
+it, the consumer left out, and the result is an array:
+
+```ts
+const kEnabled = Symbol('my-app:resolver.enabled')
+
+bindResolver(kEnabled, (ctx, next) =>
+  next({ ...ctx, bindings: ctx.bindings.filter(binding => binding.tags.get(kDisabled) !== true) }),
+)
+
+const enabledJobs = (): InjectionResult<Job[]> => defineInjection({ label: kJob, resolvers: [{ name: kEnabled }] })
+```
+
+---
+
+## What a resolver can reach
+
+The limits keep what a component depends on visible to the container, so a missing binding, a cycle or a
+scope mismatch is reported at `init()`.
+
+| A resolver cannot                                     | Do this instead                                                                |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------ |
+| look up another component                             | go [around an `$i.object`](#using-several-components)                          |
+| collect by label or annotation through the container  | name the `label` or the `annotation` [in the descriptor](#collecting-by-label) |
+| collect by tag, or by any other test of a binding     | give the bindings a label, and filter `ctx.bindings`                           |
+| read the live configuration                           | use [`$i.liveConfig`](./injection.md#liveconfig)                               |
+| read the key, the factory or the context of a binding | use its names, labels, tags and type                                           |
+
+---
+
+## Reference
+
+### InjectionResolver
 
 ```ts
 type InjectionResolver<T = any> = () => T
@@ -82,222 +232,72 @@ type InjectionResolver<T = any> = () => T
 A zero-argument function that returns the resolved value. The container calls it once per resolution —
 for singleton scopes that is effectively once; for transient scopes it is once per `get()` call.
 
----
-
-## InjectionContext
+### InjectionResolverFactory
 
 ```ts
-interface InjectionContext<T = unknown> extends InjectionResolverFactoryContext<T> {
-  readonly bindings: readonly Binding<unknown>[]
-}
-```
-
-What a stage receives. It is an [InjectionResolverFactoryContext](#injectionresolverfactorycontext) plus
-the bindings selected so far, which is what lets `ordered` sort them before any instance exists — order
-lives on the `Binding`, not on the value. `bindings` is empty for an injection that resolves without a
-key, such as a constant.
-
----
-
-## InjectionMiddleware
-
-```ts
-type InjectionMiddleware<T = unknown> = (
-  ctx: InjectionContext<T>,
-  next: (ctx: InjectionContext<T>) => InjectionResolver<T>,
+type InjectionResolverFactory<T = unknown> = (
+  ctx: InjectionResolverFactoryContext<T>,
+  next: (ctx: InjectionResolverFactoryContext<T>) => InjectionResolver<T>,
   args?: unknown,
 ) => InjectionResolver<T>
 ```
 
-One stage. `args` is whatever the descriptor stored alongside the stage name.
-
-Because the chain is folded at compile time and `next` returns the finished resolver, a stage that only
-rearranges bindings costs nothing per resolution — provided it returns `next(...)` unchanged instead of
-wrapping it, and hoists anything it allocates out of the resolver it returns:
-
-```ts
-// correct — the wrapper is built once
-const providerStage: InjectionMiddleware = (ctx, next) => {
-  const inner = next(ctx)
-  const provider = { get: inner }
-
-  return () => provider
-}
-
-// wrong — allocates on every resolution
-const providerStage: InjectionMiddleware = (ctx, next) => {
-  const inner = next(ctx)
-
-  return () => ({ get: inner })
-}
-```
-
----
-
-## BuiltInStages
-
-```ts
-const BuiltInStages = {
-  CONFIG: Symbol('@caffeinejs/di:stage.config'),
-  LIVE_CONFIG: Symbol('@caffeinejs/di:stage.live-config'),
-  MANY: Symbol('@caffeinejs/di:stage.many'),
-  MAP: Symbol('@caffeinejs/di:stage.map'),
-  OBJECT: Symbol('@caffeinejs/di:stage.object'),
-  PROVIDER: Symbol('@caffeinejs/di:stage.provider'),
-  SORT: Symbol('@caffeinejs/di:stage.sort'),
-  VALUE: Symbol('@caffeinejs/di:stage.value'),
-} as const
-```
-
-The stages every container starts with, named by the injection helpers in the
-[Injection reference](./injection.md):
-
-| Symbol        | Terminal | Named by                   |
-| ------------- | -------- | -------------------------- |
-| `SORT`        | no       | `ordered()`                |
-| `PROVIDER`    | no       | `provide()`                |
-| `MANY`        | yes      | `allOf()`, and `ordered()` |
-| `MAP`         | yes      | `mapped()`                 |
-| `OBJECT`      | yes      | `object()`                 |
-| `VALUE`       | yes      | `just()`                   |
-| `CONFIG`      | yes      | `config()`                 |
-| `LIVE_CONFIG` | yes      | `liveConfig()`             |
-
-A chain that names no terminal resolves the single binding for its key. `defer()` names no stage at all:
-it makes the key a `DeferredCtor`, which the chain unwraps when it selects bindings.
-
----
-
-## Stage functions
-
-### registerStage
-
-```ts
-registerStage(name: symbol, middleware: InjectionMiddleware, options?: { terminal?: boolean }): void
-```
-
-Registers a stage under a name a descriptor can reference. Pass `terminal: true` for a stage that decides
-what the injection resolves to.
-
-```ts
-const kFirstOnly = Symbol('my-app.stage.first-only')
-
-// A transforming stage: it narrows the bindings and hands the rest of the chain straight back.
-registerStage(kFirstOnly, (ctx, next) => next({ ...ctx, bindings: ctx.bindings.slice(0, 1) }))
-
-@Injectable([{ key: kPlugin, stages: [{ name: kFirstOnly }, { name: BuiltInStages.MANY }] } as never])
-class Service {
-  constructor(readonly plugins: Plugin[]) {}
-}
-```
-
-Throws `ErrInjectionStageAlreadyRegistered` if `name` is already registered.
-
----
-
-### unregisterStage
-
-```ts
-unregisterStage(name: symbol): void
-```
-
-Removes the stage registered under `name`. No-op if `name` is not registered.
-
----
-
-### hasStage
-
-```ts
-hasStage(name: symbol): boolean
-```
-
-Returns `true` if a stage is registered under `name`.
-
----
-
-## Custom resolvers
-
-`bindResolver` registers a whole resolver rather than a stage. A descriptor names it through `resolver`
-instead of `stages`, and it acts as that injection's terminal. Wrapping stages still compose over it —
-list them in the same descriptor — while naming a terminal stage as well is a conflict.
-
-An injection list is typed as tokens and `$i` helper results, so a hand-written descriptor needs a cast
-to appear in one. That is deliberate: it keeps `{ key: Service }` from looking like an injection when it
-is really a plain object.
-
-### InjectionResolverFactory
-
-```ts
-type InjectionResolverFactory<T = unknown> = (ctx: InjectionResolverFactoryContext<T>) => InjectionResolver<T>
-```
-
-A factory that receives context about the injection site and returns an `InjectionResolver`. Registered
-with `bindResolver()` and identified by a unique symbol.
-
----
+`args` is whatever the descriptor stored alongside the resolver's name.
 
 ### InjectionResolverFactoryContext
 
 ```ts
-type InjectionResolverFactoryContext<T = unknown> = {
-  readonly container: ContainerOps
+interface InjectionResolverFactoryContext<T = unknown> {
+  readonly container: ResolverOps
+  readonly bindings: readonly ResolverBinding[]
   readonly descriptor: InjectionDescriptor<T>
   readonly key?: InjectionToken<T>
-  readonly kind: 'constructor' | 'property' | 'method'
+  readonly kind: 'constructor' | 'property'
   readonly member: Identifier
   readonly index: number
 }
 ```
 
-Passed to every `InjectionResolverFactory` when the container wires an injection site.
-
 | Property     | Description                                                                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `container`  | The container instance. Use it to call `get()`, `getMany()`, or `has()`, or to read `values`, during resolver setup.           |
-| `descriptor` | The full `InjectionDescriptor` for this injection, including `key`, `optional`, `stages`, and `resolver`.                      |
+| `container`  | `values`, `hasValues` and `wrapBinding(binding)`.                                                                              |
+| `bindings`   | The bindings selected so far. Empty for an injection that asks for nothing, such as a constant.                                |
+| `descriptor` | The full `InjectionDescriptor` of this injection.                                                                              |
 | `key`        | The key of the **component** that declares this injection (i.e. the class that has the dependency, not the dependency itself). |
 | `kind`       | Where the injection appears: constructor parameter or class property.                                                          |
 | `member`     | The member name for property injections. Empty string for constructor injections.                                              |
 | `index`      | Parameter position for constructor injections. `-1` when position is not tracked.                                              |
 
----
+Each binding is read-only and has its `id`, `type`, `names`, `labels`, `tags`, `primary`, `order` and
+`scopeID`. Pass on the objects you were given: a copy of one is not supported.
+
+### BuiltInResolvers
+
+The resolvers every container starts with, named by the helpers in the [Injection reference](./injection.md):
+
+| Symbol        | Terminal | Named by                                              |
+| ------------- | -------- | ----------------------------------------------------- |
+| `SORT`        | no       | `ordered()`, `labeled()` and `annotated()`            |
+| `PROVIDER`    | no       | `provide()`                                           |
+| `MANY`        | yes      | `allOf()`, `ordered()`, `labeled()` and `annotated()` |
+| `MAP`         | yes      | `mapped()`                                            |
+| `OBJECT`      | yes      | `object()`                                            |
+| `VALUE`       | yes      | `just()`                                              |
+| `CONFIG`      | yes      | `config()`                                            |
+| `LIVE_CONFIG` | yes      | `liveConfig()`                                        |
+
+`optional` is a flag rather than a resolver, because only the terminal knows what an empty selection means:
+`undefined` for `mapped`, an empty array for `allOf`. `defer()` names no resolver either: it makes the key a
+`DeferredCtor`, which is unwrapped when the bindings are selected.
 
 ### bindResolver
 
 ```ts
-bindResolver(name: symbol, factory: InjectionResolverFactory): void
+bindResolver(name: symbol, factory: InjectionResolverFactory<any>, options?: { terminal?: boolean }): void
 ```
 
-Registers a custom resolver factory under `name`. Once registered, any `InjectionDescriptor` whose
-`resolver` field matches `name` will use this factory.
-
-```ts
-const kUpperCase = Symbol('my-app.resolver.uppercase')
-
-bindResolver(kUpperCase, ctx => {
-  const key = ctx.descriptor.key!
-  return () => {
-    const value = ctx.container.get<string>(key)
-    return value.toUpperCase()
-  }
-})
-
-// use the resolver in an injection descriptor
-@Injectable([{ key: ConfigKey, resolver: kUpperCase } as never])
-class Service {
-  constructor(readonly label: string) {}
-}
-
-// and compose a wrapping stage over it
-@Injectable([{ key: ConfigKey, resolver: kUpperCase, stages: [{ name: BuiltInStages.PROVIDER }] } as never])
-class LazyService {
-  constructor(readonly label: Provider<string>) {}
-}
-```
-
-Throws `ErrResolverAlreadyRegistered` if `name` is already registered.
-
----
+Binds a resolver to a name a descriptor can reference. Throws
+[`ErrResolverAlreadyRegistered`](./errors.md#errresolveralreadyregistered) if the name is taken.
 
 ### unbindResolver
 
@@ -305,9 +305,7 @@ Throws `ErrResolverAlreadyRegistered` if `name` is already registered.
 unbindResolver(name: symbol): void
 ```
 
-Removes the resolver registered under `name`. No-op if `name` is not registered.
-
----
+Removes the resolver bound to `name`. No-op if there is none.
 
 ### hasResolver
 
@@ -315,10 +313,4 @@ Removes the resolver registered under `name`. No-op if `name` is not registered.
 hasResolver(name: symbol): boolean
 ```
 
-Returns `true` if a resolver factory is registered under `name`.
-
-```ts
-if (!hasResolver(kUpperCase)) {
-  bindResolver(kUpperCase, factory)
-}
-```
+Returns `true` if a resolver is bound to `name`.

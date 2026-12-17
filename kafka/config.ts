@@ -2,7 +2,9 @@ import type { Ctor } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import {
+  type BeforeDeserializationHook,
   type CompressionAlgorithmValue,
+  type ConfluentSchemaRegistry,
   defaultConsumerOptions,
   type Deserializers,
   type Message,
@@ -23,6 +25,7 @@ import {
   ErrKafkaInvalidDuration,
   ErrKafkaInvalidOption,
   ErrKafkaInvalidSize,
+  ErrKafkaSchemaRegistryConflict,
   type ErrKafkaSend,
 } from './errors.js'
 import {
@@ -39,6 +42,7 @@ import {
   type RetryPolicy,
 } from './retry/error_handling.js'
 import type { RetryStrategy } from './retry/retry.js'
+import { type RegistrySerde, registrySerde } from './schema_registry.js'
 
 /**
  * A consumed record handed to a `@KafkaListener` method. Alias of the platformatic `Message`. Header values are the
@@ -190,7 +194,8 @@ export interface KafkaConfig {
    * How long `stop()` waits for in-flight records and their commits before closing the consumers. After it, the
    * container issues nothing more of its own: records still running stay uncommitted and are redelivered. Closing can
    * still wait for a commit already in flight. Under `ackMode: 'auto'`, the library may already have committed records
-   * still running. Keep it inside the application's `shutdownTimeout`. Default 20 seconds.
+   * still running. It waits less when the application's `shutdownTimeout` leaves less, keeping 2 seconds of it to close.
+   * Default 20 seconds.
    */
   drainTimeout?: Duration
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */
@@ -248,6 +253,8 @@ export interface ResolvedKafkaConfig {
   groupId?: string
   serializers: KafkaSerializers
   deserializers: KafkaDeserializers
+  /** Set when the instance has a schema registry: `serializers.value` and `deserializers.value` are then its own. */
+  registry?: RegistrySerde
   ackMode: KafkaAckMode
   fallbackMode: KafkaFallbackMode
   drainTimeout: Duration
@@ -274,7 +281,10 @@ export interface ResolvedKafkaConfig {
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
-export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & { tls?: boolean | KafkaTLSOptions } & Partial<
+export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & {
+  tls?: boolean | KafkaTLSOptions
+  schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
+} & Partial<
     Pick<
       ResolvedKafkaConfig,
       | 'deadLetter'
@@ -317,6 +327,8 @@ export interface ConsumerClient {
     topics: string[]
     autocommit?: boolean | Duration
     deserializers?: KafkaDeserializers
+    /** Runs on each part of a record before the deserializers; an error it gives fails the stream. */
+    beforeDeserialization?: BeforeDeserializationHook
     fallbackMode: KafkaFallbackMode
   }): Promise<ConsumerStream>
   close(force?: boolean): Promise<void>
@@ -532,6 +544,19 @@ function resolveTopicProvisioning(provisioning: TopicProvisioning = {}): Resolve
   }
 }
 
+function resolveRegistry(config: KafkaSettings): RegistrySerde | undefined {
+  if (config.schemaRegistry === undefined) {
+    return undefined
+  }
+  if (config.serializers?.value !== undefined) {
+    throw new ErrKafkaSchemaRegistryConflict('serializers')
+  }
+  if (config.deserializers?.value !== undefined) {
+    throw new ErrKafkaSchemaRegistryConflict('deserializers')
+  }
+  return registrySerde(config.schemaRegistry)
+}
+
 /**
  * Normalizes user config: brokers to an array, a default client id, default (string/JSON) serializers, the connection
  * security, and the producer and consumer settings.
@@ -541,6 +566,7 @@ function resolveTopicProvisioning(provisioning: TopicProvisioning = {}): Resolve
  * @throws ErrKafkaInvalidOption when a count is out of its range.
  * @throws ErrKafkaIdempotentAcks when the producer is idempotent and `acks` is not `all`.
  * @throws ErrKafkaInvalidTLS when a TLS value and its file are both set, or a file cannot be read.
+ * @throws ErrKafkaSchemaRegistryConflict when a schema registry and a value serializer or deserializer are both set.
  */
 export function resolveConfig(
   config: KafkaSettings,
@@ -605,6 +631,7 @@ export function resolveConfig(
   const consumer = resolveConsumer(config.consumer)
   const topicProvisioning = resolveTopicProvisioning(config.topicProvisioning)
   const connection = resolveConnection({ sasl: config.sasl, tls: config.tls })
+  const registry = resolveRegistry(config)
 
   return {
     brokers,
@@ -613,8 +640,17 @@ export function resolveConfig(
     producer,
     consumer,
     groupId: config.groupId,
-    serializers: { ...defaults.serializers, ...config.serializers },
-    deserializers: { ...defaults.deserializers, ...config.deserializers },
+    serializers: {
+      ...defaults.serializers,
+      ...config.serializers,
+      ...(registry === undefined ? {} : { value: registry.serializer }),
+    },
+    deserializers: {
+      ...defaults.deserializers,
+      ...config.deserializers,
+      ...(registry === undefined ? {} : { value: registry.deserializer }),
+    },
+    registry,
     ackMode: config.ackMode ?? 'record',
     fallbackMode: config.fallbackMode ?? 'earliest',
     drainTimeout,

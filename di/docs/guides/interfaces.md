@@ -102,7 +102,7 @@ class Pipeline {
 
 :::warning
 Injecting the token directly — without `allOf` — when multiple implementations are
-registered throws `ErrNoUniqueInjectionForKey`. Mark one implementation `@Primary`,
+registered makes `init()` throw `ErrUnresolvableDependencies`. Mark one implementation `@Primary`,
 use `@Conditional` so only one survives at runtime, or inject by a more specific
 name or token.
 :::

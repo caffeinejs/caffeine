@@ -435,20 +435,22 @@ describe('features beside the server', () => {
     expect(web.address).toBeUndefined()
   })
 
-  // A connection that stays open, such as an event stream, must not spend the shutdown budget before the features drain.
-  it('stops the features while a request is still being answered', async () => {
+  // A request may wait for work a feature does, such as a job its worker runs.
+  it('stops the features only once the requests in flight are answered', async () => {
+    const events: string[] = []
     const handling = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const stopping = Promise.withResolvers<void>()
-    const router = new Router('/held')
-    router.get('/').handler(async () => {
+    const router = new Router('/')
+    router.get('/held').handler(async () => {
       handling.resolve()
       await release.promise
+      events.push('answered')
       return { ok: true }
     })
+    router.get('/other').handler(() => ({ ok: true }))
     const web = createWebApplication({ adapter: adapter() })
       .server(() => ({ listen }))
-      .install(new WorkFeature({ stop: () => stopping.resolve() }))
+      .install(new WorkFeature({ stop: () => void events.push('stopped') }))
       .mount(router)
     app = web as unknown as WebApplication
     await web.run()
@@ -457,11 +459,48 @@ describe('features beside the server', () => {
     const answer = web.request('/held')
     await handling.promise
     const closing = web.close()
-    await stopping.promise
-    release.resolve()
+    try {
+      await vi.waitFor(async () => expect((await web.request('/other')).status).toBe(503))
+      expect(events).toEqual([])
+    } finally {
+      release.resolve()
+    }
 
     expect((await answer).status).toBe(200)
     await closing
+    expect(events).toEqual(['answered', 'stopped'])
+  })
+
+  // The work a feature holds must be put back whatever the server is stuck in.
+  it('stops the features at the shutdown budget, not before, when an onClose hook never ends', async () => {
+    const hook = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    let stopped = false
+    const web = createWebApplication({ adapter: adapter() })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .install(new WorkFeature({ stop: () => void (stopped = true) }))
+      .onClose(() => {
+        hook.resolve()
+        return held.promise
+      })
+    await web.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = web.close()
+      await hook.promise
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
+      expect(stopped).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+      await new Promise(resolve => setImmediate(resolve))
+      expect(stopped).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
   })
 })
 

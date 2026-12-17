@@ -7,6 +7,7 @@ import {
   type BootstrapKit,
   type Feature,
   type FeatureConfigureKit,
+  type StopKit,
 } from './feature.js'
 
 /**
@@ -90,10 +91,11 @@ export abstract class FeatureBuilder<C = unknown> implements Feature<C> {
   }
 
   /**
-   * Stops taking in work and waits for what is in flight. Runs during `Application.close()`, before any component is
-   * destroyed, and only when {@link onRun} completed or the feature has none.
+   * Stops taking in work and waits for what is in flight, for at most the kit's `timeLeft`. Runs during
+   * `Application.close()`, once the platform has finished what it took in or spent the shutdown budget, before any
+   * component is destroyed, and only when {@link onRun} completed or the feature has none.
    */
-  protected onStop(_kit: BootstrapKit<C>): void | Promise<void> {
+  protected onStop(_kit: StopKit<C>): void | Promise<void> {
     // Nothing to stop.
   }
 
@@ -115,7 +117,7 @@ export abstract class FeatureBuilder<C = unknown> implements Feature<C> {
     return this.onRun(kit)
   }
 
-  [kFeatureStop](kit: BootstrapKit<C>): void | Promise<void> {
+  [kFeatureStop](kit: StopKit<C>): void | Promise<void> {
     return this.onStop(kit)
   }
 }

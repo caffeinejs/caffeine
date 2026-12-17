@@ -63,6 +63,23 @@ export class ErrKafkaListenerConfiguration extends ErrKafka {
   }
 }
 
+/** Thrown at start-up when a handler is transient, by its own `@Lifetime` or by the container's default scope. */
+export class ErrKafkaInvalidHandlerLifetime extends ErrKafka {
+  constructor(handler: string) {
+    super(
+      errMessage(`Cannot start Kafka handler "${handler}": its lifetime is transient`)
+        .solutions(
+          'Give the handler a lifetime: @Lifetime(Scopes.SINGLETON)',
+          'Or, for an object per delivery, use @Lifetime(Scopes.REQUEST) and open a request scope in k.wrap(...)',
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidHandlerLifetime)
+        .build(),
+      'ERR_KAFKA_INVALID_HANDLER_LIFETIME',
+    )
+    this.name = 'ErrKafkaInvalidHandlerLifetime'
+  }
+}
+
 /** Thrown when a handler names a kafka instance that was never configured. */
 export class ErrKafkaUnknownInstance extends ErrKafka {
   constructor(handler: string, instance: string, configured: string[]) {
@@ -96,26 +113,6 @@ export class ErrKafkaUnknownGroup extends ErrKafka {
       'ERR_KAFKA_UNKNOWN_GROUP',
     )
     this.name = 'ErrKafkaUnknownGroup'
-  }
-}
-
-/**
- * Thrown at start when the object of a `@KafkaHandler` is not an instance of the decorated class, as when an
- * `@Interceptor` returned another object: its listeners cannot be told, so none would be called.
- */
-export class ErrKafkaUnknownHandler extends ErrKafka {
-  constructor(className: string) {
-    super(
-      errMessage(`Cannot start a Kafka handler: its object is of class "${className}", which has no @KafkaHandler`)
-        .solutions(
-          'Return a Proxy of the handler from its @Interceptor, not another object',
-          'Return an instance of the decorated class from its @UseFactory',
-        )
-        .reference('@caffeinejs/kafka', ErrKafkaUnknownHandler)
-        .build(),
-      'ERR_KAFKA_UNKNOWN_HANDLER',
-    )
-    this.name = 'ErrKafkaUnknownHandler'
   }
 }
 
@@ -405,5 +402,80 @@ export class ErrKafkaMissingBrokers extends ErrKafka {
       'ERR_KAFKA_MISSING_BROKERS',
     )
     this.name = 'ErrKafkaMissingBrokers'
+  }
+}
+
+/** Thrown at start when a schema registry is set together with a value serializer or deserializer of the instance. */
+export class ErrKafkaSchemaRegistryConflict extends ErrKafka {
+  constructor(option: 'serializers' | 'deserializers') {
+    const solutions = [`Remove value from k.${option}(...)`]
+    if (option === 'deserializers') {
+      solutions.push('Set deserializers on the @KafkaListener that reads a topic without schemas')
+    }
+    super(
+      errMessage(`Cannot use a schema registry: ${option}.value is also set on the instance`)
+        .solutions(...solutions)
+        .reference('@caffeinejs/kafka', ErrKafkaSchemaRegistryConflict)
+        .build(),
+      'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT',
+    )
+    this.name = 'ErrKafkaSchemaRegistryConflict'
+  }
+}
+
+/**
+ * A schema could not be read from the schema registry, or could not be compiled. The cause is the error of
+ * `@platformatic/kafka`, or what a callback of the registry object threw. There is none for a schema type that
+ * `@platformatic/kafka` does not know.
+ *
+ * The message gives the registry's HTTP status when it refused the schema, and never the cause's own text:
+ * `errorDetail('debug')` logs the cause too.
+ *
+ * It is the cause of the {@link ErrKafkaSend} of a record sent with that schema. On a consumer it fails the message
+ * stream, and the container's `error` event carries it.
+ */
+export class ErrKafkaSchemaFetch extends ErrKafka {
+  readonly schemaID: number
+
+  constructor(schemaID: number, options: { cause: unknown }) {
+    super(
+      errMessage(`Cannot read schema ${schemaID} from the schema registry: ${schemaFailure(options.cause)}`)
+        .reference('@caffeinejs/kafka', ErrKafkaSchemaFetch)
+        .build(),
+      'ERR_KAFKA_SCHEMA_FETCH',
+      options,
+    )
+    this.name = 'ErrKafkaSchemaFetch'
+    this.schemaID = schemaID
+  }
+}
+
+// Why a schema could not be read: the HTTP status of the last attempt, or a fixed text. The rest of a cause's message
+// can hold what a callback of the application or an unexpected answer said.
+function schemaFailure(cause: unknown): string {
+  if (cause === undefined) {
+    return '@platformatic/kafka does not know its type'
+  }
+  const attempts = (cause as { errors?: unknown } | null)?.errors
+  const last = (Array.isArray(attempts) ? attempts.at(-1) : cause) as { message?: unknown } | null | undefined
+  const status = /\[HTTP (\d{3})\]/.exec(String(last?.message))?.[1]
+  return status === undefined
+    ? 'it could not be fetched or compiled, see the cause'
+    : `the registry answered HTTP ${status}`
+}
+
+/** A consumed value is not in the schema registry's wire format: a zero byte, then the schema id in 4 bytes. */
+export class ErrKafkaSchemaFormat extends ErrKafka {
+  constructor() {
+    super(
+      errMessage('Cannot deserialize the value: it is not in the schema registry wire format')
+        .solutions(
+          'Set deserializers on the @KafkaListener that reads a topic without schemas, such as { value: jsonDeserializer }',
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaSchemaFormat)
+        .build(),
+      'ERR_KAFKA_SCHEMA_FORMAT',
+    )
+    this.name = 'ErrKafkaSchemaFormat'
   }
 }

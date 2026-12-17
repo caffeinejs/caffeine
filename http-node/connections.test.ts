@@ -3,6 +3,7 @@ import { connect as http2Connect, type ClientHttp2Session } from 'node:http2'
 import { connect as netConnect, createServer, type AddressInfo, type Server as NetServer, type Socket } from 'node:net'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 
+import { type Feature, kFeatureConfigure, kFeatureName, kFeatureStop } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
 import { type AnyRouter, createWebApplication, Router, type WebApplication } from '@caffeinejs/http'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -141,6 +142,56 @@ describe('closing the Node application', () => {
       await expect(closed).resolves.toBeUndefined()
     } finally {
       slow.destroy()
+    }
+  })
+
+  // Node keeps the connection open past its answer: waiting for that would leave the features none of the budget.
+  it('stops the features once the answer is sent, with its connection still open', async () => {
+    const stopping = Promise.withResolvers<void>()
+    let stopped = false
+    const work: Feature = {
+      [kFeatureName]: 'work',
+      [kFeatureConfigure]() {},
+      [kFeatureStop]() {
+        stopped = true
+        stopping.resolve()
+      },
+    }
+    const { router, inFlight, release } = routes()
+    const app = createWebApplication({ adapter: node() })
+      .logger(b => b.use(newNoopLogger()))
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .install(work)
+      .mount(router)
+      .listener('admin', l => l.server(() => ({ listen: { host: '127.0.0.1', port: 0 } })))
+    open = app
+    const { address } = await app.run({ host: '127.0.0.1', port: 0 })
+    const server = app.instance as NetServer
+
+    const kept = netConnect(address.port, '127.0.0.1')
+    kept.on('error', () => undefined)
+    try {
+      const answer = reading(kept, received => received.endsWith('{"ok":true}'))
+      kept.write('GET /drain/slow HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+      await inFlight.promise
+      let settled = false
+      const closed = app.close().finally(() => (settled = true))
+      while (server.listening) {
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await new Promise(resolve => setImmediate(() => setImmediate(resolve)))
+      expect(stopped).toBe(false)
+
+      release.resolve()
+      expect(await answer).toMatch(/^HTTP\/1\.1 200 .*\r\nConnection: keep-alive\r\n/s)
+      await stopping.promise
+      expect(settled).toBe(false)
+
+      kept.end()
+      await expect(closed).resolves.toBeUndefined()
+    } finally {
+      release.resolve()
+      kept.destroy()
     }
   })
 

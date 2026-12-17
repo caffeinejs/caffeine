@@ -14,7 +14,7 @@ function maxAcyclicEdges(nodeCount: number): number {
   return total
 }
 
-describe('ensureResolvable (property)', function () {
+describe('compile() on resolvable and unresolvable graphs (property)', function () {
   it.prop([fc.integer({ min: 1, max: 5 }), fc.array(fc.boolean(), { minLength: 0, maxLength: 15 })], { numRuns: 100 })(
     'closed manual-bind graph does not throw',
     async (nodeCount, mask) => {
@@ -25,7 +25,7 @@ describe('ensureResolvable (property)', function () {
       }
 
       const di = buildDiFromEdges(edgesWithAllMaskTrue(nodeCount, edgeMask), false)
-      await expect(di.assertResolvable()).resolves.toBeUndefined()
+      await expect(di.compile()).resolves.toBeUndefined()
     },
   )
 
@@ -33,13 +33,14 @@ describe('ensureResolvable (property)', function () {
     'missing required dependency produces an issue mentioning the key',
     async missingKey => {
       const di = new CaffeineIoC({ decorators: false })
-      di.bind(token<Record<string, unknown>>('svc'), t =>
+      // A symbol, so that no generated string is the consumer's own key.
+      di.bind(token<Record<string, unknown>>(Symbol('svc')), t =>
         t.toFunction((_: unknown) => ({}), [token<Record<string, unknown>>(missingKey)]),
       )
 
       let caught: ErrUnresolvableDependencies | undefined
       try {
-        await di.assertResolvable()
+        await di.compile()
       } catch (e) {
         caught = e as ErrUnresolvableDependencies
       }
@@ -56,7 +57,7 @@ describe('ensureResolvable (property)', function () {
       t.toFunction((_: unknown) => ({}), [{ key: token<Record<string, unknown>>('missing'), optional: true }]),
     )
 
-    await expect(di.assertResolvable()).resolves.toBeUndefined()
+    await expect(di.compile()).resolves.toBeUndefined()
   })
 })
 

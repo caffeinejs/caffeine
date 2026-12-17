@@ -90,6 +90,22 @@ function injectableTupleTypeChecks(): void {
     ) {}
   }
 
+  const kLabel = Symbol('label')
+
+  @Injectable([$i.labeled<Repo>(kLabel), $i.provide($i.labeled<Logger>(kLabel))])
+  class LabeledOk {
+    constructor(
+      readonly repos: Repo[],
+      readonly loggers: Provider<Logger[]>,
+    ) {}
+  }
+
+  // @ts-expect-error a labeled injection does not satisfy a single-instance parameter
+  @Injectable([$i.labeled<Repo>(kLabel)])
+  class LabeledOnSingle {
+    constructor(readonly repo: Repo) {}
+  }
+
   const kSvc = token<Ok>(Symbol('svc'))
 
   // @ts-expect-error the token's value type has to match the class it is attached to
@@ -147,6 +163,8 @@ function injectableTupleTypeChecks(): void {
   void OptionalOk
   void OptionalOnRequired
   void AllOfOnSingle
+  void LabeledOk
+  void LabeledOnSingle
   void ProvideOnInstance
   void ProvideOk
   void NamedNoArgs

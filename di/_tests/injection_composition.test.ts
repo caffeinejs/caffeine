@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { CaffeineIoC } from '../container.js'
-import { ErrConflictingInjectionStages } from '../errors.js'
+import { ErrConflictingResolvers } from '../errors.js'
 import { $i } from '../injection.js'
 import { token } from '../key.js'
 import type { Provider } from '../provider.js'
 import { Scopes } from '../scope.js'
 
-// Nesting order is not supposed to matter: a stage that rearranges bindings runs on the way down, a stage that
+// Nesting order is not supposed to matter: a resolver that rearranges bindings runs on the way down, a resolver that
 // wraps runs on the way back up, and the terminal always runs last. Each pair below is asserted both ways round.
 
 interface Plugin {
@@ -157,7 +157,7 @@ describe('$i.optional() composed with $i.ordered()', function () {
   })
 })
 
-describe('two stages that both decide the result', function () {
+describe('two resolvers that both decide the result', function () {
   class Holder {
     constructor(readonly plugins: unknown) {}
   }
@@ -166,11 +166,14 @@ describe('two stages that both decide the result', function () {
     const di = withPlugins()
     di.bind(Holder, t => t.toSelf([$i.allOf($i.mapped(kPlug))]))
 
-    await expect(di.init()).rejects.toBeInstanceOf(ErrConflictingInjectionStages)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrConflictingResolvers)],
+    })
   })
 })
 
-describe('a transient target reached through composed stages', function () {
+describe('a transient target reached through composed resolvers', function () {
   class Holder {
     constructor(readonly plugins: Provider<Plugin[]>) {}
   }

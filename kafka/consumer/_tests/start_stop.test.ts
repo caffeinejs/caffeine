@@ -834,4 +834,32 @@ describe('start and stop', () => {
 
     held.resolve()
   })
+
+  it('drains only for the time the application has left, less the 2 seconds kept to close', async () => {
+    ssHandled = []
+    ssStarted = deferred()
+    ssThrow = false
+    ssAck = false
+    const held = deferred<void>()
+    ssHeld = held.promise
+    const log = new RecordingLogger()
+    const { broker, app } = await boot({}, undefined, log)
+    app.shutdown(s => s.drainDelay(0).shutdownTimeout(3 * Second))
+    await app.run()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+
+    broker.produce({ topic: 'ss-a', value: 'r1' })
+    await ssStarted.promise
+    const closing = app.close()
+    await vi.advanceTimersByTimeAsync(999)
+    expect(stopRecords(log)).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(stopRecords(log)).toStrictEqual([['warn', { drained: false, drainTimeoutMs: 1000, inFlight: 1 }]])
+    await closing
+
+    expect(broker.closed).toContain('ss-a')
+    expect(committedOffsets(broker, 'ss-a')).toEqual([])
+
+    held.resolve()
+  })
 })

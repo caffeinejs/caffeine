@@ -66,12 +66,12 @@ write the same bytes, and a rebuild reuses the variants of files that did not ch
 
 ### Vite
 
-`caffeineStatic()` from `@caffeinejs/vite-plugin` runs `buildStatic` on the client build's output after Vite writes it.
+`caffeineStatic()` from `@caffeinejs/vite/plugin` runs `buildStatic` on the client build's output after Vite writes it.
 It takes the `buildStatic` options but `root`. Under `vite build --watch` it writes no variants unless `compress: true`,
 and it does nothing under `vite serve`.
 
 ```ts
-import { caffeineStatic } from '@caffeinejs/vite-plugin'
+import { caffeineStatic } from '@caffeinejs/vite/plugin'
 import { defineConfig } from 'vite'
 
 export default defineConfig({

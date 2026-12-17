@@ -23,6 +23,7 @@ updates:
       - '/examples/04-spa-dashboard'
       - '/examples/06-ad-exchange'
       - '/test/services/configserver'
+      - '/test/services/kafka/documents'
       - '/test/services/oauthserver'
     schedule:
       interval: 'weekly'

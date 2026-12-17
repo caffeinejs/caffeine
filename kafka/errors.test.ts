@@ -1,3 +1,4 @@
+import { UserError } from '@platformatic/kafka'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -13,11 +14,14 @@ import {
   ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
+  ErrKafkaInvalidHandlerLifetime,
   ErrKafkaListenerConfiguration,
+  ErrKafkaSchemaFetch,
+  ErrKafkaSchemaFormat,
+  ErrKafkaSchemaRegistryConflict,
   ErrKafkaSend,
   ErrKafkaTopicProvisioning,
   ErrKafkaUnknownGroup,
-  ErrKafkaUnknownHandler,
   ErrKafkaUnknownInstance,
 } from './errors.js'
 
@@ -47,12 +51,12 @@ describe('ErrKafkaUnknownGroup', () => {
   })
 })
 
-describe('ErrKafkaUnknownHandler', () => {
+describe('ErrKafkaInvalidHandlerLifetime', () => {
   it('carries its code and name', () => {
-    const err = new ErrKafkaUnknownHandler('Object')
+    const err = new ErrKafkaInvalidHandlerLifetime('OrdersConsumer')
 
-    expect(err.code).toBe('ERR_KAFKA_UNKNOWN_HANDLER')
-    expect(err.name).toBe('ErrKafkaUnknownHandler')
+    expect(err.code).toBe('ERR_KAFKA_INVALID_HANDLER_LIFETIME')
+    expect(err.name).toBe('ErrKafkaInvalidHandlerLifetime')
   })
 })
 
@@ -131,6 +135,13 @@ describe('errors of the connection and producer options', () => {
       () => new ErrKafkaTopicProvisioning('create', 't', 'TOPIC_AUTHORIZATION_FAILED', { cause }),
     ],
     ['ErrKafkaSend', 'ERR_KAFKA_SEND', () => new ErrKafkaSend([{ topic: 't', value: 1 }], 'boom', { cause })],
+    [
+      'ErrKafkaSchemaRegistryConflict',
+      'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT',
+      () => new ErrKafkaSchemaRegistryConflict('serializers'),
+    ],
+    ['ErrKafkaSchemaFetch', 'ERR_KAFKA_SCHEMA_FETCH', () => new ErrKafkaSchemaFetch(42, { cause })],
+    ['ErrKafkaSchemaFormat', 'ERR_KAFKA_SCHEMA_FORMAT', () => new ErrKafkaSchemaFormat()],
   ])('names %s and codes it %s', (name, code, create) => {
     const err = create()
 
@@ -144,8 +155,35 @@ describe('errors of the connection and producer options', () => {
     ['ErrKafkaTopicProvisioning', () => new ErrKafkaTopicProvisioning('describe', 't', 'NETWORK', { cause })],
     ['ErrKafkaInvalidTLS', () => new ErrKafkaInvalidTLS('cannot read caFile "/x"', { cause })],
     ['ErrKafkaSend', () => new ErrKafkaSend([{ topic: 't', value: 1 }], 'boom', { cause })],
+    ['ErrKafkaSchemaFetch', () => new ErrKafkaSchemaFetch(42, { cause })],
   ])('keeps the library error as the cause of %s', (_name, create) => {
     expect(create().cause).toBe(cause)
+  })
+
+  it('ErrKafkaSchemaFetch names the schema id it could not read', () => {
+    expect(new ErrKafkaSchemaFetch(42, { cause }).schemaID).toBe(42)
+  })
+
+  // `headers()` of the registry object is the application's own, and a proxy's answer can end up in a parse error.
+  it.each([
+    ['a plain error', new Error('token=secret-token was refused')],
+    ['an error class of the library', new UserError('token=secret-token was refused')],
+    ['an HTTP status with more text', new UserError('[HTTP 401] token=secret-token was refused')],
+    [
+      'the last of several attempts',
+      new AggregateError([new Error('first'), new UserError('token=secret-token was refused')], 'failed'),
+    ],
+  ])('ErrKafkaSchemaFetch keeps the text of its cause out of its message: %s', (_name, refused) => {
+    const err = new ErrKafkaSchemaFetch(42, { cause: refused })
+
+    expect(err.message).not.toContain('secret-token')
+    expect(err.cause).toBe(refused)
+  })
+
+  it('ErrKafkaSchemaFetch gives the HTTP status of the last attempt', () => {
+    const attempts = [new UserError('Failed to fetch a schema: [HTTP 503]'), new UserError('Failed: [HTTP 401]')]
+
+    expect(new ErrKafkaSchemaFetch(42, { cause: new AggregateError(attempts, 'failed') }).message).toContain('HTTP 401')
   })
 
   // A topic can come from outside the application: a line break in it must not forge a second line in a log.

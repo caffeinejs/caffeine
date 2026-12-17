@@ -38,6 +38,9 @@
       "path": "./kafka"
     },
     {
+      "path": "./bullmq"
+    },
+    {
       "path": "./distlock"
     },
     {
@@ -51,6 +54,9 @@
     },
     {
       "path": "./integrations/typeorm"
+    },
+    {
+      "path": "./integrations/vite"
     },
     {
       "path": "./fetchy/fetchy"
@@ -78,9 +84,6 @@
     },
     {
       "path": "./plugins/esbuild"
-    },
-    {
-      "path": "./plugins/vite"
     },
     {
       "path": "./test"

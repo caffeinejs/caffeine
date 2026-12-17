@@ -191,12 +191,12 @@ test-e2e: oauthserver-up configserver-up redis-up postgres-up kafka-up ## run th
 		exit $$status
 
 .PHONY: kafka-up
-kafka-up: ## spin up a single-node Kafka broker locally (Docker)
-	@docker compose -f test/services/kafka/docker-compose.yml up -d --wait
-	@echo "kafka is up on 9092"
+kafka-up: ## spin up a single-node Kafka broker and a schema registry locally (Docker)
+	@docker compose -f test/services/kafka/docker-compose.yml up --build -d --wait
+	@echo "kafka is up on 9092, the schema registry on 8081"
 
 .PHONY: kafka-down
-kafka-down: ## stop the local Kafka broker
+kafka-down: ## stop the local Kafka broker and schema registry
 	@docker compose -f test/services/kafka/docker-compose.yml down
 
 # .

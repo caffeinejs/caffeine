@@ -329,6 +329,26 @@ export class HTTPServer {
   }
 
   /**
+   * Runs every `onListen`, in the order `ready` runs its hooks, until the server begins to close. A failure is logged
+   * and the next one runs. Never rejects.
+   */
+  async listening(): Promise<void> {
+    for (const batch of this.#batches) {
+      for (const onListen of batch.onListen) {
+        // Aborted by a graceful and by a forced close.
+        if (this.#drain.signal.aborted) {
+          return
+        }
+        try {
+          await onListen(batch.kit)
+        } catch (err) {
+          this.#logBackgroundError({ err }, 'onListen hook failed')
+        }
+      }
+    }
+  }
+
+  /**
    * Until what is in flight has drained, refuses a request that arrives with a 503 through the error handlers, or serves
    * it when `return503OnClosing` is `false`; from then on, `onClose` included, answers it with a plain 503. Resolves once
    * every request in flight has been answered, its answer has left and its request scope is torn down, registered work
@@ -381,7 +401,7 @@ export class HTTPServer {
       try {
         await task
       } catch (err) {
-        this.#logWorkError(reqId, err, 'Background work failed')
+        this.#logBackgroundError({ reqId, err }, 'Background work failed')
       } finally {
         release?.()
       }
@@ -398,7 +418,7 @@ export class HTTPServer {
             await registration
           } catch (err) {
             release()
-            this.#logWorkError(reqId, err, 'Host rejected background work registration')
+            this.#logBackgroundError({ reqId, err }, 'Host rejected background work registration')
           }
         })
       }
@@ -414,11 +434,11 @@ export class HTTPServer {
     return this.#storage === undefined ? observe() : this.#storage.run(ExecutionContext.ROOT, observe)
   }
 
-  #logWorkError(reqId: string, err: unknown, message: string): void {
+  #logBackgroundError(fields: { reqId?: string; err: unknown }, message: string): void {
     try {
-      this.#shared.logger.error({ reqId, err }, message)
+      this.#shared.logger.error(fields, message)
     } catch {
-      // A failing log transport must not produce an unhandled rejection from the observer.
+      // Nothing awaits what failed: a failing log transport must not produce an unhandled rejection.
     }
   }
 

@@ -22,6 +22,7 @@ export class HookBatch {
   readonly onContext: ServerHooks['onContext'][] = []
   readonly onRoute: ServerHooks['onRoute'][] = []
   readonly onReady: ServerHooks['onReady'][] = []
+  readonly onListen: ServerHooks['onListen'][] = []
   readonly onClose: ServerHooks['onClose'][] = []
 
   constructor(kit: HTTPSetupContext) {

@@ -356,7 +356,7 @@ export class ResilienceBuilder<C = unknown> extends FeatureBuilder<C> {
         .lifetime(Scopes.SINGLETON)
         .preDestroy(instances => instances.dispose()),
     )
-    kit.container.bind(ResilienceContext, t => t.toSelf([$i.optional(ContextStorage)]))
+    kit.container.bind(ResilienceContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))
     if (this.#health !== undefined) {
       const critical = criticalBreakers(this.#health, definitions)
       kit.container.bind(ResilienceHealthIndicator, t =>

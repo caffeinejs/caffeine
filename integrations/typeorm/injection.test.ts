@@ -70,7 +70,10 @@ describe('$repository()', function () {
 
     // The whole point of deciding this while the container compiles: a misconfigured application never
     // reaches a request handler that would fail one caller at a time.
-    await expect(di.init()).rejects.toThrow(ErrNoDataSource)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoDataSource)],
+    })
   })
 
   it('should name the entity and the key it could not resolve', async function () {
@@ -92,7 +95,10 @@ describe('$repository()', function () {
     di.bind(Users, t => t.toClass(Users, [$repository(UserEntity, kShared)]))
 
     // Picking one silently would make which database a write lands in depend on registration order.
-    await expect(di.init()).rejects.toThrow(ErrNoUniqueDataSource)
+    await expect(di.init()).rejects.toMatchObject({
+      code: 'ERR_UNRESOLVABLE_DEPENDENCIES',
+      errors: [expect.any(ErrNoUniqueDataSource)],
+    })
   })
 
   it('should take the primary DataSource when several answer to the key', async function () {
@@ -138,7 +144,7 @@ describe('$repository()', function () {
 
     await di.init()
 
-    // The stage runs for a member injection too, which is the path `@Inject($repository(...))` takes.
+    // The resolver runs for a member injection too, which is the path `@Inject($repository(...))` takes.
     expect(fake(di.get(PropertyUsers).users).source).toEqual('main')
   })
 })

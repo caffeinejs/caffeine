@@ -81,15 +81,17 @@ export async function deleteTopics(run: string): Promise<void> {
 }
 
 /**
- * The next offset `groupId` committed on partition 0 of `topic`, or `-1n` when it committed none. Reads the group's
- * commits without joining it, so it never takes a partition from a consumer of that group.
+ * The sum of the next offsets `groupId` committed on `partitions` of `topic` (partition 0 by default), or `-1n` when it
+ * committed none of them. Reads the group's commits without joining it, so it never takes a partition from a consumer
+ * of that group.
  */
-export async function committedOffset(groupId: string, topic: string): Promise<bigint> {
+export async function committedOffset(groupId: string, topic: string, partitions: number[] = [0]): Promise<bigint> {
   const consumer = new Consumer({ groupId, clientId: 'caffeine-e2e-offsets', bootstrapBrokers: [KAFKA_BROKER] })
 
   try {
-    const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
-    return offsets.get(topic)?.[0] ?? -1n
+    const committed = (await consumer.listCommittedOffsets({ topics: [{ topic, partitions }] })).get(topic) ?? []
+    const offsets = partitions.map(partition => committed[partition] ?? -1n).filter(offset => offset >= 0n)
+    return offsets.length === 0 ? -1n : offsets.reduce((sum, offset) => sum + offset, 0n)
   } finally {
     await consumer.close()
   }
@@ -139,15 +141,24 @@ export async function readRecords(
   return records
 }
 
-/** The end offset of partition 0 of `topic`: how many records it holds, for a topic nothing deletes from. */
-export async function latestOffset(topic: string): Promise<bigint> {
+/**
+ * The sum of the end offsets of `partitions` of `topic` (partition 0 by default): how many records they hold, for a
+ * topic nothing deletes from. `-1n` when the broker does not list every one of them.
+ */
+export async function latestOffset(topic: string, partitions: number[] = [0]): Promise<bigint> {
   const admin = new Admin({ clientId: 'caffeine-e2e-meta', bootstrapBrokers: [KAFKA_BROKER] })
 
   try {
     const [listed] = await admin.listOffsets({
-      topics: [{ name: topic, partitions: [{ partitionIndex: 0, timestamp: ListOffsetTimestamps.LATEST }] }],
+      topics: [
+        {
+          name: topic,
+          partitions: partitions.map(partitionIndex => ({ partitionIndex, timestamp: ListOffsetTimestamps.LATEST })),
+        },
+      ],
     })
-    return listed?.partitions[0]?.offset ?? -1n
+    const found = listed?.partitions ?? []
+    return found.length === partitions.length ? found.reduce((sum, { offset }) => sum + offset, 0n) : -1n
   } finally {
     await admin.close()
   }

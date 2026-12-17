@@ -429,9 +429,14 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
     return Promise.resolve(result).then(settled => answer(ctx, settled, unwrapped, firstPass))
   }
 
-  // Answered already, or a late result of a first pass that is over: the timeout's or the error handlers' answer
-  // stands.
-  if (ctx.sent || (firstPass && ctx.expired)) {
+  // A late result of a first pass that is over: the timeout's or the error handlers' answer stands, and nobody reads
+  // this one, so a stream it holds is let go.
+  if (firstPass && ctx.expired) {
+    discardChunk(result)
+    return
+  }
+
+  if (ctx.sent) {
     return
   }
 
@@ -759,7 +764,7 @@ function readerOf(stream: ReadableStream<unknown>): OpenSource {
   }
 }
 
-/** Lets go of a chunk read after the body was let go: a stream or a source it holds would otherwise stay open. */
+/** Lets go of a chunk or an answer nobody will read: a stream or a source it holds would otherwise stay open. */
 export function discardChunk(value: unknown): void {
   if (typeof value !== 'object' || value === null) {
     return

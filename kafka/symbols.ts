@@ -1,7 +1,6 @@
 import { token } from '@caffeinejs/di'
 
 import type { KafkaListenerContainer } from './consumer/consumer.js'
-import type { HandlerObject } from './consumer/handlers.js'
 import type { KafkaTemplate } from './template.js'
 
 /** The default instance name used when a kafka integration is declared without an explicit name. */
@@ -31,8 +30,8 @@ export function kafkaTemplate(name: string = DEFAULT_INSTANCE) {
   return token<KafkaTemplate>(Symbol.for(`@caffeinejs/kafka:template:${name}`))
 }
 
-/** Internal: the name every `@KafkaHandler` answers to. */
-export const kHandler = token<HandlerObject>(Symbol.for('@caffeinejs/kafka:handlers'))
+/** Internal: the label every `@KafkaHandler` carries. */
+export const kHandler = Symbol.for('@caffeinejs/kafka:handlers')
 
 /** Internal: the name every instance's `KafkaListenerContainer` answers to. */
 export const kListenerContainer = token<KafkaListenerContainer>(Symbol.for('@caffeinejs/kafka:containers'))
@@ -40,9 +39,6 @@ export const kListenerContainer = token<KafkaListenerContainer>(Symbol.for('@caf
 /**
  * The DI key of the `KafkaListenerContainer` for a named instance. The default instance's container is also bound
  * under the `KafkaListenerContainer` class itself, so default users may inject either.
- *
- * A container depends on its handlers, so a `@KafkaHandler` takes its own one lazily:
- * `@KafkaHandler([$i.provide(kafkaListenerContainer('orders'))], { instance: 'orders' })`.
  */
 export function kafkaListenerContainer(name: string = DEFAULT_INSTANCE) {
   return token<KafkaListenerContainer>(Symbol.for(`@caffeinejs/kafka:engine:${name}`))

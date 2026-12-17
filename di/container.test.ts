@@ -6,13 +6,14 @@ import { $aop, type JoinPoint, type MethodAspect } from './aop.js'
 import type { Binding } from './binding.js'
 import { CaffeineIoC } from './container.js'
 import { ContextStorage, type ExecutionContext } from './context.js'
-import { ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
+import { ErrInvalidAspect, ErrInvalidContainerState, ErrNoContextStorage, ErrScopeNotRegistered } from './errors.js'
 import type { Factory } from './factory.js'
 import { $i } from './injection.js'
 import { token, type InjectionToken } from './key.js'
 import { Refresher } from './refresher.js'
 import type { ResolutionContext } from './resolution_context.js'
 import { bindScope, Scopes, unbindScope, type Scope } from './scope.js'
+import { Keys } from './symbols.js'
 
 // No platform entry is loaded here, so no ContextStorageFactory is registered: the container is as it is in a browser.
 describe('the container context storage', function () {
@@ -1149,5 +1150,75 @@ describe('the container refresher', function () {
     await di.init()
 
     expect(di.get(Refresher)).toBe(di.refresher)
+  })
+})
+
+describe("the container's own bindings", function () {
+  // The default scope applies to what names none of its own: these are one per container whatever it is.
+  it('are injected into a singleton in a container whose default scope is transient', async function () {
+    class Service {
+      constructor(
+        readonly storage: unknown,
+        readonly refresher: unknown,
+        readonly requestScopeManager: unknown,
+      ) {}
+    }
+    const storage = new AsyncLocalStorage<ExecutionContext>()
+    const di = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT }).bindContextStorage(storage)
+    di.bind(Service, t => t.toSelf([ContextStorage, Refresher, Keys.kRequestScopeManager]).lifetime(Scopes.SINGLETON))
+    await di.init()
+
+    const service = di.get(Service)
+    expect(service.storage).toBe(storage)
+    expect(service.refresher).toBe(di.refresher)
+    expect(service.requestScopeManager).toBe(di.requestScopeManager)
+  })
+})
+
+describe('an aspect registered by hand', function () {
+  it('is one per container in a container whose default scope is transient', async function () {
+    let built = 0
+    const calls: Array<string | symbol> = []
+    class Audit implements MethodAspect {
+      constructor() {
+        built++
+      }
+
+      before(jp: JoinPoint): void {
+        calls.push(jp.methodName)
+      }
+    }
+    class Service {
+      run(): string {
+        return 'ran'
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    di.bind(Service, t => t.toSelf())
+    di.aspect(Audit, s => s.toSelf().pointcuts($aop.forClass(Service, 'run')))
+    await di.init()
+
+    const first = di.get(Service)
+    const second = di.get(Service)
+    first.run()
+    second.run()
+
+    expect(second).not.toBe(first)
+    expect(calls).toEqual(['run', 'run'])
+    expect(built).toBe(1)
+  })
+
+  it('is refused when it names a lifetime other than singleton', async function () {
+    class Audit implements MethodAspect {}
+    class Service {
+      run(): string {
+        return 'ran'
+      }
+    }
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(Service, t => t.toSelf())
+    di.aspect(Audit, s => s.toSelf().lifetime(Scopes.TRANSIENT).pointcuts($aop.forClass(Service, 'run')))
+
+    await expect(di.compile()).rejects.toThrow(ErrInvalidAspect)
   })
 })

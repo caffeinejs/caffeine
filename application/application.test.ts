@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 
 import { CaffeineIoC, Injectable, Profile, Scopes, token } from '@caffeinejs/di'
 import type { OnBootstrap, OnDestroy } from '@caffeinejs/di'
-import { Hour, Second } from '@caffeinejs/std/duration'
+import { type Duration, Hour, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import type { DotenvLoader, InferConfig } from './config/index.js'
@@ -1504,8 +1504,9 @@ describe('running and stopping features', () => {
     expect(calls).toEqual(['bootstrap:a'])
   })
 
-  it('stops every feature and the platform at the same time, and destroys components after all of them', async () => {
+  it('drains the platform, then stops every feature and the platform together, then destroys components', async () => {
     const calls: string[] = []
+    const draining = held()
     const featureA = held()
     const featureB = held()
     const platform = held()
@@ -1516,6 +1517,10 @@ describe('running and stopping features', () => {
       }
     }
     class HeldPlatform extends Application {
+      protected override drain(): Promise<void> {
+        return draining.hook()
+      }
+
       protected override async stop(): Promise<void> {
         calls.push('stop:platform')
         await platform.hook()
@@ -1556,6 +1561,12 @@ describe('running and stopping features', () => {
     } finally {
       vi.useRealTimers()
     }
+
+    // What the platform took in may still need a feature, so none stops before it is finished.
+    await draining.started
+    await sleep(0)
+    expect(calls.filter(call => call.startsWith('stop:'))).toEqual([])
+    draining.release()
 
     // Each one began while the others are still held: none waits for another.
     await Promise.all([featureA.started, featureB.started, platform.started])
@@ -1999,6 +2010,206 @@ describe('running and stopping features', () => {
     }
 
     await app.close()
+  })
+
+  it('reports a platform that fails to drain, and stops the features all the same', async () => {
+    const boom = new Error('cannot drain')
+    const calls: string[] = []
+    class FailingDrain extends Application {
+      protected override drain(): Promise<void> {
+        return Promise.reject(boom)
+      }
+    }
+    const app = new FailingDrain().install(new RecordingFeature('a', calls))
+    await app.run()
+
+    const failure = await app.close().catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect((failure as AggregateError).errors).toHaveLength(1)
+    expect((failure as AggregateError).errors[0]).toBe(boom)
+    expect(calls).toContain('stop:a')
+  })
+})
+
+// One budget covers the whole teardown, so a feature has to know how much of it the platform left.
+describe('the time a feature is given to stop', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const fakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+
+  function timed(name = 'timed'): { feature: Feature; timeLeft: Promise<Duration> } {
+    const stopped = Promise.withResolvers<Duration>()
+    return {
+      feature: {
+        [kFeatureName]: name,
+        [kFeatureConfigure]() {},
+        [kFeatureStop]({ timeLeft }) {
+          stopped.resolve(timeLeft)
+        },
+      },
+      timeLeft: stopped.promise,
+    }
+  }
+
+  it('is what the platform left of the shutdown budget', async () => {
+    const draining = held()
+    class HeldPlatform extends Application {
+      protected override drain(): Promise<void> {
+        return draining.hook()
+      }
+    }
+    const { feature, timeLeft } = timed()
+    const app = new HeldPlatform().shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second)).install(feature)
+    await app.run()
+
+    fakeClock()
+    const closing = app.close()
+    await draining.started
+    await vi.advanceTimersByTimeAsync(4 * Second)
+    draining.release()
+
+    expect(await timeLeft).toBe(6 * Second)
+    await closing
+  })
+
+  // Whatever the platform is stuck in, its features hold work of their own that must be put back.
+  it('is nothing once the platform spent the budget, even when it never finishes draining', async () => {
+    const draining = held()
+    class StuckPlatform extends Application {
+      protected override drain(): Promise<void> {
+        return draining.hook()
+      }
+    }
+    const { feature, timeLeft } = timed()
+    let stopped = false
+    void timeLeft.then(() => (stopped = true))
+    const app = new StuckPlatform()
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(feature)
+    await app.run()
+
+    fakeClock()
+    const closing = app.close()
+    await draining.started
+    await vi.advanceTimersByTimeAsync(10 * Second - 1)
+    expect(stopped).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await closing
+    expect(await timeLeft).toBe(0)
+    draining.release()
+  })
+
+  // A timer can fire a little ahead of the clock the deadline is read from: here the clock stands still.
+  it('is exactly nothing once the budget has ended, whatever the clock says', async () => {
+    const draining = held()
+    class StuckPlatform extends Application {
+      protected override drain(): Promise<void> {
+        return draining.hook()
+      }
+    }
+    const { feature, timeLeft } = timed()
+    const app = new StuckPlatform()
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(feature)
+    await app.run()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const closing = app.close()
+    await draining.started
+    await vi.advanceTimersByTimeAsync(10 * Second)
+    await closing
+
+    expect(await timeLeft).toBe(0)
+    draining.release()
+  })
+
+  it('leaves out what the hook of a feature before it spent', async () => {
+    const { feature, timeLeft } = timed()
+    const app = createApplication()
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(new RecordingFeature('busy', [], { stop: () => void vi.advanceTimersByTime(4 * Second) }))
+      .install(feature)
+    await app.run()
+
+    fakeClock()
+    await app.close()
+
+    expect(await timeLeft).toBe(6 * Second)
+  })
+
+  it('is endless when the application waits indefinitely, however long the platform takes', async () => {
+    const draining = held()
+    class SlowPlatform extends Application {
+      protected override drain(): Promise<void> {
+        return draining.hook()
+      }
+    }
+    const { feature, timeLeft } = timed()
+    const settled: string[] = []
+    void timeLeft.then(() => settled.push('feature'))
+    const app = new SlowPlatform().shutdown(s => s.drainDelay(0).shutdownTimeout(0)).install(feature)
+    await app.run()
+
+    fakeClock()
+    const closing = app.close().finally(() => settled.push('close'))
+    await draining.started
+    await vi.advanceTimersByTimeAsync(1 * Hour)
+    expect(settled).toEqual([])
+
+    draining.release()
+    await closing
+    expect(await timeLeft).toBe(Infinity)
+  })
+
+  it('is the whole budget when a later feature fails to run', async () => {
+    const boom = new Error('cannot run b')
+    const { feature, timeLeft } = timed()
+    const app = createApplication()
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(feature)
+      .install(new RecordingFeature('b', [], { run: () => Promise.reject(boom) }))
+    await app.bootstrap()
+
+    fakeClock()
+    await expect(app.run()).rejects.toBe(boom)
+
+    expect(await timeLeft).toBe(10 * Second)
+    await app.close()
+  })
+
+  it('is what is left of a close already under way when a feature then fails to run', async () => {
+    const boom = new Error('cannot run b')
+    const starting = held()
+    const { feature, timeLeft } = timed()
+    const app = createApplication({ logger: newNoopLogger() })
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(10 * Second))
+      .install(feature)
+      .install(
+        new RecordingFeature('b', [], {
+          run: async () => {
+            await starting.hook()
+            throw boom
+          },
+        }),
+      )
+    await app.bootstrap()
+
+    fakeClock()
+    const running = app.run().catch((error: unknown) => error)
+    await starting.started
+    const closing = app.close()
+    await vi.advanceTimersByTimeAsync(4 * Second)
+    starting.release()
+
+    expect(await running).toBe(boom)
+    expect(await timeLeft).toBe(6 * Second)
+    await closing
   })
 })
 

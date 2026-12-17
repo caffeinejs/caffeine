@@ -45,6 +45,7 @@ defaultScopeID?: NamedToken<Scope>
 **Default:** `Scopes.SINGLETON`
 
 Scope applied to bindings that do not explicitly declare one via `@Lifetime()` or `.lifetime()`.
+An aspect registered with `container.aspect()` is always a singleton.
 
 ```ts
 import { Scopes } from '@caffeinejs/di'

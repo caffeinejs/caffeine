@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import type { Provider } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
@@ -91,6 +92,9 @@ type EventListener = (payload: KafkaConsumerEventPayload) => void
 /** The container's events: the consumers' lifecycle events, plus `error` when a consume loop fails. */
 type ContainerEvent = KafkaConsumerEvent | 'error'
 
+// What the consumers get to close in, out of the time the application has left to stop.
+const CLOSE_GRACE: Duration = 2 * Second
+
 // How long a failed consumer waits before each reopen: 1 s, doubling, at most 30 s.
 const RESTART_BACKOFF: BackOff = { type: 'exponential', delay: 1 * Second, max: 30 * Second }
 
@@ -112,10 +116,11 @@ interface RouteErrorHandling {
   ackMode: KafkaAckMode
 }
 
-/** A resolved dispatch target: which object, which method, and how to pick args. */
+/** A resolved dispatch target: which handler, which method, and how to pick args. */
 interface Route {
   handlerName: string | symbol
-  target: HandlerObject
+  // Asked for the object on each call, so the handler's scope decides which one a record gets.
+  provider: Provider<HandlerObject>
   extract: (message: KafkaMessage, context: KafkaContext) => unknown[] | Promise<unknown[]>
   errorHandling: RouteErrorHandling
   /** Set for a batch listener: how its arguments are picked from a batch, and its retry policy. */
@@ -644,6 +649,9 @@ export class KafkaListenerContainer {
       topics: w.topics,
       autocommit: w.autocommit,
       deserializers: w.deserializers,
+      // A listener with its own value deserializer reads no schemas, so its bytes must not be taken for a schema id.
+      beforeDeserialization:
+        w.group.deserializers?.value === undefined ? this.#runtime.config.registry?.beforeDeserialization : undefined,
       fallbackMode: w.fallbackMode,
     })
     w.stream = stream
@@ -828,16 +836,20 @@ export class KafkaListenerContainer {
   }
 
   /**
-   * Stops dispatching, waits up to `drainTimeout` for in-flight records and their commits, then closes every consumer.
-   * The template closes with its binding, after every instance drained. Idempotent.
+   * Stops dispatching, waits for in-flight records and their commits, then closes every consumer. The template closes
+   * with its binding, after every instance drained. Idempotent: a call made while a stop is under way joins it.
+   *
+   * The wait is up to `drainTimeout`, or less when `timeLeft` leaves less, keeping 2 seconds of it to close. With no
+   * `timeLeft`, or `Infinity`, it waits the full `drainTimeout`; with 2 seconds or less it does not wait.
+   * @param timeLeft - What is left of the application's shutdown budget.
    */
-  stop(): Promise<void> {
+  stop(timeLeft: Duration = Infinity): Promise<void> {
     if (this.#stopping !== undefined) {
       return this.#stopping
     }
     const run = this.#run
     // A stop after a finished one has no run left to drain.
-    const stopping = run?.abort.signal.aborted ? Promise.resolve() : this.#stopRun(run)
+    const stopping = run?.abort.signal.aborted ? Promise.resolve() : this.#stopRun(run, performance.now() + timeLeft)
     this.#stopping = stopping
     const clear = (): void => {
       if (this.#stopping === stopping) {
@@ -848,7 +860,7 @@ export class KafkaListenerContainer {
     return stopping
   }
 
-  async #stopRun(run: Run | undefined): Promise<void> {
+  async #stopRun(run: Run | undefined, deadline: number): Promise<void> {
     this.#running = false
     this.#phase = 'stopped'
     run?.abort.abort()
@@ -859,12 +871,16 @@ export class KafkaListenerContainer {
     // A run started while the previous one was still stopping is stopped only once that one has.
     await run?.after?.catch(() => undefined)
 
-    const drained = run === undefined ? true : await this.#drain(run)
+    const drainTimeout = Math.max(
+      0,
+      Math.min(this.#runtime.config.drainTimeout, deadline - performance.now() - CLOSE_GRACE),
+    )
+    const drained = run === undefined ? true : await this.#drain(run, drainTimeout)
     if (run !== undefined && !drained) {
       run.expired = true
       const inFlight = run.workers.reduce((count, w) => count + (w.session?.running.size ?? 0), 0)
       this.#runtime.log.warn(
-        { drained: false, drainTimeoutMs: this.#runtime.config.drainTimeout, inFlight },
+        { drained: false, drainTimeoutMs: drainTimeout, inFlight },
         'Kafka consumers stopped before their records settled: those records are redelivered',
       )
     } else if (run !== undefined) {
@@ -894,8 +910,8 @@ export class KafkaListenerContainer {
     }
   }
 
-  // Waits for the records in flight and then the commits they issued, up to `drainTimeout`. True when all settled.
-  async #drain(run: Run): Promise<boolean> {
+  // Waits for the records in flight and then the commits they issued, up to `timeout`. True when all settled.
+  async #drain(run: Run, timeout: Duration): Promise<boolean> {
     const settled = async (): Promise<true> => {
       await Promise.allSettled(run.workers.flatMap(w => (w.session === undefined ? [] : [...w.session.running])))
       await this.#commitsLanded(run.workers)
@@ -904,7 +920,7 @@ export class KafkaListenerContainer {
     let timer: ReturnType<typeof setTimeout> | undefined
     // Not unref'd: an unref'd timer could let the process exit in the middle of the drain.
     const expired = new Promise<false>(resolve => {
-      timer = setTimeout(() => resolve(false), Math.ceil(this.#runtime.config.drainTimeout))
+      timer = setTimeout(() => resolve(false), Math.ceil(timeout))
     })
     try {
       return await Promise.race([settled(), expired])
@@ -987,7 +1003,11 @@ export class KafkaListenerContainer {
     const topicReaders = new Map<string, { handler: string; batch: boolean }>()
     const batchTopics: Array<{ handler: string; topic: string; groupId: string }> = []
 
-    for (const { target, listeners } of this.#handlers) {
+    for (const { provider, shared, listeners } of this.#handlers) {
+      // A lazy handler that cannot be built fails the start, not its first record.
+      if (shared) {
+        provider.get()
+      }
       for (const spec of listeners) {
         if (spec.topics.length === 0) {
           throw new ErrKafkaMissingTopic(String(spec.handlerName))
@@ -1042,7 +1062,7 @@ export class KafkaListenerContainer {
 
         const route: Route = {
           handlerName: spec.handlerName,
-          target,
+          provider,
           extract: compileArgs(spec.parameters),
           errorHandling,
           ...(batch === undefined
@@ -1567,7 +1587,7 @@ export class KafkaListenerContainer {
           if (!this.#acts(w, s, rest[0])) {
             return
           }
-          await route.target[route.handlerName](...args)
+          await route.provider.get()[route.handlerName](...args)
         } catch (error) {
           state.failed = true
           throw error
@@ -2123,7 +2143,7 @@ export class KafkaListenerContainer {
     if (!this.#acts(w, s, message)) {
       return
     }
-    await route.target[route.handlerName](...args)
+    await route.provider.get()[route.handlerName](...args)
   }
 
   // Runs the route's recoverer, if it has one, on a record whose failure was reported. Rejects when the recoverer does,

@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BullMQConfigSchema",
+  "type": "object",
+  "properties": {
+    "connection": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "writeOnly": true,
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "number"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "writeOnly": true,
+          "type": "string"
+        },
+        "db": {
+          "type": "number"
+        },
+        "tls": {
+          "type": "boolean"
+        }
+      }
+    },
+    "prefix": {
+      "type": "string"
+    },
+    "workers": {
+      "type": "boolean"
+    },
+    "drainTimeout": {
+      "pattern": "^(?:0|(?:(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:ns|us|µs|μs|ms|s|m|h|d))+)$",
+      "type": "string"
+    }
+  }
+}

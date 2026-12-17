@@ -1,11 +1,13 @@
 import { createApplication, type Application } from '@caffeinejs/application'
 import { newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { CaffeineIoC, token } from '@caffeinejs/di'
+import { CaffeineIoC, Scopes, token } from '@caffeinejs/di'
 import { Byte } from '@caffeinejs/std/bytes'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { Idempotent } from './aop/aop.js'
 import type { IdempotencyBuilder } from './builder.js'
+import { IdempotencyContext } from './context.js'
 import { ErrIdempotencyInFlight } from './errors.js'
 import { Idempotency } from './feature.js'
 import { IdempotencyService } from './idempotency.js'
@@ -93,6 +95,30 @@ describe('Idempotency()', () => {
 
     expect(await service.run('k1', fn)).toEqual({ value: 'v', replayed: true })
     expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  it('replays an annotated method and hands its context to a singleton in a container whose default scope is transient', async () => {
+    const keys: Array<string | undefined> = []
+    class Payments {
+      constructor(private readonly context: IdempotencyContext) {}
+
+      @Idempotent({ name: 'payments.charge', key: (orderID: string) => orderID })
+      async charge(orderID: string): Promise<string> {
+        keys.push(this.context.execution?.key)
+        return `${orderID}:${keys.length}`
+      }
+    }
+    const app = createApplication({
+      container: new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT }),
+    }).install(Idempotency(i => i.store(new MemoryIdempotencyStore())))
+    app.container.bind(Payments, t => t.toSelf([IdempotencyContext]).lifetime(Scopes.SINGLETON))
+    opened.push(app)
+    await app.bootstrap()
+    const payments = app.container.get(Payments)
+
+    expect(await payments.charge('o1')).toBe('o1:1')
+    expect(await payments.charge('o1')).toBe('o1:1')
+    expect(keys).toEqual(['o1'])
   })
 
   it('uses the store bound under the key it is given', async () => {

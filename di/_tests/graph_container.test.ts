@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
+import { createAnnotation } from '../annotations.js'
 import { CaffeineIoC } from '../container.js'
 import {
   buildBindingGraph,
@@ -375,6 +376,47 @@ describe('edges follow what resolution injects', function () {
 
     expect(graphToText(di)).toContain('└─ graph-pool')
     expect(graphToText(di)).not.toContain('└─ graph-primary-pool')
+  })
+
+  it('draws one edge per member of a label or an annotation, showing what the site asked for', async function () {
+    const kPart = Symbol('graph-part')
+    const Marked = createAnnotation<string>()
+
+    class PartA {}
+
+    @Marked('b')
+    class PartB {}
+
+    @Marked('c')
+    class PartC {}
+
+    class Assembly {
+      constructor(
+        readonly parts: object[],
+        readonly marked: object[],
+      ) {}
+    }
+
+    const di = new CaffeineIoC({ decorators: false })
+    di.bind(PartA, t => t.toSelf().labels(kPart))
+    di.bind(PartB, t => t.toSelf().labels(kPart))
+    di.bind(PartC, t => t.toSelf())
+    di.bind(Assembly, t => t.toSelf([$i.labeled<object>(kPart), $i.annotated<object>(Marked)]).labels(kPart))
+    await di.init()
+
+    const graph = buildBindingGraph(di)
+    expect(edgesFrom(graph, 'Assembly')).toEqual([
+      { to: 'PartA', meta: 'param[0]' },
+      { to: 'PartB', meta: 'param[0]' },
+      { to: 'PartB', meta: 'param[1]' },
+      { to: 'PartC', meta: 'param[1]' },
+    ])
+    expect(graph.edges.filter(e => e.kind === 'injection').map(e => e.key)).toEqual([
+      'graph-part',
+      'graph-part',
+      'annotation',
+      'annotation',
+    ])
   })
 
   it('draws no edge from a collecting binding to itself', async function () {

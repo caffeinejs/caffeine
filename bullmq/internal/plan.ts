@@ -1,0 +1,355 @@
+import type { ConfigSnapshot } from '@caffeinejs/application/config'
+import { type Ctor, reflect } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
+import type {
+  DefaultJobOptions,
+  FlowProducerOptions,
+  QueueEventsListener,
+  QueueEventsOptions,
+  QueueOptions,
+  Telemetry,
+  WorkerListener,
+  WorkerOptions,
+} from 'bullmq'
+
+import {
+  type BullMQClasses,
+  type BullMQConnection,
+  type ConnectionFlags,
+  definedOnly,
+  type JobProcessor,
+  type JobWrapper,
+  type QueueSettings,
+  type WorkerSettings,
+} from '../config.js'
+import type { QueueRef } from '../contract.js'
+import { JobHandler, OnJobError, OnQueueEvent, OnWorkerEvent, type QueueProcessorOptions } from '../decorators/index.js'
+import { ErrBullMQConfiguration } from '../errors.js'
+import { kProcessor, kQueueEvents } from '../symbols.js'
+import type { ClassSource } from './instance.js'
+
+type Method = string | symbol
+
+export interface ClassWork {
+  readonly kind: 'class'
+  readonly target: ClassSource
+  readonly handlers: ReadonlyMap<string, Method>
+  readonly errors: ReadonlyMap<Function, Method>
+  readonly events: ReadonlyMap<Method, keyof WorkerListener>
+}
+
+export interface FunctionWork {
+  readonly kind: 'functions'
+  readonly handlers: ReadonlyMap<string, (...args: Parameters<JobProcessor>) => unknown>
+}
+
+export interface FileWork {
+  readonly kind: 'file'
+  readonly file: string | URL
+}
+
+/** What one worker runs. `owner` names it in a message: a class, or the builder call that declared it. */
+export interface WorkerPlan {
+  readonly queue: QueueRef
+  readonly owner: string
+  readonly settings: WorkerSettings
+  readonly notRetryable: readonly Ctor<Error>[]
+  readonly work: ClassWork | FunctionWork | FileWork
+}
+
+export interface QueueEventsPlan {
+  readonly queue: QueueRef
+  readonly target: ClassSource
+  readonly events: ReadonlyMap<Method, keyof QueueEventsListener>
+}
+
+/** A worker declared with `b.worker(...)`. */
+export interface WorkerRegistration {
+  readonly queue: QueueRef
+  readonly work: FunctionWork | FileWork
+  readonly settings: WorkerSettings
+}
+
+/** What the builder settled on for one instance. */
+export interface InstanceSettings {
+  readonly label: string
+  readonly config: ConfigSnapshot<unknown>
+  readonly flags: ConnectionFlags
+  readonly prefix?: string
+  readonly telemetry?: Telemetry
+  readonly classes: BullMQClasses
+  readonly defaultJobOptions: DefaultJobOptions
+  readonly defaultWorkerOptions: WorkerSettings
+  readonly queues: ReadonlyMap<QueueRef, QueueSettings>
+  readonly registrations: readonly WorkerRegistration[]
+  readonly around: readonly JobWrapper[]
+  readonly notRetryable: readonly Ctor<Error>[]
+  readonly startWorkers: boolean
+  readonly drainTimeout: Duration
+}
+
+export interface QueuePlan {
+  readonly ref: QueueRef
+  readonly worker?: WorkerPlan
+  readonly listeners: readonly QueueEventsPlan[]
+}
+
+export class InstancePlan {
+  readonly queues: ReadonlyMap<QueueRef, QueuePlan>
+  readonly #settings: InstanceSettings
+  readonly #connection: BullMQConnection
+
+  constructor(
+    settings: InstanceSettings,
+    connection: BullMQConnection,
+    processors: readonly ClassSource[],
+    listeners: readonly ClassSource[],
+  ) {
+    this.#settings = settings
+    this.#connection = connection
+
+    const workers = planWorkers(settings, processors)
+    const events = planListeners(settings, listeners)
+    this.queues = new Map(
+      [...settings.queues.keys()].map(ref => [
+        ref,
+        { ref, worker: workers.get(ref), listeners: events.get(ref) ?? [] },
+      ]),
+    )
+  }
+
+  queueOptions(ref: QueueRef): QueueOptions {
+    const { queueEvents: _, defaultJobOptions, ...own } = this.#settings.queues.get(ref)!
+
+    return {
+      ...this.#baseOptions(own),
+      defaultJobOptions: { ...definedOnly(this.#settings.defaultJobOptions), ...definedOnly(defaultJobOptions) },
+    }
+  }
+
+  workerOptions(ref: QueueRef): WorkerOptions {
+    return { ...this.#baseOptions(this.queues.get(ref)!.worker!.settings), autorun: false }
+  }
+
+  eventsOptions(ref: QueueRef): QueueEventsOptions {
+    const { telemetry: _, ...base } = this.#baseOptions(this.#settings.queues.get(ref)!.queueEvents)
+
+    return { ...base, autorun: false }
+  }
+
+  flowProducerOptions(): FlowProducerOptions {
+    return this.#baseOptions({})
+  }
+
+  // The connection's flags come first, so a queue or a worker may set its own. What the instance decides comes last.
+  #baseOptions<T extends object>(own: T | undefined) {
+    const { flags, prefix, telemetry } = this.#settings
+
+    return {
+      ...definedOnly(flags),
+      ...definedOnly(own),
+      connection: this.#connection as QueueOptions['connection'],
+      ...definedOnly({ prefix, telemetry }),
+    }
+  }
+}
+
+/** Plans the one worker each queue may have. A class of another instance's queue is left to that instance. */
+function planWorkers(
+  settings: InstanceSettings,
+  processors: readonly ClassSource[],
+): ReadonlyMap<QueueRef, WorkerPlan> {
+  const plans = new Map<QueueRef, WorkerPlan>()
+
+  const add = (plan: WorkerPlan): void => {
+    const other = plans.get(plan.queue)
+    if (other !== undefined) {
+      throw refused(
+        `Cannot start a worker for queue "${plan.queue.name}": "${other.owner}" and "${plan.owner}" both process it`,
+        'Keep one processor per queue, and move what the other one does into a service it injects',
+        'Or give each processor a queue of its own',
+      )
+    }
+    plans.set(plan.queue, plan)
+  }
+
+  for (const source of processors) {
+    const options = reflect.get<QueueProcessorOptions & { queue: QueueRef }>(source.type, kProcessor)!
+    if (settings.queues.has(options.queue)) {
+      add(planClass(source, options, settings))
+    }
+  }
+
+  for (const { queue, work, settings: own } of settings.registrations) {
+    const owner = 'b.worker(...)'
+    if (work.kind === 'functions') {
+      assertEveryJobHandled(queue, owner, work.handlers, 'Add a function under its name')
+    }
+    add({
+      queue,
+      owner,
+      settings: mergeWorkerSettings(settings, queue, own),
+      notRetryable: [],
+      work: work.kind === 'functions' ? declaredOnly(queue, work) : work,
+    })
+  }
+
+  return plans
+}
+
+function planListeners(
+  { queues }: InstanceSettings,
+  listeners: readonly ClassSource[],
+): ReadonlyMap<QueueRef, readonly QueueEventsPlan[]> {
+  const plans = new Map<QueueRef, QueueEventsPlan[]>()
+
+  for (const target of listeners) {
+    const { queue } = reflect.get<{ queue: QueueRef }>(target.type, kQueueEvents)!
+    if (queues.has(queue)) {
+      const plan = { queue, target, events: reflect.members(target.type, OnQueueEvent) }
+      plans.set(queue, [...(plans.get(queue) ?? []), plan])
+    }
+  }
+
+  return plans
+}
+
+function planClass(
+  source: ClassSource,
+  options: QueueProcessorOptions & { queue: QueueRef },
+  settings: InstanceSettings,
+): WorkerPlan {
+  const { type } = source
+  const { queue } = options
+  const handlers = handlersOf(type, queue)
+  assertEveryJobHandled(queue, type.name, handlers, 'Add a method with @JobHandler for it')
+
+  return {
+    queue,
+    owner: type.name,
+    settings: mergeWorkerSettings(settings, queue, settingsOf(type, options.worker, settings.config)),
+    notRetryable: options.notRetryable ?? [],
+    work: {
+      kind: 'class',
+      target: source,
+      handlers,
+      errors: errorsOf(type),
+      events: reflect.members(type, OnWorkerEvent),
+    },
+  }
+}
+
+function mergeWorkerSettings(settings: InstanceSettings, queue: QueueRef, own: WorkerSettings): WorkerSettings {
+  const { defaultWorkerOptions, queues } = settings
+
+  return {
+    ...definedOnly(defaultWorkerOptions),
+    ...definedOnly(own),
+    // A worker schedules the next run of a job scheduler itself, with its own `repeatStrategy`: the queue's must
+    // reach it, or the first run follows one schedule and the rest another.
+    settings: {
+      ...definedOnly(defaultWorkerOptions.settings),
+      ...definedOnly(queues.get(queue)?.settings),
+      ...definedOnly(own.settings),
+    },
+  }
+}
+
+// A handler object may hold functions of other queues, or of a job since removed. Only the contract says what runs.
+function declaredOnly(queue: QueueRef, { kind, handlers }: FunctionWork): FunctionWork {
+  return { kind, handlers: new Map([...handlers].filter(([job]) => Object.hasOwn(queue.jobs, job))) }
+}
+
+function handlersOf(type: Function, queue: QueueRef): ReadonlyMap<string, Method> {
+  const handlers = new Map<string, Method>()
+
+  for (const [method, ref] of reflect.members(type, JobHandler)) {
+    if (queue.jobs[ref.name] !== ref) {
+      throw refused(
+        `Cannot process queue "${queue.name}" with "${type.name}": "${String(method)}" handles job "${ref.name}" of another contract, queue "${ref.queue}"`,
+        `Give @JobHandler a job of the contract @QueueProcessor names`,
+      )
+    }
+
+    const other = handlers.get(ref.name)
+    if (other !== undefined) {
+      throw refused(
+        `Cannot process queue "${queue.name}" with "${type.name}": "${String(other)}" and "${String(method)}" both handle job "${ref.name}"`,
+        'Keep one @JobHandler per job',
+      )
+    }
+    handlers.set(ref.name, method)
+  }
+
+  return handlers
+}
+
+function errorsOf(type: Function): ReadonlyMap<Function, Method> {
+  const errors = new Map<Function, Method>()
+
+  for (const [method, types] of reflect.members(type, OnJobError)) {
+    for (const error of types) {
+      const other = errors.get(error)
+      if (other !== undefined) {
+        throw refused(
+          `Cannot handle the errors of "${type.name}": "${String(other)}" and "${String(method)}" both handle "${error.name}"`,
+          'Keep one @OnJobError per error class',
+        )
+      }
+      errors.set(error, method)
+    }
+  }
+
+  return errors
+}
+
+function settingsOf(
+  type: Function,
+  worker: QueueProcessorOptions['worker'],
+  config: ConfigSnapshot<unknown>,
+): WorkerSettings {
+  if (typeof worker !== 'function') {
+    return worker ?? {}
+  }
+
+  const settings: WorkerSettings = {}
+  try {
+    worker(settings, { config })
+  } catch (cause) {
+    throw new ErrBullMQConfiguration(
+      errMessage(`Cannot configure the worker of "${type.name}": its "worker" function threw`)
+        .solutions('Read the cause, and check the configuration keys the function uses')
+        .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
+        .build(),
+      { cause },
+    )
+  }
+
+  return settings
+}
+
+function assertEveryJobHandled(
+  queue: QueueRef,
+  owner: string,
+  handlers: ReadonlyMap<string, unknown>,
+  solution: string,
+): void {
+  const missing = Object.keys(queue.jobs).filter(job => !handlers.has(job))
+  if (missing.length > 0) {
+    throw refused(
+      `Cannot process queue "${queue.name}" with "${owner}": no handler for ${missing.map(job => `"${job}"`).join(', ')}`,
+      solution,
+      'Or remove the job from the contract',
+    )
+  }
+}
+
+function refused(message: string, ...solutions: string[]): ErrBullMQConfiguration {
+  return new ErrBullMQConfiguration(
+    errMessage(message)
+      .solutions(...solutions)
+      .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
+      .build(),
+  )
+}

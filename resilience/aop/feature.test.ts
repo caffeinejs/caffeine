@@ -1,5 +1,5 @@
 import { createApplication, ErrFeatureAlreadyInstalled, type Feature } from '@caffeinejs/application'
-import { CaffeineIoC } from '@caffeinejs/di'
+import { CaffeineIoC, Scopes } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -7,6 +7,7 @@ import { run } from '../compose.js'
 import { ErrInvalidOption } from '../errors.js'
 import { ErrMaxRetriesExceeded } from '../retry/retry.js'
 import { Bulkhead, CircuitBreaker, Fallback, RateLimiter, Resilient, Retry, TimeLimiter } from './annotations.js'
+import { ResilienceContext } from './context.js'
 import { Resilience, type ResilienceBuilder } from './feature.js'
 import { ResilienceRegistry } from './registry.js'
 import { kEntrypoint, ResilienceTransport } from './transport.js'
@@ -65,6 +66,36 @@ describe('Resilience()', () => {
     await expect(target.stock()).rejects.toThrow('down')
     expect(target.attempts).toBe(2)
     expect(app.container.get(ResilienceRegistry).circuitBreaker('inventory').state).toBe('open')
+  })
+
+  it('retries, reports its health and hands its context to a singleton in a container whose default scope is transient', async () => {
+    const attempts: Array<number | undefined> = []
+    class Stock {
+      constructor(private readonly context: ResilienceContext) {}
+
+      @Retry('inventory')
+      async take(): Promise<string> {
+        attempts.push(this.context.attempt)
+        if (attempts.length < 2) {
+          throw new Error('down')
+        }
+        return 'ok'
+      }
+    }
+    const app = createApplication({
+      container: new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT }),
+    }).install(Resilience(r => inventory(r).health()))
+    app.container.bind(Stock, t => t.toSelf([ResilienceContext]).lifetime(Scopes.SINGLETON))
+    opened.push(() => app.close())
+    await app.bootstrap()
+    app.availability.markStarted().acceptTraffic()
+
+    const taken = await app.container.get(Stock).take()
+    const readiness = await app.health.readiness()
+
+    expect(taken).toBe('ok')
+    expect(attempts).toEqual([1, 2])
+    expect(readiness.outcomes.map(o => [o.name, o.status])).toEqual([['resilience', 'up']])
   })
 
   // Configuration tunes what code left open; what code set is the last word.

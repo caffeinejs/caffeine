@@ -8,6 +8,8 @@
   - [optional](#optional)
   - [provide](#provide)
   - [mapped](#mapped)
+  - [labeled](#labeled)
+  - [annotated](#annotated)
   - [object](#object)
   - [defer](#defer)
   - [just](#just)
@@ -57,12 +59,19 @@ class App { ... }
 ```ts
 type InjectionDescriptor<T = unknown> = {
   key?: InjectionToken<any> // lookup token (independent of T when a helper wraps the result)
-  multiple?: boolean // inject all bindings for the key
+  label?: symbol // every binding carrying this label; read only without a key
+  annotation?: symbol | Annotation // every class carrying this annotation; read only without a key or a label
   optional?: boolean // ok if missing — injects undefined instead of throwing
-  resolver?: symbol // custom resolver (overrides the default)
+  resolvers?: readonly InjectionResolverRef[] // what the injection goes through, the first one outermost
+}
+
+type InjectionResolverRef = {
+  name: symbol // the name given to bindResolver()
   args?: unknown // extra arguments passed to the resolver
 }
 ```
+
+See [Injection resolvers](./injection-resolvers.md) for how they resolve the injection, and for writing one.
 
 `T` is the **resolved** value the consumer receives, not necessarily the lookup
 key. `$i.optional(K)` encodes `U | undefined`, `$i.allOf(K)` encodes `U[]`,
@@ -209,6 +218,65 @@ class MovieService {
 }
 ```
 
+### labeled
+
+```ts
+$i.labeled<T = unknown>(label: symbol): InjectionDescriptor<T[]>
+```
+
+Injects every binding carrying a label, whatever key it is registered under. The array is sorted by
+`@Order`, then by registration.
+
+```ts
+const kJob = Symbol('job')
+
+@Label(kJob)
+@Injectable()
+class CleanupJob implements Job { ... }
+
+@Label(kJob)
+@Injectable()
+class ReportJob implements Job { ... }
+
+@Injectable([$i.labeled<Job>(kJob)])
+class JobRunner {
+  constructor(readonly jobs: Job[]) {}
+}
+```
+
+- A label carries no type. Name `T` in the call: the compiler cannot check that what carries the label is one.
+- The component asking for them is left out, even when it carries the label.
+- Nothing carrying the label gives an empty array.
+- `init()` checks the members like any other dependency: one with a shorter scope, or one that needs the
+  consumer, fails it. `$i.provide($i.labeled<Job>(kJob))` gives a `Provider<Job[]>` and allows both.
+
+### annotated
+
+```ts
+$i.annotated<T = unknown>(annotation: symbol | Annotation): InjectionDescriptor<T[]>
+```
+
+Injects every component whose class carries an [annotation](../guides/annotations.md), on the class or on
+any of its members. It sorts, leaves out the consumer and is checked as `$i.labeled` is.
+
+```ts
+const Cron = createAnnotation<string>()
+
+@Injectable()
+class Reports {
+  @Cron('0 0 * * *')
+  send(): void { ... }
+}
+
+@Injectable([$i.annotated<object>(Cron)])
+class Scheduler {
+  constructor(readonly components: object[]) {}
+}
+```
+
+Only a binding with a class can match. One made with `toValue`, with `toFactory`, or with `@Provides` under a
+token never does. The `inherit` rule of the annotation decides whether a base class counts.
+
 ### object
 
 ```ts
@@ -238,6 +306,10 @@ $i.defer<K>(keyFn: () => K): InjectionDescriptor<ResolveInjection<K>>
 Defers key resolution until the container constructs the instance. Use this
 when a circular module import would cause the key to be `undefined` at class
 declaration time.
+
+Only the resolution is deferred: `init()` still fails when the key has no
+binding, or several and none is primary. Wrap it in `$i.optional` when the
+dependency may be absent.
 
 ```ts
 import { $i } from '@caffeinejs/di'
@@ -300,7 +372,8 @@ class DatabaseClient {
 absence. When no values were bound at all, the injection resolves to `defaultValue` if it has
 one, and to `undefined` if it is wrapped in `$i.optional`. Otherwise compiling the injection
 throws [`ErrNoValuesProvider`](./errors.md#errnovaluesprovider), naming the injection that
-needed the values; for a component, that happens at `init()`.
+needed the values; for a component, that happens at `init()`, which reports it in the `errors` of
+[`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies).
 
 ### liveConfig
 
@@ -334,8 +407,9 @@ always injected: when no scoped config was bound, its `get()` returns `defaultVa
 $i.compose(key: InjectionToken, ...fns: Array<(key: InjectionToken) => InjectionDescriptor>): InjectionDescriptor
 ```
 
-Composes multiple injection modifier functions around a single key. Applies
-each function's result to the descriptor from left to right.
+Composes multiple injection modifier functions around a single key, from left to
+right. Each function wraps the ones before it, so `$i.compose(key, upperCase, $i.provide)`
+gives a provider of the upper-cased value.
 
 ```ts
 const injectOptionalMany = (key: InjectionToken) => $i.compose(key, $i.optional, $i.allOf)

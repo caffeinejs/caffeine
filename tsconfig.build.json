@@ -32,6 +32,9 @@
       "path": "./kafka/tsconfig.build.json"
     },
     {
+      "path": "./bullmq/tsconfig.build.json"
+    },
+    {
       "path": "./distlock/tsconfig.build.json"
     },
     {
@@ -45,6 +48,9 @@
     },
     {
       "path": "./integrations/typeorm/tsconfig.build.json"
+    },
+    {
+      "path": "./integrations/vite/tsconfig.build.json"
     },
     {
       "path": "./fetchy/fetchy/tsconfig.build.json"
@@ -78,9 +84,6 @@
     },
     {
       "path": "./plugins/esbuild/tsconfig.build.json"
-    },
-    {
-      "path": "./plugins/vite/tsconfig.build.json"
     },
     {
       "path": "./plugins/eslint/tsconfig.build.json"

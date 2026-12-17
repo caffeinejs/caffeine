@@ -1,4 +1,5 @@
 import type { ContainerBindingOps, ContainerOps } from '@caffeinejs/di'
+import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { ConfigSnapshot, ConfigStore } from './config/index.js'
@@ -23,7 +24,7 @@ export interface FeatureConfigureKit<C = unknown> {
 }
 
 /**
- * What a feature is handed when the application bootstraps, runs or stops it, after the container is initialized.
+ * What a feature is handed when the application bootstraps or runs it, after the container is initialized.
  * Binding is closed; the container exposes lookup only.
  */
 export interface BootstrapKit<C = unknown> {
@@ -45,6 +46,16 @@ export interface BootstrapKit<C = unknown> {
 
   /** The application's logger, as the logger feature configured it. */
   logger: Logger
+}
+
+/** What a feature is handed when the application stops it. */
+export interface StopKit<C = unknown> extends BootstrapKit<C> {
+  /**
+   * What is left of the shutdown budget as the hook is called. `0` once it is spent. `Infinity` when the application
+   * waits indefinitely: take the shorter of it and a limit of your own before starting a timer, which fires at once on
+   * `Infinity`.
+   */
+  timeLeft: Duration
 }
 
 /**
@@ -98,13 +109,17 @@ export interface Feature<C = unknown> {
   [kFeatureRun]?(kit: BootstrapKit<C>): void | Promise<void>
 
   /**
-   * Stops taking in work and waits for what is in flight. Runs during `Application.close()`, before any component is
-   * destroyed, at the same time as every other feature and the platform.
+   * Stops taking in work and waits for what is in flight. Runs during `Application.close()`, at the same time as every
+   * other feature and before any component is destroyed.
+   *
+   * The platform finishes what it took in first, since a request may wait for work a feature does: under HTTP, the
+   * requests in flight, their `waitUntil` work and every `onClose` hook. When that spends the whole shutdown budget, the
+   * hook runs then, with a {@link StopKit.timeLeft} of `0`.
    *
    * Called once, and only when the feature ran, also when `run()` fails after it ran. Past the shutdown budget it is
    * no longer waited for.
    */
-  [kFeatureStop]?(kit: BootstrapKit<C>): void | Promise<void>
+  [kFeatureStop]?(kit: StopKit<C>): void | Promise<void>
 }
 
 /** Thrown when `.install` installs a feature whose {@link kFeatureName} is already installed. */

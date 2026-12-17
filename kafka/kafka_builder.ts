@@ -4,11 +4,13 @@ import {
   type BootstrapKit,
   type FeatureConfigureKit,
   type FeatureConfigurer,
+  type StopKit,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
 import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
-import { $i, type Ctor, Scopes, token } from '@caffeinejs/di'
+import { $i, type Ctor, type NamedToken, Scopes, token } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
+import type { ConfluentSchemaRegistry } from '@platformatic/kafka'
 
 import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
@@ -27,14 +29,14 @@ import {
 } from './config.js'
 import { type KafkaSASLConfig, type KafkaTLSOptions, tlsFromConfig } from './connection.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
-import { assertHandlersServed, Handlers } from './consumer/handlers.js'
+import { assertHandlers, findHandlers, Handlers } from './consumer/handlers.js'
 import { type ErrKafkaSend, ErrKafkaMissingBrokers } from './errors.js'
 import { KafkaHealthIndicator, type KafkaHealthOptions } from './health.js'
 import type { KafkaErrorDetail, KafkaFailure, KafkaRecordEvent } from './observability/observability.js'
 import type { DeadLetterOptions, ErrorClassifier, KafkaRecoverer, RetryPolicy } from './retry/error_handling.js'
 import { retryTopics, type RetryStrategy, type RetryTopicOptions } from './retry/retry.js'
 import type { KafkaRuntime } from './runtime.js'
-import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kHandler, kListenerContainer } from './symbols.js'
+import { DEFAULT_INSTANCE, kafkaListenerContainer, kafkaTemplate, kListenerContainer } from './symbols.js'
 import { KafkaTemplate } from './template.js'
 
 /**
@@ -53,6 +55,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   #config: Partial<KafkaConfig> | undefined
   readonly #name: string
+  readonly #handlersKey: NamedToken<Handlers>
   readonly #clients: KafkaClients
   #brokers?: string | readonly string[]
   #clientId?: string
@@ -63,6 +66,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #groupId?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
+  #schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
   #ackMode?: KafkaAckMode
   #drainTimeout?: Duration
   #fallbackMode?: KafkaFallbackMode
@@ -91,6 +95,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     super(configure)
     this.#clients = clients
     this.#name = name
+    this.#handlersKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${name}`))
   }
 
   /**
@@ -174,6 +179,52 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
+   * Encodes and decodes record values with the schemas of a Confluent-compatible registry: Avro, Protobuf or JSON
+   * Schema. The registry object holds the URL, the credentials and the retries, and caches each schema it fetched.
+   *
+   * A record names its schema by id, in `metadata.schemas.value` of `sendMessage` and `sendBatch`; without one its value
+   * is written as JSON. A `null` value is written as a tombstone, and a tombstone is read as `undefined`. Keys and
+   * headers never go through the registry: a key written with a schema is not decoded.
+   *
+   * A value whose Avro schema is only `bytes` is a `Buffer`, written and read with no length before it, as Confluent's
+   * Java serializer does. A plain `@platformatic/kafka` client writes the length first, so the two do not exchange values
+   * of such a schema: a value it wrote is read with the bytes of that length in front, and no error, and it can read one
+   * written here as other bytes, with no error either.
+   *
+   * Every listener of the instance then expects values written with a schema; one that reads a topic without schemas
+   * sets its own `deserializers.value`. A value in another format, or whose schema the registry does not know, goes to
+   * {@link onDeserializationError}. Set that handler: without it the record is logged and skipped.
+   *
+   * Any other failure to read a schema, such as a registry that is down or a schema that does not compile, says nothing
+   * about the record: the consumer closes, and reopens after a backoff from the group's committed offset, or by
+   * `fallbackMode` when the group has none (`latest` then skips the record). Under `ackMode: 'auto'` the library may
+   * already have committed it. `timeout` of the registry object is for one attempt, at most `retries` + 1 of them with
+   * `retryDelay` in between; more retries ride out a longer outage without leaving the group.
+   *
+   * Protobuf needs `protobufTypeMapper` on the registry object, to name the message of a schema. Protobuf imports are not
+   * supported, `google/protobuf/timestamp.proto` and the like included: each value of a message that uses an imported type
+   * goes to {@link onDeserializationError}, and so does each value when the mapper names a message the schema lacks.
+   *
+   * A JSON schema does not compile by default when it has the `$id` of another version, or anything that Ajv's strict
+   * mode refuses, such as a `format`, an unknown keyword, a `type` that lists more than one type besides `null`, or a
+   * `required` property that `properties` does not define. With `jsonAjvOptions`, `addUsedSchema: false` allows a
+   * repeated `$id`, and `strict: false` the others. A `format` is then not checked: pass `formats` to check it.
+   *
+   * `@platformatic/kafka` marks its registry as experimental, and prints a process warning when it is used.
+   *
+   * @throws ErrKafkaSchemaRegistryConflict at start, when `serializers` or `deserializers` also sets `value`.
+   *
+   * @example
+   * k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' }))
+   *
+   * template.sendMessage({ topic: 'orders', key: 'o-1', value: order, metadata: { schemas: { value: 42 } } })
+   */
+  schemaRegistry(registry: ConfluentSchemaRegistry<any, any, any, any>): this {
+    this.#schemaRegistry = registry
+    return this
+  }
+
+  /**
    * Commit strategy: `record` (default) commits each record once every listener on it settled, `manual` commits on
    * `ctx.ack()`, and `auto` hands offsets to `@platformatic/kafka` autocommit.
    */
@@ -193,7 +244,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * How long `stop()` waits for in-flight records and their commits before closing the consumers. Default
-   * `20 * Second`; keep it inside the application's `shutdownTimeout`.
+   * `20 * Second`. It waits less when the application's `shutdownTimeout` leaves less, keeping 2 seconds of it to close.
    */
   drainTimeout(timeout: Duration): this {
     this.#drainTimeout = timeout
@@ -377,6 +428,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * @example
    * const origin = new AsyncLocalStorage<string>()
    * k.wrap((event, fn) => origin.run(`${event.topic}/${event.partition}`, fn))
+   *
+   * @example
+   * // Opens a request scope per delivery, for handlers of `Scopes.REQUEST`. `Keys` comes from `@caffeinejs/di`.
+   * // Kafka does not wait for the scope to end: an asynchronous `onDestroy` may still run when the record is committed,
+   * // and its failure is not reported. Do in the listener what must finish first.
+   * const app = createApplication()
+   * app.install(
+   *   Kafka(k =>
+   *     k.wrap((_event, fn) => app.container.get(Keys.kRequestScopeManager).run(fn) as ReturnType<typeof fn>),
+   *   ),
+   * )
    */
   wrap(wrapper: <T>(event: KafkaRecordEvent, fn: () => T) => T): this {
     this.#wrap = wrapper
@@ -440,10 +502,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     }
 
     const cKey = kafkaListenerContainer(this.#name)
-    const hKey = token<Handlers>(Symbol(`@caffeinejs/kafka:handlers:${this.#name}`))
 
-    kit.container.bind(hKey, t =>
-      t.toClass(Handlers, [$i.just(this.#name), $i.just(kit.config), $i.allOf(kHandler)]).lifetime(Scopes.SINGLETON),
+    kit.container.bind(this.#handlersKey, t =>
+      t
+        .toClass(Handlers, [$i.just(this.#name), $i.just(kit.config), $i.just(() => findHandlers(kit.container))])
+        .lifetime(Scopes.SINGLETON),
     )
 
     // The default instance's engine is bound under the KafkaListenerContainer class, so it can be injected by type,
@@ -452,7 +515,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     if (this.#name === DEFAULT_INSTANCE) {
       kit.container.bind(KafkaListenerContainer, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .toClass(KafkaListenerContainer, [rKey, tKey, this.#handlersKey])
           .names(cKey, kListenerContainer)
           .lifetime(Scopes.SINGLETON)
           .preDestroy(engine => engine.stop()),
@@ -460,7 +523,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     } else {
       kit.container.bind(cKey, t =>
         t
-          .toClass(KafkaListenerContainer, [rKey, tKey, hKey])
+          .toClass(KafkaListenerContainer, [rKey, tKey, this.#handlersKey])
           .names(kListenerContainer)
           .lifetime(Scopes.SINGLETON)
           .preDestroy(engine => engine.stop()),
@@ -481,18 +544,20 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
 
   protected override bootstrap({ container }: BootstrapKit<C>): void {
     // Every install checks every handler, so a wrong one fails start-up before any instance consumes.
-    assertHandlersServed(
-      container.has(kHandler) ? container.getMany(kHandler) : [],
+    assertHandlers(
+      findHandlers(container),
       container.getMany(kListenerContainer).map(engine => engine.name),
     )
+    // Read here, not at the start: a listener whose configuration throws fails start-up before any instance consumes.
+    container.get(this.#handlersKey).load()
   }
 
   protected override onRun({ container }: BootstrapKit<C>): Promise<void> {
     return container.get(kafkaListenerContainer(this.#name)).start()
   }
 
-  protected override onStop({ container }: BootstrapKit<C>): Promise<void> {
-    return container.get(kafkaListenerContainer(this.#name)).stop()
+  protected override onStop({ container, timeLeft }: StopKit<C>): Promise<void> {
+    return container.get(kafkaListenerContainer(this.#name)).stop(timeLeft)
   }
 
   /**
@@ -536,6 +601,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         lagInterval: this.#lagInterval ?? this.#config?.lagInterval,
         serializers: this.#serializers,
         deserializers: this.#deserializers,
+        schemaRegistry: this.#schemaRegistry,
         retryStrategy: this.#retryStrategy,
         notRetryable: this.#notRetryable,
         retryable: this.#retryable,

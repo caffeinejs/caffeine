@@ -2,7 +2,9 @@
 # a spec skips when it is not reachable, unless CAFFEINE_E2E_STRICT=1, which fails it instead.
 # Besides plaintext on 9092, it serves SASL over TLS on 9094 and mutual TLS on 9095, with test-only credentials and
 # the public test identity @caffeinejs/testing ships (start.sh), and plaintext on 9096 advertised as 9097, where an e2e
-# spec runs a proxy that loses a response on purpose.
+# spec runs a proxy that loses a response on purpose. The schema registry (8081) reaches the broker on an internal
+# listener, since the plaintext one advertises `localhost`, and stays up while a spec restarts the broker. `documents`
+# holds a Java application (documents/) that a spec runs to exchange records with one.
 services:
   kafka:
     image: apache/kafka:4.3.1@sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837
@@ -21,10 +23,10 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
       # SECURE and MTLS keep `SSL://` and `SASL_` out of the advertised listeners, which the image's configure script
       # would otherwise police with its own keystore variables.
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,SECURE://:9094,MTLS://:9095,PROXIED://:9096
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,SECURE://localhost:9094,MTLS://localhost:9095,PROXIED://localhost:9097
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,SECURE://:9094,MTLS://:9095,PROXIED://:9096,INTERNAL://:9098
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,SECURE://localhost:9094,MTLS://localhost:9095,PROXIED://localhost:9097,INTERNAL://kafka:9098
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SECURE:SASL_SSL,MTLS:SSL,PROXIED:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,SECURE:SASL_SSL,MTLS:SSL,PROXIED:PLAINTEXT,INTERNAL:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
       KAFKA_SUPER_USERS: User:ANONYMOUS;User:caffeineplain;User:caffeinescram;User:localhost
@@ -53,3 +55,33 @@ services:
       interval: 5s
       timeout: 10s
       retries: 24
+
+  schema-registry:
+    image: confluentinc/cp-schema-registry:8.3.3@sha256:0716873acb9ba88ab1c1cd127d8d9b092ba0ed928eec1e45f5549983042484b4
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:8081:8081'
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: PLAINTEXT://kafka:9098
+      SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      # The image has no curl.
+      test:
+        [
+          'CMD',
+          'python3',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://localhost:8081/subjects', timeout=5)",
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+
+  documents:
+    image: caffeine-e2e-documents:local
+    build: ./documents
+    init: true

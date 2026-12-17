@@ -165,7 +165,7 @@ export class IdempotencyBuilder<C = unknown> extends FeatureBuilder<C> {
         )
         .lifetime(Scopes.SINGLETON),
     )
-    kit.container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]))
+    kit.container.bind(IdempotencyContext, t => t.toSelf([$i.optional(ContextStorage)]).lifetime(Scopes.SINGLETON))
     kit.container.aspect(IdempotentAspect, s =>
       s.toSelf([IdempotencyService]).pointcuts($aop.annotatedWith(Idempotent)).order(IDEMPOTENT_ASPECT_ORDER),
     )

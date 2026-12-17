@@ -11,6 +11,7 @@ import {
   ProvidesAsync,
   Refresher,
   token,
+  type BindingSpec,
   type Provider,
 } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
@@ -335,6 +336,79 @@ describe('TestContainer', function () {
       await di.init()
 
       expect(di.get(Controller).repository).toBe(mockRepo)
+    })
+  })
+
+  describe('a component that collects others', function () {
+    abstract class Validator {}
+    class ValidatorA extends Validator {}
+    class ValidatorB extends Validator {}
+    class Unrelated {}
+
+    const kCheck = Symbol('test-container-check')
+
+    class Form {
+      constructor(readonly validators: object[]) {}
+    }
+
+    function source(form: (spec: BindingSpec<Form, typeof Form>) => void): CaffeineIoC {
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(ValidatorA, t => t.toSelf().extends(Validator).labels(kCheck))
+      di.bind(ValidatorB, t => t.toSelf().extends(Validator).labels(kCheck))
+      di.bind(Unrelated, t => t.toSelf())
+      di.bind(Form, form)
+
+      return di
+    }
+
+    const collecting: [string, (spec: BindingSpec<Form, typeof Form>) => void][] = [
+      ['$i.allOf', t => t.toSelf([$i.allOf(Validator)])],
+      ['$i.labeled', t => t.toSelf([$i.labeled<object>(kCheck)])],
+    ]
+
+    it.each(collecting)('keeps its members when focused: %s', async function (_name, form) {
+      const di = new TestContainer(source(form)).focus(Form).build()
+      await di.init()
+
+      const { validators } = di.get(Form)
+      expect(validators).toHaveLength(2)
+      expect(validators[0]).toBe(di.get(ValidatorA))
+      expect(validators[1]).toBe(di.get(ValidatorB))
+      expect(di.has(Unrelated)).toBe(false)
+    })
+
+    it('keeps the implementation of an abstract class it receives', async function () {
+      class Service {
+        constructor(readonly validator: Validator) {}
+      }
+      const base = new CaffeineIoC({ decorators: false })
+      base.bind(ValidatorA, t => t.toSelf().extends(Validator))
+      base.bind(Service, t => t.toSelf([Validator]))
+      const di = new TestContainer(base).focus(Service).build()
+      await di.init()
+
+      expect(di.get(Service).validator).toBeInstanceOf(ValidatorA)
+    })
+
+    it('keeps the replacement of a member that was rebound', async function () {
+      const replacement = new ValidatorB()
+      const base = source(t => t.toSelf([$i.labeled<object>(kCheck)]))
+      base.rebind(ValidatorB, t => t.toValue(replacement).labels(kCheck))
+      const di = new TestContainer(base).focus(Form).build()
+      await di.init()
+
+      const { validators } = di.get(Form)
+      expect(validators).toHaveLength(2)
+      expect(validators[0]).toBe(di.get(ValidatorA))
+      expect(validators[1]).toBe(replacement)
+    })
+
+    it.each(collecting)('leaves its members in place when isolated: %s', async function (_name, form) {
+      const di = new TestContainer(source(form)).isolateWithMock(Form, true, new Form([])).build()
+      await di.init()
+
+      expect(di.has(ValidatorA)).toBe(true)
+      expect(di.has(ValidatorB)).toBe(true)
     })
   })
 
@@ -713,19 +787,19 @@ describe('TestContainer', function () {
       expect(di.get(CgCiOnlyService).env).toBe('ci')
     })
 
-    describe('assertResolvable()', function () {
+    describe('compile() with unresolvable dependencies', function () {
       it('does not throw when all deps are wired', async function () {
         const source = new CaffeineIoC()
         const di = new TestContainer(source).focus(CgOrderService).build()
 
-        await expect(di.assertResolvable()).resolves.toBeUndefined()
+        await expect(di.compile()).resolves.toBeUndefined()
       })
 
       it('throws ErrUnresolvableDependencies when a binding is missing after skip', async function () {
         const source = new CaffeineIoC()
         const di = new TestContainer(source).focus(CgOrderService).skip(kCgDbConn).build()
 
-        await expect(di.assertResolvable()).rejects.toThrow(ErrUnresolvableDependencies)
+        await expect(di.compile()).rejects.toThrow(ErrUnresolvableDependencies)
       })
 
       it('collects all broken edges before throwing — not just the first', async function () {
@@ -734,7 +808,7 @@ describe('TestContainer', function () {
 
         let error: ErrUnresolvableDependencies | undefined
         try {
-          await di.assertResolvable()
+          await di.compile()
         } catch (e) {
           error = e as ErrUnresolvableDependencies
         }
@@ -840,7 +914,7 @@ describe('TestContainer', function () {
     it('skips a module binding and a decorated binding', async function () {
       const di = new TestContainer(source()).focus(ReachRoot).skip(kModuleDep, DecoratedDep).build()
 
-      await expect(di.assertResolvable()).rejects.toThrow(ErrUnresolvableDependencies)
+      await expect(di.compile()).rejects.toThrow(ErrUnresolvableDependencies)
       expect(di.has(kModuleDep)).toBe(false)
       expect(di.has(DecoratedDep)).toBe(false)
       expect(di.has(kHandDep)).toBe(true)
@@ -900,7 +974,7 @@ describe('TestContainer', function () {
     it('is skipped', async function () {
       const di = new TestContainer(source()).skip(kMarked).build()
 
-      await expect(di.assertResolvable()).rejects.toThrow(ErrUnresolvableDependencies)
+      await expect(di.compile()).rejects.toThrow(ErrUnresolvableDependencies)
       expect(di.has(kMarked)).toBe(false)
     })
 
