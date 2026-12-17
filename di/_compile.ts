@@ -8,7 +8,7 @@ import {
 } from './errors.js'
 import { Factory, AsyncFactory } from './factory.js'
 import { InjectionDescriptor } from './injection.js'
-import { InjectionResolver, InjectionResolverFactoryContext } from './injection_resolver.js'
+import { InjectionResolver } from './injection_resolver.js'
 import {
   chainedFactory,
   scopedFactory,
@@ -21,6 +21,7 @@ import {
   beforeInitInterceptor,
   afterInitInterceptor,
 } from './internal/core/interceptor/index.js'
+import type { InjectionSite } from './internal/core/resolver/context.js'
 import { compileChain } from './internal/core/resolver/index.js'
 import { errMessage } from './internal/util/errutil/index.js'
 import { keyStr, InjectionToken, Identifier } from './key.js'
@@ -42,7 +43,7 @@ export function compileDescriptorResolver(
 /** An injection that cannot be resolved: the line that names it, and what resolving it failed with. */
 export type UnresolvedInjection = { issue: string; error: unknown }
 
-type InjectionSite = Omit<InjectionResolverFactoryContext, 'descriptor'>
+type UndescribedSite = Omit<InjectionSite, 'descriptor'>
 
 /**
  * Compiles the resolvers of a binding's injections, adding the ones that cannot be resolved to `unresolved`.
@@ -56,7 +57,7 @@ export function compileInjectionResolvers(
   if (binding.injections.length > 0) {
     binding.injectionResolvers = new Array(binding.injections.length)
     for (let i = 0; i < binding.injections.length; i++) {
-      const site: InjectionSite = { container, key, kind: 'constructor', member: '', index: i }
+      const site: UndescribedSite = { container, key, kind: 'constructor', member: '', index: i }
       const resolver = compileOrReport(site, binding.injections[i], unresolved)
       if (resolver !== undefined) {
         binding.injectionResolvers[i] = resolver
@@ -65,7 +66,7 @@ export function compileInjectionResolvers(
   }
 
   for (const [prop, desc] of binding.injectableProperties) {
-    const site: InjectionSite = { container, key, kind: 'property', member: prop, index: -1 }
+    const site: UndescribedSite = { container, key, kind: 'property', member: prop, index: -1 }
     const resolver = compileOrReport(site, desc, unresolved)
     if (resolver !== undefined) {
       binding.propertyResolvers.set(prop, resolver)
@@ -73,10 +74,10 @@ export function compileInjectionResolvers(
   }
 }
 
-// The stages alone decide what can be resolved, the ones an application registers included: nothing here reads the
+// The resolvers alone decide what can be resolved, the ones an application binds included: nothing here reads the
 // descriptor to guess it.
 function compileOrReport(
-  site: InjectionSite,
+  site: UndescribedSite,
   injection: InjectionDescriptor,
   unresolved: UnresolvedInjection[],
 ): InjectionResolver | undefined {
@@ -88,7 +89,7 @@ function compileOrReport(
   }
 }
 
-function describeIssue(error: unknown, site: InjectionSite, injection: InjectionDescriptor): string {
+function describeIssue(error: unknown, site: UndescribedSite, injection: InjectionDescriptor): string {
   const owner = `"${keyStr(site.key)}"`
   const location =
     site.kind === 'constructor' ? `${owner} constructor param[${site.index}]` : `${owner}.${String(site.member)}`

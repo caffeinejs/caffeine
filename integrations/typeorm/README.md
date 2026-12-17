@@ -105,7 +105,7 @@ $i.provide($repository(UserEntity)) // Provider<Repository<User>>
 ```
 
 `$i.allOf` and `$i.mapped` do not: each decides what an injection resolves to, and so does this one, so the
-combination fails `init()` with an `ErrConflictingInjectionStages` in its `ErrUnresolvableDependencies`.
+combination fails `init()` with an `ErrConflictingResolvers` in its `ErrUnresolvableDependencies`.
 
 ## Entities
 

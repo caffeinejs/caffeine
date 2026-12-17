@@ -1,19 +1,18 @@
 import {
-  type Binding,
+  bindResolver,
   defineInjection,
-  type InjectionMiddleware,
+  type InjectionResolverFactory,
   type InjectionResult,
   type NamedToken,
-  registerStage,
 } from '@caffeinejs/di'
 import { DataSource, type EntityTarget, type ObjectLiteral, type Repository } from 'typeorm'
 
 import { ErrNoDataSource, ErrNoUniqueDataSource } from './errors.js'
 import { dataSourceKey } from './keys.js'
 
-const kRepositoryStage: unique symbol = Symbol('@caffeinejs/typeorm:stage.repository')
+const kRepositoryResolver: unique symbol = Symbol('@caffeinejs/typeorm:resolver.repository')
 
-const repositoryStage: InjectionMiddleware = (ctx, _next, args) => {
+const repositoryResolver: InjectionResolverFactory = (ctx, _next, args) => {
   const target = args as EntityTarget<ObjectLiteral>
   const key = ctx.descriptor.key
 
@@ -32,12 +31,12 @@ const repositoryStage: InjectionMiddleware = (ctx, _next, args) => {
   }
 
   // Built once, while the container compiles, so resolution is one provider read.
-  const provider = ctx.container.wrapBinding(ctx.bindings[0] as Binding<DataSource>)
+  const provider = ctx.container.wrapBinding<DataSource>(ctx.bindings[0])
 
   return () => provider.get().getRepository(target)
 }
 
-registerStage(kRepositoryStage, repositoryStage, { terminal: true })
+bindResolver(kRepositoryResolver, repositoryResolver, { terminal: true })
 
 /**
  * Injects the TypeORM repository for an entity.
@@ -60,6 +59,6 @@ export function $repository<E extends ObjectLiteral>(
 ): InjectionResult<Repository<E>> {
   return defineInjection({
     key: typeof dataSource === 'string' ? dataSourceKey(dataSource) : (dataSource ?? DataSource),
-    stages: [{ name: kRepositoryStage, args: target }],
+    resolvers: [{ name: kRepositoryResolver, args: target }],
   })
 }

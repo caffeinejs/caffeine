@@ -1,10 +1,14 @@
 import '../index.nodejs.js'
 import { describe, it, expect, vi } from 'vitest'
 
+import { createAnnotation } from '../annotations.js'
+import type { BindingSpec } from '../binding_spec.js'
 import { CaffeineIoC } from '../container.js'
 import { Injectable } from '../decorators/injectable.js'
 import { ErrInvalidBinding } from '../errors.js'
+import { $i, type Injection } from '../injection.js'
 import type { OnBootstrap } from '../lifecycle.js'
+import type { Provider } from '../provider.js'
 import { Scopes } from '../scope.js'
 
 describe('OnBootstrap', function () {
@@ -82,6 +86,119 @@ describe('OnBootstrap', function () {
     await di.init()
 
     expect(order).toEqual(['repo', 'service'])
+  })
+
+  describe('a component receiving others any other way than by one key in its constructor', function () {
+    abstract class Plugin {}
+    const kPlugin = Symbol('bootstrap-plugin')
+    const Marked = createAnnotation()
+
+    @Marked()
+    class PluginA extends Plugin {}
+
+    @Marked()
+    class PluginB extends Plugin {}
+
+    class Host {
+      plugin!: unknown
+
+      constructor(readonly plugins: unknown) {}
+    }
+
+    // The order the hooks ran in, with the host registered first and only the plugins named in `hooked` having one.
+    async function hooksOf(
+      configure: (spec: BindingSpec<Host, typeof Host>) => BindingSpec<Host>,
+      hooked: string[] = ['a', 'b'],
+    ): Promise<string[]> {
+      const order: string[] = []
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Host, t => configure(t).bootstrap(() => void order.push('host')))
+      for (const [id, plugin] of [
+        ['a', PluginA],
+        ['b', PluginB],
+      ] as const) {
+        di.bind(plugin, t => {
+          t.toSelf().extends(Plugin).labels(kPlugin)
+          if (hooked.includes(id)) {
+            t.bootstrap(() => void order.push(id))
+          }
+        })
+      }
+      await di.init()
+
+      return order
+    }
+
+    const collections: [string, Injection][] = [
+      ['a key', $i.allOf(Plugin)],
+      ['a label', $i.labeled(kPlugin)],
+      ['an annotation', $i.annotated(Marked)],
+    ]
+
+    // One hook at a time: with both, the order can come out right although only one member is waited for.
+    it.each(collections)('should run after every member collected by %s', async function (_by, injection) {
+      for (const id of ['a', 'b']) {
+        expect(await hooksOf(t => t.toSelf([injection as never]), [id])).toEqual([id, 'host'])
+      }
+    })
+
+    it.each(collections)('should run after every member a property collects by %s', async function (_by, injection) {
+      for (const id of ['a', 'b']) {
+        expect(
+          await hooksOf(t => t.toSelf([$i.just(undefined)]).injectProperty('plugin', injection as never), [id]),
+        ).toEqual([id, 'host'])
+      }
+    })
+
+    it('should run after the one component a property receives', async function () {
+      expect(await hooksOf(t => t.toSelf([$i.just(undefined)]).injectProperty('plugin', PluginA))).toEqual([
+        'a',
+        'b',
+        'host',
+      ])
+    })
+
+    it('should keep its place when it only receives a provider', async function () {
+      expect(await hooksOf(t => t.toSelf([$i.provide($i.allOf(Plugin))]))).toEqual(['host', 'a', 'b'])
+      expect(await hooksOf(t => t.toSelf([$i.just(undefined)]).injectProperty('plugin', $i.provide(PluginA)))).toEqual([
+        'host',
+        'a',
+        'b',
+      ])
+    })
+
+    it('should not wait for a member a map leaves out because it has no name', async function () {
+      class Registry {
+        constructor(readonly plugins: Map<string, Plugin>) {}
+      }
+
+      class Unnamed extends Plugin {
+        constructor(readonly registry: Provider<Registry>) {
+          super()
+        }
+      }
+
+      const order: string[] = []
+      const di = new CaffeineIoC({ decorators: false })
+      di.bind(Registry, t => t.toSelf([$i.mapped(Plugin)]).bootstrap(() => void order.push('registry')))
+      di.bind(PluginA, t =>
+        t
+          .toSelf()
+          .extends(Plugin)
+          .names('a')
+          .bootstrap(() => void order.push('a')),
+      )
+      di.bind(Unnamed, t =>
+        t
+          .toSelf([$i.provide(Registry)])
+          .extends(Plugin)
+          .bootstrap(() => void order.push('unnamed')),
+      )
+      await di.init()
+
+      expect([...di.get(Registry).plugins.keys()]).toEqual(['a'])
+      expect(order).toEqual(['a', 'registry', 'unnamed'])
+    })
   })
 
   it('should not let a dependency on a non-hook binding affect hook ordering', async function () {

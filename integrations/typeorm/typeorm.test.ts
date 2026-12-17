@@ -198,7 +198,7 @@ describe('TypeORM() over a real database', function () {
     await app.bootstrap()
     opened.push(() => app.close())
 
-    // TypeORM caches a repository per entity per manager, which is what lets the stage call `getRepository`
+    // TypeORM caches a repository per entity per manager, which is what lets the resolver call `getRepository`
     // on every resolution instead of memoizing one itself.
     expect(app.container.get(Users).users).toBe(app.container.get(Readers).users)
   })

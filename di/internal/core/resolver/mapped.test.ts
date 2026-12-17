@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { CaffeineIoC } from '../../../container.js'
 import { ErrMissingInjectionKey, ErrNoResolutionForKey } from '../../../errors.js'
 import { $i } from '../../../injection.js'
-import { BuiltInStages } from '../../../injection_resolver.js'
+import { BuiltInResolvers } from '../../../injection_resolver.js'
 import { token } from '../../../key.js'
 import { compileChain } from './index.js'
 
@@ -34,7 +34,7 @@ describe('the map terminal', function () {
       expect(() =>
         compileChain({
           container: di,
-          descriptor: { stages: [{ name: BuiltInStages.MAP }] },
+          descriptor: { resolvers: [{ name: BuiltInResolvers.MAP }] },
           key: token<Record<string, unknown>>('Consumer'),
           kind: 'constructor',
           member: '',

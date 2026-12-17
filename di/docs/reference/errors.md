@@ -47,7 +47,7 @@ one as for many. It reports all of them at once:
 - `errors` has what each one failed with, in the same order: an
   `ErrNoResolutionForKey` for a missing binding, an `ErrNoUniqueInjectionForKey`
   for an ambiguous one, an `ErrNoValuesProvider` for a `$i.config()` without
-  values, or the error a custom stage or resolver threw.
+  values, or the error a custom resolver threw.
 
 ```ts
 try {
@@ -275,6 +275,19 @@ resolver symbol that is not registered. `init()` reports it in the `errors` of
 [`ErrUnresolvableDependencies`](#errunresolvabledependencies).
 
 **Fix:** Call `bindResolver(symbol, factory)` before `di.init()`.
+
+---
+
+### ErrConflictingResolvers
+
+**Code:** `ERR_CONFLICTING_RESOLVERS`
+
+Thrown during injection compilation when an injection names two terminal resolvers, each of which decides
+what it resolves to: an array and a map, for example. `init()` reports it in the `errors` of
+[`ErrUnresolvableDependencies`](#errunresolvabledependencies).
+
+**Fix:** Keep only one of them. Resolvers that choose or wrap, such as those of `$i.ordered()` and
+`$i.provide()`, compose with any of them.
 
 ---
 

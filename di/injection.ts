@@ -1,9 +1,10 @@
 import { DeferredCtor } from './deferred_ctor.js'
 import { ErrMissingInjectionKey } from './errors.js'
-import { BuiltInStages } from './injection_resolver.js'
+import { BuiltInResolvers } from './injection_resolver.js'
 import { errMessage } from './internal/util/errutil/index.js'
 import { InjectionToken, isValidKey } from './key.js'
 import type { Provider } from './provider.js'
+import type { Annotation } from './reflect.js'
 
 declare const kInjectionResult: unique symbol
 
@@ -32,36 +33,36 @@ export type InjectionDescriptor<T = unknown> = {
   key?: InjectionToken<any>
 
   /**
+   * Asks for every binding carrying this label. Read only without a `key`.
+   */
+  label?: symbol
+
+  /**
+   * Asks for every binding whose class carries this annotation. Read only without a `key` or a `label`.
+   */
+  annotation?: symbol | Annotation<unknown, never>
+
+  /**
    * Whether the dependency is optional.
    */
   optional?: boolean
 
   /**
-   * The name of a custom resolver registered with `bindResolver`, used as this injection's terminal.
+   * The resolvers of this injection, built-in and custom, in the order they were declared: the first is the outermost.
    *
-   * The built-in behaviours are {@link InjectionStage}s instead. Naming both is a conflict, because each decides
-   * what the injection resolves to.
+   * The one deciding what the injection resolves to always runs last, wherever it is declared — which is why
+   * `provide(ordered(key))` and `ordered(provide(key))` mean the same thing. With none, the injection resolves to the
+   * one binding of its key, or to every binding carrying its label or annotation.
    */
-  resolver?: symbol
-
-  /**
-   * The stages that resolve this injection, in the order they were declared.
-   *
-   * Stages keep that order when the chain is folded, except that the one deciding what the injection resolves to
-   * always runs last — which is why `provide(ordered(key))` and `ordered(provide(key))` mean the same thing.
-   */
-  stages?: readonly InjectionStage[]
+  resolvers?: readonly InjectionResolverRef[]
 
   readonly [kInjectionResult]?: T
 }
 
 /**
- * One step in an injection's resolution chain: the name of a registered stage, plus whatever that stage needs.
- *
- * Stages are data rather than functions because a descriptor is stored in decorator metadata and read back when
- * the container compiles. `registerStage` maps the name to the middleware that runs.
+ * A resolver an injection goes through: the name given to `bindResolver`, and the arguments its factory receives.
  */
-export type InjectionStage = {
+export type InjectionResolverRef = {
   name: symbol
   args?: unknown
 }
@@ -161,19 +162,24 @@ export type ObjectInjectionSpec = {
 export type InjectedOf<S> = { [K in keyof S]: InjectedField<S[K]> }
 
 /**
- * Whether the descriptor names the given stage.
- *
- * The readers that used to compare `descriptor.resolver` against a built-in name ask this instead.
+ * Whether the descriptor names the given resolver.
  */
-export function namesStage(descriptor: InjectionDescriptor<any>, name: symbol): boolean {
-  return descriptor.stages?.some(stage => stage.name === name) ?? false
+export function namesResolver(descriptor: InjectionDescriptor<any>, name: symbol): boolean {
+  return descriptor.resolvers?.some(resolver => resolver.name === name) ?? false
 }
 
 /**
- * The arguments carried by the given stage, or `undefined` when the descriptor does not name it.
+ * The arguments carried by the given resolver, or `undefined` when the descriptor does not name it.
  */
-export function stageArgs(descriptor: InjectionDescriptor<any>, name: symbol): unknown {
-  return descriptor.stages?.find(stage => stage.name === name)?.args
+export function resolverArgs(descriptor: InjectionDescriptor<any>, name: symbol): unknown {
+  return descriptor.resolvers?.find(resolver => resolver.name === name)?.args
+}
+
+/**
+ * Whether the descriptor asks for the bindings carrying a label or an annotation, which is always a collection.
+ */
+function selectsMembers({ key, label, annotation }: InjectionDescriptor<any>): boolean {
+  return (key === undefined || key === null) && (label !== undefined || annotation !== undefined)
 }
 
 /**
@@ -183,11 +189,15 @@ export function stageArgs(descriptor: InjectionDescriptor<any>, name: symbol): u
  * injection that wanted exactly one of them.
  */
 export function collectsMany(descriptor: InjectionDescriptor<any>): boolean {
-  return namesStage(descriptor, BuiltInStages.MANY) || namesStage(descriptor, BuiltInStages.MAP)
+  return (
+    selectsMembers(descriptor) ||
+    namesResolver(descriptor, BuiltInResolvers.MANY) ||
+    namesResolver(descriptor, BuiltInResolvers.MAP)
+  )
 }
 
-function withStages<T>(descriptor: InjectionDescriptor<any>, ...added: InjectionStage[]): InjectionResult<T> {
-  return encode({ ...descriptor, stages: [...(descriptor.stages ?? []), ...added] })
+function withResolvers<T>(descriptor: InjectionDescriptor<any>, ...added: InjectionResolverRef[]): InjectionResult<T> {
+  return encode({ ...descriptor, resolvers: [...(descriptor.resolvers ?? []), ...added] })
 }
 
 function encode<T>(descriptor: InjectionDescriptor<any>): InjectionResult<T> {
@@ -199,20 +209,20 @@ function encode<T>(descriptor: InjectionDescriptor<any>): InjectionResult<T> {
 /**
  * Brands a descriptor as an injection resolving to `T`.
  *
- * A package that registers its own stage with `registerStage` builds its helper's return value here, so the
+ * A package that binds its own resolver with `bindResolver` builds its helper's return value here, so the
  * result is accepted wherever the `$i` helpers are: `@Injectable`, `@Inject`, {@link InjectionHelpers.optional},
  * {@link InjectionHelpers.provide} and an object spec all require the mark, and a hand-written literal is a
  * nested bag rather than an injection.
  *
- * @param descriptor - The key, stages and flags the injection resolves through.
+ * @param descriptor - The key, resolvers and flags the injection resolves through.
  *
  * @example
  * ```ts
- * const kMyStage = Symbol('my-package:stage.thing')
- * registerStage(kMyStage, thingStage, { terminal: true })
+ * const kThing = Symbol('my-package:resolver.thing')
+ * bindResolver(kThing, thingResolver, { terminal: true })
  *
  * export function thing<T>(key: InjectionToken<T>, arg: string): InjectionResult<Thing<T>> {
- *   return defineInjection({ key, stages: [{ name: kMyStage, args: arg }] })
+ *   return defineInjection({ key, resolvers: [{ name: kThing, args: arg }] })
  * }
  * ```
  */
@@ -277,9 +287,9 @@ function allOf<K extends InjectionToken<any> | InjectionResult<any>>(
     }
 
     // Already collecting: asking for it twice is the same request, not a second one to conflict with.
-    return namesStage(descriptor, BuiltInStages.MANY)
+    return namesResolver(descriptor, BuiltInResolvers.MANY)
       ? encode({ ...descriptor })
-      : withStages(descriptor, { name: BuiltInStages.MANY })
+      : withResolvers(descriptor, { name: BuiltInResolvers.MANY })
   }
 
   if (keyOrDescriptor == null) {
@@ -290,7 +300,7 @@ function allOf<K extends InjectionToken<any> | InjectionResult<any>>(
     )
   }
 
-  return encode({ key: keyOrDescriptor as InjectionToken, stages: [{ name: BuiltInStages.MANY }] })
+  return encode({ key: keyOrDescriptor as InjectionToken, resolvers: [{ name: BuiltInResolvers.MANY }] })
 }
 
 /**
@@ -338,9 +348,9 @@ function ordered<K extends InjectionToken<any> | InjectionResult<any>>(
       )
     }
 
-    return namesStage(descriptor, BuiltInStages.MANY)
-      ? withStages(descriptor, { name: BuiltInStages.SORT })
-      : withStages(descriptor, { name: BuiltInStages.SORT }, { name: BuiltInStages.MANY })
+    return namesResolver(descriptor, BuiltInResolvers.MANY)
+      ? withResolvers(descriptor, { name: BuiltInResolvers.SORT })
+      : withResolvers(descriptor, { name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY })
   }
 
   if (keyOrDescriptor == null) {
@@ -353,7 +363,7 @@ function ordered<K extends InjectionToken<any> | InjectionResult<any>>(
 
   return encode({
     key: keyOrDescriptor as InjectionToken,
-    stages: [{ name: BuiltInStages.SORT }, { name: BuiltInStages.MANY }],
+    resolvers: [{ name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY }],
   })
 }
 
@@ -399,7 +409,82 @@ function mapped<K extends InjectionToken<any>>(key: K): InjectionResult<Map<stri
     )
   }
 
-  return encode({ key, stages: [{ name: BuiltInStages.MAP }] })
+  return encode({ key, resolvers: [{ name: BuiltInResolvers.MAP }] })
+}
+
+/**
+ * labeled creates an injection descriptor that injects every binding carrying the given label, sorted by their
+ * configured {@link Order} value and then by registration, as {@link ordered} does.
+ *
+ * The component asking for them is left out, and nothing to inject gives an empty array. A label carries no type, so
+ * the compiler cannot check that what carries it is a `T`.
+ *
+ * @param label - The label given with `@Label` or `.labels()`.
+ *
+ * @example
+ * ```ts
+ * const kJob = Symbol('job')
+ *
+ * @Label(kJob)
+ * @Injectable()
+ * class Cleanup implements Job {}
+ *
+ * @Injectable([$i.labeled<Job>(kJob)])
+ * class JobRunner {
+ *   constructor(readonly jobs: Job[]) {}
+ * }
+ * ```
+ */
+function labeled<T = unknown>(label: symbol): InjectionResult<T[]> {
+  if (label == null) {
+    throw new ErrMissingInjectionKey(
+      errMessage(`Cannot call 'labeled': label is null or undefined`)
+        .solutions(`Verify that the label is correctly imported`)
+        .reference('@caffeinejs/di', ErrMissingInjectionKey)
+        .build(),
+    )
+  }
+
+  return encode({ label, resolvers: [{ name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY }] })
+}
+
+/**
+ * annotated creates an injection descriptor that injects every component whose class carries the given annotation, on
+ * the class or on any member, sorted by their configured {@link Order} value and then by registration.
+ *
+ * Only a binding with a class can match: one made with `toValue`, with `toFactory` or with `@Provides` under a token
+ * has none. The component asking for them is left out, and nothing to inject gives an empty array. An annotation says
+ * nothing about the class carrying it, so the compiler cannot check that it is a `T`.
+ *
+ * @param annotation - The annotation, or the symbol it was written under.
+ *
+ * @example
+ * ```ts
+ * const Cron = createAnnotation<string>()
+ *
+ * @Injectable()
+ * class Reports {
+ *   @Cron('0 0 * * *')
+ *   send(): void {}
+ * }
+ *
+ * @Injectable([$i.annotated<object>(Cron)])
+ * class Scheduler {
+ *   constructor(readonly components: object[]) {}
+ * }
+ * ```
+ */
+function annotated<T = unknown>(annotation: symbol | Annotation<unknown, never>): InjectionResult<T[]> {
+  if (annotation == null) {
+    throw new ErrMissingInjectionKey(
+      errMessage(`Cannot call 'annotated': annotation is null or undefined`)
+        .solutions(`Verify that the annotation is correctly imported`)
+        .reference('@caffeinejs/di', ErrMissingInjectionKey)
+        .build(),
+    )
+  }
+
+  return encode({ annotation, resolvers: [{ name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY }] })
 }
 
 /**
@@ -420,7 +505,7 @@ function mapped<K extends InjectionToken<any>>(key: K): InjectionResult<Map<stri
  * ```
  */
 function defer<K extends InjectionToken<any>>(keyFn: () => K): InjectionResult<ResolveInjection<K>> {
-  return encode({ key: new DeferredCtor(keyFn), stages: [] })
+  return encode({ key: new DeferredCtor(keyFn), resolvers: [] })
 }
 
 /**
@@ -440,12 +525,12 @@ function optional<K extends InjectionToken<any> | InjectionResult<any>>(
   keyOrDescriptor: K,
 ): InjectionResult<OptionalInjection<ResolveInjection<K>>> {
   if (isValidKey(keyOrDescriptor)) {
-    return encode({ key: keyOrDescriptor as InjectionToken, optional: true, stages: [] })
+    return encode({ key: keyOrDescriptor as InjectionToken, optional: true, resolvers: [] })
   }
 
   const descriptor = keyOrDescriptor as InjectionDescriptor
 
-  if (descriptor.stages === undefined && !isValidKey(descriptor.key)) {
+  if (descriptor.resolvers === undefined && !isValidKey(descriptor.key) && !selectsMembers(descriptor)) {
     throw new ErrMissingInjectionKey(
       errMessage(
         `Cannot mark injection as optional: descriptor does not have a valid key.\nKey must be a string, symbol or class reference, got ${typeof descriptor.key}`,
@@ -484,7 +569,7 @@ function optional<K extends InjectionToken<any> | InjectionResult<any>>(
  * ```
  */
 function object<const S extends ObjectInjectionSpec>(spec: S): InjectionResult<InjectedOf<S>> {
-  return encode({ stages: [{ name: BuiltInStages.OBJECT, args: parseObjectSpec(spec) }] })
+  return encode({ resolvers: [{ name: BuiltInResolvers.OBJECT, args: parseObjectSpec(spec) }] })
 }
 
 /**
@@ -519,12 +604,12 @@ function provide<K extends InjectionToken<any> | InjectionResult<any>>(
   }
 
   if (isValidKey(keyOrDescriptor)) {
-    return encode({ key: keyOrDescriptor as InjectionToken, stages: [{ name: BuiltInStages.PROVIDER }] })
+    return encode({ key: keyOrDescriptor as InjectionToken, resolvers: [{ name: BuiltInResolvers.PROVIDER }] })
   }
 
   const descriptor = keyOrDescriptor as InjectionDescriptor
 
-  if (!isValidKey(descriptor.key)) {
+  if (!descriptor.resolvers?.length && !isValidKey(descriptor.key) && !selectsMembers(descriptor)) {
     throw new ErrMissingInjectionKey(
       errMessage(
         `Cannot call 'provide': descriptor does not have a valid key.\nKey must be a string, symbol or class reference, got ${typeof descriptor.key}`,
@@ -534,7 +619,8 @@ function provide<K extends InjectionToken<any> | InjectionResult<any>>(
     )
   }
 
-  return withStages(descriptor, { name: BuiltInStages.PROVIDER })
+  // First, so it wraps whatever the descriptor's own resolvers give.
+  return encode({ ...descriptor, resolvers: [{ name: BuiltInResolvers.PROVIDER }, ...(descriptor.resolvers ?? [])] })
 }
 
 /**
@@ -552,7 +638,7 @@ function provide<K extends InjectionToken<any> | InjectionResult<any>>(
  * ```
  */
 function just<T>(value: T): InjectionResult<T> {
-  return encode({ stages: [{ name: BuiltInStages.VALUE, args: value }] })
+  return encode({ resolvers: [{ name: BuiltInResolvers.VALUE, args: value }] })
 }
 
 /**
@@ -586,7 +672,7 @@ function just<T>(value: T): InjectionResult<T> {
  */
 function config<T = unknown, R = any>(access: ((provider: T) => R) | string, defaultValue?: R): InjectionResult<R> {
   return encode({
-    stages: [{ name: BuiltInStages.CONFIG, args: { access, defaultValue } }],
+    resolvers: [{ name: BuiltInResolvers.CONFIG, args: { access, defaultValue } }],
   })
 }
 
@@ -616,12 +702,12 @@ function liveConfig<T = unknown, R = any>(
   defaultValue?: R,
 ): InjectionResult<Provider<R>> {
   return encode({
-    stages: [{ name: BuiltInStages.LIVE_CONFIG, args: { access, defaultValue } }],
+    resolvers: [{ name: BuiltInResolvers.LIVE_CONFIG, args: { access, defaultValue } }],
   })
 }
 
 /**
- * compose creates a composition of injection descriptors.
+ * compose creates a composition of injection descriptors. Each function wraps the ones before it.
  *
  * @param key - The key to compose the injection descriptors for.
  * @param fns - The injection functions to compose.
@@ -634,9 +720,9 @@ function compose(
     fns.reduce((acc, fn) => {
       const next = fn(key)
 
-      // Stages accumulate rather than replace: a spread would keep only the last function's chain, which is the
-      // opposite of composing.
-      return { ...acc, ...next, stages: [...(acc.stages ?? []), ...(next.stages ?? [])] }
+      // Resolvers accumulate rather than replace: a spread would keep only the last function's chain, which is the
+      // opposite of composing. The later function's go first, which is what wraps the earlier ones.
+      return { ...acc, ...next, resolvers: [...(next.resolvers ?? []), ...(acc.resolvers ?? [])] }
     }, {} as InjectionDescriptor),
   )
 }
@@ -661,8 +747,10 @@ function parseObjectSpec(spec: ObjectInjectionSpec): ObjectInjections {
 
       children[prop] = {
         key: desc.key,
+        label: desc.label,
+        annotation: desc.annotation,
         optional: desc.optional,
-        stages: desc.stages,
+        resolvers: desc.resolvers,
       } satisfies ObjectInjection
     } else {
       children[prop] = parseObjectSpec(value as ObjectInjectionSpec)
@@ -683,6 +771,8 @@ export interface InjectionHelpers<C = unknown> {
   allOf: typeof allOf
   ordered: typeof ordered
   mapped: typeof mapped
+  labeled: typeof labeled
+  annotated: typeof annotated
   defer: typeof defer
   optional: typeof optional
   object: typeof object
@@ -712,6 +802,8 @@ export const $i: InjectionHelpers = {
   liveConfig,
   ordered,
   mapped,
+  labeled,
+  annotated,
   defer,
   optional,
   object,

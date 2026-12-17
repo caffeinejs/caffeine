@@ -126,6 +126,43 @@ without a name are not included in the resulting map.
 
 ---
 
+## Array injection by label or annotation
+
+`allOf` needs one key every member shares. When the members have nothing in common but a role, give them a
+label, and inject it with `$i.labeled`:
+
+```ts
+import { $i, Injectable, Label } from '@caffeinejs/di'
+
+const kJob = Symbol('app:job')
+
+@Label(kJob)
+@Injectable()
+class CleanupJob implements Job {
+  /* ... */
+}
+
+@Injectable([$i.labeled<Job>(kJob)])
+class JobRunner {
+  constructor(private readonly jobs: Job[]) {}
+}
+```
+
+When an annotation already marks the classes, `$i.annotated` collects them without a label. It matches an
+annotation on the class or on any member:
+
+```ts
+@Injectable([$i.annotated<object>(Cron)])
+class Scheduler {
+  constructor(private readonly components: object[]) {}
+}
+```
+
+Both sort by `@Order`, then by registration, and leave out the component asking for them. Prefer `allOf` when the
+members share a class or a token: the compiler then knows their type, while a label and an annotation carry none.
+
+---
+
 ## Plain configuration
 
 Both `allOf` and `mapped` work identically without decorators. Pass the injection
@@ -151,5 +188,7 @@ const pipeline = di.get(ValidationPipeline)
 | ---------------------------------------------- | -------------------------------------------------------- |
 | Inject all implementations as an ordered array | `allOf(key)`                                             |
 | Inject all implementations keyed by name       | `mapped(key)`                                            |
+| Inject everything carrying a label             | `$i.labeled<T>(label)`                                   |
+| Inject every class carrying an annotation      | `$i.annotated<T>(annotation)`                            |
 | Inject a single implementation                 | plain key or `optional(key)`                             |
 | Inject across scope boundaries                 | `provide(key)` — see [Mixing Scopes](./mixing-scopes.md) |

@@ -398,8 +398,37 @@ describe('$i.provide() — missing and ambiguous targets', function () {
     })
   })
 
-  it('throws ErrMissingInjectionKey for a descriptor carrying no key', function () {
-    expect(() => $i.provide({ stages: [] } as never)).toThrow(ErrMissingInjectionKey)
+  it('throws ErrMissingInjectionKey for a descriptor asking for nothing', function () {
+    expect(() => $i.provide({ resolvers: [] } as never)).toThrow(ErrMissingInjectionKey)
+  })
+
+  it('wraps an injection that has no key of its own', async function () {
+    const kRegion = token<string>('provided-region')
+
+    class Holder {
+      constructor(
+        readonly object: Provider<{ region: string }>,
+        readonly config: Provider<string>,
+        readonly constant: Provider<number>,
+      ) {}
+    }
+
+    const di = new CaffeineIoC({ decorators: false })
+    di.bindConfig({ region: 'eu' })
+    di.bind(kRegion, t => t.toValue('us'))
+    di.bind(Holder, t =>
+      t.toSelf([
+        $i.provide($i.object({ region: kRegion })),
+        $i.provide($i.config<{ region: string }, string>(c => c.region)),
+        $i.provide($i.just(1)),
+      ]),
+    )
+    await di.init()
+
+    const { object, config, constant } = di.get(Holder)
+    expect(object.get().region).toBe('us')
+    expect(config.get()).toBe('eu')
+    expect(constant.get()).toBe(1)
   })
 })
 

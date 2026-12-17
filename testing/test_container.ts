@@ -10,7 +10,7 @@ import type {
   TokenValue,
 } from '@caffeinejs/di'
 
-import { allTransitiveDeps, exclusiveDeps } from './_graph.js'
+import { allTransitiveDeps, exclusiveDeps, focusedDeps } from './_graph.js'
 
 interface IsolationEntry {
   configure: (spec: BindingSpec<any, any>) => void
@@ -391,7 +391,7 @@ export class TestContainer {
  */
 function focusedKeys(entries: [InjectionToken, Binding][], roots: Set<InjectionToken>): Set<InjectionToken> {
   const focused = new Set<InjectionToken>(roots)
-  for (const k of allTransitiveDeps(entries, roots)) {
+  for (const k of focusedDeps(entries, roots)) {
     focused.add(k)
   }
 

@@ -8,7 +8,14 @@ import {
 } from './_compile.js'
 import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
-import { newBinding, Binding, configurationOf, injectedBindings } from './binding.js'
+import {
+  newBinding,
+  Binding,
+  configurationOf,
+  injectedBindings,
+  receivedBindings,
+  selectedBindings,
+} from './binding.js'
 import { BindingSpec, kBuildBinding } from './binding_spec.js'
 import { decideConditions, detachFrom, type ConditionOps, type HeldBinding } from './conditional.js'
 import {
@@ -42,12 +49,13 @@ import {
   collectsMany,
   Injection,
   InjectionDescriptor,
+  namesResolver,
   ObjectInjection,
   ObjectInjections,
   ResolveInjection,
 } from './injection.js'
-import { builtInStages } from './injection_builtin_stages.js'
-import { BuiltInStages, InjectionResolver, registerStage } from './injection_resolver.js'
+import { builtInResolvers } from './injection_builtin_resolvers.js'
+import { BuiltInResolvers, InjectionResolver, bindResolver } from './injection_resolver.js'
 import { SingletonScope, RefreshScope, RequestScope } from './internal/core/scope/index.js'
 import { checkScopes } from './internal/core/scope/validations.js'
 import { notNil } from './internal/util/assert/index.js'
@@ -67,9 +75,9 @@ import { Keys } from './symbols.js'
 import { Ctor } from './types.js'
 
 // Wiring the built-ins is a real dependency rather than a module side effect, so nothing here reads as removable.
-// Module scope runs once, which is what makes registerStage's duplicate-name throw a non-issue.
-for (const [name, middleware, options] of builtInStages) {
-  registerStage(name, middleware, options)
+// Module scope runs once, which is what makes bindResolver's duplicate-name throw a non-issue.
+for (const [name, factory, options] of builtInResolvers) {
+  bindResolver(name, factory, options)
 }
 
 // What an eager binding skipped by a failed start-up resolves to.
@@ -746,7 +754,10 @@ export class CaffeineIoC implements Container {
 
       const injection = typeof dep === 'object' ? (dep as InjectionDescriptor) : { key: dep }
 
-      resolvers[i] = compileDescriptorResolver(this, injection.key as InjectionToken, injection, 'constructor', '', i)
+      // Without a key, the class being built is the consumer, which a collection leaves out.
+      const consumer = (injection.key ?? (isClazz ? ctor : undefined)) as InjectionToken
+
+      resolvers[i] = compileDescriptorResolver(this, consumer, injection, 'constructor', '', i)
     }
 
     const deps = new Array<unknown>(resolvers.length)
@@ -1394,8 +1405,8 @@ export class CaffeineIoC implements Container {
               ?.map(
                 spec =>
                   '[' +
-                  keyStr(spec.key) +
-                  `: optional=${spec.optional || false}, stages=[${spec.stages?.map(s => keyStr(s.name)).join(', ') ?? ''}]]`,
+                  keyStr(spec.key ?? spec.label) +
+                  `: optional=${spec.optional || false}, resolvers=[${spec.resolvers?.map(s => keyStr(s.name)).join(', ') ?? ''}]]`,
               )
               .join(', ')}], ` +
             `lazy=${binding.lazy}, ` +
@@ -1746,13 +1757,10 @@ export class CaffeineIoC implements Container {
     await this.registerAll()
 
     if (this.circularReferences) {
-      checkCircularReferences(this.registry, this.bindings)
+      checkCircularReferences(this.registry, this)
     }
 
-    checkScopes(
-      { mode: this.scopeCheckMode, scopes: this.scopes, getBindings: this.getBindings.bind(this) },
-      this.registry.entries(),
-    )
+    checkScopes({ mode: this.scopeCheckMode, scopes: this.scopes, registry: this.registry, lookup: this })
 
     const aspects = this.bindingsByLabel.get(kAspectLabel)
 
@@ -1777,11 +1785,6 @@ export class CaffeineIoC implements Container {
     const unresolved: UnresolvedInjection[] = []
     for (const [key, binding] of this.registry.entries()) {
       compileInjectionResolvers(this, key, binding, unresolved)
-      // Each factory before the next binding's injections, whose stages may read it. Once one injection has failed,
-      // the rest are compiled only to be reported.
-      if (unresolved.length === 0) {
-        compileFactory(this, this.scopes, key, binding)
-      }
     }
 
     if (unresolved.length > 0) {
@@ -1789,6 +1792,10 @@ export class CaffeineIoC implements Container {
         unresolved.map(({ issue }) => issue),
         unresolved.map(({ error }) => error),
       )
+    }
+
+    for (const [key, binding] of this.registry.entries()) {
+      compileFactory(this, this.scopes, key, binding)
     }
 
     // Here, so a bulk reset before `init()` rebuilds them in order too.
@@ -2117,8 +2124,10 @@ export class CaffeineIoC implements Container {
 
     const asyncEntries = [...this.registry.entries()].filter(([, b]) => b.async)
     const asyncKeys = new Map<Binding, InjectionToken>(asyncEntries.map(([key, binding]) => [binding, key]))
-    return this.topoSortEntries(asyncEntries, kAspectLabel, binding =>
-      this.asyncReach(binding, asyncKeys, this._weavingMap),
+    return this.topoSortEntries(
+      asyncEntries,
+      binding => this.asyncReach(binding, asyncKeys, this._weavingMap),
+      kAspectLabel,
     )
   }
 
@@ -2152,38 +2161,19 @@ export class CaffeineIoC implements Container {
         }
         return
       }
-      if (injection.stages?.some(stage => stage.name === BuiltInStages.PROVIDER)) {
+      if (injection.resolvers?.some(resolver => resolver.name === BuiltInResolvers.PROVIDER)) {
         return
       }
-      const object = injection.stages?.find(stage => stage.name === BuiltInStages.OBJECT)
+      const object = injection.resolvers?.find(resolver => resolver.name === BuiltInResolvers.OBJECT)
       if (object !== undefined) {
         follow(owner, object.args as ObjectInjections)
         return
       }
       // A lone, required deferred key resolves through a proxy, later; an optional or collected one resolves at once.
-      const collects = collectsMany(injection)
-      let key = injection.key
-      if (key instanceof DeferredCtor) {
-        if (!collects && !injection.optional) {
-          return
-        }
-        key = key.unwrap() as InjectionToken
-      }
-      if (key === undefined) {
+      if (injection.key instanceof DeferredCtor && !collectsMany(injection) && !injection.optional) {
         return
       }
-      // The bindings resolution hands the injection: the primary, or for a collection every one but those answering to
-      // the consumer's own key, and for a map the named ones only.
-      const ownerKey = owner.ctx?.key
-      // Against the key as written, as resolution compares it: a deferred one never equals the consumer's.
-      const own =
-        collects && ownerKey !== undefined && ownerKey !== injection.key ? this.getBindings(ownerKey) : undefined
-      const named = injection.stages?.some(stage => stage.name === BuiltInStages.MAP) === true
-      for (const binding of injectedBindings(this.getBindings(key), collects, own)) {
-        if (!named || binding.names.length > 0) {
-          reach(binding)
-        }
-      }
+      this.builtFor(injection, owner).forEach(reach)
     }
 
     const dependencies = (binding: Binding): void => {
@@ -2221,13 +2211,39 @@ export class CaffeineIoC implements Container {
       return []
     }
 
-    return this.topoSortEntries([...this._bootstrapBindings.entries()])
+    return this.topoSortEntries([...this._bootstrapBindings.entries()], binding => this.keysToBootstrapFirst(binding))
+  }
+
+  /**
+   * The keys of what the binding receives, so its hook runs after theirs. A lone deferred key orders nothing, and a
+   * provider only in the constructor.
+   */
+  private keysToBootstrapFirst(binding: Binding): InjectionToken[] {
+    const isProvider = (injection: InjectionDescriptor): boolean => namesResolver(injection, BuiltInResolvers.PROVIDER)
+    const keys = binding.injections.filter(isProvider).map(injection => injection.key as InjectionToken)
+
+    for (const injection of [...binding.injections, ...binding.injectableProperties.values()]) {
+      if (!isProvider(injection) && (!(injection.key instanceof DeferredCtor) || collectsMany(injection))) {
+        keys.push(...this.builtFor(injection, binding).map(built => built.ctx!.key))
+      }
+    }
+
+    return keys
+  }
+
+  /** The bindings built to resolve an injection: what it receives, and for a map the named ones only. */
+  private builtFor(injection: InjectionDescriptor, owner: Binding): Binding[] {
+    const received = receivedBindings(this, injection, owner.ctx?.key)
+
+    return namesResolver(injection, BuiltInResolvers.MAP)
+      ? received.filter(binding => binding.names.length > 0)
+      : received
   }
 
   /**
    * Topologically sorts `entries` by their dependencies (Kahn's algorithm), considering an edge only between
    * two entries both present in `entries` — a dependency on a binding outside the set has nothing to order
-   * against. `dependencies` gives a binding's dependency keys, its declared injections by default.
+   * against. `dependencies` gives a binding's dependency keys.
    * `priorityLabel`, when given, moves zero-indegree bindings carrying that label to the front of the ready
    * queue at every step.
    *
@@ -2236,9 +2252,8 @@ export class CaffeineIoC implements Container {
    */
   private topoSortEntries(
     entries: [InjectionToken, Binding][],
+    dependencies: (binding: Binding) => Iterable<InjectionToken>,
     priorityLabel?: symbol,
-    dependencies: (binding: Binding) => Iterable<InjectionToken> = binding =>
-      binding.injections.map(d => d.key as InjectionToken),
   ): [InjectionToken, Binding][] {
     if (entries.length < 2) {
       return entries
@@ -2317,12 +2332,12 @@ export class CaffeineIoC implements Container {
   }
 
   private enqueueDependencies(binding: Binding, visited: Set<number>, queue: Binding[]): void {
-    const push = (injKey: InjectionToken | undefined): void => {
-      if (injKey == null) {
+    const push = (injection: InjectionDescriptor): void => {
+      if (injection.key instanceof DeferredCtor) {
         return
       }
 
-      const deps = this.getBindings(injKey)
+      const deps = selectedBindings(this, injection, binding.ctx?.key)
       for (let i = 0; i < deps.length; i++) {
         if (!visited.has(deps[i].id)) {
           queue.push(deps[i])
@@ -2331,11 +2346,11 @@ export class CaffeineIoC implements Container {
     }
 
     for (let i = 0; i < binding.injections.length; i++) {
-      push(binding.injections[i].key as InjectionToken | undefined)
+      push(binding.injections[i])
     }
 
     for (const injection of binding.injectableProperties.values()) {
-      push(injection.key as InjectionToken | undefined)
+      push(injection)
     }
   }
 

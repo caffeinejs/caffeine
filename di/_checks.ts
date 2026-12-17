@@ -1,11 +1,11 @@
 import { kAspectPointcuts, Pointcut } from './aop.js'
-import { Binding, injectedBindings } from './binding.js'
+import { Binding, BindingLookup, receivedBindings } from './binding.js'
 import { DeferredCtor } from './deferred_ctor.js'
 import { ErrCircularDependency, ErrInvalidAspect } from './errors.js'
-import { collectsMany, InjectionDescriptor, namesStage } from './injection.js'
-import { BuiltInStages } from './injection_resolver.js'
+import { InjectionDescriptor, namesResolver } from './injection.js'
+import { BuiltInResolvers } from './injection_resolver.js'
 import { errMessage } from './internal/util/errutil/index.js'
-import { keyStr, InjectionToken, Identifier } from './key.js'
+import { keyStr, InjectionToken } from './key.js'
 import { Scopes } from './scope.js'
 
 /**
@@ -16,10 +16,7 @@ import { Scopes } from './scope.js'
  * factory and the property injector have run, so neither breaks a cycle. Only `$i.defer`
  * and `$i.provide` do, and an optional key nothing is bound to.
  */
-export function checkCircularReferences(
-  registry: Map<InjectionToken, Binding>,
-  bindings: Map<InjectionToken | Identifier, Binding[]>,
-): void {
+export function checkCircularReferences(registry: Map<InjectionToken, Binding>, lookup: BindingLookup): void {
   const bindingIDToKey = new Map<number, InjectionToken>()
   for (const [key, binding] of registry.entries()) {
     bindingIDToKey.set(binding.id, key)
@@ -28,7 +25,7 @@ export function checkCircularReferences(
   const addEdges = (ownerKey: InjectionToken, desc: InjectionDescriptor, deps: InjectionToken[]): void => {
     // A provider re-resolves on every read, so it never re-enters its target while the consumer is being
     // constructed. Same carve-out the scope check makes.
-    if (namesStage(desc, BuiltInStages.PROVIDER)) {
+    if (namesResolver(desc, BuiltInResolvers.PROVIDER)) {
       return
     }
 
@@ -36,19 +33,11 @@ export function checkCircularReferences(
       return
     }
 
-    const depKey = desc.key as InjectionToken
-    if (depKey == null) {
-      return
-    }
-
     // The edges are the bindings the injection receives, picked as resolution picks them. A single injection follows
     // only the primary among several, not every candidate. A collecting one never receives the consumer's own
     // bindings. An optional key nothing is bound to has no candidates, so it closes nothing.
-    const collects = collectsMany(desc)
-    const own = collects && ownerKey !== depKey ? bindings.get(ownerKey) : undefined
-
-    for (const binding of injectedBindings(bindings.get(depKey) ?? [], collects, own)) {
-      // Only registered bindings join a key's candidates, so every candidate has a key.
+    for (const binding of receivedBindings(lookup, desc, ownerKey)) {
+      // Only registered bindings can be looked up, so every one has a key.
       deps.push(bindingIDToKey.get(binding.id)!)
     }
   }

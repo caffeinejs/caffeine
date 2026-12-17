@@ -1,16 +1,16 @@
 import type { Binding } from '../../../binding.js'
 import { DeferredCtor } from '../../../deferred_ctor.js'
 import { ErrMissingInjectionKey, ErrNoResolutionForKey, ErrNoValuesProvider } from '../../../errors.js'
-import type { InjectionMiddleware } from '../../../injection_resolver.js'
-import { Identifier, keyStr, TypedKey } from '../../../key.js'
+import { Identifier, keyStr } from '../../../key.js'
 import type { Provider } from '../../../provider.js'
 import { errMessage } from '../../util/errutil/index.js'
 import { excludeSelf, uniqueBindingOrThrow } from './_binding_util.js'
 import { describeContext } from './_fmt.js'
+import type { BuiltInResolverFactory } from './context.js'
 
-// Every stage here does its work while the container compiles and returns the thunk the resolution path calls.
-// A stage that only rearranges bindings hands back `next(...)` untouched, so it costs nothing per resolution,
-// and a stage that wraps hoists whatever it allocates out of the thunk it returns.
+// Every resolver here does its work while the container compiles and returns the thunk the resolution path calls.
+// One that only rearranges bindings hands back `next(...)` untouched, so it costs nothing per resolution,
+// and one that wraps hoists whatever it allocates out of the thunk it returns.
 
 const byOrder = (a: Binding<unknown>, b: Binding<unknown>): number => (a.order ?? Infinity) - (b.order ?? Infinity)
 
@@ -20,12 +20,13 @@ const byOrder = (a: Binding<unknown>, b: Binding<unknown>): number => (a.order ?
  * Bindings without an order go last, keeping their registration order among themselves, which is what makes the
  * sort stable.
  */
-export const sortStage: InjectionMiddleware = (ctx, next) => next({ ...ctx, bindings: [...ctx.bindings].sort(byOrder) })
+export const sortResolver: BuiltInResolverFactory = (ctx, next) =>
+  next({ ...ctx, bindings: [...ctx.bindings].sort(byOrder) })
 
 /**
  * Wraps whatever the rest of the chain resolves in a {@link Provider}, so the consumer re-resolves on every read.
  */
-export const providerStage: InjectionMiddleware = (ctx, next) => {
+export const providerResolver: BuiltInResolverFactory = (ctx, next) => {
   const inner = next(ctx)
   const provider: Provider = { get: inner }
 
@@ -35,7 +36,7 @@ export const providerStage: InjectionMiddleware = (ctx, next) => {
 /**
  * Resolves every binding for the key into an array.
  */
-export const manyStage: InjectionMiddleware = ctx => {
+export const manyResolver: BuiltInResolverFactory = ctx => {
   const bindings = excludeSelf(ctx.bindings as Binding<unknown>[], ctx.key!, ctx.descriptor.key!, ctx.container)
 
   return () => {
@@ -52,7 +53,7 @@ export const manyStage: InjectionMiddleware = ctx => {
 /**
  * Resolves every named binding for the key into a map keyed by the binding name.
  */
-export const mapStage: InjectionMiddleware = ctx => {
+export const mapResolver: BuiltInResolverFactory = ctx => {
   // Distinct from the empty case below: a missing key is a mistake in the injection, not an empty container.
   if (!ctx.descriptor.key) {
     throw new ErrMissingInjectionKey(
@@ -94,9 +95,9 @@ export const mapStage: InjectionMiddleware = ctx => {
 }
 
 /**
- * Resolves to a constant carried by the stage itself.
+ * Resolves to a constant carried by the injection itself.
  */
-export const valueStage: InjectionMiddleware = (_ctx, _next, args) => () => args
+export const valueResolver: BuiltInResolverFactory = (_ctx, _next, args) => () => args
 
 type ConfigArgs = {
   access: ((provider: unknown) => unknown) | string
@@ -120,7 +121,7 @@ function selectorOf(access: ConfigArgs['access']): (provider: unknown) => unknow
  * @throws {@link ErrNoValuesProvider} when no values are bound, and the injection is neither optional nor has a
  * default.
  */
-export const configStage: InjectionMiddleware = (ctx, _next, args) => {
+export const configResolver: BuiltInResolverFactory = (ctx, _next, args) => {
   const { access, defaultValue } = args as ConfigArgs
   const hasDefault = defaultValue !== undefined
 
@@ -157,7 +158,7 @@ export const configStage: InjectionMiddleware = (ctx, _next, args) => {
  * @throws {@link ErrNoValuesProvider} when no provider is bound, and the injection is neither optional nor has a
  * default.
  */
-export const liveConfigStage: InjectionMiddleware = (ctx, _next, args) => {
+export const liveConfigResolver: BuiltInResolverFactory = (ctx, _next, args) => {
   const { access, defaultValue } = args as ConfigArgs
   const hasDefault = defaultValue !== undefined
 
@@ -190,7 +191,7 @@ export const liveConfigStage: InjectionMiddleware = (ctx, _next, args) => {
  * be resolved at the moment the consumer is built. An optional deferred key does not: the caller asked to be handed
  * `undefined` rather than a stand-in.
  */
-export const uniqueStage: InjectionMiddleware = ctx => {
+export const uniqueResolver: BuiltInResolverFactory = ctx => {
   const rawKey = ctx.descriptor.key
 
   if (!rawKey) {
@@ -202,7 +203,7 @@ export const uniqueStage: InjectionMiddleware = ctx => {
     )
   }
 
-  const key = (rawKey instanceof DeferredCtor ? rawKey.unwrap() : rawKey) as TypedKey<unknown>
+  const key = rawKey instanceof DeferredCtor ? rawKey.unwrap() : rawKey
   const binding = uniqueBindingOrThrow(ctx, key)
 
   if (!binding) {
@@ -219,7 +220,7 @@ export const uniqueStage: InjectionMiddleware = ctx => {
   }
 
   if (rawKey instanceof DeferredCtor && !ctx.descriptor.optional) {
-    return () => rawKey.createProxy(target => ctx.container.get(target as TypedKey<unknown>))
+    return () => rawKey.createProxy(() => binding.factory(binding.ctx!))
   }
 
   return () => binding.factory(binding.ctx!)

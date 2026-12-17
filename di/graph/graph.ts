@@ -1,8 +1,15 @@
-import { type Binding, injectedBindings } from '../binding.js'
-import { DeferredCtor } from '../deferred_ctor.js'
-import { collectsMany, namesStage, type ObjectInjection, type ObjectInjections, stageArgs } from '../injection.js'
-import { BuiltInStages } from '../injection_resolver.js'
+import { type Binding, type BindingLookup, receivedBindings } from '../binding.js'
+import type { BindingDescriptor } from '../container_interface.js'
+import {
+  type InjectionDescriptor,
+  namesResolver,
+  type ObjectInjection,
+  type ObjectInjections,
+  resolverArgs,
+} from '../injection.js'
+import { BuiltInResolvers } from '../injection_resolver.js'
 import { type Identifier, type InjectionToken, keyStr } from '../key.js'
+import { isAnnotated } from '../reflect.js'
 
 export interface GraphNode {
   id: number
@@ -28,7 +35,8 @@ export interface GraphEdge {
   meta?: string
 
   /**
-   * The key the injection asked for, as text. Set on injection edges only.
+   * What the injection asked for, as text: its key, its label, or `annotation` when it asked for one. Set on injection
+   * edges only.
    */
   key?: string
 }
@@ -264,6 +272,17 @@ export function buildBindingGraph(bindings: Iterable<[InjectionToken, Binding]>)
     }
   }
 
+  const having = (matches: (binding: Binding) => boolean): BindingDescriptor[] =>
+    entries.filter(([, binding]) => matches(binding)).map(([key, binding]) => ({ key, binding }))
+
+  // The container's lookups, over the given pairs.
+  const lookup: BindingLookup = {
+    getBindings: <T>(key: InjectionToken<T>) => [...(candidates.get(key) ?? [])] as Binding<T>[],
+    getBindingsByLabel: label => having(binding => binding.labels.includes(label)),
+    getBindingsByAnnotation: annotation =>
+      having(binding => binding.type !== undefined && isAnnotated(binding.type, annotation)),
+  }
+
   const edges: GraphEdge[] = []
 
   const visit = (
@@ -281,22 +300,14 @@ export function buildBindingGraph(bindings: Iterable<[InjectionToken, Binding]>)
       return
     }
 
-    // A nested `$i.object` is a descriptor carrying the object stage rather than a bag of children.
-    if (namesStage(inj, BuiltInStages.OBJECT)) {
-      visit(owner, ownerKey, stageArgs(inj, BuiltInStages.OBJECT) as ObjectInjections, kind, meta)
+    // A nested `$i.object` is a descriptor carrying the object resolver rather than a bag of children.
+    if (namesResolver(inj, BuiltInResolvers.OBJECT)) {
+      visit(owner, ownerKey, resolverArgs(inj, BuiltInResolvers.OBJECT) as ObjectInjections, kind, meta)
       return
     }
 
-    if (inj.key == null) {
-      return
-    }
-
-    const key = inj.key instanceof DeferredCtor ? inj.key.unwrap() : inj.key
-    const collects = collectsMany(inj)
-    const own = collects && inj.key !== ownerKey ? candidates.get(ownerKey) : undefined
-
-    for (const target of injectedBindings(candidates.get(key) ?? [], collects, own)) {
-      edges.push({ fromID: owner.id, toID: target.id, kind, meta, key: keyStr(key) })
+    for (const target of receivedBindings(lookup, inj, ownerKey)) {
+      edges.push({ fromID: owner.id, toID: target.id, kind, meta, key: askedFor(inj) })
     }
   }
 
@@ -315,6 +326,14 @@ export function buildBindingGraph(bindings: Iterable<[InjectionToken, Binding]>)
 }
 
 // Graph Internal Utilities
+
+function askedFor({ key, label }: InjectionDescriptor): string {
+  if (key !== undefined && key !== null) {
+    return keyStr(key)
+  }
+
+  return label !== undefined ? text(label) : 'annotation'
+}
 
 function add<K, V>(index: Map<K, Set<V>>, key: K, value: V): void {
   const members = index.get(key)

@@ -99,6 +99,9 @@ export function Configuration<T>(injections?: Injection[]) {
       if (fb.tags.size > 0) {
         factoryConfig.tags(new Map(fb.tags))
       }
+      if (fb.order !== undefined) {
+        factoryConfig.order(fb.order)
+      }
 
       const type = fb.type ?? (typeof factory.bindingKey === 'function' ? (factory.bindingKey as Function) : undefined)
       if (type) {

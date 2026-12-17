@@ -144,7 +144,7 @@ describe('$repository()', function () {
 
     await di.init()
 
-    // The stage runs for a member injection too, which is the path `@Inject($repository(...))` takes.
+    // The resolver runs for a member injection too, which is the path `@Inject($repository(...))` takes.
     expect(fake(di.get(PropertyUsers).users).source).toEqual('main')
   })
 })

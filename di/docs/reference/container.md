@@ -405,7 +405,7 @@ the factories. Profiles are matched as each binding is registered.
 compilation, its failure included. Throws `ErrDuplicateBinding` when a key ends
 up with more than one binding.
 
-Every injection is checked by the [stages](./injection-resolvers.md) that
+Every injection is checked by the [resolvers](./injection-resolvers.md) that
 resolve it, the ones an application registers included. When some cannot be
 resolved, it throws one
 [`ErrUnresolvableDependencies`](./errors.md#errunresolvabledependencies)

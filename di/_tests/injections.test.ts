@@ -2,23 +2,23 @@ import { describe, it, expect } from 'vitest'
 
 import { ErrMissingInjectionKey } from '../errors.js'
 import { $i } from '../injection.js'
-import { BuiltInStages } from '../injection_resolver.js'
+import { BuiltInResolvers } from '../injection_resolver.js'
 import { token } from '../key.js'
 
 // Shape only. What each chain resolves to is covered by injection_composition.test.ts, and the compiler's own
 // rules — terminal last, one terminal per chain — by injection_chain.test.ts.
 
 describe('$i.provide()', function () {
-  it('appends the provider stage to a key', function () {
+  it('names the provider resolver for a key', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.provide(k)
-    expect(result).toEqual({ key: k, stages: [{ name: BuiltInStages.PROVIDER }] })
+    expect(result).toEqual({ key: k, resolvers: [{ name: BuiltInResolvers.PROVIDER }] })
   })
 
   it('includes optional flag when composed with $i.optional()', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.optional($i.provide(k))
-    expect(result).toEqual({ key: k, optional: true, stages: [{ name: BuiltInStages.PROVIDER }] })
+    expect(result).toEqual({ key: k, optional: true, resolvers: [{ name: BuiltInResolvers.PROVIDER }] })
   })
 
   it('throws ErrMissingInjectionKey when key is null', function () {
@@ -27,12 +27,12 @@ describe('$i.provide()', function () {
 })
 
 describe('$i.allOf($i.provide())', function () {
-  it('appends the array terminal after the provider stage', function () {
+  it('appends the array terminal after the provider resolver', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.allOf($i.provide(k))
     expect(result).toEqual({
       key: k,
-      stages: [{ name: BuiltInStages.PROVIDER }, { name: BuiltInStages.MANY }],
+      resolvers: [{ name: BuiltInResolvers.PROVIDER }, { name: BuiltInResolvers.MANY }],
     })
   })
 
@@ -42,7 +42,7 @@ describe('$i.allOf($i.provide())', function () {
     expect(result).toEqual({
       key: k,
       optional: true,
-      stages: [{ name: BuiltInStages.PROVIDER }, { name: BuiltInStages.MANY }],
+      resolvers: [{ name: BuiltInResolvers.PROVIDER }, { name: BuiltInResolvers.MANY }],
     })
   })
 })
@@ -51,13 +51,13 @@ describe('$i.allOf()', function () {
   it('names the array terminal for a key', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.allOf(k)
-    expect(result).toEqual({ key: k, stages: [{ name: BuiltInStages.MANY }] })
+    expect(result).toEqual({ key: k, resolvers: [{ name: BuiltInResolvers.MANY }] })
   })
 
   it('accepts a descriptor and appends the array terminal', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.allOf($i.optional(k))
-    expect(result).toEqual({ key: k, optional: true, stages: [{ name: BuiltInStages.MANY }] })
+    expect(result).toEqual({ key: k, optional: true, resolvers: [{ name: BuiltInResolvers.MANY }] })
   })
 
   // Two terminals: an array of every binding and a map of them are different requests. The chain reports the
@@ -65,17 +65,17 @@ describe('$i.allOf()', function () {
   it('accumulates a conflicting terminal rather than dropping one', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.allOf($i.mapped(k))
-    expect(result).toEqual({ key: k, stages: [{ name: BuiltInStages.MAP }, { name: BuiltInStages.MANY }] })
+    expect(result).toEqual({ key: k, resolvers: [{ name: BuiltInResolvers.MAP }, { name: BuiltInResolvers.MANY }] })
   })
 
   it('does not repeat the array terminal it already named', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
-    expect($i.allOf($i.allOf(k))).toEqual({ key: k, stages: [{ name: BuiltInStages.MANY }] })
+    expect($i.allOf($i.allOf(k))).toEqual({ key: k, resolvers: [{ name: BuiltInResolvers.MANY }] })
   })
 
   // A descriptor literal is not an injection to the compiler any more, so this only guards JS callers.
   it('throws ErrMissingInjectionKey when descriptor has no valid key', function () {
-    expect(() => $i.allOf({ stages: [] } as never)).toThrow(ErrMissingInjectionKey)
+    expect(() => $i.allOf({ resolvers: [] } as never)).toThrow(ErrMissingInjectionKey)
   })
 })
 
@@ -84,15 +84,19 @@ describe('$i.ordered()', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     expect($i.ordered(k)).toEqual({
       key: k,
-      stages: [{ name: BuiltInStages.SORT }, { name: BuiltInStages.MANY }],
+      resolvers: [{ name: BuiltInResolvers.SORT }, { name: BuiltInResolvers.MANY }],
     })
   })
 
-  it('keeps the provider stage it was composed over', function () {
+  it('keeps the provider resolver it was composed over', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     expect($i.ordered($i.provide(k))).toEqual({
       key: k,
-      stages: [{ name: BuiltInStages.PROVIDER }, { name: BuiltInStages.SORT }, { name: BuiltInStages.MANY }],
+      resolvers: [
+        { name: BuiltInResolvers.PROVIDER },
+        { name: BuiltInResolvers.SORT },
+        { name: BuiltInResolvers.MANY },
+      ],
     })
   })
 
@@ -100,7 +104,7 @@ describe('$i.ordered()', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     expect($i.ordered($i.allOf(k))).toEqual({
       key: k,
-      stages: [{ name: BuiltInStages.MANY }, { name: BuiltInStages.SORT }],
+      resolvers: [{ name: BuiltInResolvers.MANY }, { name: BuiltInResolvers.SORT }],
     })
   })
 })
@@ -110,15 +114,15 @@ describe('$i.optional()', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.optional(k)
 
-    expect(result).toEqual({ key: k, optional: true, stages: [] })
+    expect(result).toEqual({ key: k, optional: true, resolvers: [] })
   })
 })
 
 describe('$i.compose()', function () {
-  it('accumulates the stages of every function it composes', function () {
+  it('accumulates the resolvers of every function it composes', function () {
     const k = token<Record<string, unknown>>(Symbol.for('test'))
     const result = $i.compose(k, $i.optional, $i.allOf)
-    expect(result).toEqual({ key: k, optional: true, stages: [{ name: BuiltInStages.MANY }] })
+    expect(result).toEqual({ key: k, optional: true, resolvers: [{ name: BuiltInResolvers.MANY }] })
   })
 
   // Composing two terminals is accepted here and refused when the chain compiles, which is where both names can
@@ -129,7 +133,7 @@ describe('$i.compose()', function () {
     expect(result).toEqual({
       key: k,
       optional: true,
-      stages: [{ name: BuiltInStages.MANY }, { name: BuiltInStages.MAP }],
+      resolvers: [{ name: BuiltInResolvers.MAP }, { name: BuiltInResolvers.MANY }],
     })
   })
 
@@ -139,12 +143,12 @@ describe('$i.compose()', function () {
     expect($i.compose(k1, $i.optional, $i.allOf)).toEqual({
       key: k1,
       optional: true,
-      stages: [{ name: BuiltInStages.MANY }],
+      resolvers: [{ name: BuiltInResolvers.MANY }],
     })
     expect($i.compose(k2, $i.optional, $i.allOf)).toEqual({
       key: k2,
       optional: true,
-      stages: [{ name: BuiltInStages.MANY }],
+      resolvers: [{ name: BuiltInResolvers.MANY }],
     })
   })
 

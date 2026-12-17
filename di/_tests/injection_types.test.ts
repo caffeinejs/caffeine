@@ -32,6 +32,18 @@ describe('ResolveInjection', function () {
     expectTypeOf<ResolveInjection<typeof provided>>().toEqualTypeOf<Provider<UserService>>()
   })
 
+  it('resolves a label and an annotation to an array of the type named', function () {
+    const jobs = $i.labeled<Movie>(Symbol('label'))
+    const annotated = $i.annotated<Movie>(Symbol('annotation'))
+    const provided = $i.provide(jobs)
+    const untyped = $i.labeled(Symbol('label'))
+
+    expectTypeOf<ResolveInjection<typeof jobs>>().toEqualTypeOf<Movie[]>()
+    expectTypeOf<ResolveInjection<typeof annotated>>().toEqualTypeOf<Movie[]>()
+    expectTypeOf<ResolveInjection<typeof provided>>().toEqualTypeOf<Provider<Movie[]>>()
+    expectTypeOf<ResolveInjection<typeof untyped>>().toEqualTypeOf<unknown[]>()
+  })
+
   // Composing over `$i.provide` keeps the wrapper outermost, matching the single `Provider` the resolver builds.
   it('keeps the provider on the outside when composed', function () {
     const allProvided = $i.allOf($i.provide(UserService))
