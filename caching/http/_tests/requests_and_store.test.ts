@@ -20,6 +20,7 @@ import {
   type HTTPCacheEntry,
   type HTTPCacheGetOptions,
   type HTTPCachePutOptions,
+  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 import { RecordingLogger } from './_log.js'
@@ -560,7 +561,7 @@ describe('a store that rejects', () => {
       return { ok: true }
     }
 
-    @CacheInvalidate({ tags: ['pets'] })
+    @CacheInvalidate({ tags: ['pets', 'catalogue'] })
     @Status(201)
     @Post('/data')
     create() {
@@ -600,7 +601,9 @@ describe('a store that rejects', () => {
     expect(mutated.status).toBe(201)
     expect(await mutated.json()).toEqual({ created: true })
 
-    expect(errors.map(event => event.operation)).toEqual(['put', 'get', 'put', 'evict'])
+    expect(errors.map(event => event.operation)).toEqual(['put', 'get', 'evict'])
+    // What the application needs to evict again once the store is back.
+    expect(errors.map(event => event.tags)).toEqual([undefined, undefined, ['pets', 'catalogue']])
     expect((errors[0].error as Error).message).toBe('store down')
     // An event says what happened: a write and an eviction that rejected did not.
     expect(stored).toEqual([])
@@ -661,7 +664,7 @@ describe('a store that never answers', () => {
   const never = new Promise<never>(() => {})
 
   class HungStore implements HTTPCacheStore {
-    get(): Promise<HTTPCacheEntry | undefined> {
+    get(): Promise<HTTPCacheRead> {
       return never
     }
     put(): Promise<void> {
@@ -709,7 +712,7 @@ describe('a store that never answers', () => {
     expect(await read.json()).toEqual({ ok: true })
     expect(evicted.status).toBe(200)
 
-    expect(errors.map(event => event.operation)).toEqual(['get', 'put', 'evict'])
+    expect(errors.map(event => event.operation)).toEqual(['get', 'evict'])
     for (const event of errors) {
       expect(event.error).toBeInstanceOf(ErrCacheStoreTimeout)
     }

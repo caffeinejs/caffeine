@@ -1,5 +1,5 @@
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { isValidKey, Provider, type InjectionToken, type NamedToken } from '@caffeinejs/di'
+import { $i, isValidKey, Provider, Scopes, type InjectionToken, type NamedToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { IContext } from '../../../context.js'
@@ -606,7 +606,7 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       // Resolve each opaque-token store to a Provider and inject it. Reading the raw registration
       // (not the wrapped `schemes` map) and deferring `.get()` keeps container-bound stores lazy,
       // exactly as the Forward wiring above does. A missing `store` defaults to the
-      // `OpaqueTokenStore` abstract-class token.
+      // `OpaqueTokenStore` token.
       if (keyOrHandler instanceof OpaqueTokenAuthenticationHandler) {
         const store = keyOrHandler.options.store ?? OpaqueTokenStore
         const provider: Provider<OpaqueTokenStore> = isValidKey<OpaqueTokenStore>(store)
@@ -616,9 +616,8 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
       }
 
       // Durable cookie remember-me needs a server-side token store and a user provider to reload the
-      // user on refresh. Wrap both lazily like the stores above (a `has()` check cannot see the
-      // `.extends()` polymorphic binding users register for these abstract tokens); an unbound token
-      // surfaces as a resolution error the first time remember-me is used.
+      // user on refresh. Wrapped lazily like the stores above: an unbound key surfaces as a resolution
+      // error the first time remember-me is used.
       if (keyOrHandler instanceof CookieAuthenticationHandler && keyOrHandler.options.rememberMe) {
         keyOrHandler.setRememberDeps(
           wrapLazily<RememberMeTokenStore>(kit.container, RememberMeTokenStore),
@@ -653,23 +652,22 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
     }
     if (jwtSchemes.length > 0) {
       const preferred = jwtSchemes.find(([name]) => name === defaultScheme) ?? jwtSchemes[0]
-      kit.container.bind(JWTService, t => t.toValue(preferred[1].service))
+      kit.container.bind(JWTService, t => t.toValue(preferred[1].service).lifetime(Scopes.SINGLETON))
     }
 
     if (this.#credentials !== undefined) {
       // The default hasher registers only when nothing else answers to PasswordHasher, so a user-bound one wins
       // whether it was bound before or after this. CredentialsService is a public binding (controllers inject it);
-      // it resolves the user-bound UserProvider and the PasswordHasher, and the configured options ride along in the
-      // closure (a value that is not a container key, so a plain DI injection cannot carry it).
+      // it resolves the user-bound UserProvider and the PasswordHasher.
       const options = this.#credentials
       kit.container.bind(PasswordHasher, t =>
-        t.toClass(ScryptPasswordHasher).conditional(c => c.missing(PasswordHasher)),
+        t
+          .toClass(ScryptPasswordHasher)
+          .lifetime(Scopes.SINGLETON)
+          .conditional(c => c.missing(PasswordHasher)),
       )
       kit.container.bind(CredentialsService, t =>
-        t.toFunction(
-          (provider: UserProvider, hasher: PasswordHasher) => new CredentialsService(provider, hasher, options),
-          [UserProvider, PasswordHasher],
-        ),
+        t.toSelf([UserProvider, PasswordHasher, $i.just(options)]).lifetime(Scopes.SINGLETON),
       )
     }
 
@@ -684,14 +682,10 @@ export class AuthenticationBuilder<C = unknown> extends FeatureBuilder<C> {
         )
       }
 
-      // Signs with the shared (default) JWTService bound above and persists in the user-bound
-      // RefreshTokenStore; the resolver/TTLs ride along in the closure (not container keys).
+      // Signs with the shared (default) JWTService bound above and persists in the user-bound RefreshTokenStore.
       const options = this.#refresh
       kit.container.bind(RefreshTokenService, t =>
-        t.toFunction(
-          (jwt: JWTService, store: RefreshTokenStore) => new RefreshTokenService(jwt, store, options),
-          [JWTService, RefreshTokenStore],
-        ),
+        t.toSelf([JWTService, RefreshTokenStore, $i.just(options)]).lifetime(Scopes.SINGLETON),
       )
     }
 

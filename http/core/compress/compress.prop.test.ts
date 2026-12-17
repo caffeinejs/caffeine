@@ -2,11 +2,11 @@ import { KiB } from '@caffeinejs/std/bytes'
 import { fc, it } from '@fast-check/vitest'
 import { afterAll, beforeAll, describe, expect } from 'vitest'
 
+import { selectEncoding } from '../../accept_encoding.js'
 import { createWebApplication } from '../../application.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import { compression } from './compress.js'
 import { DECODE, decodeAs } from './compress.testkit.js'
-import { selectEncoding } from './negotiate.js'
 
 const CODINGS = ['zstd', 'br', 'gzip', 'deflate'] as const
 

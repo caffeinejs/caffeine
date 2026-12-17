@@ -4,7 +4,7 @@ import { ErrConfiguration, appendVary, type IContext, type IRequest, type RouteD
 import { type Duration, formatDuration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import { CacheControlOptions, ETagGenerator } from './cache_control.js'
+import { CacheControlOptions, CacheTags, ETagGenerator } from './cache_control.js'
 
 // A route definition's methods as one label, `GET|POST`.
 export function routeMethods(route: RouteDefinition): string {
@@ -204,6 +204,7 @@ const NOT_STORED = new Set([
   'content-length',
   'date',
   'age',
+  'traceresponse',
 ])
 
 // `statusHeader` is lower-cased by the caller, once per route.
@@ -345,8 +346,7 @@ export function buildCacheControl(opts: CacheControlOptions, privacyOverride?: '
     directives.push(`s-maxage=${Math.floor(opts.sharedMaxAge / Second)}`)
   }
 
-  // RFC 9111 §4.2.4 — a response that must be revalidated is never served stale, so the windows are not
-  // announced either: what the server-side store does not honour, a cache downstream is not told to.
+  // RFC 9111 §4.2.4 — a cache told to revalidate may not serve stale, so the header names no window beside one of these.
   const staleAllowed = !opts.mustRevalidate && !opts.proxyRevalidate && !opts.noCache
 
   if (staleAllowed && opts.staleWhileRevalidate !== undefined) {
@@ -381,22 +381,23 @@ export function durationSeconds(route: RouteDefinition, option: string, value: D
   return seconds
 }
 
-// A tag names a counter in the store, and a brace in a key would decide its slot on a Redis cluster.
-export function assertTags(
+/**
+ * What reads a route's tags off a request: `undefined` when the route has none and none are required. A list is checked
+ * here, once, and a function's answer on each request.
+ */
+export function tagsResolver(
   route: RouteDefinition,
-  tags: unknown,
+  tags: CacheTags | undefined,
   { what, required }: { what: 'caching' | 'cache invalidation'; required: boolean },
-): void {
+): ((req: IContext['req']) => readonly string[]) | undefined {
+  if (typeof tags === 'function') {
+    return req => requestTags(route, tags(req))
+  }
+
   const where = `Cannot install ${what} on "${routeMethods(route)} ${route.url}"`
 
-  if (tags === undefined) {
-    if (required) {
-      throw new ErrConfiguration(
-        errMessage(`${where}: tags must name at least one tag`).reference('@caffeinejs/http', ErrConfiguration).build(),
-      )
-    }
-
-    return
+  if (tags === undefined && !required) {
+    return undefined
   }
 
   if (!Array.isArray(tags) || (required && tags.length === 0)) {
@@ -406,14 +407,50 @@ export function assertTags(
   }
 
   for (const tag of tags) {
-    if (typeof tag !== 'string' || tag === '' || tag.includes('{') || tag.includes('}')) {
+    if (!isTag(tag)) {
       throw new ErrConfiguration(
-        errMessage(`${where}: a tag must be a non-empty string without "{" or "}", got "${String(tag)}"`)
+        errMessage(`${where}: a tag must be a non-empty string, got "${String(tag)}"`)
           .reference('@caffeinejs/http', ErrConfiguration)
           .build(),
       )
     }
   }
+
+  if (tags.length === 0) {
+    return undefined
+  }
+
+  const list: readonly string[] = Object.freeze([...tags])
+
+  return () => list
+}
+
+function isTag(tag: unknown): tag is string {
+  return typeof tag === 'string' && tag !== ''
+}
+
+// A copy of what the route's function returned, which the application may go on to change. The message leaves the
+// value out: it can come from the request.
+function requestTags(route: RouteDefinition, tags: unknown): readonly string[] {
+  // Copied before it is checked: the copy turns a hole, which `every` skips, into an `undefined` it does not.
+  const copy: unknown[] | undefined = Array.isArray(tags) ? [...tags] : undefined
+  if (copy?.every(isTag)) {
+    return copy
+  }
+
+  // An async function: its rejection would otherwise go unhandled.
+  if (tags instanceof Promise) {
+    tags.catch(() => undefined)
+  }
+
+  const problem = copy ? 'returned a tag that is not a non-empty string' : 'did not return a list'
+
+  throw new ErrConfiguration(
+    errMessage(`Cannot read the tags of "${routeMethods(route)} ${route.url}": the "tags" function ${problem}`)
+      .solutions('Return a list of non-empty strings from the "tags" function')
+      .reference('@caffeinejs/http', ErrConfiguration)
+      .build(),
+  )
 }
 
 // Routes that share a URL under different constraints share a default key too, so one would be served the

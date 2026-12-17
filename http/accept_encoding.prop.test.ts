@@ -1,7 +1,7 @@
 import { fc, it } from '@fast-check/vitest'
 import { describe, expect } from 'vitest'
 
-import { selectEncoding } from './negotiate.js'
+import { selectEncoding } from './accept_encoding.js'
 
 type Encoding = 'br' | 'gzip'
 

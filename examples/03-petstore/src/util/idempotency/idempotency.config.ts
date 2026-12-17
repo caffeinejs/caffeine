@@ -1,16 +1,10 @@
 import { Configuration, OnLifecycle, Provides, token } from '@caffeinejs/di'
-import type { IdempotencyStore } from '@caffeinejs/idempotency'
+import { IdempotencyStore } from '@caffeinejs/idempotency'
 import { PostgresIdempotencyStore, type PostgresClient } from '@caffeinejs/idempotency/store/postgres'
 import { Second } from '@caffeinejs/std/duration'
 import { Pool } from 'pg'
 
 import type { Prisma } from '../../../generated/prisma/client.js'
-
-/**
- * The key the idempotency store is bound under. `app.ts` hands it to `Idempotency(i => i.store(...))`, and a test
- * overrides it with a `MemoryIdempotencyStore`.
- */
-export const kIdempotencyStore = token<IdempotencyStore>(Symbol.for('petstore.idempotency.store'))
 
 const kIdempotencyPool = token<Pool>(Symbol.for('petstore.idempotency.pool'))
 
@@ -33,7 +27,7 @@ export class IdempotencyConfig {
     })
   }
 
-  @Provides(kIdempotencyStore, [kIdempotencyPool])
+  @Provides(IdempotencyStore, [kIdempotencyPool])
   store(pool: Pool): IdempotencyStore {
     return new PostgresIdempotencyStore(pool)
   }

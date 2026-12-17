@@ -1,8 +1,9 @@
 import { FeatureBuilder, kFeatureName, type BootstrapKit, type FeatureConfigureKit } from '@caffeinejs/application'
-import { Scopes } from '@caffeinejs/di'
+import { $i, Scopes } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { IContext } from '../../context.js'
+import type { CatchByMap } from '../routing/route.js'
 import { ErrConfiguration } from './common.js'
 import { buildCatchByMap, ErrorHandlerProvider, type ErrorHandlerRef } from './handler.js'
 import { kErrorHandlingOptions } from './keys.js'
@@ -14,14 +15,6 @@ import {
   type ProblemFormat,
   type ProblemSerializer,
 } from './serializer.js'
-
-/**
- * Where a problem's `correlation_id` comes from, such as the active trace. `undefined` or `''` leaves the member
- * out. Called on the error path, so it is synchronous.
- */
-export type CorrelationIDProvider = (ctx: IContext) => string | undefined
-
-const requestID: CorrelationIDProvider = ctx => ctx.req.id
 
 /**
  * Rewrites one entry of a validation problem before it is sent, such as to rename its code or translate its detail.
@@ -60,8 +53,6 @@ export interface GlobalErrorHandlerOptions {
    * request that names none gets.
    */
   formats?: ReadonlyMap<string, ProblemFormat>
-  /** Where `correlation_id` comes from. The request ID by default. */
-  correlationID?: CorrelationIDProvider
   /** The problem a request that fails its schema answers with, its defaults applied. */
   validation?: ValidationProblemOptions & Required<Pick<ValidationProblemOptions, 'type' | 'code' | 'maxErrors'>>
 }
@@ -94,9 +85,10 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'error-handling'
 
   readonly #handlers: ErrorHandlerRef[] = []
+  // Filled at bootstrap: the handlers are bindings, and nothing is registered while features configure.
+  readonly #catchBy: CatchByMap = new Map()
   #exposeStacktrace = false
   readonly #formats = defaultProblemFormats()
-  #correlationID = requestID
   #validation: ValidationProblemOptions = {}
 
   /**
@@ -176,20 +168,6 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Takes each problem's `correlation_id` from `provider` instead of the request ID, such as the active trace:
-   *
-   * ```ts
-   * .errorHandling(e => e.correlationID(() => trace.getActiveSpan()?.spanContext().traceId))
-   * ```
-   *
-   * `undefined` or `''` leaves the member out. A provider that throws is logged, and the problem is sent without one.
-   */
-  correlationID(provider: CorrelationIDProvider): this {
-    this.#correlationID = provider
-    return this
-  }
-
-  /**
    * Configures the problem a request that fails its schema answers with: 422 for the body, 400 for path parameters,
    * the query string and headers, each error the validator reported an entry of `errors`.
    *
@@ -224,18 +202,9 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override configure(kit: FeatureConfigureKit<C>): void {
-    // Built when the provider resolves: the handlers are bindings, and nothing is registered while features configure.
     kit.container.bind(ErrorHandlerProvider, t =>
       t
-        .toFactory(
-          ctx =>
-            new ErrorHandlerProvider(
-              buildCatchByMap(ctx.container, this.#handlers, {
-                owner: 'the application',
-                declaredBy: '"globalHandlers"',
-              }) ?? new Map(),
-            ),
-        )
+        .toSelf([$i.just(this.#catchBy)])
         .lifetime(Scopes.SINGLETON)
         .internal(),
     )
@@ -246,7 +215,6 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
         .toValue({
           exposeStacktrace: this.#exposeStacktrace,
           formats: this.#formats,
-          correlationID: this.#correlationID,
           validation: {
             ...this.#validation,
             type: this.#validation.type ?? 'about:blank',
@@ -260,6 +228,14 @@ export class ErrorHandlingBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   protected override bootstrap(kit: BootstrapKit<C>): void {
+    const catchBy = buildCatchByMap(kit.container, this.#handlers, {
+      owner: 'the application',
+      declaredBy: '"globalHandlers"',
+    })
+    for (const [errorType, handler] of catchBy ?? []) {
+      this.#catchBy.set(errorType, handler)
+    }
+
     if (this.#exposeStacktrace) {
       kit.logger.warn(
         'Error handling is sending stack traces to clients: every error body carries "stacktrace", including ' +

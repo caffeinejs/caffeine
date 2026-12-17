@@ -34,7 +34,7 @@ function alicePrincipal(): Principal {
   )
 }
 
-class InMemoryRefreshStore extends RefreshTokenStore {
+class InMemoryRefreshStore implements RefreshTokenStore {
   readonly records = new Map<string, SeriesTokenRecord>()
   create(record: SeriesTokenRecord): void {
     this.records.set(record.series, { ...record })
@@ -115,8 +115,7 @@ void [AuthController, MeController]
 
 async function buildApp() {
   const container = new CaffeineIoC()
-  const store = new InMemoryRefreshStore()
-  container.bind(RefreshTokenStore, t => t.toValue(store))
+  container.bind(RefreshTokenStore, t => t.toClass(InMemoryRefreshStore))
   const builder = createWebApplication({ adapter: adapter(), container })
   builder
     .install(
@@ -135,7 +134,7 @@ async function buildApp() {
     .use(authentication())
   const app = builder
   await app.bootstrap()
-  return { app, store }
+  return { app, store: app.container.get(RefreshTokenStore) }
 }
 
 async function postJSON(app: Awaited<ReturnType<typeof buildApp>>['app'], path: string, body?: unknown) {
@@ -146,13 +145,15 @@ async function postJSON(app: Awaited<ReturnType<typeof buildApp>>['app'], path: 
 
 describe('bearer refresh-token grant (application)', () => {
   it('login issues a pair; the access token authenticates a protected route', async () => {
-    const { app } = await buildApp()
+    const { app, store } = await buildApp()
 
     const res = await postJSON(app, '/auth/login')
     expect(res.status).toBe(200)
     const { accessToken, refreshToken } = (await res.json()) as Record<string, string>
     expect(accessToken).toBeTruthy()
     expect(refreshToken).toContain(':')
+    // Written to the class bound under RefreshTokenStore, not to a store of the service's own.
+    expect(await store.findBySeries(refreshToken.split(':')[0]!)).toMatchObject({ subject: 'alice' })
 
     const me = await app.request('/me', { headers: { authorization: `Bearer ${accessToken}` } })
     expect(me.status).toBe(200)

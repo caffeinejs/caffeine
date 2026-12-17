@@ -1,6 +1,6 @@
 import { kFeatureConfigure, kFeatureName, type Feature, type FeatureConfigureKit } from '@caffeinejs/application'
 import type { Container } from '@caffeinejs/di'
-import { Scopes } from '@caffeinejs/di'
+import { $i, Scopes } from '@caffeinejs/di'
 
 import type { IRouteGroup } from '../../routing/route.js'
 import { ErrAuthorizationRequired, ErrAuthzPolicyEmpty, ErrAuthzRequirementHandlerDuplicate } from './errors.js'
@@ -124,30 +124,33 @@ export class AuthorizationBuilder implements Feature {
 
     kit.container.bind(kAuthzHandlers, t =>
       t
-        .toFactory(ctx => {
-          const handlers = new Map<string, AuthzRequirementHandler<AuthzRequirement>>()
+        .toFunction(
+          registered => {
+            const handlers = new Map<string, AuthzRequirementHandler<AuthzRequirement>>()
 
-          for (const handler of ctx.container.getMany(AuthzRequirementHandler)) {
-            if (handlers.has(handler.kind)) {
-              throw new ErrAuthzRequirementHandlerDuplicate(handler.kind)
+            for (const handler of registered) {
+              if (handlers.has(handler.kind)) {
+                throw new ErrAuthzRequirementHandlerDuplicate(handler.kind)
+              }
+
+              handlers.set(handler.kind, handler)
             }
 
-            handlers.set(handler.kind, handler)
-          }
-
-          return handlers
-        })
+            return handlers
+          },
+          [$i.allOf(AuthzRequirementHandler)],
+        )
         .lifetime(Scopes.SINGLETON)
         .internal(),
     )
 
     kit.container.bind(kAuthzEvaluators, t =>
       t
-        .toFactory(ctx => {
-          const handlers = ctx.container.get<Map<string, AuthzRequirementHandler<AuthzRequirement>>>(kAuthzHandlers)
-
-          return new Map(this.#policies.entries().map(([name, policy]) => [name, newPolicyEvaluator(policy, handlers)]))
-        })
+        .toFunction(
+          handlers =>
+            new Map(this.#policies.entries().map(([name, policy]) => [name, newPolicyEvaluator(policy, handlers)])),
+          [kAuthzHandlers],
+        )
         .lifetime(Scopes.SINGLETON)
         .internal(),
     )

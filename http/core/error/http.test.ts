@@ -88,7 +88,7 @@ const PROBLEM_JSON = 'application/problem+json; charset=utf-8'
 const JSON_UTF8 = 'application/json; charset=utf-8'
 
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
-const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
 @Controller('/http-err')
 class HTTPErrController {

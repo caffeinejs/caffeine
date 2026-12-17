@@ -165,6 +165,16 @@ describe('error handler dispatch', () => {
   })
 })
 
+describe('global handler enrolment', () => {
+  it('refuses to start when an enrolled handler has no binding', async () => {
+    const app = createWebApplication({ adapter: adapter() }).errorHandling(e =>
+      e.globalHandlers(token<ErrorHandler<Error>>('unboundHandler')),
+    )
+
+    await expect(app.bootstrap()).rejects.toThrow(ErrConfiguration)
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Integration — per-controller @Catch methods.
 // The global NotFoundHandler / CatchAllHandler above act as the fallback layer.
@@ -780,7 +790,7 @@ describe('correlationID', () => {
   }
 
   // The ID a support request quotes is the one the server's log lines carry for that request.
-  it('is the request ID by default', async () => {
+  it('is the request ID', async () => {
     const app = createWebApplication({ adapter: adapter() })
       .server(() => ({ requestIDHeader: 'x-request-id' }))
       .mount(payments())
@@ -798,7 +808,7 @@ describe('correlationID', () => {
   // A trace ID ties the error to every span of the request, across services.
   it('comes from the provider the application sets, such as the trace in traceparent', async () => {
     const app = createWebApplication({ adapter: adapter() })
-      .errorHandling(e => e.correlationID(ctx => ctx.req.header('traceparent')?.split('-')[1]))
+      .correlationID(ctx => ctx.req.header('traceparent')?.split('-')[1] ?? 'none')
       .mount(payments())
     await app.bootstrap()
 
@@ -812,45 +822,37 @@ describe('correlationID', () => {
     await app.close()
   })
 
-  // No ID is better than an empty one a client would quote back.
-  it.each([
-    ['no value', () => undefined],
-    ['an empty one', () => ''],
-  ])('is absent when the provider returns %s', async (_label, provider) => {
+  it('is sent as the provider gave it, an empty one too', async () => {
     const app = createWebApplication({ adapter: adapter() })
-      .errorHandling(e => e.correlationID(provider))
-      .mount(payments())
-    await app.bootstrap()
-
-    const problem = (await (await app.request('/payments', { method: 'POST' })).json()) as Record<string, unknown>
-
-    expect(problem.code).toBe('ERR_HTTP_CONFLICT')
-    expect(Object.keys(problem)).not.toContain('correlation_id')
-
-    await app.close()
-  })
-
-  // The error is what the client needs; a provider failing on top of it must not cost them the answer.
-  it('is absent, and the failure logged, when the provider throws', async () => {
-    const logged: LogEntry[] = []
-    const app = createWebApplication({ adapter: adapter() })
-      .logger(b => b.use(recordTo(logged)))
-      .errorHandling(e =>
-        e.correlationID(() => {
-          throw new Error('no active span')
-        }),
-      )
+      .correlationID(() => '')
       .mount(payments())
     await app.bootstrap()
 
     const res = await app.request('/payments', { method: 'POST' })
-    const problem = (await res.json()) as Record<string, unknown>
 
-    expect(res.status).toBe(409)
-    expect(Object.keys(problem)).not.toContain('correlation_id')
-    expect(logged.filter(entry => entry.level === 50).map(entry => entry.msg)).toEqual([
-      'Cannot read the correlation ID: sending the problem without one',
-    ])
+    expect(await res.json()).toMatchObject({ code: 'ERR_HTTP_CONFLICT', correlation_id: '' })
+
+    await app.close()
+  })
+
+  // A support engineer finds the failure in the log by the ID the client quotes.
+  it('is the reqId of the line the failure is logged with', async () => {
+    const logged: LogEntry[] = []
+    let n = 0
+    const app = createWebApplication({ adapter: adapter() })
+      .logger(b => b.use(recordTo(logged)))
+      .correlationID(() => `support-${++n}`)
+      .mount(
+        new Router('/support').get('/', () => {
+          throw new Error('boom')
+        }),
+      )
+    await app.bootstrap()
+
+    const res = await app.request('/support')
+
+    expect(await res.json()).toMatchObject({ correlation_id: 'support-1' })
+    expect(logged.filter(entry => entry.level === LEVELS.error).map(entry => entry.reqId)).toEqual(['support-1'])
 
     await app.close()
   })

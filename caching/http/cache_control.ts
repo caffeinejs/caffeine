@@ -1,4 +1,6 @@
+import { token } from '@caffeinejs/di'
 import {
+  acceptsEncoding,
   appendVary,
   withholdValidators,
   type IContext,
@@ -6,7 +8,6 @@ import {
   type RouteDefinition,
   type SendPayload,
 } from '@caffeinejs/http'
-import { acceptsEncoding } from '@caffeinejs/http/compress'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 
@@ -14,7 +15,6 @@ import { cacheRouteResolver } from './_observe.js'
 import {
   applyStoredHeaders,
   assertConstraintsKeyed,
-  assertTags,
   buildCacheControl,
   defaultCacheKey,
   durationSeconds,
@@ -23,11 +23,12 @@ import {
   parseRequestCacheControl,
   pragmaNoCache,
   storedHeadersOf,
+  tagsResolver,
   type RequestCacheControl,
 } from './_util.js'
 import { Flight, type FlightTable } from './flight.js'
 import type { CacheBypassReason, CacheMissReason, CacheObserver } from './observer.js'
-import type { HTTPCacheEntry, HTTPCacheStore } from './store.js'
+import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from './store.js'
 import { withStoreSignal } from './store_signal.js'
 
 declare module '@caffeinejs/http' {
@@ -49,7 +50,32 @@ const CACHE_STALE = 'STALE'
 // RFC 5861 §4 — the responses a stale entry may stand in for.
 const SIE_STATUS = new Set([500, 502, 503, 504])
 
+// What describes a response's body, which a stale entry sent in its place must not carry over.
+const REPRESENTATION_HEADERS: readonly string[] = [
+  'content-type',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'etag',
+  'last-modified',
+  'content-digest',
+  'repr-digest',
+  'content-md5',
+]
+
 export type ETagGenerator = (payload: Uint8Array) => string | Promise<string>
+
+/**
+ * Convenience DI key for an {@link ETagGenerator}, for an application that provides one and references it by
+ * token: a `@Provides(ETagGenerator)` method of a `@Configuration` class, then
+ * `.use(HTTPCaching(b => b.etagGenerator(ETagGenerator)))`. `HTTPCaching` never binds this key itself. A
+ * per-route `@CacheControl({ etagGenerator })` still takes precedence over it.
+ */
+export const ETagGenerator = token<ETagGenerator>(Symbol.for('@caffeinejs/caching:etag_generator'))
+
+/** The tags themselves, or a function that reads them off the request. */
+export type CacheTags = string[] | ((req: IContext['req']) => readonly string[])
 
 export interface CacheControlOptions {
   /**
@@ -66,14 +92,15 @@ export interface CacheControlOptions {
    * `stale-while-revalidate`, and honoured by the server-side store too: the first request to find the entry
    * stale runs the handler, and the requests behind it are served the stale entry (`X-Cache: STALE`) until it
    * stores. Nothing without the route's lock, and never to a request whose `max-age` or `min-fresh` the entry
-   * does not meet. Off under `mustRevalidate`, `proxyRevalidate` or `noCache`.
+   * does not meet. Off under `mustRevalidate` or `proxyRevalidate`. Under `noCache` the store honours it, and the
+   * header does not announce it.
    */
   staleWhileRevalidate?: Duration
   /**
    * How long past `ttl` an entry may stand in for a `500`, `502`, `503` or `504` the handler produces. Sent as
    * `stale-if-error`, and honoured by the server-side store too: the entry goes out in the error's place, with
-   * its own status and headers, marked `X-Cache: STALE`. Off under `mustRevalidate`, `proxyRevalidate` or
-   * `noCache`.
+   * its own status and headers, marked `X-Cache: STALE`. Off under `mustRevalidate` or `proxyRevalidate`. Under
+   * `noCache` the store honours it, and the header does not announce it.
    */
   staleIfError?: Duration
   /**
@@ -81,17 +108,35 @@ export interface CacheControlOptions {
    * and stores nothing.
    */
   noStore?: boolean
+  /**
+   * Sends `no-cache`: a browser or a proxy asks again before each reuse. The server-side store does not go by it, and
+   * still answers from its own entries, past `ttl` too where the route has a stale window.
+   */
   noCache?: boolean
   mustRevalidate?: boolean
   proxyRevalidate?: boolean
   noTransform?: boolean
   /**
-   * `private` keeps the response out of the server-side store. `public` stores it even for an identified
-   * client, and even when it sets a cookie — the cookie itself is never stored. Left unset, a request that
-   * carries `Authorization`, or that an authentication scheme identified some other way, is answered as
-   * `private` and not stored, and a response that sets a cookie is not stored.
+   * What `Cache-Control` tells the caches downstream. Left unset, a request that carries `Authorization`, or that an
+   * authentication scheme identified some other way, is answered as `private`.
+   *
+   * Unless `storeIdentified` says otherwise, it also decides what the server-side store keeps: nothing under `private`,
+   * the response to any client under `public`, and, left unset, the response to a client that is not identified. A
+   * response that sets a cookie is stored only under `public`, without the cookie.
    */
   privacy?: 'private' | 'public'
+  /**
+   * Stores the response to an identified client, and serves it to every client the route lets through. Unset, it is
+   * `true` for a `public` route and `false` for any other.
+   *
+   * Set it only where the whole response is the same for every client, its headers included, those a hook adds too:
+   * anything that depends on who asks would reach someone else. The route's authentication and guards run before a
+   * stored response is served; a check inside the handler does not.
+   *
+   * With `true` and no `privacy`, `Cache-Control` says `private` to every client, so no proxy keeps the response.
+   * `false` does not change the header. A response that sets a cookie is still stored only on a `public` route.
+   */
+  storeIdentified?: boolean
   immutable?: boolean
   /**
    * The request headers the response depends on. Added to the response's `Vary`, and their values become part of
@@ -112,15 +157,27 @@ export interface CacheControlOptions {
   varyByQuery?: string[]
   /**
    * The tags the entry is stored under: what `@CacheInvalidate({ tags })`, and `HTTPCacheStore.evictByTag` from
-   * any service, reach it by. Non-empty strings without `{` or `}`; refused at start-up otherwise.
+   * any service, reach it by. Non-empty strings; a list that holds anything else is refused at start-up.
+   *
+   * A function names them from the request, such as `` req => [`product:${req.param('id')}`] ``. It runs before the
+   * request is validated and before its body is read, so a parameter is the text the client sent: give a value that has
+   * several spellings one, so `042` and `42` are one tag, and do not throw on a malformed one, which validation
+   * answers with a `400`. A function that throws, or returns anything but a list of non-empty strings, fails the
+   * request. An empty list stores the response under no tag.
+   *
+   * A tag is kept in the store, some for good: name them from a bounded set, and never from personal data or a secret.
+   *
+   * A response with tags whose versions the store did not answer before the handler ran is not stored: the read failed,
+   * or the request carried `Range`, `If-Match` or `If-Unmodified-Since`.
    */
-  tags?: string[]
+  tags?: CacheTags
   /** `false` sends no `ETag`. A handler's own `ETag` header is always kept, and used instead of a hash. */
   etag?: boolean
   /**
    * `false` lets every concurrent miss run the handler. On by default: the first miss for a key runs the handler
    * and the others wait, up to the install's `lockTimeout`, for what it stores. A route whose response streams
-   * should turn it off, since such a response settles nothing before the timeout.
+   * should turn it off: such a response is never stored, so the others wait until the handler returns the stream,
+   * and then run the handler themselves.
    */
   lock?: boolean
   /**
@@ -181,6 +238,13 @@ interface CacheRequestState {
   cached: boolean
   /** The store key the read hook derived, which the store hook writes under. */
   key: string | null
+  /** What the route's `tags` named for this request, asked once. */
+  tags: readonly string[] | undefined
+  /**
+   * The version each tag had at the first read of the store that answered: before the handler ran, so an eviction
+   * since then hides what it produced. `null` when none did.
+   */
+  versions: HTTPCacheTagVersions | null
   /**
    * The flight this request leads, so its store hook settles it — this one, never a newer flight under the same
    * key.
@@ -202,8 +266,8 @@ interface CacheRequestState {
  * and the response is not stored. `noStore` and `@CacheControl(false)` are the exceptions, and overwrite it.
  *
  * Not stored either: the response to a `HEAD`, one larger than `maxEntrySize`, one that sets a cookie unless
- * the route is `public`, a stream, and one with no body at all; the last four are reported to `observer.onSkip`.
-
+ * the route is `public`, a stream, one with no body at all, and one on a route with tags whose versions the store did
+ * not answer before the handler ran; the last five are reported to `observer.onSkip`.
  *
  * A store read is bounded by the request's own signal and by `storeTimeout`; a write is bounded by
  * `storeTimeout` alone, since the entry is for the requests that follow.
@@ -224,8 +288,8 @@ interface CacheRequestState {
  * `@CacheControl(false)` gets the store hook alone — it has nothing to serve, but it still has to emit the
  * no-cache headers.
  *
- * @throws ErrConfiguration When a duration is not one, `ttl` is below one second, a tag is not a non-empty
- *   string without a brace, or the route is constrained and nothing in its key tells it from the other routes on
+ * @throws ErrConfiguration When a duration is not one, `ttl` is below one second, a listed tag is not a non-empty
+ *   string, or the route is constrained and nothing in its key tells it from the other routes on
  *   its URL.
  */
 export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptions | false, deps: CacheDeps): void {
@@ -266,8 +330,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const sieDeclared =
     read.staleIfError === undefined ? undefined : durationSeconds(route, 'staleIfError', read.staleIfError, 0)
 
-  // RFC 9111 §4.2.4 — a response that must be revalidated is never served stale, whatever window it names.
-  const staleAllowed = !read.mustRevalidate && !read.proxyRevalidate && !read.noCache
+  // RFC 9111 §4.2.4 — a response that must be revalidated once stale is never served stale, whatever window it names.
+  // `noCache` is for the caches downstream: this store goes by `ttl` and the windows.
+  const staleAllowed = !read.mustRevalidate && !read.proxyRevalidate
   const swrSeconds = staleAllowed ? swrDeclared : undefined
   const sieSeconds = staleAllowed ? sieDeclared : undefined
 
@@ -275,22 +340,25 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   const retentionSeconds =
     ttlSeconds === undefined ? undefined : ttlSeconds + Math.max(swrSeconds ?? 0, sieSeconds ?? 0)
 
-  assertTags(route, read.tags, { what: 'caching', required: false })
+  const tagsOf = tagsResolver(route, read.tags, { what: 'caching', required: false })
   assertConstraintsKeyed(route, read)
 
-  const tags: readonly string[] | undefined = read.tags?.length ? Object.freeze([...read.tags]) : undefined
   const varyByQuery = read.varyByQuery ?? deps.varyByQuery
   const queryNames = varyByQuery === undefined ? undefined : new Set(varyByQuery)
 
-  // A route that can never store never creates a flight: followers would wait for nothing.
-  const lockable =
-    read.lock !== false &&
-    flights !== undefined &&
-    lockTimeout !== undefined &&
-    ttlSeconds !== undefined &&
-    !read.noStore
+  const storable = ttlSeconds !== undefined && !read.noStore
 
-  const policyCacheControl = buildCacheControl(read)
+  // Whether one client's response is stored for all. A route that says `public` has said so already.
+  const storeIdentified = read.storeIdentified ?? read.privacy === 'public'
+
+  // A route that can never store never creates a flight: followers would wait for nothing.
+  const lockable = read.lock !== false && flights !== undefined && lockTimeout !== undefined && storable
+
+  // A hit replays the header that was stored, so a route whose entries identified clients share says `private` to all.
+  const policyCacheControl = buildCacheControl(
+    read,
+    read.privacy === undefined && read.storeIdentified === true ? 'private' : undefined,
+  )
   const privateCacheControl = buildCacheControl(read, 'private')
   const vary = read.vary?.length ? read.vary : undefined
   const varyAny = vary?.includes('*') === true
@@ -305,7 +373,15 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   function stateOf(ctx: IContext): CacheRequestState {
     let state = states.get(ctx)
     if (state === undefined) {
-      state = { cached: false, key: null, flight: null, stale: null, restore: null }
+      state = {
+        cached: false,
+        key: null,
+        tags: undefined,
+        versions: null,
+        flight: null,
+        stale: null,
+        restore: null,
+      }
       states.set(ctx, state)
     }
     return state
@@ -314,12 +390,49 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // A key function reads the same request the handler will.
   const keyOf = (ctx: IContext): string => (read.key ? read.key(ctx.req) : defaultCacheKey(ctx.req, vary, queryNames))
 
-  // Why this request's response belongs to one client, if it does. A route that says `public` has answered the
-  // question; otherwise any proof of identity on the request makes it private — the `Authorization` header
-  // (RFC 9111 §3.5), or a principal an authentication scheme established some other way, a session cookie for one.
-  function privacyOf(ctx: IContext): 'private' | 'authorization' | 'authenticated' | undefined {
-    if (read.privacy !== undefined) {
-      return read.privacy === 'private' ? 'private' : undefined
+  // One read of the store, which also keeps the versions of the request's tags for the store hook. The first read's
+  // stay: a hook may have loaded the data before a later one. `undefined` once the request is over — the client left,
+  // or the server has answered its handler timeout: nothing to serve, nothing to report.
+  async function readStore(
+    ctx: IContext,
+    key: string,
+  ): Promise<{ entry: HTTPCacheEntry | undefined; failed: boolean } | undefined> {
+    const state = stateOf(ctx)
+    const tags = (state.tags ??= tagsOf?.(ctx.req))
+    let found: HTTPCacheRead | undefined
+
+    try {
+      found = await withStoreSignal('get', ctx.signal, storeTimeout, signal => store.get(key, { tags, signal }))
+    } catch (error) {
+      // A store that is down costs the cache, not the request.
+      if (!ctx.signal.aborted) {
+        observer?.onError?.({ route: routeOf(ctx), operation: 'get', error })
+      }
+    }
+
+    // A store that does not honour the signal may answer after the request ended — its client left, or its handler
+    // timeout answered it — and a run started for it then may have no store hook to settle it.
+    if (ctx.signal.aborted) {
+      return undefined
+    }
+
+    if (found !== undefined && tags !== undefined) {
+      state.versions ??= found.versions
+    }
+
+    return { entry: found?.entry, failed: found === undefined }
+  }
+
+  // Why the store takes no part in this request, if it does not: its response belongs to one client. Unless the route
+  // says otherwise, any proof of who the client is makes it so: the `Authorization` header (RFC 9111 §3.5), or a
+  // principal an authentication scheme established some other way, a session cookie for one.
+  function withheldOf(ctx: IContext): 'private' | 'authorization' | 'authenticated' | undefined {
+    if (storeIdentified) {
+      return undefined
+    }
+
+    if (read.privacy === 'private') {
+      return 'private'
     }
 
     if (ctx.req.header('authorization')) {
@@ -341,10 +454,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return
     }
 
-    const privacy = privacyOf(ctx)
-    if (privacy !== undefined) {
+    const withheld = withheldOf(ctx)
+    if (withheld !== undefined) {
       ctx.header(statusHeader, CACHE_BYPASS)
-      observer?.onBypass?.({ route: routeOf(ctx), reason: privacy })
+      observer?.onBypass?.({ route: routeOf(ctx), reason: withheld })
       return
     }
 
@@ -369,6 +482,14 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     if (bypass !== undefined) {
       ctx.header(statusHeader, CACHE_BYPASS)
       observer?.onBypass?.({ route: routeOf(ctx), reason: bypass })
+
+      // The handler's response refreshes the store, so the versions of its tags are read before it runs. The entry is
+      // left alone.
+      if (tagsOf !== undefined && storable && !directives.noStore && ctx.req.method !== 'HEAD' && !partial(ctx)) {
+        const key = keyOf(ctx)
+        stateOf(ctx).key = key
+        await readStore(ctx, key)
+      }
       return
     }
 
@@ -399,28 +520,12 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const key = keyOf(ctx)
     stateOf(ctx).key = key
 
-    let cached: HTTPCacheEntry | undefined
-    let readFailed = false
-    try {
-      cached = await withStoreSignal('get', ctx.signal, storeTimeout, signal => store.get(key, { tags, signal }))
-    } catch (error) {
-      // The request is over — the client left, or the server has answered its handler timeout: nothing to serve,
-      // nothing to report.
-      if (ctx.signal.aborted) {
-        return
-      }
-
-      // A store that is down costs the cache, not the request.
-      readFailed = true
-      observer?.onError?.({ route: routeOf(ctx), operation: 'get', error })
-    }
-
-    // A store that does not honour the signal may answer after the request ended — its client left, or its handler
-    // timeout answered it — and a run started for it then may have no store hook to settle it.
-    if (ctx.signal.aborted) {
+    const found = await readStore(ctx, key)
+    if (found === undefined) {
       return
     }
 
+    const { entry: cached, failed: readFailed } = found
     if (cached !== undefined) {
       if (!codingAccepted(ctx, cached)) {
         return miss(ctx, key, directives, 'unacceptable-coding', !readFailed)
@@ -443,7 +548,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           staleAllowed &&
           directives.maxStale !== undefined &&
           age - ttlSeconds! <= directives.maxStale &&
-          age <= retentionSeconds!
+          age < retentionSeconds!
         ) {
           return serve(ctx, cached, age, false, true)
         }
@@ -451,10 +556,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         // Kept for the store hook to replay over a 5xx, and served as it is to whoever arrives while the handler
         // is already running for this key.
         if (!directives.onlyIfCached) {
-          if (sieSeconds !== undefined && age <= ttlSeconds! + sieSeconds) {
+          if (sieSeconds !== undefined && age < ttlSeconds! + sieSeconds) {
             stateOf(ctx).stale = cached
           }
-          if (swrSeconds !== undefined && age <= ttlSeconds! + swrSeconds && lockable && !readFailed) {
+          if (swrSeconds !== undefined && age < ttlSeconds! + swrSeconds && lockable && !readFailed) {
             const flight = flights!.get(key)
             if (flight !== undefined) {
               return serve(ctx, cached, age, false, true)
@@ -477,7 +582,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // A store is trusted to expire its entries, not relied on to: one that hands back an entry past the route's
   // ttl has nothing fresh to offer.
   function expired(age: number): boolean {
-    return ttlSeconds !== undefined && age > ttlSeconds
+    return ttlSeconds !== undefined && age >= ttlSeconds
   }
 
   // RFC 9111 §5.2.1.1 and §5.2.1.3 — a client's max-age caps the age it accepts, and its min-fresh the freshness
@@ -547,21 +652,12 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     }
 
     if (outcome !== 'not-stored') {
-      let again: HTTPCacheEntry | undefined
-      try {
-        again = await withStoreSignal('get', ctx.signal, storeTimeout, signal => store.get(key, { tags, signal }))
-      } catch (error) {
-        if (ctx.signal.aborted) {
-          return
-        }
-
-        observer?.onError?.({ route: routeOf(ctx), operation: 'get', error })
-      }
-
-      if (ctx.signal.aborted) {
+      const reread = await readStore(ctx, key)
+      if (reread === undefined) {
         return
       }
 
+      const again = reread.entry
       if (again !== undefined && !codingAccepted(ctx, again)) {
         reason = 'unacceptable-coding'
       } else if (again !== undefined) {
@@ -575,7 +671,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           outcome === 'rescued' &&
           sieSeconds !== undefined &&
           expired(age) &&
-          age <= ttlSeconds! + sieSeconds &&
+          age < ttlSeconds! + sieSeconds &&
           requestAccepts(age, directives)
         ) {
           return serve(ctx, again, age, true, true)
@@ -677,16 +773,17 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   }
 
   // The entry goes out as it was stored: its status, its headers over the error's, its payload. `Retry-After`
-  // belonged to the error. On a HEAD the server drops the payload after this hook and keeps its length. Nothing is
-  // stored, and the leader's followers are told a stale entry was served in its place.
+  // belonged to the error, and so did what described its body. On a HEAD the server drops the payload after this hook
+  // and keeps its length. Nothing is stored, and the leader's followers are told a stale entry was served in its place.
   function replace(ctx: IContext, state: CacheRequestState, stale: HTTPCacheEntry): SendPayload {
     const replaced = ctx.statusCode
     const age = ageOf(stale)
 
     ctx.status(stale.statusCode)
     ctx.removeHeader('retry-after')
-    // The coding a plugin gave the error's body; a stored entry without one goes out as stored.
-    ctx.removeHeader('content-encoding')
+    for (const name of REPRESENTATION_HEADERS) {
+      ctx.removeHeader(name)
+    }
     applyStoredHeaders(ctx, stale.headers, 'replacement')
     ctx.header(statusHeader, CACHE_STALE).header('Age', String(age))
     state.flight?.settle('rescued')
@@ -711,10 +808,10 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     payload: SendPayload,
     handlerDecides: boolean,
   ): Promise<SendPayload | void> {
-    const isPrivate = privacyOf(ctx) !== undefined
+    const withheld = withheldOf(ctx) !== undefined
 
     if (!handlerDecides || read.noStore) {
-      const cacheControl = isPrivate ? privateCacheControl : policyCacheControl
+      const cacheControl = read.privacy === undefined && withheld ? privateCacheControl : policyCacheControl
       if (cacheControl) {
         ctx.header('Cache-Control', cacheControl)
       }
@@ -732,7 +829,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const handlerLastModified = ctx.getHeader('last-modified')
 
     // ETag and storage are independent — etag: false must not prevent caching
-    // Private responses must not be stored in the shared server-side cache
+    // A response that belongs to one client is not stored, unless the route says it is every client's
     // RFC 9111 §4.1 — Vary: * means the response must never be cached
     // RFC 9111 §5.2.1.5 — nor is the response to a request that said no-store
     // RFC 9111 §4 — nor the response to a HEAD, which shares the GET's key and may have no body to offer it
@@ -740,7 +837,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       ttlSeconds !== undefined &&
       ctx.req.method !== 'HEAD' &&
       !read.noStore &&
-      !isPrivate &&
+      !withheld &&
       !varyAny &&
       !handlerDecides &&
       !parseRequestCacheControl(ctx.req.header('cache-control')).noStore
@@ -760,6 +857,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     if (wanted && isBody) {
       // The read hook derived it unless it returned before getting that far.
       const key = state?.key ?? keyOf(ctx)
+      const versions = state?.versions ?? undefined
       const size = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.byteLength
 
       if (read.privacy !== 'public' && ctx.hasHeader('set-cookie')) {
@@ -771,6 +869,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'uncovered-vary', size })
       } else if (maxEntrySize !== undefined && size > maxEntrySize) {
         observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'entry-too-large', size })
+      } else if (tagsOf !== undefined && versions === undefined && state?.tags?.length !== 0) {
+        // An eviction while the handler ran could not be told from one before it.
+        observer?.onSkip?.({ route: routeOf(ctx), key, reason: 'unknown-tag-versions', size })
       } else {
         const lastModified = handlerLastModified ?? new Date().toUTCString()
         if (handlerLastModified === undefined) {
@@ -790,12 +891,12 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
                 storedAt: Date.now(),
                 headers: storedHeadersOf(ctx, statusHeaderName),
               },
-              { ttl: retentionSeconds! * Second, tags, signal },
+              { ttl: retentionSeconds! * Second, tags: versions, signal },
             ),
           )
 
           state?.flight?.settle('stored')
-          observer?.onStore?.({ route: routeOf(ctx), key, size, ttl: read.ttl!, tags })
+          observer?.onStore?.({ route: routeOf(ctx), key, size, ttl: read.ttl!, tags: state?.tags })
         } catch (error) {
           // Nothing was stored; the response the handler produced still goes out.
           observer?.onError?.({ route: routeOf(ctx), operation: 'put', error })
@@ -823,6 +924,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
   route.onRequest(onRequest)
   route.onSend(onSend)
+}
+
+// Whether the request asks for a part, or carries a precondition only the handler evaluates.
+function partial(ctx: IContext): boolean {
+  return ctx.req.hasHeader('range') || ctx.req.hasHeader('if-match') || ctx.req.hasHeader('if-unmodified-since')
 }
 
 // The server closes only the stream it sends. A stream the cache answers in place of would keep the file, socket

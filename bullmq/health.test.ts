@@ -1,5 +1,6 @@
 import { createApplication } from '@caffeinejs/application'
 import { HealthIndicator, HealthRegistry } from '@caffeinejs/application/health'
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { Second } from '@caffeinejs/std/duration'
 import { describe, expect, it } from 'vitest'
 
@@ -23,11 +24,11 @@ function worker({ running = true, paused = false } = {}): FakeWorker {
 /** What the readiness probe makes of an instance with these workers. */
 async function readiness(...workers: FakeWorker[]) {
   const indicator = new BullMQHealthIndicator({ startedWorkers: () => workers as never }, { label: 'bullmq' })
-  const registry = new HealthRegistry([indicator], {
-    indicatorTimeout: 10 * Second,
-    probeDeadline: 10 * Second,
-    cacheTTL: 0,
-  })
+  const registry = new HealthRegistry(
+    { get: () => [indicator] },
+    { indicatorTimeout: 10 * Second, probeDeadline: 10 * Second, cacheTTL: 0 },
+    newNoopLogger(),
+  )
   const { outcomes } = await registry.evaluate('readiness')
 
   return outcomes.map(({ name, status, data }) => ({ name, status, data }))

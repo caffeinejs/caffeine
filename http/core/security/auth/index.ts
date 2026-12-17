@@ -95,7 +95,7 @@ export {
   RefreshTokenStore,
 } from './refresh/index.js'
 export { AuthenticationSchemeProvider } from './scheme_provider.js'
-export { type SeriesTokenRecord, type SeriesTokenRotation, SeriesTokenStore } from './internal/series_token.js'
+export type { SeriesTokenRecord, SeriesTokenRotation, SeriesTokenStore } from './internal/series_token.js'
 export { AuthenticationService } from './service.js'
 export {
   AuthenticateResult,

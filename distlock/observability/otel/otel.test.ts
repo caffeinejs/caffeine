@@ -22,11 +22,10 @@ import {
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import type { Backend } from '../../backend.js'
+import type { DistLockBackend } from '../../backend.js'
 import { FaultyBackend } from '../../backend.testkit.js'
 import { MemoryLockBackend } from '../../backend/memory/index.js'
-import type { DistLock } from '../../distlock.js'
-import { kDistLock } from '../../keys.js'
+import { DistLock } from '../../distlock.js'
 import { DistributedLock } from '../../plugin.js'
 import { DIST_LOCK_CHANNELS } from '../channels.js'
 import { instrumentDistLock, type DistLockInstrumentationOptions } from './otel.js'
@@ -52,7 +51,7 @@ afterEach(async () => {
   }
 })
 
-async function newLock(backend: Backend = new MemoryLockBackend()): Promise<DistLock> {
+async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Promise<DistLock> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }), logger: false }).install(
     DistributedLock(d => d.backend(backend)),
   )
@@ -60,7 +59,7 @@ async function newLock(backend: Backend = new MemoryLockBackend()): Promise<Dist
   await app.bootstrap()
   cleanups.push(() => app.close())
 
-  return app.container.get(kDistLock)
+  return app.container.get(DistLock)
 }
 
 function instrument(options: Omit<DistLockInstrumentationOptions, 'tracerProvider' | 'meterProvider'> = {}) {

@@ -103,11 +103,11 @@ describe('Manual Binding', function () {
       expect(v).toEqual('test')
     })
 
-    it('should bind factory', async function () {
+    it('should hand a bound function the value it injects', async function () {
       const di = new CaffeineIoC()
 
       di.bind(token<string>('val'), t => t.toValue('test'))
-      di.bind(sy, t => t.toFactory(({ container }) => `factory-${container.get(token<string>('val'))}`))
+      di.bind(sy, t => t.toFunction((val: string) => `factory-${val}`, [token<string>('val')]))
       di.bind(FromFactory, t => t.toSelf([sy]))
       await di.init()
 

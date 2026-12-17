@@ -191,4 +191,29 @@ describe('named kafka instances', () => {
 
     await built.close()
   })
+
+  it('hands the producer and consumer factories the name of their instance', async ({ onTestFinished }) => {
+    const base = new KitBroker().clients()
+    const seen: string[] = []
+    const wrapped: KafkaClients = {
+      ...base,
+      createProducer: (config, instance) => {
+        seen.push(`producer:${instance}`)
+        return base.createProducer(config, instance)
+      },
+      createConsumer: (config, groupId, instance) => {
+        seen.push(`consumer:${instance}`)
+        return base.createConsumer(config, groupId, instance)
+      },
+    }
+    const app = createApplication({}).install(
+      KafkaWithClients(wrapped, 'orders', k => k.brokers('b').groupId('ni-factory')),
+    )
+    onTestFinished(() => app.close())
+    await app.run()
+
+    await app.container.get<KafkaTemplate>(kafkaTemplate('orders')).send('ni-factory', 'x')
+
+    expect(new Set(seen)).toEqual(new Set(['consumer:orders', 'producer:orders']))
+  })
 })

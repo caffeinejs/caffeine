@@ -6,7 +6,7 @@ import {
   kFeatureName,
 } from '@caffeinejs/application'
 import { HealthIndicator } from '@caffeinejs/application/health'
-import { type Logger, logToken, newNoopLogger } from '@caffeinejs/application/logger'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
 import { type Ctor, type InjectionToken, isValidKey, type NamedToken, reflect, Scopes, token } from '@caffeinejs/di'
 import { type Duration, formatDuration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -289,7 +289,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     // rather than the one it started with.
     container.bind(kLog, t =>
       (logger === undefined
-        ? t.toFunction(app => app.child({ name: label }), [logToken()])
+        ? t.toFunction(app => app.child({ name: label }), [Logger])
         : t.toValue(logger || newNoopLogger())
       ).lifetime(Scopes.SINGLETON),
     )

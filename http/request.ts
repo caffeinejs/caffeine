@@ -28,8 +28,9 @@ export interface IRequest<
   get raw(): Request
 
   /**
-   * The ID the server gave this request, the one its log lines carry: the value of the request header the server was
-   * told to read it from (`requestIDHeader`), else one the server generates.
+   * The request's correlation ID, the one its problems and the framework's log lines about it carry: the non-empty
+   * value of the request header the server was told to read it from (`requestIDHeader`), else what the application's
+   * correlation ID provider gives, a random UUID by default. Kept once given.
    */
   get id(): string
 

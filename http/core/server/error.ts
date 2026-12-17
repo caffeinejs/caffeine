@@ -36,14 +36,13 @@ export function answerError(shared: ServerShared, ctx: Context, store: RouteStor
   try {
     handled = scoped(ctx, store, err)
   } catch (failure) {
-    return globalStage(shared, ctx, asError(failure))
+    return scopedFailed(shared, ctx, failure)
   }
 
-  // A scoped handler that threw hands its own error to the global handlers.
   if (isThenable(handled)) {
     return Promise.resolve(handled).then(
       done => (done ? undefined : globalStage(shared, ctx, err)),
-      (failure: unknown) => globalStage(shared, ctx, asError(failure)),
+      (failure: unknown) => scopedFailed(shared, ctx, failure),
     )
   }
 
@@ -175,6 +174,15 @@ export function sendProblem(shared: ServerShared, ctx: Context, problem: Problem
   ctx.body(body)
 }
 
+// A scoped handler that threw hands its own error to the global handlers, and nothing of the answer it began.
+function scopedFailed(shared: ServerShared, ctx: Context, failure: unknown): void | Promise<void> {
+  const err = asError(failure)
+  if (!ctx.sent) {
+    ctx.startError(err)
+  }
+  return globalStage(shared, ctx, err)
+}
+
 // The global handlers, with the default problem for whatever they throw.
 function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Promise<void> {
   const fallBack = (failure: unknown): void => {
@@ -185,6 +193,7 @@ function globalStage(shared: ServerShared, ctx: Context, err: Error): void | Pro
     )
 
     if (!ctx.sent) {
+      ctx.startError(thrown)
       defaultProblem(shared, ctx, thrown)
     }
   }

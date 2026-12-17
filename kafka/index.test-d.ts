@@ -1,5 +1,5 @@
 import type { InferConfig } from '@caffeinejs/application/config'
-import { stringSerializer } from '@platformatic/kafka'
+import { ConfluentSchemaRegistry, stringSerializer } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
@@ -66,6 +66,12 @@ expectTypeOf<kafka.KafkaMessage['headers']>().toEqualTypeOf<Map<string, Buffer |
 const headerSerializer: kafka.KafkaSerializers = { headerValue: stringSerializer }
 void headerSerializer
 
+// The registry is the library's own object: the builder takes it as it is made, and no settings for one.
+kafka.Kafka(k => k.schemaRegistry(new ConfluentSchemaRegistry({ url: 'http://localhost:8081' })))
+
+// @ts-expect-error — settings are not a registry.
+kafka.Kafka(k => k.schemaRegistry({ url: 'http://localhost:8081' }))
+
 // What a configuration block carries is also what k.tls() takes.
 expectTypeOf<kafka.KafkaTLSConfig>().toExtend<kafka.KafkaTLSOptions>()
 
@@ -90,7 +96,7 @@ expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaHandleContext['wrap']>().toEqualTypeOf<(runner: kafka.KafkaDeliveryRunner) => void>()
 expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
-expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'setHeader'>()
+expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
 expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
 expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
 expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()
@@ -106,6 +112,20 @@ void kafka.traced
 // @ts-expect-error — nor is the error view the log lines use.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.errorView
+
+// @ts-expect-error — nor is the tag the package puts on its clients.
+// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
+void kafka.KafkaClientOwner
+
+// The builder's wrap hands the delivery to a wrapper that runs it at once.
+expectTypeOf<Parameters<kafka.KafkaBuilder['wrap']>[0]>().toEqualTypeOf<
+  <T>(event: kafka.KafkaRecordEvent, fn: () => T) => T
+>()
+
+declare const builder: kafka.KafkaBuilder
+
+// @ts-expect-error — a wrapper cannot await before the delivery.
+builder.wrap(async (_event, fn) => fn())
 
 // The health options and the status they drive.
 expectTypeOf<keyof kafka.KafkaHealthOptions>().toEqualTypeOf<'disconnectGrace'>()

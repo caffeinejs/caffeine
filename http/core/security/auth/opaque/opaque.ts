@@ -53,9 +53,12 @@ export class OpaqueTokenAuthenticationHandler extends BaseAuthenticationHandler<
       return AuthenticateResult.none()
     }
 
+    // Outside the `try`: a store that cannot be resolved is a wiring error, not a refused token.
+    const store = this.#store.get()
+
     let failure: Error
     try {
-      const principal = await this.#store.get().validate(token, ctx)
+      const principal = await store.validate(token, ctx)
       if (principal) {
         return AuthenticateResult.success(new AuthenticationTicket(principal, this.#name))
       }

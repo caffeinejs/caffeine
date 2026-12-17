@@ -5,7 +5,7 @@ sidebar_label: Refresher
 # Refresher
 
 ```ts
-import type { Refresher } from '@caffeinejs/di'
+import { Refresher } from '@caffeinejs/di'
 ```
 
 ---
@@ -18,7 +18,8 @@ interface Refresher {
 }
 ```
 
-Accessed via `container.refresher`. Controls `REFRESH`-scoped bindings —
+Accessed via `container.refresher`, or injected with `@Injectable([Refresher])`: the
+interface and its injection key share one name. Controls `REFRESH`-scoped bindings —
 singletons that can be discarded and recreated on demand.
 
 After `refresh()` resolves, the next `container.get()` call for any

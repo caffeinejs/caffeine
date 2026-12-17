@@ -8,6 +8,7 @@ import { cors } from './core/cors/cors.js'
 import type { FetchAdapter } from './core/server/hosting.js'
 import {
   Authentication,
+  CorrelationIDProvider,
   ErrWaitUntilClosed,
   Router,
   type HTTPPlugin,
@@ -162,3 +163,29 @@ typed.use(() => new Stamp())
 typed.use('/public', probed)
 // @ts-expect-error A plugin takes no hook point
 typed.use(probed, { hook: 'onBeforeHandler' })
+
+class Fixed extends CorrelationIDProvider {
+  get(): string {
+    return 'x'
+  }
+}
+class Loose {
+  get(): string {
+    return 'x'
+  }
+}
+
+app.correlationID(ctx => {
+  expectTypeOf(ctx).toEqualTypeOf<IContext>()
+  return ctx.req.id
+})
+app.correlationID(new Fixed())
+app.correlationID(Fixed)
+app.correlationID(CorrelationIDProvider)
+app.correlationID(token<CorrelationIDProvider>('x'))
+// @ts-expect-error A provider gives a string
+app.correlationID(() => 1)
+// @ts-expect-error A class that does not extend CorrelationIDProvider is not a key
+app.correlationID(Loose)
+// @ts-expect-error An object that does not extend CorrelationIDProvider is not a provider
+app.correlationID(new Loose())

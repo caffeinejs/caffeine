@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { CaffeineIoC } from './container.js'
 import { bindContextStorageFactory, contextKey, ContextStorage, ExecutionContext } from './context.js'
@@ -116,5 +116,16 @@ describe('bindContextStorageFactory', () => {
     expect(before.has(ContextStorage)).toBe(false)
     expect(a.get(ContextStorage)).toBeInstanceOf(AsyncLocalStorage)
     expect(a.get(ContextStorage)).not.toBe(b.get(ContextStorage))
+  })
+})
+
+describe('ContextStorage', () => {
+  // A package that loads its own copy of this one still injects the binding the container made.
+  it('is one token across loaded copies of the package', async () => {
+    vi.resetModules()
+    const copy = await import('./context.js')
+
+    expect(copy.ExecutionContext).not.toBe(ExecutionContext)
+    expect(copy.ContextStorage).toBe(ContextStorage)
   })
 })

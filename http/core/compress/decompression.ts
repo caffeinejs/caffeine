@@ -1,5 +1,6 @@
 import type { ByteSize } from '@caffeinejs/std/bytes'
 
+import { normalize } from '../../accept_encoding.js'
 import type { IContext } from '../../context.js'
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import { ErrHTTPUnsupportedMediaType } from '../error/http.js'
@@ -8,7 +9,6 @@ import { kDecodeBody, type BodyDecoder, type Context } from '../server/context.j
 import { isOptions } from '../server/settings.js'
 import { decompressBytes, decompressStream } from './_codec.js'
 import { CODINGS, codingsOf, kBuild, overlay, refusal, type ContentCoding } from './compress.js'
-import { normalize } from './negotiate.js'
 
 /** One `decompression()`'s settings. */
 export interface DecompressionConfig {

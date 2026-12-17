@@ -94,10 +94,12 @@ ended — a destroyed scope never resolves again.
 ## Context storage
 
 ```ts
-abstract class ContextStorage {
-  abstract run<R>(context: ExecutionContext, fn: () => R): R
-  abstract getStore(): ExecutionContext | undefined
+interface ContextStorage {
+  run<R>(context: ExecutionContext, fn: () => R): R
+  getStore(): ExecutionContext | undefined
 }
+
+const ContextStorage: symbol & TokenBrand<ContextStorage> // its injection key
 
 type ContextStorageFactory = () => ContextStorage
 
@@ -108,8 +110,7 @@ container.bindContextStorage(storage: ContextStorage): this
 One storage per container, which the request scope and the framework keep
 their slots in. It has the shape of Node.js
 [`AsyncLocalStorage`](https://nodejs.org/api/async_context.html#class-asynclocalstorage),
-which satisfies it without extending it, so `instanceof ContextStorage` is
-`false` for it.
+which satisfies it as it is.
 
 A container takes its storage from the registered factory once, when it is
 constructed. Under Node, `@caffeinejs/di` registers a factory that makes an

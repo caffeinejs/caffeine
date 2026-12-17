@@ -68,6 +68,7 @@ interface BuildOptions {
   container?: CaffeineIoC
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const TRACEPARENT = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
 
 describe('o11y()', () => {
@@ -1493,7 +1494,7 @@ describe('o11y()', () => {
 
   it('records an unmatched request once, with one trace id, under two server registrations', async () => {
     const booted = build({
-      customize: a => a.errorHandling(e => e.correlationID(traceCorrelationID)).use(o11y()) as TestApp,
+      customize: a => a.correlationID(traceCorrelationID).use(o11y()) as TestApp,
       routers: [pets()],
     })
     await booted.bootstrap()
@@ -1512,9 +1513,7 @@ describe('o11y()', () => {
   it("puts the trace id in a problem's correlation_id", async () => {
     const booted = build({
       customize: a =>
-        a
-          .errorHandling(e => e.correlationID(traceCorrelationID))
-          .server(() => ({ requestIDHeader: 'x-request-id' })) as TestApp,
+        a.correlationID(traceCorrelationID).server(() => ({ requestIDHeader: 'x-request-id' })) as TestApp,
       routers: [
         new Router('/x').get('/', () => {
           throw new Error('boom')
@@ -1534,6 +1533,116 @@ describe('o11y()', () => {
 
     expect(traced.correlation_id).toBe(span?.spanContext().traceId)
     expect(untraced.correlation_id).toBe('r-1')
+  })
+
+  it("gives the trace id to a hook that reads the ID before the request's frame opens", async () => {
+    let seen: string | undefined
+    const booted = build({
+      // `build` uses its own `o11y()` after `customize`: the hook follows this one, so the trace exists as it reads.
+      customize: a =>
+        a
+          .correlationID(traceCorrelationID)
+          .use(o11y())
+          .onContext(ctx => {
+            seen = ctx.req.id
+          }) as TestApp,
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new Error('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const problem = (await (await booted.request('/x')).json()) as { correlation_id?: string }
+    const [span] = await h.spans(1)
+
+    expect(seen).toBe(span!.spanContext().traceId)
+    expect(problem.correlation_id).toBe(span!.spanContext().traceId)
+  })
+
+  it('keeps the random UUID a hook ahead of o11y() read before the trace existed', async () => {
+    let seen: string | undefined
+    const booted = build({
+      customize: a =>
+        a.correlationID(traceCorrelationID).onContext(ctx => {
+          seen = ctx.req.id
+        }) as TestApp,
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new Error('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x')
+    const problem = (await res.json()) as { correlation_id?: string }
+
+    expect(res.headers.has('traceresponse')).toBe(true)
+    expect(seen).toMatch(UUID)
+    expect(problem.correlation_id).toBe(seen)
+  })
+
+  it('gives a request with no trace a random UUID', async () => {
+    const booted = build({
+      customize: a => a.correlationID(traceCorrelationID) as TestApp,
+      routers: [
+        new Router('/off').config({ telemetry: false }).get('/', () => {
+          throw new Error('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/off')
+    const problem = (await res.json()) as { correlation_id?: string }
+
+    expect(problem.correlation_id).toMatch(UUID)
+    expect(res.headers.has('traceresponse')).toBe(false)
+  })
+
+  // `o11y()` keeps a context with no span for such a request; the span the application starts is in the active one.
+  it('gives the trace id of a span the handler started on a route that records nothing', async () => {
+    let seen: string | undefined
+    let started: string | undefined
+    const booted = build({
+      customize: a => a.correlationID(traceCorrelationID) as TestApp,
+      routers: [
+        new Router('/off').config({ telemetry: false }).get('/', ctx =>
+          h.tracerProvider.getTracer('app').startActiveSpan('work', span => {
+            started = span.spanContext().traceId
+            seen = ctx.req.id
+            span.end()
+            return 'ok'
+          }),
+        ),
+      ],
+    })
+    await booted.bootstrap()
+
+    await booted.request('/off')
+
+    expect(started).toMatch(/^[0-9a-f]{32}$/)
+    expect(seen).toBe(started)
+  })
+
+  it('prefers the requestIDHeader value a traced request carries', async () => {
+    const booted = build({
+      customize: a =>
+        a.correlationID(traceCorrelationID).server(() => ({ requestIDHeader: 'x-request-id' })) as TestApp,
+      routers: [
+        new Router('/x').get('/', () => {
+          throw new Error('boom')
+        }),
+      ],
+    })
+    await booted.bootstrap()
+
+    const res = await booted.request('/x', { headers: { 'x-request-id': 'r-2', traceparent: TRACEPARENT } })
+
+    expect(res.headers.get('traceresponse')?.split('-')[1]).toBe(TRACEPARENT.split('-')[1])
+    expect(((await res.json()) as { correlation_id?: string }).correlation_id).toBe('r-2')
   })
 
   // A service that preloads its SDK, such as with `node --import`, has its own context manager before the application boots.

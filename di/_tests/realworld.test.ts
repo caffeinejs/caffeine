@@ -12,7 +12,6 @@ import { Primary } from '../decorators/primary.js'
 import { Provides } from '../decorators/provides.js'
 import { UseFactory } from '../decorators/use_factory.js'
 import { $i } from '../injection.js'
-import { valueFactory } from '../internal/core/factory/value.js'
 import { token } from '../key.js'
 import { always, never } from './_conditional.js'
 
@@ -40,7 +39,7 @@ describe('Real World', function () {
   class User {}
 
   @Injectable()
-  @UseFactory(valueFactory(new GenericRepository(() => Product)))
+  @UseFactory(() => new GenericRepository(() => Product))
   class Product {}
 
   abstract class EventSender {

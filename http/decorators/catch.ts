@@ -4,7 +4,11 @@ import { errMessage } from '@caffeinejs/std/err'
 import { CatchMetadata, kErrorHandler } from '../core/error/index.js'
 import { configureControllerErrorHandler } from './registrar/registrar.js'
 
-type CatchDecorator = (target: unknown, context: ClassDecoratorContext | ClassMethodDecoratorContext) => void
+/** Without dependencies: a handler class whose constructor needs none, or a controller method. */
+type CatchDecorator = {
+  (target: Ctor<unknown, []>, context: ClassDecoratorContext): void
+  (target: Function, context: ClassMethodDecoratorContext): void
+}
 
 /** Dependencies apply to a handler class only — a `@Catch` method takes error types and nothing else. */
 type CatchClassDecorator<A extends unknown[]> = (target: Ctor<unknown, A>, context: ClassDecoratorContext) => void

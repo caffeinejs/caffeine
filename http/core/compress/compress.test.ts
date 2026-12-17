@@ -10,7 +10,7 @@ import { adapter } from '../../platform/adapter.testkit.js'
 import { on } from '../../platform/runtime.testkit.js'
 import { ErrConfiguration } from '../error/common.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { compression, type CompressionBuilder, type ContentCoding } from './compress.js'
+import { compression, isCompressible, type CompressionBuilder, type ContentCoding } from './compress.js'
 import { DECODE, decodeAs, send } from './compress.testkit.js'
 
 // Any router, as `mount` takes them: the route types each carries are not under test here.
@@ -664,5 +664,30 @@ describe('compression() under adapter()', () => {
     expect(res.headers['content-encoding']).toBe('gzip')
     expect(res.headers['transfer-encoding']).toBe('chunked')
     expect(gunzipSync(res.body).toString()).toBe('one two three')
+  })
+})
+
+describe('isCompressible', () => {
+  it.each([
+    'text/html; charset=utf-8',
+    'text/plain',
+    'application/json',
+    'application/json; charset=utf-8',
+    'application/problem+json',
+    'image/svg+xml',
+    'application/javascript',
+    'application/xml',
+  ])('compresses %s', type => {
+    expect(isCompressible(type)).toBe(true)
+  })
+
+  it.each([
+    'text/event-stream',
+    'TEXT/EVENT-STREAM; charset=utf-8',
+    'application/octet-stream',
+    'image/png',
+    'video/mp4',
+  ])('leaves %s alone', type => {
+    expect(isCompressible(type)).toBe(false)
   })
 })

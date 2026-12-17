@@ -43,7 +43,7 @@ function warnTo(logged: Array<Record<string, unknown>>): Logger {
 }
 
 // What the framework adds to every problem it sends. The values are pinned where they are what a test is about.
-const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
 
 /**
  * The `csrf()` plugin on a server: what it refuses, what it lets through, and what leaves a route out of it.

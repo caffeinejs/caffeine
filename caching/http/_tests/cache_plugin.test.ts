@@ -63,8 +63,8 @@ describe('cache plugin wiring', () => {
 
     expect(owners.headers.get('x-cache')).toBe('MISS')
     expect(await owners.json()).toEqual({ name: 'owners' })
-    expect((await stores.pets.get('data'))?.payload).toBe('{"name":"pets"}')
-    expect((await stores.owners.get('data'))?.payload).toBe('{"name":"owners"}')
+    expect((await stores.pets.get('data')).entry?.payload).toBe('{"name":"pets"}')
+    expect((await stores.owners.get('data')).entry?.payload).toBe('{"name":"owners"}')
   })
 
   // An install covers its own group: a sibling that declares caching and installed nothing is served uncached.

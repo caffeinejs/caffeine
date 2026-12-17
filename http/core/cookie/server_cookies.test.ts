@@ -188,7 +188,7 @@ describe('queue and flush', () => {
   it('drops the batch and rejects when signing fails', async () => {
     const boom = new Error('boom')
 
-    class Failing extends CookieSigner {
+    class Failing implements CookieSigner {
       sign(): Promise<string> {
         return Promise.reject(boom)
       }

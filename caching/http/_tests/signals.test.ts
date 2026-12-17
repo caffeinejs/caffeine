@@ -17,6 +17,7 @@ import {
   type HTTPCacheEntry,
   type HTTPCacheGetOptions,
   type HTTPCachePutOptions,
+  type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
 import { WatchedStore, turn, whenAborted } from './_latch.js'
@@ -27,7 +28,7 @@ class RecordingStore implements HTTPCacheStore {
   readonly calls: { verb: 'get' | 'put' | 'evict'; signal: AbortSignal | undefined }[] = []
   hang = false
 
-  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     this.calls.push({ verb: 'get', signal: options?.signal })
     return this.hang ? this.#untilAborted(options) : this.inner.get(key, options)
   }
@@ -79,6 +80,11 @@ describe('the signal a store call carries', () => {
         handled.n++
         return { ok: true }
       })
+    // Untagged: a response with tags is stored only once the read has answered their versions.
+    router
+      .get('/plain')
+      .config({ cache: { ttl: 60 * Second } })
+      .handler(() => ({ ok: true }))
     router
       .post('/data')
       .config({ cacheInvalidate: { tags: ['data'] } })
@@ -134,7 +140,7 @@ describe('the signal a store call carries', () => {
     const { app, errors } = await start(watched, { storeTimeout: 20 * Millisecond })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
-    const pending = app.request('/data')
+    const pending = app.request('/plain')
     await watched.reads.reached(1)
     await vi.advanceTimersByTimeAsync(19)
     expect(store.signalOf('get')?.aborted).toBe(false)
@@ -171,7 +177,7 @@ describe('the signal a store call carries', () => {
     }
     const { app, errors } = await start(store, { storeTimeout: 60 * Second })
 
-    const read = await app.request('/data')
+    const read = await app.request('/plain')
     const mutation = await app.request('/data', { method: 'POST' })
 
     expect(read.status).toBe(200)
@@ -232,8 +238,8 @@ describe('the signal a store call carries', () => {
     expect(store.signalOf('get')?.aborted).toBe(false)
 
     socket.destroy()
-    // The request goes on after its client left: the handler runs and the store hook writes. That write
-    // gets no signal, so a store that hangs on it would hold the shutdown.
+    // The request goes on after its client left: the handler runs, but no write follows, the read having left the
+    // versions of its tags unknown. The store stops hanging, so that nothing holds the shutdown.
     store.hang = false
     await whenAborted(store.signalOf('get')!)
 

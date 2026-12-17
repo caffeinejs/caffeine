@@ -1,3 +1,5 @@
+import { token } from '@caffeinejs/di'
+
 /** The severity levels every {@link Logger} understands, in ascending order of importance. */
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal' | 'silent'
 
@@ -51,7 +53,7 @@ export interface LogFn {
 }
 
 /** A level's name-to-number and number-to-name mapping — Pino's own `LevelMapping` shape. */
-export interface LevelMapping<TLevel extends string = EmitLevel> {
+export interface LevelMapping<TLevel extends string = string> {
   values: Record<TLevel, number>
   labels: Record<number, TLevel>
 }
@@ -65,7 +67,7 @@ export interface LevelMapping<TLevel extends string = EmitLevel> {
  * own; {@link LOG_LEVELS} names the seven every implementation here supports. `TLevel` and `TBindings` type
  * {@link levels} and {@link bindings} for an implementation that knows more specifically what it carries.
  */
-export interface Logger<TLevel extends string = EmitLevel, TBindings extends Bindings = Bindings> {
+export interface Logger<TLevel extends string = string, TBindings extends Bindings = Bindings> {
   level: string
   /** The levels this instance understands, by name and by number. */
   readonly levels: LevelMapping<TLevel>
@@ -86,6 +88,22 @@ export interface Logger<TLevel extends string = EmitLevel, TBindings extends Bin
   /** Writes out whatever the implementation has buffered. A synchronous implementation does nothing. */
   flush(cb?: (err?: Error) => void): void
 }
+
+/**
+ * The injection key of the application's logger, under the same name as its type.
+ *
+ * ```ts
+ * @Injectable([Logger])
+ * class CatalogService {
+ *   constructor(private readonly log: Logger) {}
+ * }
+ * ```
+ *
+ * Always resolves once the container has initialized: `Application` binds the logger `.logger(...)` or
+ * `ApplicationOptions.logger` configured, else a bare `ConsoleLogger`, during `bootstrap()`. Binding it yourself
+ * fails with `ErrDuplicateBinding`.
+ */
+export const Logger = token<Logger>(Symbol.for('@caffeinejs/application:logger'))
 
 /** The numeric severity of each {@link LogLevel}, matching Pino's. */
 export const LOG_LEVELS: Readonly<Record<LogLevel, number>> = Object.freeze({

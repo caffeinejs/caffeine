@@ -19,7 +19,8 @@ import {
   type ServerCookies,
 } from '../cookie/server_cookies.js'
 import type { CookieSecret, CookieUnsignResult } from '../cookie/signer.js'
-import type { ProblemEncoder } from '../error/encode.js'
+import type { CorrelationIDProvider } from '../correlation/correlation.js'
+import { errorStatus, type ProblemEncoder } from '../error/encode.js'
 import type { GlobalErrorHandlerOptions } from '../error/error.js'
 import type { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPBadRequest } from '../error/http.js'
@@ -72,6 +73,7 @@ export interface ServerShared extends Pick<
   ResolvedServerSettings,
   'application' | 'trustProxy' | 'requestIDHeader' | 'bodyLimit'
 > {
+  readonly correlationID: CorrelationIDProvider
   readonly store: ConfigStore<unknown>
   readonly logger: Logger
   /**
@@ -175,7 +177,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   readonly #platform: ServerPlatform<unknown, ContextPlatform, unknown>
   readonly #native: unknown
   readonly #extra: unknown
-  readonly #id: number
   readonly #method: string
   readonly #url: string
   readonly #path: string
@@ -227,7 +228,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     platform: ServerPlatform<unknown, ContextPlatform, unknown>,
     native: unknown,
     extra: unknown,
-    id: number,
     method: string,
     url: string,
     path: string,
@@ -242,7 +242,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
     this.#platform = platform
     this.#native = native
     this.#extra = extra
-    this.#id = id
     this.#method = method
     this.#url = url
     this.#path = path
@@ -259,7 +258,6 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
       this.#shared,
       this.#platform,
       this.#native,
-      this.#id,
       this.#method,
       this.#url,
       this.#path,
@@ -754,17 +752,20 @@ export class Context implements IContext<Record<never, never>, Record<never, nev
   }
 
   /**
-   * Takes the answer back, so the request can be answered again: what a failed `onSend` is answered over. What
-   * described the answer it replaces goes with it, its status included: `status` stands again, as when a hook or the
-   * handler throws. The first pass is over. The rest of the head, `Vary` and CORS among it, stays.
+   * Starts the answer to `err`, in place of whatever came before it. An answer already made is forgotten. What described
+   * it goes too: the headers of its body, and a status that would hide the error, one that sends no body or redirects.
+   * The rest of the head, `Vary` and CORS among it, stays.
    */
-  reopen(status: number): void {
-    this.#expired = true
-    this.#status = status
+  startError(err: Error): void {
     this.#payload = undefined
     this.#answered = false
     for (const name of REPRESENTATION_HEADERS) {
       delete this.#headers[name]
+    }
+
+    const status = this.#status
+    if (status === 204 || status === 205 || (status >= 300 && status < 400)) {
+      this.#status = errorStatus(err)
     }
   }
 
@@ -1002,7 +1003,6 @@ export class ContextRequest implements IRequest<
   readonly #shared: ServerShared
   readonly #platform: ServerPlatform<unknown, ContextPlatform, unknown>
   readonly #native: unknown
-  readonly #id: number
   readonly #method: string
   readonly #url: string
   readonly #path: string
@@ -1041,7 +1041,6 @@ export class ContextRequest implements IRequest<
     shared: ServerShared,
     platform: ServerPlatform<unknown, ContextPlatform, unknown>,
     native: unknown,
-    id: number,
     method: string,
     url: string,
     path: string,
@@ -1055,7 +1054,6 @@ export class ContextRequest implements IRequest<
     this.#shared = shared
     this.#platform = platform
     this.#native = native
-    this.#id = id
     this.#method = method
     this.#url = url
     this.#path = path
@@ -1158,14 +1156,16 @@ export class ContextRequest implements IRequest<
     }
   }
 
-  /** The value of the server's `requestIDHeader` when the request carries one, else `req-` and a base 36 number. */
+  /**
+   * The value of the server's `requestIDHeader` when the request carries a non-empty one, else what the application's
+   * correlation ID provider gives.
+   */
   get id(): string {
     if (this.#requestID === undefined) {
       const name = this.#shared.requestIDHeader
       const given = name === undefined ? undefined : this.#platform.header(this.#native, name)
 
-      // The default form, when no header names one.
-      this.#requestID = given === undefined || given === '' ? `req-${this.#id.toString(36)}` : given
+      this.#requestID = given === undefined || given === '' ? this.#shared.correlationID.get(this.#ctx) : given
     }
 
     return this.#requestID

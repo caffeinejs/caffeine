@@ -1,6 +1,6 @@
 import { channel, tracingChannel, type TracingChannel } from 'node:diagnostics_channel'
 
-import type { KafkaHeaderValue, KafkaMessage } from '../config.js'
+import type { KafkaHeaderValue, KafkaMessage, KafkaOutboundMessage } from '../config.js'
 import { ErrKafkaNackExhausted, ErrKafkaSend, ErrKafkaStreamEnded } from '../errors.js'
 
 /**
@@ -20,6 +20,21 @@ export const KAFKA_CHANNELS = {
   failure: 'caffeinejs:kafka:failure',
   lag: 'caffeinejs:kafka:lag',
 } as const
+
+/**
+ * What each `@platformatic/kafka` client of an instance carries as its `context` option. The library hands it back on
+ * its `plt:kafka` diagnostics events, as `client.context` and `connection.context`.
+ */
+export class KafkaClientOwner {
+  readonly instance: string
+  /** The Kafka consumer group of a consumer. A producer and an admin client have none. */
+  readonly groupId: string | undefined
+
+  constructor(instance: string, groupId?: string) {
+    this.instance = instance
+    this.groupId = groupId
+  }
+}
 
 export interface KafkaRecordEvent {
   readonly instance: string
@@ -67,9 +82,15 @@ export interface KafkaHandleContext extends KafkaRecordEvent {
   readonly error?: unknown
 }
 
-/** One record of a send: its topic and a way to add a header. It gives no access to the key, value or headers. */
+/** One record of a send: its topic, the record as given, and a way to add a header. */
 export interface KafkaSendRecord {
   readonly topic: string
+  /**
+   * The record as given to the send, before serialization. Read it, never change it. Not enumerable, so a logger that
+   * prints the payload leaves the key and value out. A record the engine forwards to a retry or dead-letter topic has
+   * the key and value it read, as bytes when it kept them.
+   */
+  readonly message: Readonly<Omit<KafkaOutboundMessage, 'key'>> & { readonly key?: string | Buffer | null }
   /** Sets one header on the record sent, as a trace propagator does; a header already there is replaced. Bytes are copied. */
   setHeader(name: string, value: KafkaHeaderValue): void
 }

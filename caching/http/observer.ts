@@ -1,3 +1,4 @@
+import type { TokenBrand } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
@@ -11,17 +12,20 @@ export interface CacheRoute {
   readonly handler?: string
 }
 
-/** Why a request on a cached route did not consult the cache. */
+/** Why a request on a cached route was not answered from the cache, whatever the cache holds. */
 export type CacheBypassReason =
   /** The request method is not one of the route's cacheable `methods`. */
   | 'method'
   /** The route declared `@CacheControl(false)`. */
   | 'disabled'
-  /** The route declared `privacy: 'private'`. */
+  /** The route declared `privacy: 'private'`, and not `storeIdentified`. */
   | 'private'
-  /** The request carried `Authorization` and the route did not declare itself public. */
+  /** The request carried `Authorization` and the route does not store identified clients' responses. */
   | 'authorization'
-  /** The request was authenticated by other means, a session cookie for one, and the route did not declare itself public. */
+  /**
+   * The request was authenticated by other means, a session cookie for one, and the route does not store identified
+   * clients' responses.
+   */
   | 'authenticated'
   /** The route varies on `*`, which no stored response can match. */
   | 'vary-any'
@@ -65,6 +69,8 @@ export type CacheSkipReason =
   | 'stream'
   /** The response has no body: nothing to hash, nothing to replay. */
   | 'empty'
+  /** The route has tags, and the store did not answer their versions before the handler ran. */
+  | 'unknown-tag-versions'
 
 export interface CacheBypassEvent {
   readonly route: CacheRoute
@@ -109,15 +115,19 @@ export interface CacheStaleIfErrorEvent {
   readonly replaced: number
 }
 
+/**
+ * A response handed to the store, which did not reject it. One of its tags may have changed since the request began: the
+ * store may then have left the entry out, or hides it.
+ */
 export interface CacheStoreEvent {
   readonly route: CacheRoute
   /** The store key; see {@link CacheMissEvent.key}. */
   readonly key: string
-  /** The size of the stored payload, headers excluded. */
+  /** The size of the payload, headers excluded. */
   readonly size: ByteSize
   /** The route's `ttl`. */
   readonly ttl: Duration
-  /** The tags the entry was stored under, when the route declares any. */
+  /** The tags the response was stored under, when the route declares any. */
   readonly tags?: readonly string[]
 }
 
@@ -131,7 +141,7 @@ export interface CacheSkipEvent {
   readonly size?: ByteSize
 }
 
-/** An eviction a successful mutating request performed: every entry under any of `tags`, from any route. */
+/** An eviction a mutating request performed: every entry under any of `tags`, from any route. */
 export interface CacheInvalidateEvent {
   readonly route: CacheRoute
   readonly tags: readonly string[]
@@ -148,6 +158,8 @@ export interface CacheErrorEvent {
   readonly route: CacheRoute
   readonly operation: CacheOperation
   readonly error: unknown
+  /** The tags an `evict` failed to evict. Absent for a `get` or a `put`. */
+  readonly tags?: readonly string[]
 }
 
 /**
@@ -176,6 +188,13 @@ export interface CacheObserver {
    */
   onError?(event: CacheErrorEvent): void
 }
+
+// Cast, not `token<CacheObserver>(...)`: `token` refuses a type whose members are all optional.
+/**
+ * A key to bind a {@link CacheObserver} under, then hand to `HTTPCaching(b => b.observer(CacheObserver))`.
+ * `HTTPCaching` never binds it.
+ */
+export const CacheObserver = Symbol.for('@caffeinejs/caching:cache_observer') as symbol & TokenBrand<CacheObserver>
 
 // Written as a `Record` over the interface's keys, so a method added to `CacheObserver` and not here fails to
 // compile instead of being silently dropped by whatever iterates this list.

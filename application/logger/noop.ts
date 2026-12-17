@@ -1,4 +1,4 @@
-import type { EmitLevel, Logger } from './logger.js'
+import type { Logger } from './logger.js'
 
 const noop = () => {
   // Writes nothing.
@@ -12,7 +12,7 @@ const noop = () => {
  */
 const noopLogger: Logger = {
   level: 'silent',
-  levels: { values: {} as Record<EmitLevel, number>, labels: {} },
+  levels: { values: {}, labels: {} },
   trace: noop,
   debug: noop,
   info: noop,

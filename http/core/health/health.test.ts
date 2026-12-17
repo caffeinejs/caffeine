@@ -1,4 +1,4 @@
-import { newConfiguration } from '@caffeinejs/application'
+import { createApplication, newConfiguration } from '@caffeinejs/application'
 import {
   CONFIG_REFRESH_LABEL,
   ErrConfigValidation,
@@ -9,6 +9,7 @@ import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { kHealthRegistryOptions } from '@caffeinejs/application/health'
 import { $t } from '@caffeinejs/application/schema'
+import { CaffeineIoC, Scopes } from '@caffeinejs/di'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -167,6 +168,20 @@ describe('healthProbes() and Health()', () => {
       probeDeadline: 1_500,
       cacheTTL: 1_000,
     })
+  })
+
+  // The default scope applies to what names none of its own: the budgets are one per application whatever it is.
+  it('configures an application whose container defaults to the transient scope', async () => {
+    const container = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    const headless = createApplication({ container }).install(Health(h => h.cacheTTL(5 * Second)))
+
+    await headless.run()
+
+    try {
+      expect((await headless.health.readiness()).ok).toBe(true)
+    } finally {
+      await headless.close()
+    }
   })
 
   // Per key: `cacheTTL` was named in code and stands, while everything the code left alone comes from the

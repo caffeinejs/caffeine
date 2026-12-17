@@ -8,7 +8,9 @@ import type {
   HTTPCacheEntry,
   HTTPCacheGetOptions,
   HTTPCachePutOptions,
+  HTTPCacheRead,
   HTTPCacheStore,
+  HTTPCacheTagVersions,
 } from '../../http/store.js'
 
 /** Thrown for a {@link KeyvHTTPCacheStore} that is set up in a way it cannot serve. */
@@ -46,13 +48,12 @@ export interface KeyvHTTPCacheStoreOptions {
    */
   prefix?: string
   /**
-   * How long a tag marker is kept: a non-negative duration. Defaults to `0` — never expires, which is what the
-   * counters of the Redis and memory stores do.
+   * How long a tag marker is kept: a non-negative duration. Defaults to `0`, which never expires.
    *
    * Set it to bound the marker keyspace, and keep it well above the longest `ttl` plus the longest stale window:
    * a marker that lapses takes every entry recorded under it down with it, since what they recorded no longer
-   * matches, so the entries under a tag miss at least once per `tagTtl`. That is over-eviction — a lost hit, never
-   * a stale response.
+   * matches, so the entries under a tag miss at least once per `tagTtl`. Keep it above the longest a handler runs too:
+   * an eviction whose marker lapses first is missed by a response already being produced.
    */
   tagTtl?: Duration
 }
@@ -79,18 +80,19 @@ interface HTTPEnvelope {
  * An entry is one JSON string, written whole on every put, its payload base64 when it is bytes. What a backend
  * serializes is therefore always a string, which every Keyv adapter round-trips.
  *
- * A tag is a marker: an entry records the marker of each of its tags when it is stored, and reads as absent once
+ * A tag is a marker: an entry records the one each of its tags had when its versions were read, and reads as absent once
  * any of them has changed. `evictByTag` writes a fresh marker per tag and touches no entry; the entry goes when
  * it is next read, overwritten, or expired. Unlike a counter a marker cannot come round again. A marker that is
  * gone — lapsed past `tagTtl`, or dropped by a backend that evicts under memory pressure — counts as changed: `put`
- * writes one for a tag that has none, so no entry records an absent marker. That write can replace the marker of an
- * eviction landing during the `put`, whose entry is then served: the race any request in flight during an eviction
- * has.
+ * writes one for a tag that had none when its version was read, so no entry records an absent marker, and stores nothing
+ * when one appeared since. An eviction of such a tag is missed in three cases: its marker is gone again before the `put`;
+ * it lands while the `put` writes its own, since neither library can write only if absent; or the backend fails the `put`'s
+ * read of it and reports a miss, as cache-manager does, and Keyv unless built with `throwOnErrors: true`.
  *
  * Neither cache-manager nor Keyv takes an `AbortSignal`. A call whose signal is already aborted is refused, but
  * one already issued runs to completion even after the cache has given up waiting for it.
  *
- * Both backends hide failures by default, which costs the cache its error reporting rather than its correctness:
+ * Both backends hide failures by default, so the cache does not report them, and a `put` can miss an eviction as above:
  * cache-manager's `get` reads a broken store as a miss, and Keyv resolves instead of rejecting unless it was
  * built with `throwOnErrors: true`.
  *
@@ -107,42 +109,40 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
     this.#tagTtlMs = tagTtlOf(options?.tagTtl)
   }
 
-  // The entry and the markers of the hinted tags are read together. Only a tag the entry carries that the hint
+  // The entry and the markers of the named tags are read together. Only a tag the entry carries that the call
   // did not name costs a second batch.
-  async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheEntry | undefined> {
+  async get(key: string, options?: HTTPCacheGetOptions): Promise<HTTPCacheRead> {
     options?.signal?.throwIfAborted()
 
-    const hinted = options?.tags ?? []
-    const hintedKeys = hinted.map(tag => this.#tagKey(tag))
+    const named = options?.tags ?? []
     const [raw, ...markers] = await Promise.all([
       this.#client.get(this.#entryKey(key)),
-      ...hintedKeys.map(tagKey => this.#client.get(tagKey)),
+      ...named.map(tag => this.#client.get(this.#tagKey(tag))),
     ])
+    const versions: HTTPCacheTagVersions = new Map(named.map((tag, i) => [tag, marker(markers[i])]))
 
     if (raw === null || raw === undefined) {
-      return undefined
+      return { versions }
     }
 
     const envelope = JSON.parse(String(raw)) as HTTPEnvelope
     const recorded = envelope.g
     if (recorded !== undefined) {
-      const current = new Map<string, string | undefined>()
-      hinted.forEach((tag, i) => current.set(tag, marker(markers[i])))
-
-      const unhinted = Object.keys(recorded).filter(tag => !current.has(tag))
-      if (unhinted.length > 0) {
-        const more = await Promise.all(unhinted.map(tag => this.#client.get(this.#tagKey(tag))))
-        unhinted.forEach((tag, i) => current.set(tag, marker(more[i])))
+      let current = versions
+      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
+      if (unnamed.length > 0) {
+        const more = await Promise.all(unnamed.map(tag => this.#client.get(this.#tagKey(tag))))
+        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, marker(more[i])] as const)])
       }
 
       for (const tag in recorded) {
         if (recorded[tag] !== current.get(tag)) {
-          return undefined
+          return { versions }
         }
       }
     }
 
-    return decodeEntry(envelope)
+    return { entry: decodeEntry(envelope), versions }
   }
 
   // A ttl of 0 means "never expires" to both backends, so a ttl that is not positive must not reach one — and
@@ -155,29 +155,12 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
       return
     }
 
-    const tags = options.tags ?? []
-
-    // Read together, once for the call, and a tag with no marker gets one before the entry is written: an entry
-    // that recorded an absent marker would match again once a later marker is gone. An eviction landing between
-    // the read and the write leaves an entry under an existing marker, which then reads as changed; a marker this
-    // call creates replaces the eviction's instead, since neither backend can write only if absent.
     let markers: Record<string, string> | undefined
-    if (tags.length > 0) {
-      const distinct = [...new Set(tags)]
-      const current = await Promise.all(distinct.map(tag => this.#client.get(this.#tagKey(tag))))
-      const recorded: Record<string, string> = {}
-      const written: Promise<unknown>[] = []
-      distinct.forEach((tag, i) => {
-        const existing = marker(current[i])
-        if (existing === undefined) {
-          recorded[tag] = randomUUID()
-          written.push(this.#client.set(this.#tagKey(tag), recorded[tag], this.#tagTtlMs))
-        } else {
-          recorded[tag] = existing
-        }
-      })
-      await Promise.all(written)
-      markers = recorded
+    if (options.tags !== undefined && options.tags.size > 0) {
+      markers = await this.#markersOf(options.tags)
+      if (markers === undefined) {
+        return
+      }
     }
 
     await this.#client.set(this.#entryKey(key), JSON.stringify(envelopeOf(entry, markers)), ms)
@@ -192,6 +175,30 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
     }
 
     await Promise.all(list.map(tag => this.#client.set(this.#tagKey(tag), randomUUID(), this.#tagTtlMs)))
+  }
+
+  // A tag with no marker when its version was read gets one now. One that appeared since may be an eviction's, so the
+  // entry is left out: `undefined`.
+  async #markersOf(versions: HTTPCacheTagVersions): Promise<Record<string, string> | undefined> {
+    const markers = await Promise.all(
+      Array.from(versions, async ([tag, version]): Promise<[string, string] | undefined> => {
+        if (version !== undefined) {
+          return [tag, version]
+        }
+
+        const tagKey = this.#tagKey(tag)
+        if (marker(await this.#client.get(tagKey)) !== undefined) {
+          return undefined
+        }
+
+        const created = randomUUID()
+        await this.#client.set(tagKey, created, this.#tagTtlMs)
+
+        return [tag, created]
+      }),
+    )
+
+    return markers.includes(undefined) ? undefined : Object.fromEntries(markers as [string, string][])
   }
 
   // `e:` entries and `t:` tag markers. Without the split an entry and a tag of the same name share a key.

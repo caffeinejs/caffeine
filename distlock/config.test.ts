@@ -7,19 +7,18 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
-import type { Backend, LockLease } from './backend.js'
+import { DistLockBackend, type LockLease } from './backend.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
-import type { DistLock } from './distlock.js'
+import { DistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
-import { kDistLock, kDistLockBackend } from './keys.js'
 import { DistributedLock } from './plugin.js'
 
 /**
  * Records the lease duration of every attempt, so a resolved setting can be observed from outside: `ttls[0]`
  * is what `ttl` resolved to, and `ttls.length` is how many times the retry loop came round.
  */
-class SpyBackend implements Backend {
+class SpyBackend implements DistLockBackend {
   readonly ttls: number[] = []
 
   readonly #inner = new MemoryLockBackend()
@@ -63,7 +62,7 @@ interface DistLockTree {
 
 /** Boots an application whose configuration tree carries the given distlock slice. */
 async function newLock(
-  backend: Backend,
+  backend: DistLockBackend,
   tree: DistLockTree,
   fluent?: (d: DistLockBuilder<AppConfig>) => void,
 ): Promise<DistLock> {
@@ -81,7 +80,7 @@ async function newLock(
   await app.bootstrap()
   opened.push(() => app.close())
 
-  return app.container.get(kDistLock)
+  return app.container.get(DistLock)
 }
 
 describe('distlock configuration', () => {
@@ -204,7 +203,7 @@ describe('distlock configuration', () => {
 
   it('refuses to start when the backend key resolves to nothing', async () => {
     const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
-      DistributedLock(d => d.backend(kDistLockBackend)),
+      DistributedLock(d => d.backend(DistLockBackend)),
     )
 
     await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrDistLockConfiguration)
@@ -212,13 +211,16 @@ describe('distlock configuration', () => {
 
   it('resolves a backend bound under a key', async () => {
     const container = new CaffeineIoC({ decorators: false })
-    container.bind(kDistLockBackend, t => t.toValue(new MemoryLockBackend()))
+    const backend = new SpyBackend()
+    container.bind(DistLockBackend, t => t.toValue(backend))
 
-    const app = createApplication({ container }).install(DistributedLock(d => d.backend(kDistLockBackend)))
+    const app = createApplication({ container }).install(DistributedLock(d => d.backend(DistLockBackend)))
 
     await app.bootstrap()
     opened.push(() => app.close())
 
-    expect(await app.container.get(kDistLock).tryAcquire('k')).toBeDefined()
+    await app.container.get(DistLock).tryAcquire('k')
+
+    expect(backend.ttls).toHaveLength(1)
   })
 })

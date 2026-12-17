@@ -11,17 +11,21 @@ import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import { $i, type Container, ErrCircularDependency, Profile, type Provider } from '@caffeinejs/di'
 import { MAX_TIMER_DELAY, Millisecond, Second } from '@caffeinejs/std/duration'
+import { ConfluentSchemaRegistry, UserError } from '@platformatic/kafka'
 import { describe, expect, it } from 'vitest'
 
 import { KafkaConfigSchema } from './_spectypes/index.js'
 import { deferred, FakeBroker, KafkaWithClients } from './broker.testkit.js'
+import { defaultDeserializers, defaultSerializers } from './clients.js'
 import type { ConsumerClient, KafkaClients, KafkaConfig, ProducerClient, ResolvedKafkaConfig } from './config.js'
 import { KafkaListenerContainer } from './consumer/consumer.js'
 import { KafkaHandler } from './decorators/kafka_handler.js'
 import { KafkaListener } from './decorators/kafka_listener.js'
 import { ErrKafkaInvalidDuration } from './errors.js'
 import type { KafkaConfigurer } from './feature.js'
+import type { KafkaBuilder } from './kafka_builder.js'
 import { RecordingLogger } from './log.testkit.js'
+import { startRegistry } from './schema_registry.testkit.js'
 import { kafkaTemplate } from './symbols.js'
 
 // The application owns the schema: it declares one block per kafka instance — by importing the feature's own
@@ -191,6 +195,15 @@ describe('kafka configuration', () => {
     const config = await resolveWith(k => k.brokers('b').onSendError(handler))
 
     expect(config.onSendError).toBe(handler)
+  })
+
+  it('puts the last wrap given on the resolved config', async () => {
+    const first: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()
+    const second: Parameters<KafkaBuilder['wrap']>[0] = (_event, fn) => fn()
+
+    const config = await resolveWith(k => k.brokers('b').wrap(first).wrap(second))
+
+    expect(config.wrap).toBe(second)
   })
 
   // `deadLetter` is a boolean in config and an object in code; the object cannot travel, so code wins.
@@ -872,7 +885,7 @@ class LoggedOrdersConsumer {
 
 const kbOwnContainer = deferred<KafkaListenerContainer>()
 
-@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@KafkaHandler([$i.provide(KafkaListenerContainer)])
 @Profile('kb-own')
 class OwnContainerConsumer {
   readonly #container: Provider<KafkaListenerContainer>
@@ -887,7 +900,7 @@ class OwnContainerConsumer {
   }
 }
 
-@KafkaHandler<[KafkaListenerContainer]>({ dependencies: [KafkaListenerContainer] })
+@KafkaHandler([KafkaListenerContainer])
 @Profile('kb-own-direct')
 class OwnContainerDirectConsumer {
   constructor(readonly container: KafkaListenerContainer) {}
@@ -1140,5 +1153,75 @@ describe('health', () => {
     expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
 
     await app.close()
+  })
+})
+
+describe('schemaRegistry', () => {
+  const registry = () => new ConfluentSchemaRegistry({ url: 'http://127.0.0.1:1' })
+
+  it.each([
+    ['serializers', (k: KafkaBuilder) => k.serializers({ value: () => Buffer.from('v') })],
+    ['deserializers', (k: KafkaBuilder) => k.deserializers({ value: () => 'v' })],
+  ] as const)('refuses a registry together with a value in %s', async (_option, set) => {
+    const error = await refusalOf(k => set(k.brokers('b').schemaRegistry(registry())))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT' })
+  })
+
+  it('refuses a value serializer whichever call comes first', async () => {
+    const error = await refusalOf(k =>
+      k
+        .brokers('b')
+        .serializers({ value: () => Buffer.from('v') })
+        .schemaRegistry(registry()),
+    )
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_SCHEMA_REGISTRY_CONFLICT' })
+  })
+
+  it('keeps a custom key serializer and deserializer, and takes the value ones from the registry', async () => {
+    const key = () => Buffer.from('k')
+    const readKey = () => 'k'
+
+    const config = await resolveWith(k =>
+      k.brokers('b').serializers({ key }).deserializers({ key: readKey }).schemaRegistry(registry()),
+    )
+
+    expect(config.serializers.key).toBe(key)
+    expect(config.deserializers.key).toBe(readKey)
+    expect(config.serializers.value).toBe(config.registry!.serializer)
+    expect(config.deserializers.value).toBe(config.registry!.deserializer)
+  })
+
+  it('leaves an instance without a registry with the JSON value codec and no registry', async () => {
+    const config = await resolveWith(k => k.brokers('b'))
+
+    expect(config.registry).toBe(undefined)
+    expect(config.serializers.value).toBe(defaultSerializers.value)
+    expect(config.deserializers.value).toBe(defaultDeserializers.value)
+  })
+
+  it('keeps the registry of each named instance apart', async ({ onTestFinished }) => {
+    const stub = await startRegistry({ onTestFinished })
+    stub.schemas.set(1, { schema: JSON.stringify({ type: 'string' }) })
+    const known = new ConfluentSchemaRegistry({ url: stub.url, retries: 0 })
+    const other = new ConfluentSchemaRegistry({ url: stub.url, retries: 0 })
+    await known.fetchSchema(1, () => undefined)
+    const app = createApplication({})
+      .install(KafkaWithClients(noopClients(), k => k.brokers('b').schemaRegistry(known)))
+      .install(KafkaWithClients(noopClients(), 'orders', k => k.brokers('b').schemaRegistry(other)))
+      .install(KafkaWithClients(noopClients(), 'plain', k => k.brokers('b')))
+    await app.bootstrap()
+    onTestFinished(() => app.close())
+    const write = (instance: string) => () =>
+      configOf(app.container, instance).serializers.value!(
+        'text' as never,
+        undefined as never,
+        { topic: 't', metadata: { schemas: { value: 1 } } } as never,
+      )
+
+    expect(write('default')()).toBeInstanceOf(Buffer)
+    expect(write('orders')).toThrow(UserError)
+    expect(configOf(app.container, 'plain').registry).toBe(undefined)
   })
 })

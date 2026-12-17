@@ -9,9 +9,8 @@ import { adapter } from '../../platform/adapter.testkit.js'
 import { Attachment } from '../attachment/attachment.js'
 import { ErrHTTPNotFound } from '../error/http.js'
 import { Router } from '../routing/programmatic/programmatic.js'
-import { compression } from './compress.js'
+import { compression, isCompressible } from './compress.js'
 import { decodeAs, send, type WireReply } from './compress.testkit.js'
-import { isCompressible } from './negotiate.js'
 
 /**
  * `compression()` in the situations an application meets it, over a socket under `adapter()`: an API, downloads that

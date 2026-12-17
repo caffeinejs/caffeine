@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { $i, CaffeineIoC, ErrInvalidBinding, token } from '../index.js'
+import { $i, CaffeineIoC, ErrInvalidBinding, token, UseAsyncFactory, UseFactory } from '../index.js'
 
 class Repo {
   find(): string {
@@ -132,6 +132,36 @@ function injectionTupleTypeChecks(di: CaffeineIoC): void {
       [Repo],
     ),
   )
+
+  di.bind(kName, t => t.toFactory(({ key }) => String(key)))
+
+  // @ts-expect-error a factory is handed no container: its dependencies are declared, with toFunction
+  di.bind(kName, t => t.toFactory(({ container }) => container.get(kName)))
+
+  // @ts-expect-error nor the binding, whose context reaches the container
+  di.bind(kName, t => t.toFactory(({ binding }) => String(binding)))
+
+  // @ts-expect-error nor does an async factory without injections get the container
+  di.bind(kName, t => t.toAsyncFactory(async ({ container }) => container.get(kName)))
+
+  // @ts-expect-error nor the binding
+  di.bind(kName, t => t.toAsyncFactory(async ({ binding }) => String(binding)))
+
+  UseFactory(({ key }) => String(key))
+
+  // @ts-expect-error the decorator hands over what toFactory does: no container
+  UseFactory(({ container }) => container)
+
+  // @ts-expect-error and no binding
+  UseFactory(({ binding }) => binding)
+
+  UseAsyncFactory(async ({ key }) => String(key))
+
+  // @ts-expect-error the async decorator hands over what toAsyncFactory does: no container
+  UseAsyncFactory(async ({ container }) => container)
+
+  // @ts-expect-error and no binding
+  UseAsyncFactory(async ({ binding }) => binding)
 }
 
 void injectionTupleTypeChecks

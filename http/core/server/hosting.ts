@@ -3,9 +3,10 @@ import type { Logger } from '@caffeinejs/application/logger'
 import { contextKey, ContextStorage, Scopes, type Container, type ContextKey } from '@caffeinejs/di'
 import { Second, type Duration } from '@caffeinejs/std/duration'
 
-import { kHTTPContext, type IContext } from '../../context.js'
+import { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
+import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import type { RouteRecord } from '../routing/inventory.js'
 import type { IRouteGroup, RouteGroupScope } from '../routing/route.js'
@@ -158,6 +159,7 @@ export function isServerAdapter(value: unknown): value is AnyServerAdapter {
 export interface EngineInput {
   /** The slot the engine sets in each request's frame, from {@link bindContext}. */
   readonly contextKey: ContextKey<Context>
+  readonly correlationID: CorrelationIDProvider
   readonly routeGroups: IRouteGroup<Context>[]
   /** The server's own context; its `container` and `logger` are the engine's. */
   readonly context: HTTPSetupContext
@@ -176,13 +178,13 @@ export interface EngineInput {
 }
 
 /**
- * Binds {@link kHTTPContext} request-scoped, read from the slot the engine sets in each request's frame, and returns
+ * Binds {@link IContext} request-scoped, read from the slot the engine sets in each request's frame, and returns
  * that slot's key. The key is this binding's own, so two applications on one storage never read each other's request.
  */
 export function bindContext(container: Container): ContextKey<Context> {
   const key = contextKey<Context>('@caffeinejs/http:context')
 
-  container.bind(kHTTPContext, t =>
+  container.bind(IContext, t =>
     t
       .toFunction(
         (storage: ContextStorage) => {
@@ -224,6 +226,7 @@ export function buildEngine(input: EngineInput): HTTPServer {
     basePath: input.basePath,
     container,
     contextKey: input.contextKey,
+    correlationID: input.correlationID,
     logger: input.context.logger,
     levels,
   })

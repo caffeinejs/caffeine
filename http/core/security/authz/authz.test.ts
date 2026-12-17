@@ -1,4 +1,4 @@
-import { CaffeineIoC, Scopes } from '@caffeinejs/di'
+import { CaffeineIoC, ErrCircularDependency, ErrScopeMismatch, Scopes } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
@@ -6,11 +6,13 @@ import { authentication } from '../../../core/security/security.js'
 import {
   AuthenticateResult,
   AuthorizationBuilder,
+  AuthorizationService,
   AuthzRequirementHandler,
   BaseAuthenticationHandler,
   ErrAuthzPolicyEmpty,
   type AuthzRequirement,
   Authentication,
+  Authorization,
   Router,
 } from '../../../index.js'
 import { adapter } from '../../../platform/adapter.testkit.js'
@@ -88,5 +90,41 @@ describe('AuthorizationBuilder — two handlers for one requirement kind', () =>
       .mount(new Router('/admin').authorize({ roles: ['admin'] }).get('/', () => ({ ok: true })))
 
     await expect(app.bootstrap()).rejects.toMatchObject({ code: 'ERR_AUTHZ_REQUIREMENT_HANDLER_DUPLICATE' })
+  })
+})
+
+describe('AuthorizationBuilder — a requirement handler the service cannot hold', () => {
+  class OwnsDocument extends AuthzRequirementHandler<AuthzRequirement> {
+    get kind(): string {
+      return 'owns-document'
+    }
+
+    handle() {
+      return { ok: true }
+    }
+  }
+
+  // The handlers are collected once, into a singleton: a transient one would live as long as the process.
+  it('refuses to start with a transient handler', async () => {
+    const container = new CaffeineIoC()
+    container.bind(OwnsDocument, t => t.toSelf().lifetime(Scopes.TRANSIENT).extends(AuthzRequirementHandler))
+    const app = createWebApplication({ adapter: adapter(), container }).install(Authorization())
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrScopeMismatch)
+  })
+
+  it('refuses to start with a handler that injects the service built from it', async () => {
+    class AsksTheService extends OwnsDocument {
+      constructor(readonly service: AuthorizationService) {
+        super()
+      }
+    }
+    const container = new CaffeineIoC()
+    container.bind(AsksTheService, t =>
+      t.toSelf([AuthorizationService]).lifetime(Scopes.SINGLETON).extends(AuthzRequirementHandler),
+    )
+    const app = createWebApplication({ adapter: adapter(), container }).install(Authorization())
+
+    await expect(app.bootstrap()).rejects.toBeInstanceOf(ErrCircularDependency)
   })
 })

@@ -10,6 +10,7 @@ import type { ContextKey, NamedToken } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { CookieBuilder } from './core/cookie/cookie.js'
+import { resolveCorrelationIDProvider, type CorrelationIDSource } from './core/correlation/correlation.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { ErrorHandlingBuilder } from './core/error/error.js'
 import { hookPlugin } from './core/lifecycle/batch.js'
@@ -103,7 +104,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   readonly #customizers: ServerCustomizer<C, never>[] = []
   /** What the first `run(options)` or `runHosted()` asked for, read as the servers start. */
   #run: { readonly hosted: boolean; readonly options: object | undefined } | undefined
-  /** The slot every engine sets in each request's frame, read by the request-scoped `kHTTPContext` binding. */
+  /** The slot every engine sets in each request's frame, read by the request-scoped `IContext` binding. */
   readonly #contextKey: ContextKey<Context>
   /** What the application's own server is built from: what its fluent methods registered. */
   readonly #own = new ServerDefinition<C>()
@@ -113,6 +114,8 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   readonly #listeners = new Listeners<C>()
   /** The listeners, once {@link setup} has built them. */
   #listenerServers: ReadonlyMap<string, IServer> | undefined
+  /** What `.correlationID(...)` set; the last call wins. */
+  #correlationID: CorrelationIDSource | undefined
   #routeGroups: IRouteGroup<Context>[] = []
   #built = false
   /** Every server's routes, filled as each is built. */
@@ -509,6 +512,33 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
+   * Sets what gives each request its correlation ID, `ctx.req.id`: the ID its problems and the framework's log
+   * lines about it carry. One provider serves every server of the application, its listeners included. Unset, an
+   * ID is a random UUID.
+   *
+   * Takes a function, a {@link CorrelationIDProvider}, or the container key of one, resolved once at
+   * {@link bootstrap}. A class given as a key extends `CorrelationIDProvider`: any other function is called as the
+   * provider.
+   *
+   * ```ts
+   * .correlationID(ctx => ctx.req.header('traceparent')?.split('-')[1] ?? crypto.randomUUID())
+   * .correlationID(TenantCorrelationIDProvider)
+   * ```
+   *
+   * The provider runs on the first read of `ctx.req.id`, and what it throws reaches that read. It never reads
+   * `ctx.req.id` itself. A server takes the ID from the header its `requestIDHeader` names instead, when the request
+   * carries a non-empty one. The last call wins.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   * @throws ErrNoResolutionForKey from {@link bootstrap}, when nothing is bound to the key.
+   */
+  correlationID(provider: CorrelationIDSource): this {
+    this.assertConfigurable()
+    this.#correlationID = provider
+    return this
+  }
+
+  /**
    * Configures the cookies every application gets: the secret or the signer signed cookies use, the defaults every
    * cookie starts from, and whether servers handle cookies at all. The feature is registered either way, so this
    * only overrides the defaults — and it is registered ahead of every plugin, so where in the chain the call is
@@ -659,6 +689,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
       compileRouteGroup: routing.compileRouteGroup,
       inventory: this.#inventory,
       contextKey: this.#contextKey,
+      correlationID: resolveCorrelationIDProvider(this.#correlationID, this.container),
       hosting: settings => this.#adapter[kHosting](settings),
       customize: async (serverContext, instance) => {
         for (const customize of this.#customizers) {

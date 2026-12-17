@@ -47,6 +47,7 @@ class PassHeaderGuard implements Guard {
 
 let guardedCalls = 0
 let signedInCalls = 0
+let staffCalls = 0
 
 @Controller('/cache-guarded')
 class GuardedController {
@@ -67,7 +68,17 @@ class SignedInController {
     return { n: ++signedInCalls }
   }
 }
-void [GuardedController, SignedInController]
+
+@Controller('/cache-staff')
+class StaffController {
+  @CacheControl({ ttl: 60 * Second, storeIdentified: true })
+  @Authorize()
+  @Get('/list')
+  list() {
+    return { n: ++staffCalls }
+  }
+}
+void [GuardedController, SignedInController, StaffController]
 
 /**
  * A stored response is served only to a request that passed every check the route makes: a cache hit that ran
@@ -128,5 +139,26 @@ describe('the cache on a protected route', () => {
     expect(bob.headers.get('x-cache')).toBe('HIT')
     expect(bob.status).toBe(200)
     expect(await bob.json()).toEqual({ n: 1 })
+  })
+
+  // `storeIdentified` opens the store to identified clients, not to the ones authentication turns away.
+  it('serves an entry stored for identified clients only to a request that authenticates', async () => {
+    staffCalls = 0
+    const app = await start()
+
+    const alice = await app.request('/cache-staff/list', { headers: { cookie: 'session=alice' } })
+    expect(alice.status).toBe(200)
+    expect(alice.headers.get('x-cache')).toBe('MISS')
+    expect(alice.headers.get('cache-control')).toBe('private, max-age=60')
+
+    const anonymous = await app.request('/cache-staff/list')
+    expect(anonymous.status).toBe(401)
+
+    const bob = await app.request('/cache-staff/list', { headers: { cookie: 'session=bob' } })
+    expect(bob.status).toBe(200)
+    expect(bob.headers.get('x-cache')).toBe('HIT')
+    expect(bob.headers.get('cache-control')).toBe('private, max-age=60')
+    expect(await bob.json()).toEqual({ n: 1 })
+    expect(staffCalls).toBe(1)
   })
 })

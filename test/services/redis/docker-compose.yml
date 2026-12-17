@@ -1,6 +1,6 @@
 services:
   redis:
-    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     ports:
       - '127.0.0.1:6379:6379'
     healthcheck:
@@ -9,7 +9,7 @@ services:
       timeout: 3s
       retries: 5
   valkey:
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     ports:
       - '127.0.0.1:6380:6379'
     healthcheck:
@@ -22,7 +22,7 @@ services:
   # address the host reaches it on, since a cluster client dials what the node announces. Redis refuses to start a
   # cluster node whose bus runs without TLS unless told the bus port is trusted: it is not published here.
   redis-cluster:
-    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     command: >
       sh -c "redis-server --port 6381 --cluster-enabled yes --cluster-announce-ip 127.0.0.1
       --cluster-announce-port 6381 --cluster-bus-port-protected-mode no --save '' --appendonly no &
@@ -37,7 +37,7 @@ services:
       timeout: 3s
       retries: 10
   valkey-cluster:
-    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    image: valkey/valkey:9.2.2-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     command: >
       sh -c "valkey-server --port 6382 --cluster-enabled yes --cluster-announce-ip 127.0.0.1
       --cluster-announce-port 6382 --save '' --appendonly no &

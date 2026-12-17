@@ -1,4 +1,4 @@
-import { logToken, type Logger } from '@caffeinejs/application/logger'
+import { Logger } from '@caffeinejs/application/logger'
 import { HTML } from '@caffeinejs/html'
 import { Catch, ErrHTTP, type ActionResult, type ErrorHandler, type IContext } from '@caffeinejs/http'
 
@@ -31,7 +31,7 @@ export function TargetErrorPage(props: { target: string; status: number | undefi
  * Renders a page that failed to read the devtools, keeping the status the devtools answered, and any other failure
  * as what it is: a page of the UI that failed.
  */
-@Catch(Error, [logToken()])
+@Catch(Error, [Logger])
 export class TargetErrorHandler implements ErrorHandler<Error> {
   constructor(private readonly log: Logger) {}
 

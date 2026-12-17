@@ -30,7 +30,8 @@ import {
   type ResolvedKafkaConfig,
   type TopicSpec,
 } from './config.js'
-import { ErrKafkaAuthentication, ErrKafkaTopicProvisioning } from './errors.js'
+import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
+import { KafkaClientOwner } from './observability/observability.js'
 
 /** Default producer serializers: string keys and JSON values. */
 export const defaultSerializers: KafkaSerializers = {
@@ -89,6 +90,7 @@ export function producerOptions(
   return {
     ...connectionOptions(config),
     serializers: { ...config.serializers, headerKey: stringSerializer, headerValue: headerValueSerializer },
+    ...(config.registry === undefined ? {} : { beforeSerialization: config.registry.beforeSerialization }),
     idempotent: producer.idempotent,
     compression: producer.compression,
     retries: 3,
@@ -158,6 +160,9 @@ function reason(error: unknown): string {
  * message, which may quote a record.
  */
 export function sendFailure(error: unknown): string {
+  if (error instanceof ErrKafkaSchemaFetch) {
+    return `schema ${error.schemaID} could not be read from the schema registry`
+  }
   const id = brokerErrorID(error)
   if (id !== undefined) {
     return id
@@ -174,12 +179,14 @@ export function sendFailure(error: unknown): string {
  * place the vendor generics are pinned.
  */
 export const defaultKafkaClients: KafkaClients = {
-  createProducer(config: ResolvedKafkaConfig): ProducerClient {
-    return new Producer(producerOptions(config) as never) as unknown as ProducerClient
+  createProducer(config: ResolvedKafkaConfig, instance: string): ProducerClient {
+    const options = { ...producerOptions(config), context: new KafkaClientOwner(instance) }
+    return new Producer(options as never) as unknown as ProducerClient
   },
 
-  createConsumer(config: ResolvedKafkaConfig, groupId: string): ConsumerClient {
-    const consumer = new Consumer(consumerOptions(config, groupId) as never)
+  createConsumer(config: ResolvedKafkaConfig, groupId: string, instance: string): ConsumerClient {
+    const options = { ...consumerOptions(config, groupId), context: new KafkaClientOwner(instance, groupId) }
+    const consumer = new Consumer(options as never)
 
     return {
       async consume(options): Promise<ConsumerStream> {
@@ -197,6 +204,9 @@ export const defaultKafkaClients: KafkaClients = {
             headerKey: stringDeserializer,
             headerValue: headerValueDeserializer,
           },
+          ...(options.beforeDeserialization === undefined
+            ? {}
+            : { beforeDeserialization: options.beforeDeserialization }),
         }
         // A consumer closed while it joins its group still hands over a stream, whose first offset lookup then fails
         // before anyone can listen for its error. Closed in the callback, before that lookup runs, the stream just ends.
@@ -227,8 +237,8 @@ export const defaultKafkaClients: KafkaClients = {
     }
   },
 
-  createAdmin(config: ResolvedKafkaConfig): AdminClient {
-    const admin = new Admin(connectionOptions(config))
+  createAdmin(config: ResolvedKafkaConfig, instance: string): AdminClient {
+    const admin = new Admin({ ...connectionOptions(config), context: new KafkaClientOwner(instance) })
 
     return {
       async createTopics(topics: TopicSpec[]): Promise<void> {

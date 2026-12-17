@@ -8,10 +8,10 @@ import { Catch } from '../../decorators/index.js'
 import { adapter, type NodeAdapter } from '../../platform/adapter.testkit.js'
 import type { ActionResult } from '../../response.js'
 import type { ErrorHandler } from '../error/handler.js'
-import { ErrHTTP, ErrHTTPConflict, ErrHTTPForbidden } from '../error/http.js'
+import { ErrHTTP, ErrHTTPConflict, ErrHTTPForbidden, ErrHTTPNotFound } from '../error/http.js'
 import type { Problem } from '../error/problem.js'
 import { ErrRequestValidation } from '../error/validation.js'
-import { Router } from '../routing/programmatic/programmatic.js'
+import { type AnyRouter, Router } from '../routing/programmatic/programmatic.js'
 
 class ErrRouteLevel extends Error {}
 class ErrGroupLevel extends Error {}
@@ -210,7 +210,7 @@ describe('a request that failed its schema', () => {
 describe('a request that fails its schema, on the Node application', () => {
   const JSON_BODY = { 'content-type': 'application/json' }
   const JSON_UTF8 = 'application/json; charset=utf-8'
-  const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+  const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
   const IMG = '<img src=x onerror=alert(1)>'
 
   type NodeApp = WebApplication<never, never, unknown, NodeAdapter>
@@ -406,5 +406,294 @@ describe('a request that fails its schema, on the Node application', () => {
     } finally {
       await typed.close()
     }
+  })
+})
+
+// What an error answer starts from: the head of the answer that failed, without what described its body or hid it.
+describe('an error answer after a failure', () => {
+  const DESCRIBING = {
+    'content-language': 'de',
+    'content-disposition': 'attachment',
+    'content-encoding': 'gzip',
+    etag: '"v1"',
+    'content-digest': 'sha-256=:AAAA:',
+    'repr-digest': 'sha-256=:BBBB:',
+    'content-md5': 'CCCC',
+  }
+  const GONE = Object.fromEntries(Object.keys(DESCRIBING).map(name => [name, null]))
+  const JSON_UTF8 = 'application/json; charset=utf-8'
+
+  type Application = ReturnType<typeof createWebApplication>
+
+  /** Answers a plain object, under whatever status the answer has. */
+  @Catch(Error)
+  class Plain implements ErrorHandler<Error> {
+    handle(): ActionResult {
+      return { handled: true }
+    }
+  }
+
+  @Catch(Error)
+  class Teapot implements ErrorHandler<Error> {
+    handle(ctx: IContext): ActionResult {
+      ctx.status(418)
+      return { teapot: true }
+    }
+  }
+
+  const headersOf = (res: Response, names: string[]): Record<string, string | null> =>
+    Object.fromEntries(names.map(name => [name, res.headers.get(name)]))
+
+  /** The answer to one request, and its body read before the application closes. */
+  async function send(
+    router: AnyRouter,
+    configure?: (app: Application) => unknown,
+  ): Promise<{ res: Response; text: string; json: () => unknown }> {
+    const failing = createWebApplication().mount(router)
+    configure?.(failing)
+    await failing.bootstrap()
+
+    try {
+      const res = await failing.request('/f')
+      const text = await res.text()
+      return { res, text, json: () => JSON.parse(text) as unknown }
+    } finally {
+      await failing.close()
+    }
+  }
+
+  const route = (handler: (ctx: IContext) => unknown, status?: number): AnyRouter => {
+    const builder = new Router('/f').get('/')
+    return (status === undefined ? builder : builder.status(status)).handler(handler as () => string)
+  }
+
+  const describing = (ctx: IContext): void => {
+    for (const [name, value] of Object.entries(DESCRIBING)) {
+      ctx.header(name, value)
+    }
+    ctx.header('x-request-tag', 'kept')
+  }
+
+  it.each([
+    [
+      'sync',
+      (ctx: IContext) => {
+        describing(ctx)
+        throw new Error('boom')
+      },
+    ],
+    [
+      'async',
+      async (ctx: IContext) => {
+        describing(ctx)
+        await Promise.resolve()
+        throw new Error('boom')
+      },
+    ],
+  ])('drops the headers that described the body of a %s handler that threw, and keeps the rest', async (_, handler) => {
+    const { res, json } = await send(route(handler))
+
+    expect(res.status).toBe(500)
+    expect(headersOf(res, Object.keys(DESCRIBING))).toEqual(GONE)
+    expect(res.headers.get('x-request-tag')).toBe('kept')
+    expect((json() as Problem).code).toBe('ERR_INTERNAL')
+  })
+
+  it('answers an error handler object as JSON though the handler set another Content-Type', async () => {
+    const { res, json } = await send(
+      route(ctx => {
+        ctx.header('content-type', 'text/csv')
+        throw new Error('boom')
+      }),
+      app => app.errorHandling(e => e.globalHandlers(Teapot)),
+    )
+
+    expect(res.status).toBe(418)
+    expect(res.headers.get('content-type')).toBe(JSON_UTF8)
+    expect(json()).toEqual({ teapot: true })
+  })
+
+  // The route's type is the type of its own answer: an error handler's text goes out as text, never as HTML.
+  it('sends an error handler string as text though the route declares HTML', async () => {
+    @Catch(Error)
+    class Text implements ErrorHandler<Error> {
+      handle(): ActionResult {
+        return '<h1>sorry</h1>'
+      }
+    }
+
+    const { res, text } = await send(
+      new Router('/f')
+        .get('/')
+        .produces('text/html')
+        .handler(throwing(new Error('boom'))),
+      app => app.errorHandling(e => e.globalHandlers(Text)),
+    )
+
+    expect(res.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(text).toBe('<h1>sorry</h1>')
+  })
+
+  it('hands an onError hook a clean head, and keeps the header it sets', async () => {
+    let atEntry: unknown = 'unread'
+    const { res } = await send(
+      route(ctx => {
+        ctx.header('content-language', 'de')
+        throw new Error('boom')
+      }),
+      app =>
+        app.onError(ctx => {
+          atEntry = ctx.getHeader('content-language')
+          ctx.header('content-language', 'fr')
+        }),
+    )
+
+    expect(atEntry).toBe(undefined)
+    expect(res.headers.get('content-language')).toBe('fr')
+  })
+
+  it("sends an ErrHTTP's own headers, and none of the failed answer's representation", async () => {
+    const { res } = await send(
+      route(ctx => {
+        ctx.header('etag', '"v1"')
+        throw new ErrHTTP(416, 'range', { headers: { 'content-range': 'bytes */10' } })
+      }),
+    )
+
+    expect(res.status).toBe(416)
+    expect(headersOf(res, ['content-range', 'etag'])).toEqual({ 'content-range': 'bytes */10', etag: null })
+  })
+
+  // An answer already made stands over the throw that follows it.
+  it('keeps an answer made before the throw, with its headers', async () => {
+    const { res, text } = await send(
+      route(ctx => {
+        ctx.header('etag', '"v1"')
+        ctx.body('fine')
+        throw new Error('boom')
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(text).toBe('fine')
+    expect(res.headers.get('etag')).toBe('"v1"')
+  })
+
+  // A 204 sends no body and a redirect sends the client elsewhere: either would hide the error.
+  it.each([204, 205, 302, 304])(
+    'answers a route declared %i under the error status when its handler throws',
+    async status => {
+      const { res, json } = await send(
+        route(() => {
+          throw new Error('boom')
+        }, status),
+        app => app.errorHandling(e => e.globalHandlers(Plain)),
+      )
+
+      expect(res.status).toBe(500)
+      expect(json()).toEqual({ handled: true })
+    },
+  )
+
+  it("answers a route declared 204 under the error's own 4xx status", async () => {
+    const { res, json } = await send(
+      route(() => {
+        throw new ErrHTTPNotFound()
+      }, 204),
+      app => app.errorHandling(e => e.globalHandlers(Plain)),
+    )
+
+    expect(res.status).toBe(404)
+    expect(json()).toEqual({ handled: true })
+  })
+
+  // An upstream's own status, copied onto the error: a runtime refuses to send one past 599.
+  it.each([600, 999, 450.5])('answers 500 for an error whose status, %d, cannot be sent', async statusCode => {
+    const { res, json } = await send(route(throwing(Object.assign(new Error('upstream'), { statusCode })), 204), app =>
+      app.errorHandling(e => e.globalHandlers(Plain)),
+    )
+
+    expect(res.status).toBe(500)
+    expect(json()).toEqual({ handled: true })
+  })
+
+  it('keeps a status the handler set when the error handler sets none', async () => {
+    const { res, json } = await send(
+      route(ctx => {
+        ctx.status(409)
+        throw new Error('boom')
+      }),
+      app => app.errorHandling(e => e.globalHandlers(Plain)),
+    )
+
+    expect(res.status).toBe(409)
+    expect(json()).toEqual({ handled: true })
+  })
+
+  it.each([
+    [
+      'sync',
+      (ctx: IContext) => {
+        ctx.header('etag', '"v1"').header('content-type', 'text/html').status(204)
+        throw new Error('scoped')
+      },
+    ],
+    [
+      'async',
+      async (ctx: IContext) => {
+        ctx.header('etag', '"v1"').header('content-type', 'text/html').status(204)
+        await Promise.resolve()
+        throw new Error('scoped')
+      },
+    ],
+  ])('hands a global handler none of the answer a %s scoped handler began before it threw', async (_, begin) => {
+    @Catch(ErrRouteLevel)
+    class Beginning implements ErrorHandler<ErrRouteLevel> {
+      handle(ctx: IContext): ActionResult {
+        return begin(ctx) as ActionResult
+      }
+    }
+
+    const { res, json } = await send(
+      new Router('/f').get('/').catchBy([Beginning]).handler(throwing(new ErrRouteLevel())),
+      app => app.errorHandling(e => e.globalHandlers(Plain)),
+    )
+
+    expect(res.status).toBe(500)
+    expect(json()).toEqual({ handled: true })
+    expect(res.headers.get('etag')).toBe(null)
+  })
+
+  it.each([
+    [
+      'sync',
+      (ctx: IContext) => {
+        ctx.header('etag', '"v1"').header('content-encoding', 'gzip')
+        throw new Error('global')
+      },
+    ],
+    [
+      'async',
+      async (ctx: IContext) => {
+        ctx.header('etag', '"v1"').header('content-encoding', 'gzip')
+        await Promise.resolve()
+        throw new Error('global')
+      },
+    ],
+  ])('answers the default problem without the headers a %s global handler set before it threw', async (_, begin) => {
+    @Catch(Error)
+    class Failing implements ErrorHandler<Error> {
+      handle(ctx: IContext): ActionResult {
+        return begin(ctx) as ActionResult
+      }
+    }
+
+    const { res, json } = await send(route(throwing(new Error('boom'))), app =>
+      app.errorHandling(e => e.globalHandlers(Failing)),
+    )
+
+    expect(res.status).toBe(500)
+    expect(headersOf(res, ['etag', 'content-encoding'])).toEqual({ etag: null, 'content-encoding': null })
+    expect((json() as Problem).code).toBe('ERR_INTERNAL')
   })
 })

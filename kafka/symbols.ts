@@ -42,7 +42,7 @@ export const kListenerContainer = token<KafkaListenerContainer>(Symbol.for('@caf
  * under the `KafkaListenerContainer` class itself, so default users may inject either.
  *
  * A container depends on its handlers, so a `@KafkaHandler` takes its own one lazily:
- * `dependencies: [$i.provide(kafkaListenerContainer('orders'))]`.
+ * `@KafkaHandler([$i.provide(kafkaListenerContainer('orders'))], { instance: 'orders' })`.
  */
 export function kafkaListenerContainer(name: string = DEFAULT_INSTANCE) {
   return token<KafkaListenerContainer>(Symbol.for(`@caffeinejs/kafka:engine:${name}`))

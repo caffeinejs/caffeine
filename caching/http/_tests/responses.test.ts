@@ -354,6 +354,35 @@ describe('what the cache says about a response', () => {
     expect(hit.headers.get('set-cookie')).toBeNull()
   })
 
+  // `storeIdentified` lets the route keep the response of an identified client, not one that starts a session: only
+  // `public` says the cookie's response is everyone's.
+  it('does not store a response that sets a cookie on a route with storeIdentified', async () => {
+    let calls = 0
+
+    @Controller('/resp-cookie-identified')
+    class IdentifiedCookieController {
+      @CacheControl({ ttl: 60 * Second, storeIdentified: true })
+      @Header('Set-Cookie', 'session=1')
+      @Get('/start')
+      start() {
+        return { n: ++calls }
+      }
+    }
+    void [IdentifiedCookieController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    const first = await app.request('/resp-cookie-identified/start')
+    const second = await app.request('/resp-cookie-identified/start')
+
+    expect(first.headers.get('x-cache')).toBe('MISS')
+    expect(second.headers.get('x-cache')).toBe('MISS')
+    expect(await first.json()).toEqual({ n: 1 })
+    expect(await second.json()).toEqual({ n: 2 })
+  })
+
   // CORS answers each request for its own origin: what it set for this one outranks what was stored with another.
   it('does not replace a header an earlier hook set for this request, and merges Vary', async () => {
     @Controller('/resp-vary')

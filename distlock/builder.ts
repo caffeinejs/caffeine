@@ -1,15 +1,14 @@
 import type { EventEmitter } from 'node:events'
 
 import { FeatureBuilder, kFeatureName, type FeatureConfigureKit } from '@caffeinejs/application'
-import { logToken, newNoopLogger, type Logger } from '@caffeinejs/application/logger'
-import { isValidKey, Scopes, type ContainerOps, type InjectionToken } from '@caffeinejs/di'
+import { Logger, newNoopLogger } from '@caffeinejs/application/logger'
+import { $i, isValidKey, Scopes, type InjectionResult, type InjectionToken } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
-import type { Backend } from './backend.js'
-import { CaffeineDistLock } from './distlock.js'
+import type { DistLockBackend } from './backend.js'
+import { CaffeineDistLock, DistLock } from './distlock.js'
 import { ErrDistLockConfiguration } from './errors.js'
-import { kDistLock } from './keys.js'
 import type { LockEventMap } from './observability/channels.js'
 import { DEFAULT_DIST_LOCK_OPTIONS, type DistLockConfig, type DistLockOptions } from './options.js'
 
@@ -26,7 +25,7 @@ type Listener = (...args: unknown[]) => void
 export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   readonly [kFeatureName] = 'distlock'
 
-  #backend: Backend | InjectionToken<Backend> | undefined
+  #backend: DistLockBackend | InjectionToken<DistLockBackend> | undefined
   #config: Partial<DistLockConfig> | undefined
   #ttl: Duration | undefined
   #wait: Duration | undefined
@@ -41,7 +40,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
    * There is no default. A lock service that silently fell back to a single-process backend would hand a
    * fleet the one answer it must never give.
    */
-  backend(backend: Backend | InjectionToken<Backend>): this {
+  backend(backend: DistLockBackend | InjectionToken<DistLockBackend>): this {
     this.#backend = backend
     return this
   }
@@ -111,7 +110,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
         errMessage('Cannot install distributed locking without a backend')
           .solutions(
             'Pass one explicitly, for example .backend(new MemoryLockBackend()) from @caffeinejs/distlock/backend/memory',
-            'Or bind your own and pass its key, for example .backend(kDistLockBackend)',
+            'Or bind your own and pass its key, for example .backend(DistLockBackend)',
           )
           .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
           .build(),
@@ -148,57 +147,54 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
 
     const logger = this.#logger
     const listeners = [...this.#listeners]
+    // A backend is always an object; every valid key is a class, a `DeferredCtor`, or a branded string/symbol.
+    const source: InjectionResult<DistLockBackend | undefined> = isValidKey(backend)
+      ? $i.optional(backend)
+      : $i.just(backend)
 
     // Keyed by the class, named by the token: the container reads `onDestroy` off a binding's constructor, and
     // a factory bound under a plain symbol has none to read, so renewal timers would outlive disposal. The
     // name is what user code resolves, since `DistLock` is an interface.
     kit.container.bind(CaffeineDistLock, t =>
       t
-        .toFactory(ctx => {
-          const service = new CaffeineDistLock(
-            resolveBackend(backend, ctx.container),
-            options,
-            resolveLogger(logger, ctx.container),
-          )
+        .toFunction(
+          (resolved, appLogger) => {
+            const service = new CaffeineDistLock(requireBackend(resolved), options, resolveLogger(logger, appLogger))
 
-          for (const [event, listener] of listeners) {
-            ;(service.events as EventEmitter).on(event, listener)
-          }
+            for (const [event, listener] of listeners) {
+              ;(service.events as EventEmitter).on(event, listener)
+            }
 
-          return service
-        })
-        .names(kDistLock)
+            return service
+          },
+          [source, Logger],
+        )
+        .names(DistLock)
         .lifetime(Scopes.SINGLETON)
         .internal(),
     )
   }
 }
 
-// Resolved inside the factory, at `init()`, so it reads the logger `.logger(...)` on the application settled on
-// during `bootstrap()` rather than the one it started with.
-function resolveLogger(logger: Logger | false | undefined, container: ContainerOps): Logger {
+// Called by the binding's function, at `init()`, so it is handed the logger `.logger(...)` on the application settled
+// on during `bootstrap()` rather than the one it started with.
+function resolveLogger(logger: Logger | false | undefined, appLogger: Logger): Logger {
   if (logger === false) {
     return newNoopLogger()
   }
 
-  return logger ?? container.get(logToken()).child({ name: 'distlock' })
+  return logger ?? appLogger.child({ name: 'distlock' })
 }
 
-function resolveBackend(value: Backend | InjectionToken<Backend>, container: ContainerOps): Backend {
-  // A backend is always an object; every valid key is a class, a `DeferredCtor`, or a branded string/symbol.
-  if (isValidKey(value)) {
-    const resolved = container.getOptional(value)
-    if (resolved === undefined) {
-      throw new ErrDistLockConfiguration(
-        errMessage('Cannot install distributed locking: no binding registered for the given backend key')
-          .solutions('Bind the backend before the feature configures', 'Or pass the instance itself to .backend(...)')
-          .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
-          .build(),
-      )
-    }
-
-    return resolved
+function requireBackend(backend: DistLockBackend | undefined): DistLockBackend {
+  if (backend === undefined) {
+    throw new ErrDistLockConfiguration(
+      errMessage('Cannot install distributed locking: no binding registered for the given backend key')
+        .solutions('Bind the backend before the feature configures', 'Or pass the instance itself to .backend(...)')
+        .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+        .build(),
+    )
   }
 
-  return value
+  return backend
 }

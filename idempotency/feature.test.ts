@@ -9,7 +9,7 @@ import type { IdempotencyBuilder } from './builder.js'
 import { ErrIdempotencyInFlight } from './errors.js'
 import { Idempotency } from './feature.js'
 import { IdempotencyService } from './idempotency.js'
-import type { IdempotencyStore } from './store.js'
+import { IdempotencyStore } from './store.js'
 import { MemoryIdempotencyStore } from './store/memory/memory.js'
 
 const opened: Application[] = []
@@ -96,13 +96,12 @@ describe('Idempotency()', () => {
   })
 
   it('uses the store bound under the key it is given', async () => {
-    const kStore = token<IdempotencyStore>('test:idempotency-store')
     const store = new MemoryIdempotencyStore()
     const acquire = vi.spyOn(store, 'acquire')
     const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
-      Idempotency(i => i.store(kStore)),
+      Idempotency(i => i.store(IdempotencyStore)),
     )
-    app.container.bind(kStore, t => t.toValue(store))
+    app.container.bind(IdempotencyStore, t => t.toValue(store))
     opened.push(app)
     await app.bootstrap()
 

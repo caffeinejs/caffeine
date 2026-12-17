@@ -14,7 +14,7 @@ import {
   createWebApplication,
 } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import { Idempotency } from '@caffeinejs/idempotency'
+import { Idempotency, IdempotencyStore } from '@caffeinejs/idempotency'
 import { idempotency } from '@caffeinejs/idempotency/http'
 import { O11y, type TelemetrySDK } from '@caffeinejs/o11y'
 import { o11y, traceCorrelationID } from '@caffeinejs/o11y/http'
@@ -28,7 +28,6 @@ import { createTelemetrySDK } from './app.telemetry.js'
 import { inventoriesRouter } from './inventories/index.js'
 import { ordersRouter } from './orders/index.js'
 import { APIErrorSchema, FallbackErrorHandler, HTTPErrorHandler } from './util/errors/index.js'
-import { kIdempotencyStore } from './util/idempotency/index.js'
 
 const GITHUB_ISSUER = 'https://github.com'
 const publicRoot = fileURLToPath(new URL('../public', import.meta.url))
@@ -65,7 +64,10 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       // The two handlers that render every thrown error: HTTPErrorHandler for an ErrHTTP, FallbackErrorHandler
       // for a validation failure or anything unexpected. Declaring them is not enough — this is what puts them
       // in front of the whole application.
-      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler).correlationID(traceCorrelationID))
+      .errorHandling(e => e.globalHandlers(HTTPErrorHandler, FallbackErrorHandler))
+      // The trace ID is each request's correlation ID: in the framework's log lines and in a problem's
+      // `correlation_id`.
+      .correlationID(traceCorrelationID)
       // The level follows configuration.
       .logger((b, { config }) => b.level(config.log.level))
       // Graceful shutdown: SIGTERM makes /readyz answer 503 immediately, the drain delay covers the
@@ -179,7 +181,7 @@ export function buildApp(container: Container, options: BuildAppOptions = {}) {
       .install(OpenAPI())
       // Binds the IdempotencyService that the idempotency() plugin below runs on. The store is a container key, not an
       // instance: the PostgreSQL store bound in util/idempotency, which a test overrides with an in-memory one.
-      .install(Idempotency(i => i.store(kIdempotencyStore)))
+      .install(Idempotency(i => i.store(IdempotencyStore)))
       // First, so a request's span covers authentication and everything after it. Both signals follow the
       // configuration: the application-wide switch.
       .use(
