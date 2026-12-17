@@ -5,15 +5,14 @@ import { pathToFileURL } from 'node:url'
 
 import { expect, inject, it, onTestFinished, vi } from 'vitest'
 
-import { buildApp } from '../../src/app.js'
-import { builtFrontEnd } from '../../src/front_end/built.js'
+import { builtApp } from '../../src/built_app.testkit.js'
 
 // Types for jsdom would bring the DOM library into every package's tests: the browser is driven untyped.
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as { JSDOM: new (html: string, options: object) => any }
 
 it('makes the page the server rendered interactive', async () => {
   const build = inject('build')
-  const app = buildApp(await builtFrontEnd(build))
+  const app = builtApp()
   onTestFinished(() => app.close())
   await app.bootstrap()
 

@@ -7,6 +7,7 @@ export interface PageData<P extends PageName = PageName> {
   readonly page: P
   readonly props: PageProps<P>
   readonly stylesheets: readonly string[]
+  readonly preloads: readonly string[]
 }
 
 export const PAGE_DATA_ID = 'page-data'
@@ -22,6 +23,9 @@ export function Document(data: PageData) {
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         {data.stylesheets.map(href => (
           <link key={href} rel="stylesheet" href={href} />
+        ))}
+        {data.preloads.map(href => (
+          <link key={href} rel="modulepreload" href={href} />
         ))}
       </head>
       <body>

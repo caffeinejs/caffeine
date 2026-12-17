@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, inject, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { buildApp } from './app.js'
-import { builtFrontEnd } from './front_end/built.js'
+import type { buildApp } from './app.js'
+import { builtApp } from './built_app.testkit.js'
 
 const FORM = { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin' }
 
@@ -9,7 +9,7 @@ describe('the shop', () => {
   let app: ReturnType<typeof buildApp>
 
   beforeEach(async () => {
-    app = buildApp(await builtFrontEnd(inject('build')))
+    app = builtApp()
     await app.bootstrap()
   })
 
@@ -76,6 +76,7 @@ describe('the shop', () => {
         reviews: [],
       },
       stylesheets: [/<link rel="stylesheet" href="([^"]+)"/.exec(body)![1]],
+      preloads: [],
     })
   })
 

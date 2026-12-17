@@ -22,7 +22,7 @@ const OUT = 'dist/test'
 export default function setup(project: TestProject): void {
   const cwd = dirname(fileURLToPath(import.meta.url))
 
-  execFileSync('npx', ['vite', 'build', '--app'], {
+  execFileSync('npx', ['vite', 'build'], {
     cwd,
     stdio: 'inherit',
     // Vitest sets NODE_ENV to `test`, which would build React for development.

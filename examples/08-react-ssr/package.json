@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build --app && tsc",
+    "build": "vite build && tsc",
     "dev": "tsx watch src/main.ts",
     "start": "NODE_ENV=production tsx src/main.ts",
     "test": "vitest run"

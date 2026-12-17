@@ -1,6 +1,6 @@
 import { Catch, ErrHTTPNotFound, type ErrorHandler, type IContext } from '@caffeinejs/http'
 
-import { Pages } from '../front_end/front_end.js'
+import { Pages } from '../pages.js'
 
 /** Answers an unknown product, and a URL no route matches, with a React page. */
 @Catch(ErrHTTPNotFound, [Pages])

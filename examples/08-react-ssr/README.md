@@ -39,24 +39,27 @@ npm start -w @caffeinejs/example-react-ssr
 ## How a page gets to the browser
 
 1. `ProductsController` loads the product and calls `Pages.render` with a page name and its props.
-2. `Pages` gets the code that renders, and the URLs of the script and the stylesheet. In development they come from
-   Vite. In production they come from the build.
+2. `Pages` calls `frontEnd(ctx)` from `@caffeinejs/vite`. It returns the code that renders and the URLs of the scripts,
+   the stylesheets and the preloads. In development they come from Vite. In production they come from the build.
 3. React renders the whole document to a stream, and `HTML(...)` from `@caffeinejs/html` answers with it. The props
    travel in the same document, as JSON in a `<script>` the browser does not run.
 4. The browser loads the script, reads the props back and hydrates the same document.
 
-In development, Vite listens on its own port, normally 5173, and the page loads its scripts and stylesheet from there.
-Your controllers do not go through Vite: `tsx` runs them.
+`vite()` in `src/app.ts` decides where `frontEnd` reads from: Vite when `NODE_ENV` is not `production`, and the build
+when it is. In development, Vite starts once the application listens, on its own port, normally 5173, and the page
+loads its scripts and stylesheet from there. Your controllers do not go through Vite: `tsx` runs them. See
+[`@caffeinejs/vite`](../../integrations/vite/README.md) for the options.
 
 ## Layout
 
 ```text
 08-react-ssr/
-├── vite.config.ts        two builds: the browser's files and the code that renders on the server
+├── vite.config.ts        caffeine() names the entries and the stylesheet: two builds, the browser's files and the
+│                         code that renders on the server
 ├── src/                  the server
-│   ├── app.ts            the application: routes, the 404 page, csrf()
-│   ├── main.ts           picks development or production by NODE_ENV
-│   ├── front_end/        glue: renders a page by name, from Vite or from the build
+│   ├── app.ts            the application: routes, the 404 page, csrf(), vite()
+│   ├── main.ts           starts the application
+│   ├── pages.ts          renders a page by name, with the files frontEnd() returns
 │   ├── products/         the controller and its data, in memory
 │   └── errors/           the handler that answers with the 404 page
 └── web/                  what React draws
@@ -66,7 +69,9 @@ Your controllers do not go through Vite: `tsx` runs them.
     └── styles.css
 ```
 
-`src/front_end/` and `web/shell/` are the parts to copy into an application of your own.
+`vite.config.ts`, `src/pages.ts` and `web/shell/` are the parts to copy into an application of your own, with the
+`vite()` line of `src/app.ts`. The client entry, `web/shell/entry-client.tsx`, imports `@vitejs/plugin-react/preamble`
+first: without it the page shows in development but never hydrates.
 
 To add a page, write its component in `web/pages/`, list it in `web/pages/index.ts`, and render it by that name from a
 controller.
@@ -79,5 +84,4 @@ controller.
 - The catalog is in memory and keeps the 50 newest reviews of each product.
 - The handler loads the data before the page renders. Content that arrives late through `Suspense` would also have to
   send its data to the browser, which this example does not do.
-- In development, Vite's modules answer pages on port 9030 alone. Change `server.cors` in `vite.config.ts` with the port.
 - It sets no security headers. A Content-Security-Policy has to allow Vite's origin in development.

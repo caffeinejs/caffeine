@@ -1,6 +1,6 @@
 import { Controller, ErrHTTPNotFound, Get, Post, Schema, type IContext } from '@caffeinejs/http'
 
-import { Pages } from '../front_end/front_end.js'
+import { Pages } from '../pages.js'
 import { Catalog, ReviewSchema, type Product, type Review } from './catalog.js'
 
 /** Loads the data, then answers with a page: the props are checked against the page's React component. */
