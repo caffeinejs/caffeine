@@ -1,7 +1,7 @@
 name: E2E
 
-# The end-to-end tests against real services. CI runs them on every change, without the long ones, which
-# the weekly run and a run started by hand add.
+# The end-to-end tests against real services. CI runs them on every change, without the long ones. The scheduled
+# runs, on Mondays and Thursdays, add them, and so does a run started by hand unless switched off there.
 on:
   workflow_call:
     inputs:
@@ -16,7 +16,7 @@ on:
         type: boolean
         default: true
   schedule:
-    - cron: '30 3 * * 1'
+    - cron: '30 3 * * 1,4'
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
     env:
       # A service that is down fails its spec instead of skipping it.
       CAFFEINE_E2E_STRICT: '1'
-      # Off when CI calls this workflow. On for the weekly run and, unless switched off there, a run started by hand.
+      # Off when CI calls this workflow. On for a scheduled run and, unless switched off there, one started by hand.
       CAFFEINE_E2E_LONG: ${{ (github.event_name == 'schedule' || inputs.long) && '1' || '0' }}
 
     steps:

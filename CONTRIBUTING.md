@@ -44,7 +44,8 @@ End-to-end tests are not part of `make check`. `make test-e2e` needs Docker: it 
 with `CAFFEINE_E2E_STRICT=1`, which fails such a spec instead.
 
 Tests that take more than half a minute each are skipped unless `CAFFEINE_E2E_LONG=1` is set, as in
-`CAFFEINE_E2E_LONG=1 make test-e2e`. The `E2E` workflow runs them every week, and when you start it by hand.
+`CAFFEINE_E2E_LONG=1 make test-e2e`. The `E2E` workflow runs them on Mondays and Thursdays, and a run you start by
+hand includes them unless you untick `long`.
 
 ## Commit conventions
 
