@@ -1,4 +1,4 @@
-import { $p, Args, Controller, Get, Header, type IContext, createWebApplication } from '@caffeinejs/http'
+import { $p, Args, Controller, Get, Header, type IContext, Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -224,9 +224,52 @@ describe('stale-while-revalidate, served by the store', () => {
     expect(spy.retentions).toEqual([90 * Second, 90 * Second, 60 * Second, 60 * Second])
   })
 
-  // The other two directives that require revalidation: the same rule, and the window is not announced either.
-  it('forbids it under proxyRevalidate and noCache too, and tells no cache downstream otherwise', async () => {
-    const calls = { proxy: 0, nocache: 0 }
+  it('makes followers wait from the second the window ends', async () => {
+    let calls = 0
+    const g = gate()
+
+    @Controller('/swr-edge')
+    class EdgeController {
+      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second })
+      @Get('/data')
+      async data() {
+        calls++
+        if (calls > 1) {
+          await g.hold()
+        }
+        return { n: calls }
+      }
+    }
+    void [EdgeController]
+
+    const store = new WatchedStore()
+    const recording = new Recording()
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(store).observer(recording.observer)),
+    )
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/swr-edge/data')
+    age(90)
+
+    const leader = app.request('/swr-edge/data')
+    await g.seen
+    const follower = app.request('/swr-edge/data')
+    await store.reads.reached(3)
+    await turn()
+    g.open()
+    const [, followed] = await Promise.all([leader, follower])
+
+    expect(followed.headers.get('x-cache')).toBe('HIT')
+    expect(await followed.json()).toEqual({ n: 2 })
+    expect(recording.hits).toMatchObject([{ coalesced: true, stale: false }])
+  })
+
+  // Another directive that requires revalidation: the same rule, and the window is not announced either.
+  it('forbids it under proxyRevalidate too, and tells no cache downstream otherwise', async () => {
+    let calls = 0
 
     @Controller('/swr-revalidate')
     class RevalidateController {
@@ -238,13 +281,7 @@ describe('stale-while-revalidate, served by the store', () => {
       })
       @Get('/proxy')
       proxy() {
-        return { n: ++calls.proxy }
-      }
-
-      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second, staleIfError: 300 * Second, noCache: true })
-      @Get('/nocache')
-      nocache() {
-        return { n: ++calls.nocache }
+        return { n: ++calls }
       }
     }
     void [RevalidateController]
@@ -259,21 +296,59 @@ describe('stale-while-revalidate, served by the store', () => {
 
     vi.useFakeTimers({ toFake: ['Date'] })
     const proxy = await app.request('/swr-revalidate/proxy')
-    const nocache = await app.request('/swr-revalidate/nocache')
     expect(proxy.headers.get('cache-control')).toBe('public, proxy-revalidate, max-age=60')
-    expect(nocache.headers.get('cache-control')).toBe('no-cache, public, max-age=60')
     age(70)
 
     // A client that would take a stale entry is not given one: the handler runs.
     const proxyAgain = await app.request('/swr-revalidate/proxy', { headers: { 'cache-control': 'max-stale' } })
-    const nocacheAgain = await app.request('/swr-revalidate/nocache', { headers: { 'cache-control': 'max-stale' } })
     expect(proxyAgain.headers.get('x-cache')).toBe('MISS')
-    expect(nocacheAgain.headers.get('x-cache')).toBe('MISS')
-    expect(calls).toEqual({ proxy: 2, nocache: 2 })
+    expect(calls).toBe(2)
     expect(recording.hits).toEqual([])
 
     // Kept for the freshness lifetime alone.
-    expect(spy.retentions).toEqual([60 * Second, 60 * Second, 60 * Second, 60 * Second])
+    expect(spy.retentions).toEqual([60 * Second, 60 * Second])
+  })
+
+  // `noCache` is for the caches downstream. The store goes by the window, and the header does not announce one
+  // (RFC 9111 §4.2.4): the follower is told what it got, `Age` included (RFC 9111 §5.1).
+  it('serves followers the stale entry under noCache, and announces no window', async () => {
+    let calls = 0
+    const g = gate()
+
+    @Controller('/swr-nocache')
+    class NoCacheFollowersController {
+      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second, noCache: true })
+      @Get('/data')
+      async data() {
+        calls++
+        if (calls > 1) {
+          await g.hold()
+        }
+        return { n: calls }
+      }
+    }
+    void [NoCacheFollowersController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/swr-nocache/data')
+    age(70)
+
+    const leader = app.request('/swr-nocache/data')
+    await g.seen
+    // Answered while the leader is still held: it does not wait for the refresh.
+    const followed = await app.request('/swr-nocache/data').finally(() => g.open())
+    const led = await leader
+
+    expect(followed.headers.get('x-cache')).toBe('STALE')
+    expect(followed.headers.get('age')).toBe('70')
+    expect(await followed.json()).toEqual({ n: 1 })
+    expect(followed.headers.get('cache-control')).toBe('no-cache, public, max-age=60')
+    expect(led.headers.get('x-cache')).toBe('MISS')
+    expect(await led.json()).toEqual({ n: 2 })
   })
 
   it('keeps an entry for the longer of the two windows when a route declares both', async () => {
@@ -468,6 +543,73 @@ describe('max-stale, asked for by the client', () => {
 
     expect(calls).toEqual({ window: 2, strict: 2, plain: 2 })
   })
+
+  // RFC 9111 §5.2.1.2: `max-stale=N` accepts an entry at most N seconds past its freshness. A route that sends
+  // `no-cache` still keeps the entry for the client that asks for it.
+  it('serves the entry a noCache route keeps, within what the client accepts', async () => {
+    let calls = 0
+
+    @Controller('/max-stale-nocache')
+    class MaxStaleNoCacheController {
+      @CacheControl({
+        ttl: 60 * Second,
+        staleWhileRevalidate: 30 * Second,
+        staleIfError: 300 * Second,
+        noCache: true,
+      })
+      @Get('/data')
+      data() {
+        return { n: ++calls }
+      }
+    }
+    void [MaxStaleNoCacheController]
+
+    const spy = new RetentionSpy()
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(spy)))
+    close = () => app.close()
+    await app.bootstrap()
+    const request = (cacheControl: string) =>
+      app.request('/max-stale-nocache/data', { headers: { 'cache-control': cacheControl } })
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/max-stale-nocache/data')
+    age(70)
+
+    const any = await request('max-stale')
+    const edge = await request('max-stale=10')
+    const tooStale = await request('max-stale=9')
+
+    expect([any, edge, tooStale].map(res => res.headers.get('x-cache'))).toEqual(['STALE', 'STALE', 'MISS'])
+    expect([any, edge].map(res => res.headers.get('age'))).toEqual(['70', '70'])
+    expect(calls).toBe(2)
+    expect(spy.retentions).toEqual([360 * Second, 360 * Second])
+  })
+
+  it("has nothing to give once the route's window is over", async () => {
+    let calls = 0
+
+    @Controller('/max-stale-edge')
+    class MaxStaleEdgeController {
+      @CacheControl({ ttl: 60 * Second, staleWhileRevalidate: 30 * Second })
+      @Get('/data')
+      data() {
+        return { n: ++calls }
+      }
+    }
+    void [MaxStaleEdgeController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/max-stale-edge/data')
+    age(90)
+    const res = await app.request('/max-stale-edge/data', { headers: { 'cache-control': 'max-stale' } })
+
+    expect(res.headers.get('x-cache')).toBe('MISS')
+    expect(await res.json()).toEqual({ n: 2 })
+  })
 })
 
 describe('stale-if-error, served by the store', () => {
@@ -480,6 +622,7 @@ describe('stale-if-error, served by the store', () => {
   })
 
   let failing = false
+  let failure = 500
 
   @Controller('/sie')
   class SIEController {
@@ -506,6 +649,24 @@ describe('stale-if-error, served by the store', () => {
       return { ok: true }
     }
 
+    @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second, etag: false })
+    @Get('/described')
+    @Args([$p.context()])
+    described(ctx: IContext) {
+      if (failing) {
+        ctx.status(503)
+        ctx.header('Content-Language', 'de')
+        ctx.header('Content-Location', '/errors/down')
+        ctx.header('Content-Disposition', 'attachment; filename="error.txt"')
+        ctx.header('ETag', '"error"')
+        ctx.header('Content-Digest', 'sha-256=:ZXJyb3I=:')
+        ctx.header('Repr-Digest', 'sha-256=:ZXJyb3I=:')
+        ctx.header('Content-MD5', 'ZXJyb3I=')
+        return 'down'
+      }
+      return { ok: true }
+    }
+
     @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
     @Get('/missing')
     @Args([$p.context()])
@@ -525,14 +686,25 @@ describe('stale-if-error, served by the store', () => {
       }
       return { ok: true }
     }
+
+    @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second, noCache: true })
+    @Get('/nocache')
+    @Args([$p.context()])
+    nocache(ctx: IContext) {
+      if (failing) {
+        ctx.status(failure)
+        return { error: 'down' }
+      }
+      return { ok: true }
+    }
   }
   void [SIEController]
 
-  async function start() {
+  async function start(...routers: Router[]) {
     const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
-    )
+    const app = createWebApplication({ adapter: node() })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)))
+      .mount(...routers)
     close = () => app.close()
     await app.bootstrap()
     failing = false
@@ -579,6 +751,69 @@ describe('stale-if-error, served by the store', () => {
     expect(rescued.headers.get('content-length')).toBe(stored.headers.get('content-length'))
     expect(rescued.headers.get('retry-after')).toBeNull()
     expect(await rescued.json()).toEqual({ ok: true })
+  })
+
+  it('carries over no header that describes the body of the error it replaced', async () => {
+    const { app } = await start()
+
+    await app.request('/sie/described')
+    age(100)
+    failing = true
+
+    const rescued = await app.request('/sie/described')
+
+    expect(rescued.status).toBe(200)
+    expect(rescued.headers.get('x-cache')).toBe('STALE')
+    expect({
+      language: rescued.headers.get('content-language'),
+      location: rescued.headers.get('content-location'),
+      disposition: rescued.headers.get('content-disposition'),
+      etag: rescued.headers.get('etag'),
+      contentDigest: rescued.headers.get('content-digest'),
+      reprDigest: rescued.headers.get('repr-digest'),
+      contentMD5: rescued.headers.get('content-md5'),
+    }).toEqual({
+      language: null,
+      location: null,
+      disposition: null,
+      etag: null,
+      contentDigest: null,
+      reprDigest: null,
+      contentMD5: null,
+    })
+    expect(await rescued.json()).toEqual({ ok: true })
+  })
+
+  // A trace id names one request. A client that reports an outage with the id of the request that filled the entry sends
+  // whoever looks it up to a request that went well.
+  it('never answers with the trace id of the request that filled the entry', async () => {
+    let requests = 0
+    let traced = true
+    const app = createWebApplication({ adapter: node() })
+      .onSend(ctx => {
+        requests++
+        if (traced) {
+          ctx.header('traceresponse', `trace-${requests}`)
+        }
+      })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+    failing = false
+    vi.useFakeTimers({ toFake: ['Date'] })
+
+    const filled = await app.request('/sie/data')
+    traced = false
+    const untraced = await app.request('/sie/data')
+    traced = true
+    age(100)
+    failing = true
+    const rescued = await app.request('/sie/data')
+
+    expect([filled, untraced, rescued].map(res => res.headers.get('x-cache'))).toEqual(['MISS', 'HIT', 'STALE'])
+    expect(filled.headers.get('traceresponse')).toBe('trace-1')
+    expect(untraced.headers.get('traceresponse')).toBeNull()
+    expect(rescued.headers.get('traceresponse')).toBe('trace-3')
   })
 
   it('leaves a 4xx, an error past the window, and an error on a route without the window alone', async () => {
@@ -681,5 +916,138 @@ describe('stale-if-error, served by the store', () => {
     expect(calls).toBe(2)
     expect(recording.hits).toMatchObject([{ stale: true, coalesced: true }])
     expect(recording.rescues).toHaveLength(1)
+  })
+
+  // The follower arrived within the window, so the entry still covers a failure of its own handler run.
+  it('runs the handler for a follower when the window ended while it waited on a rescued leader', async () => {
+    let calls = 0
+    const g = gate()
+
+    @Controller('/sie-follower-edge')
+    class SIEFollowerEdgeController {
+      @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
+      @Get('/data')
+      async data() {
+        calls++
+        if (calls > 1) {
+          await g.hold()
+          throw new Error('backend down')
+        }
+        return { n: calls }
+      }
+    }
+    void [SIEFollowerEdgeController]
+
+    const store = new WatchedStore()
+    const recording = new Recording()
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(store).observer(recording.observer)),
+    )
+    close = () => app.close()
+    await app.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    await app.request('/sie-follower-edge/data')
+    age(359)
+
+    const leader = app.request('/sie-follower-edge/data')
+    await g.seen
+    const follower = app.request('/sie-follower-edge/data')
+    await store.reads.reached(3)
+    await turn()
+    age(1)
+    g.open()
+    const [led, followed] = await Promise.all([leader, follower])
+
+    expect(led.headers.get('x-cache')).toBe('STALE')
+    expect(followed.headers.get('x-cache')).toBe('STALE')
+    expect(calls).toBe(3)
+    expect(recording.hits).toEqual([])
+    expect(recording.misses.map(miss => miss.reason)).toEqual(['absent', 'expired', 'not-coalesced'])
+    expect(recording.rescues).toHaveLength(2)
+  })
+
+  // RFC 9111 §4.2: a response is fresh while its freshness lifetime is greater than its age.
+  it('is fresh until its ttl, and not at it', async () => {
+    let calls = 0
+    const router = new Router('/sie-fresh')
+    router
+      .get('/data')
+      .config({ cache: { ttl: 60 * Second, staleIfError: 300 * Second } })
+      .handler(() => ({ n: ++calls }))
+    const { app, recording } = await start(router)
+
+    await app.request('/sie-fresh/data')
+    age(59)
+    const fresh = await app.request('/sie-fresh/data')
+    age(1)
+    const expired = await app.request('/sie-fresh/data')
+
+    expect(fresh.headers.get('x-cache')).toBe('HIT')
+    expect(await fresh.json()).toEqual({ n: 1 })
+    expect(expired.headers.get('x-cache')).toBe('MISS')
+    expect(await expired.json()).toEqual({ n: 2 })
+    expect(recording.misses.map(miss => miss.reason)).toEqual(['absent', 'expired'])
+  })
+
+  // RFC 5861 §4: an error is a 500, 502, 503 or 504, and the entry stands in for it up to the end of the window. The
+  // `no-cache` the route sends is for the caches downstream, so the header does not announce the window (RFC 9111 §4.2.4).
+  it.each([500, 502, 503, 504])(
+    'replaces a %i with the stale entry under noCache, up to the end of the window',
+    async status => {
+      const { app, recording } = await start()
+
+      await app.request('/sie/nocache')
+      age(359)
+      failing = true
+      failure = status
+
+      const rescued = await app.request('/sie/nocache')
+
+      expect(rescued.status).toBe(200)
+      expect(rescued.headers.get('x-cache')).toBe('STALE')
+      expect(rescued.headers.get('age')).toBe('359')
+      expect(rescued.headers.get('cache-control')).toBe('no-cache, public, max-age=60')
+      expect(await rescued.json()).toEqual({ ok: true })
+      expect(recording.rescues).toMatchObject([{ replaced: status }])
+
+      // The window has ended: the error is the answer.
+      age(1)
+      const late = await app.request('/sie/nocache')
+
+      expect(late.status).toBe(status)
+      expect(late.headers.get('x-cache')).toBe('MISS')
+      expect(recording.rescues).toHaveLength(1)
+    },
+  )
+
+  // RFC 9111 §5.2.2.2, §5.2.2.8: a cache told to revalidate once stale answers the error, not the stale entry.
+  it.each([
+    { path: 'must-revalidate', options: { mustRevalidate: true } },
+    { path: 'proxy-revalidate', options: { proxyRevalidate: true } },
+    { path: 'must-revalidate-no-cache', options: { mustRevalidate: true, noCache: true } },
+  ])('answers the error, never the stale entry, on a $path route', async ({ path, options }) => {
+    const router = new Router('/sie-revalidate')
+    router
+      .get(`/${path}`)
+      .config({ cache: { ttl: 60 * Second, staleIfError: 300 * Second, ...options } })
+      .handler(ctx => {
+        if (failing) {
+          ctx.status(503)
+          return { error: 'down' }
+        }
+        return { ok: true }
+      })
+    const { app, recording } = await start(router)
+
+    await app.request(`/sie-revalidate/${path}`)
+    age(100)
+    failing = true
+
+    const res = await app.request(`/sie-revalidate/${path}`)
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('x-cache')).toBe('MISS')
+    expect(recording.rescues).toEqual([])
   })
 })

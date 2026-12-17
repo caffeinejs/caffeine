@@ -4,9 +4,9 @@ import { newProblem, type Problem, type ProblemIssue } from './problem.js'
 export interface ErrHTTPOptions {
   cause?: unknown
   /**
-   * The body to send in place of the error's {@link Problem}, unchanged and under the media type the reply
-   * already has. The other problem options here are then not sent. Not a `Responder`: return one from a `@Catch`
-   * handler instead.
+   * The body to send in place of the error's {@link Problem}, unchanged, under the `Content-Type` that `headers` or an
+   * `onError` hook sets, or else the one the body implies. The other problem options here are then not sent. Not a
+   * `Responder`: return one from a `@Catch` handler instead.
    */
   body?: unknown
   headers?: Record<string, string>

@@ -5,6 +5,7 @@ import { createWebApplication, type WebApplication } from '../application.js'
 import {
   type ActionResult,
   Catch,
+  ErrHTTPNotFound,
   type ErrorHandler,
   type Guard,
   type IContext,
@@ -372,20 +373,43 @@ describe('lifecycle hooks', () => {
     expect(await res.json()).toEqual({ handled: 'send' })
   })
 
-  // A 204 refuses a body: kept, it would drop the error handler's. A handler's own throw never carries it.
-  it('answers a failed onSend under the status of a fresh answer, not the one taken back', async () => {
+  // A 204 sends no body, and a client follows a redirect: kept, either would hide the error.
+  it.each<{ name: string; handler: (ctx: IContext) => unknown }>([
+    { name: 'a 204', handler: () => new Response(null, { status: 204 }) },
+    { name: 'a redirect', handler: ctx => ctx.redirect('/elsewhere') },
+  ])("answers a failed onSend under the error's own status over $name, which would hide it", async ({ handler }) => {
     const send = failsOnce()
     const a = await boot(a =>
       a
         .errorHandling(e => e.globalHandlers(PlainHandler))
         .onSend(send.hook)
+        .mount(new Router('/x').get('/').handler(handler as () => string)),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  it("answers a failed onSend under the status of the hook's own error over a 204", async () => {
+    let failed = false
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(PlainHandler))
+        .onSend(() => {
+          if (!failed) {
+            failed = true
+            throw new ErrHTTPNotFound('gone')
+          }
+        })
         .mount(new Router('/x').get('/').handler(() => new Response(null, { status: 204 }))),
     )
 
     const res = await a.request('/x')
 
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ handled: 'send' })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ handled: 'gone' })
   })
 
   // The route's status is written right before its handler runs: an answer made before that never had it.
@@ -421,6 +445,26 @@ describe('lifecycle hooks', () => {
             .get('/')
             .status(201)
             .handler(() => 'made'),
+        ),
+    )
+
+    const res = await a.request('/x')
+
+    expect(res.status).toBe(201)
+    expect(await res.json()).toEqual({ handled: 'send' })
+  })
+
+  it('keeps the status the handler set when its onSend fails and the error handler sets none', async () => {
+    const send = failsOnce()
+    const a = await boot(a =>
+      a
+        .errorHandling(e => e.globalHandlers(PlainHandler))
+        .onSend(send.hook)
+        .mount(
+          new Router('/x').get('/').handler(ctx => {
+            ctx.status(201)
+            return 'made'
+          }),
         ),
     )
 
@@ -506,6 +550,10 @@ describe('lifecycle hooks', () => {
       a
         .onSend(ctx => {
           ctx.header('content-encoding', 'gzip').header('content-disposition', 'attachment').header('etag', '"v1"')
+          ctx
+            .header('content-digest', 'sha-256=:AAAA:')
+            .header('repr-digest', 'sha-256=:BBBB:')
+            .header('content-md5', 'CCCC')
           throw new Error('send')
         })
         .mount(new Router('/x').get('/').handler(() => 'x')),
@@ -518,7 +566,10 @@ describe('lifecycle hooks', () => {
       res.headers.get('content-encoding'),
       res.headers.get('content-disposition'),
       res.headers.get('etag'),
-    ]).toEqual([null, null, null])
+      res.headers.get('content-digest'),
+      res.headers.get('repr-digest'),
+      res.headers.get('content-md5'),
+    ]).toEqual([null, null, null, null, null, null])
   })
 
   it('skips every later onSend hook once one threw', async () => {

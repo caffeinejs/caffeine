@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { acceptsEncoding, isCompressible, selectEncoding } from './negotiate.js'
+import { acceptsEncoding, selectEncoding } from './accept_encoding.js'
 
 // RFC 9110 §12.5.3 over two codings offered, `br` preferred.
 describe('selectEncoding', () => {
@@ -102,30 +102,5 @@ describe('acceptsEncoding', () => {
     expect(acceptsEncoding([...filler, 'gzip'].join(', '), 'gzip')).toBe(true)
     expect(acceptsEncoding([...filler, 'br', 'gzip'].join(', '), 'gzip')).toBe(false)
     expect(acceptsEncoding([...filler, 'br', 'gzip'].join(', '), 'identity')).toBe(false)
-  })
-})
-
-describe('isCompressible', () => {
-  it.each([
-    'text/html; charset=utf-8',
-    'text/plain',
-    'application/json',
-    'application/json; charset=utf-8',
-    'application/problem+json',
-    'image/svg+xml',
-    'application/javascript',
-    'application/xml',
-  ])('compresses %s', type => {
-    expect(isCompressible(type)).toBe(true)
-  })
-
-  it.each([
-    'text/event-stream',
-    'TEXT/EVENT-STREAM; charset=utf-8',
-    'application/octet-stream',
-    'image/png',
-    'video/mp4',
-  ])('leaves %s alone', type => {
-    expect(isCompressible(type)).toBe(false)
   })
 })

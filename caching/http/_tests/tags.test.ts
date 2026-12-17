@@ -1,8 +1,16 @@
 import { $t } from '@caffeinejs/application/schema'
-import { CaffeineIoC } from '@caffeinejs/di'
-import { ErrConfiguration, Router, createWebApplication, type IContext } from '@caffeinejs/http'
+import { CaffeineIoC, token } from '@caffeinejs/di'
+import {
+  ErrConfiguration,
+  ErrHTTPConflict,
+  GuardResult,
+  Router,
+  createWebApplication,
+  type Guard,
+  type IContext,
+} from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
@@ -10,6 +18,7 @@ import {
   HTTPCaching,
   type CacheErrorEvent,
   type CacheInvalidateEvent,
+  type CacheInvalidateOptions,
   type CacheObserver,
   type CacheSkipEvent,
   type CacheStoreEvent,
@@ -33,15 +42,25 @@ interface StartOptions {
   before?: (ctx: IContext) => void
   /** Told of every error the application's error handler answers. */
   onFailure?: (error: Error) => void
+  /** What a route that names `kGuard` is guarded by. */
+  guard?: Guard
 }
 
+const kGuard = token<Guard>(Symbol('guard of a tags test'))
+
 // Programmatic routes on a container that reads no decorators, so no other test's controller is served here.
-async function start(define: (router: Router) => void, { store, observer, before, onFailure }: StartOptions = {}) {
+async function start(
+  define: (router: Router) => void,
+  { store, observer, before, onFailure, guard }: StartOptions = {},
+) {
   const router = new Router('/')
   define(router)
 
   const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
   close = () => app.close()
+  if (guard !== undefined) {
+    app.container.bind(kGuard, t => t.toValue(guard))
+  }
   if (before !== undefined) {
     app.onRequest(before)
   }
@@ -566,6 +585,158 @@ describe('tags that are a function of the request', () => {
       )
     })
   })
+})
+
+// A handler can save its change and then fail on what follows: a message it cannot publish, a service that hangs.
+describe('a change answered with an error', () => {
+  // `GET /pets` answers the data, and `PUT /pets` changes it and then does what `after` does.
+  function pets(invalidate: CacheInvalidateOptions, after: () => unknown, timeout?: Duration) {
+    const state = { data: 'old' }
+
+    return (router: Router) => {
+      router
+        .get('/pets')
+        .config({ cache: { ttl: 60 * Second, tags: ['pets'] } })
+        .handler(() => state.data)
+
+      const put = router.put('/pets').config({ cacheInvalidate: invalidate })
+      if (timeout !== undefined) {
+        put.timeout(timeout)
+      }
+      put.handler(() => {
+        state.data = 'new'
+        return after()
+      })
+    }
+  }
+
+  const lists: [string, CacheTags][] = [
+    ['a list', ['pets']],
+    ['a function', () => ['pets']],
+  ]
+  const failures: [number, Error][] = [
+    [409, new ErrHTTPConflict()],
+    [500, new Error('the broker is down')],
+  ]
+
+  it.each(lists.flatMap(([kind, tags]) => failures.map(([status, error]) => ({ kind, tags, status, error }))))(
+    'evicts with evictOnError when the handler saved and then threw: tags as $kind, a $status',
+    async ({ tags, status, error }) => {
+      const recording = recorder()
+      const failing = pets({ tags, evictOnError: true }, () => {
+        throw error
+      })
+      const app = await start(failing, { observer: recording.observer })
+
+      expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'old' })
+      expect((await app.request('/pets', { method: 'PUT' })).status).toBe(status)
+
+      expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'new' })
+      expect(recording.invalidations.map(event => event.tags)).toEqual([['pets']])
+    },
+  )
+
+  // Evicted before the handler is over, the old data could be read and stored again. Answered before the eviction is
+  // over, the client could still read it.
+  it('evicts with evictOnError once the handler failed, and answers once the eviction is over', async () => {
+    const saved = gate()
+    const evicting = gate()
+    const store = new WatchedStore()
+    const evict = vi.spyOn(store, 'evictByTag').mockImplementation(async tags => {
+      await evicting.hold()
+      await store.inner.evictByTag(tags)
+    })
+    const failing = pets({ tags: ['pets'], evictOnError: true }, async () => {
+      await saved.hold()
+      throw new Error('the broker is down')
+    })
+    const app = await start(failing, { store })
+    await app.request('/pets')
+
+    let answered = false
+    const changed = app.request('/pets', { method: 'PUT' }).finally(() => (answered = true))
+    await saved.seen
+    expect(evict).not.toHaveBeenCalled()
+    expect(await seen(app.request('/pets'))).toEqual({ cache: 'HIT', body: 'old' })
+
+    saved.open()
+    await evicting.seen
+    await turn()
+    expect(answered).toBe(false)
+
+    evicting.open()
+    expect((await changed).status).toBe(500)
+    expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'new' })
+  })
+
+  it('evicts with evictOnError when the route timed out after the save', async () => {
+    const held = gate()
+    const app = await start(pets({ tags: ['pets'], evictOnError: true }, () => held.hold(), 20 * Millisecond))
+
+    expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'old' })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const changed = app.request('/pets', { method: 'PUT' })
+    await held.seen
+    await vi.advanceTimersByTimeAsync(20)
+    expect((await changed).status).toBe(503)
+    vi.useRealTimers()
+
+    expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'new' })
+    held.open()
+  })
+
+  it('still evicts with evictOnError when the change is answered with a success', async () => {
+    const app = await start(pets({ tags: ['pets'], evictOnError: true }, () => 'changed'))
+
+    await app.request('/pets')
+    expect((await app.request('/pets', { method: 'PUT' })).status).toBe(200)
+
+    expect(await seen(app.request('/pets'))).toEqual({ cache: 'MISS', body: 'new' })
+  })
+
+  // Otherwise a client with no right to change anything could keep the cache empty.
+  it.each([
+    ['a guard', '/pets/1', { 'x-anonymous': 'yes' }, 401],
+    ['validation', '/pets/abc', {}, 400],
+  ] as [string, string, Record<string, string>, number][])(
+    'evicts nothing with evictOnError for a request refused by %s',
+    async (_by, url, headers, status) => {
+      const recording = recorder()
+      let handled = 0
+      const app = await start(
+        router => {
+          router
+            .get('/pets')
+            .config({ cache: { ttl: 60 * Second, tags: ['pets'] } })
+            .handler(() => 'pets')
+          router
+            .put('/pets/:id')
+            .guards([kGuard])
+            .schema({ params: $t.Object({ id: $t.Integer() }) })
+            .config({ cacheInvalidate: { tags: ['pets'], evictOnError: true } })
+            .handler(() => {
+              handled++
+              return 'changed'
+            })
+        },
+        {
+          observer: recording.observer,
+          guard: {
+            guard: ({ context }) =>
+              context.req.header('x-anonymous') === undefined || GuardResult.unauthenticated('sign in first'),
+          },
+        },
+      )
+
+      await app.request('/pets')
+      expect((await app.request(url, { method: 'PUT', headers })).status).toBe(status)
+
+      expect(handled).toBe(0)
+      expect(recording.invalidations).toEqual([])
+      expect((await app.request('/pets')).headers.get('x-cache')).toBe('HIT')
+    },
+  )
 })
 
 describe('a tagged route whose versions are read before the handler', () => {

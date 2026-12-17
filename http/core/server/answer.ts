@@ -79,6 +79,9 @@ export const REPRESENTATION_HEADERS: readonly string[] = [
   'content-disposition',
   'etag',
   'last-modified',
+  'content-digest',
+  'repr-digest',
+  'content-md5',
 ]
 
 /** What answer shaping writes to: the engine's Context. `header` replaces a value, except `set-cookie`, which gains one. */

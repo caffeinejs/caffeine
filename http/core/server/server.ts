@@ -816,8 +816,6 @@ class Pipeline<N, R> {
   #answeringError = false
   /** A last-resort answer carries no trailers, whatever sets one before it goes out. */
   #trailerFree = false
-  /** The status an answer taken back starts from: the route's own once its handler is reached. */
-  #freshStatus = 200
   /** What ends the request was decided: its answer, its failure or its timeout. What comes after is logged or dropped. */
   #done = false
   #timedOut = false
@@ -1009,7 +1007,6 @@ class Pipeline<N, R> {
 
     if (store.status !== undefined) {
       ctx.status(store.status)
-      this.#freshStatus = store.status
     }
 
     const result = store.handle(ctx, ctx)
@@ -1093,6 +1090,11 @@ class Pipeline<N, R> {
   // The `onError` hooks, which observe; then the error chain, and the default problem for whatever it throws.
   #answerError(err: Error): void | Promise<void> {
     this.#answeringError = true
+
+    // Answered, then failed: the answer stands.
+    if (!this.#ctx.sent) {
+      this.#ctx.startError(err)
+    }
 
     const observed = this.#runOnError(err)
     return isThenable(observed)
@@ -1261,7 +1263,9 @@ class Pipeline<N, R> {
       return undefined as R
     }
 
-    ctx.reopen(this.#freshStatus)
+    // The handler may still be running: what it settles with later is dropped.
+    ctx.expire()
+    ctx.startError(asError(failure))
 
     if (this.#answeringError) {
       this.#trailerFree = true
@@ -1472,7 +1476,6 @@ function contextHooks(batches: Iterable<HookBatch>): readonly ContextHook[] {
 // Runs every hook. The first failure wins: one set before them, then a throw, a returned promise, an answer. An answer
 // is dropped and taken back whatever else the hook did, so the error handler answers instead.
 function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: Error | undefined): Error | undefined {
-  const status = ctx.statusCode
   let first = failure
   for (const { fn, kit } of hooks) {
     let refused: Error | undefined
@@ -1491,11 +1494,11 @@ function runContextHooks(hooks: readonly ContextHook[], ctx: Context, failure: E
     }
     if (ctx.sent) {
       dropped(ctx.payload)
-      ctx.reopen(status)
       refused ??= configurationError(
         'Cannot run an onContext hook: it answered the request',
         'Answer from onRequest or the handler: onContext reads the arrival and sets ctx.vars',
       )
+      ctx.startError(refused)
     }
     first ??= refused
   }
