@@ -9,7 +9,7 @@ import { FakeBroker } from './broker.testkit.js'
 import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
 import { resolveConnection } from './connection.js'
 import { ErrKafkaSend } from './errors.js'
-import { KAFKA_CHANNELS, type KafkaSendContext } from './observability/observability.js'
+import { KAFKA_CHANNELS, type KafkaSendContext, type KafkaSendRecord } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
 import { kSendBytes } from './symbols.js'
 import { KafkaTemplate } from './template.js'
@@ -519,7 +519,9 @@ describe('send channel', () => {
     expect((sent!.headers as Map<string, Buffer>).get('x-bytes')).toEqual(Buffer.from('abc'))
   })
 
-  it('gives a subscriber frozen views that expose only the topic and setHeader', async ({ onTestFinished }) => {
+  it('gives a subscriber frozen views whose enumerable keys are the topic and setHeader', async ({
+    onTestFinished,
+  }) => {
     const broker = new FakeBroker()
     const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
     const thrown: unknown[] = []
@@ -548,6 +550,55 @@ describe('send channel', () => {
     expect(thrown).toHaveLength(2)
     expect(thrown.every(error => error instanceof TypeError)).toBe(true)
     expect(broker.sent.map(message => message.topic)).toEqual(['a', 'b'])
+  })
+
+  it('gives a subscriber each record of a batch as given, in order, not enumerable', async ({ onTestFinished }) => {
+    const template = new KafkaTemplate(fakeRuntime().runtime)
+    let records: readonly KafkaSendRecord[] = []
+    observe(onTestFinished, ctx => {
+      records = ctx.records
+    })
+    const first = { topic: 'a', key: 'k1', value: { n: 1 } }
+    const second = { topic: 'a', key: 'k2', value: { n: 2 } }
+
+    await template.sendBatch([first, second])
+
+    expect(records).toHaveLength(2)
+    expect(records[0]!.message).toBe(first)
+    expect(records[1]!.message).toBe(second)
+    expect(Object.keys(records[0]!)).toEqual(['topic', 'setHeader'])
+  })
+
+  it('creates the producer that forwards bytes with the name of its instance', async () => {
+    const base = new FakeBroker().clients()
+    const seen: string[] = []
+    const clients: KafkaClients = {
+      ...base,
+      createProducer: (config, instance) => {
+        seen.push(instance)
+        return base.createProducer(config, instance)
+      },
+    }
+    const template = new KafkaTemplate(fakeRuntime({ clients }).runtime)
+
+    await template[kSendBytes]({ topic: 'dlt', key: null, value: null, headers: {} })
+
+    expect(seen).toEqual(['test'])
+  })
+
+  it('gives a subscriber the key and value of a forwarded record as bytes', async ({ onTestFinished }) => {
+    const template = new KafkaTemplate(fakeRuntime().runtime)
+    let records: readonly KafkaSendRecord[] = []
+    observe(onTestFinished, ctx => {
+      records = ctx.records
+    })
+    const key = Buffer.from('k')
+    const value = Buffer.from([0xff, 0x00])
+
+    await template[kSendBytes]({ topic: 'dlt', key, value, headers: {} })
+
+    expect(records[0]!.message.key).toBe(key)
+    expect(records[0]!.message.value).toBe(value)
   })
 
   it('sets the producer error on the context while the caller gets ErrKafkaSend with it as the cause', async ({

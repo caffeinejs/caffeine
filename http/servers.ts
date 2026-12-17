@@ -5,6 +5,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { normalizeBasePath } from './base_path.js'
 import { boundTo } from './binding.js'
 import type { IContext } from './context.js'
+import type { CorrelationIDProvider } from './core/correlation/correlation.js'
 import { ErrConfiguration } from './core/error/common.js'
 import type { HookBatch } from './core/lifecycle/batch.js'
 import type { RouteGroupCompiler } from './core/routing/compile.js'
@@ -48,6 +49,8 @@ export interface ServerSetupInput {
   readonly inventory: RouteInventory
   /** The slot every engine sets in each request's frame. */
   readonly contextKey: ContextKey<Context>
+  /** The application's correlation ID provider, the same for every server. */
+  readonly correlationID: CorrelationIDProvider
   /** How the application's adapter hosts a server, built from `settings`. */
   readonly hosting: AnyServerAdapter[typeof kHosting]
   /** Runs what `.serverCallback(...)` registered on the application's own server, in call order. */
@@ -181,6 +184,7 @@ export class ServerSet {
 
       return buildEngine({
         contextKey: input.contextKey,
+        correlationID: input.correlationID,
         routeGroups: entry.groups,
         context,
         root,

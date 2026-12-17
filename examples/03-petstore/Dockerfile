@@ -1,6 +1,6 @@
 # Build context is the REPO ROOT (see docker-compose.yml) because the example depends on the
 # unpublished @caffeinejs/* workspace packages, which must be built from source.
-FROM node:26-bookworm-slim@sha256:5df79989ed685e09f0a98019db4cebfb22fb9df1a53c0161664a011f7ff6b0f1 AS base
+FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS base
 
 # openssl + ca-certificates are required by Prisma's query engine on Debian slim.
 RUN apt-get update \

@@ -82,9 +82,9 @@ async function refusalOf(profile: string, config: AppConfig) {
     KafkaWithClients(
       {
         ...clients,
-        createConsumer: (consumerConfig, groupId) => {
+        createConsumer: (consumerConfig, groupId, instance) => {
           created.push(groupId)
-          return clients.createConsumer(consumerConfig, groupId)
+          return clients.createConsumer(consumerConfig, groupId, instance)
         },
       },
       k => k.brokers('b').groupId('kl'),

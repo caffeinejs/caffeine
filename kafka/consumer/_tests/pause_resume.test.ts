@@ -105,7 +105,7 @@ class BatchConsumer {
 // Pauses its own group from inside a delivery, as a listener that finds its dependency down would.
 let pauseWhen: (ctx: KafkaContext) => boolean
 
-@KafkaHandler<[Provider<KafkaListenerContainer>]>({ dependencies: [$i.provide(KafkaListenerContainer)] })
+@KafkaHandler([$i.provide(KafkaListenerContainer)])
 @Profile('pr-retry')
 class RetryConsumer {
   readonly #container: Provider<KafkaListenerContainer>
@@ -441,6 +441,23 @@ describe('pausing a consumer group', () => {
     expect(await journal.received(2)).toEqual(['a', 'b'])
   })
 
+  it('may be ended while the consumer is still opening', async context => {
+    const gate = deferred<void>()
+    const { app, broker, engine, produce } = await boot(context, 'pr-main', k => k, {
+      consumeGate: () => gate.promise,
+    })
+    engine.pause('pr-main')
+    const running = app.run()
+    await broker.consumesOf('pr-main', 1)
+
+    engine.resume('pr-main')
+    gate.resolve()
+    await running
+    produce('pr-main', 'a')
+
+    expect(await journal.received(1)).toEqual(['a'])
+  })
+
   it('holds when the consumer reopens after a failure', async context => {
     const { broker, engine, produce, fetched } = await run(context, 'pr-main')
     engine.pause('pr-main')
@@ -559,6 +576,17 @@ describe('pausing a consumer group', () => {
     produce('pr-main', 'a')
 
     expect(await journal.received(1)).toEqual(['a'])
+  })
+
+  it('refuses every group when no listener names one and the instance has none', async ({ onTestFinished }) => {
+    const app = createApplication({ profiles: ['pr-default'] }).install(
+      KafkaWithClients(new FakeBroker().clients(), k => k.brokers('b:9092')),
+    )
+    onTestFinished(() => app.close())
+    await app.bootstrap()
+    const engine = app.container.get(KafkaListenerContainer)
+
+    expect(() => engine.pause('pr-default')).toThrow(ErrKafkaUnknownGroup)
   })
 
   it("refuses a retry consumer's own group id, which its events and failures carry", async context => {

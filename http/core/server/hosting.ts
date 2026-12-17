@@ -6,6 +6,7 @@ import { Second, type Duration } from '@caffeinejs/std/duration'
 import { kHTTPContext, type IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import type { IServer, ServerAddress } from '../../server.js'
+import type { CorrelationIDProvider } from '../correlation/correlation.js'
 import type { HookBatch } from '../lifecycle/batch.js'
 import type { RouteRecord } from '../routing/inventory.js'
 import type { IRouteGroup, RouteGroupScope } from '../routing/route.js'
@@ -158,6 +159,7 @@ export function isServerAdapter(value: unknown): value is AnyServerAdapter {
 export interface EngineInput {
   /** The slot the engine sets in each request's frame, from {@link bindContext}. */
   readonly contextKey: ContextKey<Context>
+  readonly correlationID: CorrelationIDProvider
   readonly routeGroups: IRouteGroup<Context>[]
   /** The server's own context; its `container` and `logger` are the engine's. */
   readonly context: HTTPSetupContext
@@ -224,6 +226,7 @@ export function buildEngine(input: EngineInput): HTTPServer {
     basePath: input.basePath,
     container,
     contextKey: input.contextKey,
+    correlationID: input.correlationID,
     logger: input.context.logger,
     levels,
   })

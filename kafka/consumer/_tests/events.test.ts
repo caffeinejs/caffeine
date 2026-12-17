@@ -247,6 +247,104 @@ describe('consumer lifecycle events + status', () => {
     await app.close()
   })
 
+  it('stops even when the stream that finishes reopening after it cannot be closed', async () => {
+    const gate = deferred<void>()
+    const broker = new FakeBroker({ consumeGate: (_groupId, attempt) => (attempt === 2 ? gate.promise : undefined) })
+    const clients = broker.clients()
+    let closes = 0
+    const { app, engine } = await boot(broker, {
+      clients: {
+        ...clients,
+        createConsumer: (config, groupId, instance) => {
+          const consumer = clients.createConsumer(config, groupId, instance)
+          return {
+            ...consumer,
+            consume: async options => {
+              const stream = await consumer.consume(options)
+              if (consumeCount(broker) === 2) {
+                stream.close = () => {
+                  closes++
+                  return Promise.reject(new ErrBoom('cannot close the late stream'))
+                }
+              }
+              return stream
+            },
+          }
+        },
+      },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const observed = errorsOf(engine)
+    const lost = new ErrBoom('stream lost')
+    broker.failStream('lc-group', lost)
+    await flush()
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+
+    const stopping = engine.stop()
+    await flush()
+    gate.resolve()
+
+    await expect(stopping).resolves.toBe(undefined)
+    expect(closes).toBe(1)
+    expect(engine.status()).toBe('stopped')
+    expect(observed.errors.map(payload => payload.error)).toEqual([lost])
+
+    await app.close()
+  })
+
+  it('closes a consumer that reopens in the very turn the container stops, and never reports it reopened', async () => {
+    const broker = new FakeBroker()
+    const clients = broker.clients()
+    const log = new RecordingLogger()
+    let stopping: Promise<void> | undefined
+    const { app, engine } = await boot(broker, {
+      log,
+      configure: k => k.lagInterval(1 * Minute),
+      clients: {
+        ...clients,
+        // The last call of an opening: the container stops while the reopen is about to finish.
+        createConsumer: (config, groupId, instance) => {
+          const consumer = clients.createConsumer(config, groupId, instance)
+          return {
+            ...consumer,
+            startLagMonitoring: () => {
+              if (consumeCount(broker) === 2) {
+                stopping = engine.stop()
+              }
+            },
+            // The one that reopened closes with an error, which must not fail the stop.
+            close: async force => {
+              await consumer.close(force)
+              if (stopping !== undefined) {
+                throw new ErrBoom('cannot close')
+              }
+            },
+          }
+        },
+      },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    broker.failStream('lc-group', new ErrBoom('stream lost'))
+    await flush()
+    const before = kafkaAt(log, 'info').length
+    await vi.advanceTimersByTimeAsync(1000)
+    await broker.consumesOf('lc-group', 2)
+    await flush()
+
+    await expect(stopping).resolves.toBe(undefined)
+    expect(broker.streams.map(stream => stream.isClosed)).toEqual([true, true])
+    expect(engine.status()).toBe('stopped')
+    // Only the record of the stop.
+    expect(
+      kafkaAt(log, 'info')
+        .slice(before)
+        .map(record => record.fields),
+    ).toEqual([{ drained: true }])
+
+    await app.close()
+  })
+
   it('neither reports nor retries a reopen that fails after the container stopped', async () => {
     const gate = deferred<void>()
     const broker = new FakeBroker({
@@ -282,8 +380,8 @@ describe('consumer lifecycle events + status', () => {
     const { app, engine } = await boot(broker, {
       clients: {
         ...clients,
-        createConsumer: (config, groupId) => {
-          const consumer = clients.createConsumer(config, groupId)
+        createConsumer: (config, groupId, instance) => {
+          const consumer = clients.createConsumer(config, groupId, instance)
           return {
             ...consumer,
             close: force => {
@@ -319,8 +417,8 @@ describe('consumer lifecycle events + status', () => {
     const { app, engine } = await boot(broker, {
       clients: {
         ...clients,
-        createConsumer: (config, groupId) => {
-          const consumer = clients.createConsumer(config, groupId)
+        createConsumer: (config, groupId, instance) => {
+          const consumer = clients.createConsumer(config, groupId, instance)
           consumers++
           return consumers === 2 ? { ...consumer, close: () => Promise.reject(new ErrBoom('cannot close')) } : consumer
         },
@@ -663,8 +761,8 @@ describe('disconnect grace', () => {
     const kept: Array<Array<[string, (payload: KafkaConsumerEventPayload) => void]>> = []
     const clients: KafkaClients = {
       ...base,
-      createConsumer: (config, groupId): ConsumerClient => {
-        const consumer = base.createConsumer(config, groupId)
+      createConsumer: (config, groupId, instance): ConsumerClient => {
+        const consumer = base.createConsumer(config, groupId, instance)
         const listeners: Array<[string, (payload: KafkaConsumerEventPayload) => void]> = []
         kept.push(listeners)
         return {

@@ -36,7 +36,7 @@ export class KafkaTemplate {
    * Its sends are neither wrapped in {@link ErrKafkaSend} nor reported to `onSendError`.
    */
   producer(): ProducerClient {
-    this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config)
+    this.#producer ??= this.#runtime.clients.createProducer(this.#runtime.config, this.#runtime.name)
     return this.#producer
   }
 
@@ -90,8 +90,9 @@ export class KafkaTemplate {
     }
   }
 
-  // Sends the records inside the `send` channel. A subscriber sees one view per record, which can only add a header:
-  // the producer gets private copies, so the caller's records and header objects stay as they were.
+  // Sends the records inside the `send` channel. A subscriber sees one view per record, which can read the record
+  // as given and add a header: the producer gets private copies, so the caller's records and header objects stay as
+  // they were.
   async #publish(
     records: readonly KafkaOutboundMessage[],
     send: (records: KafkaOutboundMessage[]) => Promise<unknown>,
@@ -106,14 +107,16 @@ export class KafkaTemplate {
         record.headers instanceof Map ? record.headers : Object.entries(record.headers ?? {}),
       ),
     }))
-    const views = copies.map((copy): KafkaSendRecord =>
-      Object.freeze({
+    const views = copies.map((copy, index): KafkaSendRecord => {
+      const view = {
         topic: copy.topic,
         setHeader: (name: string, value: KafkaHeaderValue): void => {
           copy.headers.set(name, typeof value === 'string' ? value : Buffer.from(value))
         },
-      }),
-    )
+      }
+      Object.defineProperty(view, 'message', { value: records[index], enumerable: false })
+      return Object.freeze(view) as KafkaSendRecord
+    })
     const ctx: KafkaSendContext = { instance: this.#runtime.name, records: Object.freeze(views) }
     await traced(
       sendChannel,
@@ -147,10 +150,13 @@ export class KafkaTemplate {
     headers: Map<string, KafkaHeaderValue | undefined> | Record<string, KafkaHeaderValue>
   }): Promise<void> {
     const config = this.#runtime.config
-    this.#bytesProducer ??= this.#runtime.clients.createProducer({
-      ...config,
-      serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
-    })
+    this.#bytesProducer ??= this.#runtime.clients.createProducer(
+      {
+        ...config,
+        serializers: { ...config.serializers, key: noopSerializer, value: noopSerializer } as KafkaSerializers,
+      },
+      this.#runtime.name,
+    )
     const producer = this.#bytesProducer
     await this.#publish([message as unknown as KafkaOutboundMessage], messages =>
       producer.send({ messages, acks: config.producer.acks }),

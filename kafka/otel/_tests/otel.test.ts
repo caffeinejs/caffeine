@@ -25,6 +25,13 @@ import {
   type MetricData,
 } from '@opentelemetry/sdk-metrics'
 import { TracerProvider as SDKTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace'
+import {
+  baseMetadataChannel,
+  connectionsConnectsChannel,
+  consumerCommitsChannel,
+  consumerFetchesChannel,
+  consumerGroupChannel,
+} from '@platformatic/kafka'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, type FakeBrokerOptions, KafkaWithClients } from '../../broker.testkit.js'
@@ -37,6 +44,7 @@ import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import {
   KAFKA_CHANNELS,
+  KafkaClientOwner,
   type KafkaFailure,
   type KafkaHandleContext,
   type KafkaLagMessage,
@@ -60,6 +68,7 @@ function bareRecord(): { record: KafkaMessage; records: readonly KafkaMessage[] 
 }
 
 const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]
+const REBALANCE_BUCKETS = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120]
 
 // --- handlers (module scope; each test resets the state it uses) -----------------------------------------------
 
@@ -77,7 +86,7 @@ class BasicConsumer {
   }
 }
 
-@KafkaHandler<[KafkaTemplate]>({ dependencies: [KafkaTemplate] })
+@KafkaHandler([KafkaTemplate])
 @Profile('ot-children')
 class ChildrenConsumer {
   readonly #template: KafkaTemplate
@@ -131,6 +140,7 @@ class BatchConsumer {
 
 let ended: ReadableSpan[] = []
 let waiters: Array<{ count: number; resolve: () => void }> = []
+let latch: SpanProcessor
 let tracerProvider: SDKTracerProvider
 let meterProvider: MeterProvider
 let reader: PeriodicExportingMetricReader
@@ -163,7 +173,7 @@ beforeEach(() => {
   thrown = []
   otStarted = deferred()
   otHeld = Promise.resolve()
-  const latch: SpanProcessor = {
+  latch = {
     onStart: () => undefined,
     onEnd: span => {
       ended.push(span)
@@ -235,6 +245,50 @@ function one(all: readonly ReadableSpan[], name: string): ReadableSpan {
 }
 
 const parentOf = (span: ReadableSpan): string | undefined => span.parentSpanContext?.spanId
+
+const stageChannel = (name: string, stage: string) => channel(`tracing:${name}:${stage}`)
+
+// Publishes one operation on a library tracing channel, in the order `traceCallback` of Node does.
+// `async`: start, end, then asyncStart and asyncEnd, with `error` before them when it failed. `sync`: start, error,
+// end (it threw before going asynchronous). `early`: start, error, asyncStart, asyncEnd, end (its callback ran at once).
+// `after` is how long, in milliseconds of the fake clock, passes after a stage.
+function operate(
+  name: string,
+  event: Record<string, unknown>,
+  options: { error?: Error; shape?: 'async' | 'sync' | 'early'; after?: Record<string, number> } = {},
+): void {
+  const stages: Record<string, string[]> = {
+    async: ['start', 'end', 'error', 'asyncStart', 'asyncEnd'],
+    sync: ['start', 'error', 'end'],
+    early: ['start', 'error', 'asyncStart', 'asyncEnd', 'end'],
+  }
+  for (const stage of stages[options.shape ?? 'async']!) {
+    if (stage === 'error') {
+      if (options.error === undefined) {
+        continue
+      }
+      event.error = options.error
+    }
+    stageChannel(name, stage).publish(event)
+    const elapsed = options.after?.[stage]
+    if (elapsed !== undefined) {
+      vi.advanceTimersByTime(elapsed)
+    }
+  }
+}
+
+const networkError = (): Error => Object.assign(new Error('x'), { name: 'NetworkError' })
+const clientEvent = (operation: string, context: unknown): Record<string, unknown> => ({
+  client: { context, currentMetadata: undefined },
+  operation,
+})
+const connectEvent = (context: unknown, operation = 'connect'): Record<string, unknown> => ({
+  connection: { context },
+  operation,
+})
+const owner = (): KafkaClientOwner => new KafkaClientOwner('orders', 'g1')
+const count = (point: { value: unknown }): number => (point.value as { count: number }).count
+const sum = (point: { value: unknown }): number => (point.value as { sum: number }).sum
 
 // --- tests -----------------------------------------------------------------------------------------------------
 
@@ -581,7 +635,11 @@ describe('instrumentKafka', () => {
     const sending = template.send('ot-t', 'v')
     stop()
     // A send and a delivery that start after the stop and settle while the first send is still open.
-    const lateRecord = { topic: 'ot-late', setHeader: () => undefined }
+    const lateRecord = {
+      topic: 'ot-late',
+      message: { topic: 'ot-late', value: 'late' },
+      setHeader: () => undefined,
+    }
     await tracingChannel<KafkaSendContext>(KAFKA_CHANNELS.send).tracePromise(async () => undefined, {
       instance: 'default',
       records: [lateRecord],
@@ -848,5 +906,363 @@ describe('instrumentKafka', () => {
     // Once for the send's start, once for the delivery's.
     expect(reported).toHaveBeenCalledTimes(2)
     expect(reported.mock.calls.map(call => call[1] instanceof ErrSink)).toEqual([true, true])
+  })
+
+  describe("the library's clients", () => {
+    const COMMIT = {
+      'messaging.system': 'kafka',
+      'messaging.operation.type': 'settle',
+      'messaging.operation.name': 'commit',
+      'kafka.instance': 'orders',
+      'messaging.consumer.group.name': 'g1',
+    }
+    const FETCH = {
+      ...COMMIT,
+      'messaging.operation.type': 'receive',
+      'messaging.operation.name': 'fetch',
+    }
+
+    it("records a commit and a fetch of an instance's consumer on the operation duration", async () => {
+      instrument()
+      vi.useFakeTimers({ toFake: ['performance'] })
+
+      operate(consumerCommitsChannel.name, clientEvent('commit', owner()), { after: { end: 250 } })
+      operate(consumerFetchesChannel.name, clientEvent('fetch', owner()), { after: { end: 500 } })
+
+      const found = await points('messaging.client.operation.duration')
+      expect(found.map(point => point.attributes)).toEqual([COMMIT, FETCH])
+      expect(found.map(count)).toEqual([1, 1])
+      expect(found.map(sum)).toEqual([0.25, 0.5])
+    })
+
+    it('records the duration of a commit in seconds', async () => {
+      instrument()
+      vi.useFakeTimers({ toFake: ['performance'] })
+      const event = clientEvent('commit', owner())
+
+      stageChannel(consumerCommitsChannel.name, 'start').publish(event)
+      stageChannel(consumerCommitsChannel.name, 'end').publish(event)
+      vi.advanceTimersByTime(250)
+      stageChannel(consumerCommitsChannel.name, 'asyncStart').publish(event)
+      // The library's callback runs here, and is no part of the commit.
+      vi.advanceTimersByTime(100)
+      stageChannel(consumerCommitsChannel.name, 'asyncEnd').publish(event)
+
+      expect((await points('messaging.client.operation.duration')).map(sum)).toEqual([0.25])
+    })
+
+    it('adds error.type to a commit that failed', async () => {
+      instrument()
+
+      operate(consumerCommitsChannel.name, clientEvent('commit', owner()), { error: networkError() })
+
+      const found = await points('messaging.client.operation.duration')
+      expect(found.map(point => point.attributes)).toEqual([{ ...COMMIT, 'error.type': 'NetworkError' }])
+      expect(found.map(count)).toEqual([1])
+    })
+
+    it.each([
+      { name: 'threw before it went asynchronous', shape: 'sync' },
+      { name: 'called back synchronously', shape: 'early' },
+    ] as const)('records a failed commit that $name once, up to its failure', async ({ shape }) => {
+      instrument()
+      vi.useFakeTimers({ toFake: ['performance'] })
+
+      operate(consumerCommitsChannel.name, clientEvent('commit', owner()), {
+        error: networkError(),
+        shape,
+        after: { start: 250, asyncStart: 100 },
+      })
+
+      const found = await points('messaging.client.operation.duration')
+      expect(found.map(point => point.attributes)).toEqual([{ ...COMMIT, 'error.type': 'NetworkError' }])
+      expect(found.map(count)).toEqual([1])
+      expect(found.map(sum)).toEqual([0.25])
+    })
+
+    it('records a group join as a rebalance, and no other group operation', async () => {
+      instrument()
+      vi.useFakeTimers({ toFake: ['performance'] })
+
+      operate(consumerGroupChannel.name, clientEvent('joinGroup', owner()), { after: { end: 500 } })
+      for (const operation of ['syncGroup', 'leaveGroup', 'findGroupCoordinator']) {
+        operate(consumerGroupChannel.name, clientEvent(operation, owner()), { after: { end: 125 } })
+      }
+
+      const found = await points('kafka.consumer.rebalance.duration')
+      expect(found.map(point => point.attributes)).toEqual([
+        { 'kafka.instance': 'orders', 'messaging.consumer.group.name': 'g1' },
+      ])
+      expect(found.map(count)).toEqual([1])
+      expect(found.map(sum)).toEqual([0.5])
+      expect(found.map(point => (point.value as { buckets: { boundaries: number[] } }).buckets.boundaries)).toEqual([
+        REBALANCE_BUCKETS,
+      ])
+      expect(
+        (await all()).find(metric => metric.descriptor.name === 'kafka.consumer.rebalance.duration')?.descriptor.unit,
+      ).toBe('s')
+    })
+
+    it('counts each connection attempt once, with error.type when it failed', async () => {
+      instrument()
+
+      operate(connectionsConnectsChannel.name, connectEvent(owner()))
+      operate(connectionsConnectsChannel.name, connectEvent(owner()), { error: networkError() })
+      operate(connectionsConnectsChannel.name, connectEvent(owner()), { error: networkError(), shape: 'sync' })
+
+      const attributes = { 'kafka.instance': 'orders', 'messaging.consumer.group.name': 'g1' }
+      expect((await points('kafka.client.connects')).map(point => [point.attributes, point.value])).toEqual([
+        [attributes, 1],
+        [{ ...attributes, 'error.type': 'NetworkError' }, 2],
+      ])
+      expect((await all()).find(metric => metric.descriptor.name === 'kafka.client.connects')?.descriptor.unit).toBe(
+        '{connection}',
+      )
+    })
+
+    it('leaves the group out of a connect of a client that has none', async () => {
+      instrument()
+
+      operate(connectionsConnectsChannel.name, connectEvent(new KafkaClientOwner('orders')))
+
+      // Strict: `toEqual` would let a group of `undefined` pass.
+      expect((await points('kafka.client.connects')).map(point => [point.attributes, point.value])).toStrictEqual([
+        [{ 'kafka.instance': 'orders' }, 1],
+      ])
+    })
+
+    it('does not count a connect on a connection already open', async () => {
+      instrument()
+      const event = connectEvent(owner())
+
+      stageChannel(connectionsConnectsChannel.name, 'start').publish(event)
+      stageChannel(connectionsConnectsChannel.name, 'end').publish(event)
+
+      expect(await points('kafka.client.connects')).toEqual([])
+    })
+
+    it('does not count a re-authentication as a connection attempt', async () => {
+      instrument()
+      const event = connectEvent(owner(), 'reauthenticate')
+
+      stageChannel(connectionsConnectsChannel.name, 'asyncStart').publish(event)
+      stageChannel(connectionsConnectsChannel.name, 'asyncEnd').publish(event)
+
+      expect(await points('kafka.client.connects')).toEqual([])
+    })
+
+    it('records nothing for a client no instance created', async () => {
+      instrument()
+
+      for (const context of [undefined, { instance: 'orders', groupId: 'g1' }]) {
+        operate(consumerCommitsChannel.name, clientEvent('commit', context))
+        operate(consumerFetchesChannel.name, clientEvent('fetch', context))
+        operate(consumerGroupChannel.name, clientEvent('joinGroup', context))
+        operate(connectionsConnectsChannel.name, connectEvent(context))
+      }
+
+      expect(await points('messaging.client.operation.duration')).toEqual([])
+      expect(await points('kafka.consumer.rebalance.duration')).toEqual([])
+      expect(await points('kafka.client.connects')).toEqual([])
+    })
+
+    it("records nothing from the library's channels once stopped", async () => {
+      const stop = instrument()
+      stop()
+
+      operate(consumerCommitsChannel.name, clientEvent('commit', owner()))
+      operate(connectionsConnectsChannel.name, connectEvent(owner()))
+
+      expect(await points('messaging.client.operation.duration')).toEqual([])
+      expect(await points('kafka.client.connects')).toEqual([])
+    })
+  })
+
+  describe('the cluster id', () => {
+    const metadata = (instance: string, id: string | null): Record<string, unknown> => ({
+      client: { context: new KafkaClientOwner(instance), currentMetadata: { id } },
+    })
+
+    it("puts the cluster id an instance's client read on its send and process spans", async () => {
+      instrument()
+      operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
+      const { template } = await boot('ot-basic')
+
+      await template.send('ot-t', 'v')
+      const done = await spans(2)
+
+      expect(one(done, 'send ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
+      expect(one(done, 'process ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
+    })
+
+    it('leaves the cluster id out until a client of the instance read it, and adds it to a span that ends after', async () => {
+      instrument()
+      const held = deferred<void>()
+      otHeld = held.promise
+      const { template } = await boot('ot-basic')
+      operate(baseMetadataChannel.name, metadata('other', 'cluster-x'))
+      operate(baseMetadataChannel.name, metadata('default', null))
+      operate(baseMetadataChannel.name, metadata('default', ''))
+
+      await template.send('ot-t', 'v')
+      await otStarted.promise
+
+      expect(Object.keys(one(await spans(1), 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
+      operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
+      held.resolve()
+      expect(one(await spans(2), 'process ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
+    })
+
+    it('reads no cluster id from a client no instance created, and reports nothing for it', async () => {
+      const reported = vi.spyOn(diag, 'error').mockImplementation(() => undefined)
+      instrument()
+      const { template } = await boot('ot-basic')
+
+      for (const context of [undefined, { instance: 'default' }]) {
+        operate(baseMetadataChannel.name, { client: { context, currentMetadata: { id: 'cluster-x' } } })
+      }
+      await template.send('ot-t', 'v')
+
+      expect(Object.keys(one(await spans(1), 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
+      expect(reported).not.toHaveBeenCalled()
+    })
+
+    it('adds the cluster id read before the stop to a span that ends after it', async () => {
+      const gate = deferred<void>()
+      const stop = instrument()
+      const { template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+
+      const sending = template.send('ot-t', 'v')
+      operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
+      stop()
+      gate.resolve()
+      await sending
+
+      expect(one(await spans(1), 'send ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
+    })
+
+    it('adds the cluster id to a send span whose own send is the first to read it', async () => {
+      const gate = deferred<void>()
+      instrument()
+      const { template } = await boot('ot-basic', k => k, { sendGate: gate.promise })
+
+      const sending = template.send('ot-t', 'v')
+      operate(baseMetadataChannel.name, metadata('default', 'cluster-1'))
+      gate.resolve()
+      await sending
+
+      expect(one(await spans(1), 'send ot-t').attributes['kafka.cluster.id']).toBe('cluster-1')
+    })
+  })
+
+  describe('the attribute hooks', () => {
+    it('adds what sendAttributes returns to the send span, from the record as given, and to no metric', async () => {
+      instrument({ sendAttributes: send => ({ 'app.tenant': String(send.records[0]!.message.key) }) })
+      const { template } = await boot('ot-basic')
+
+      await template.send('ot-t', 1, { key: 't1' })
+      const send = one(await spans(1), 'send ot-t')
+
+      expect(send.attributes['app.tenant']).toBe('t1')
+      for (const name of ['messaging.client.operation.duration', 'messaging.client.sent.messages']) {
+        expect((await points(name)).map(point => Object.keys(point.attributes).includes('app.tenant'))).toEqual([false])
+      }
+    })
+
+    it('adds what processAttributes returns to the process span, from the record, and to no metric', async () => {
+      instrument({ processAttributes: delivery => ({ 'app.key': String(delivery.record.key) }) })
+      const { broker, template } = await boot('ot-basic')
+
+      await template.send('ot-t', 1, { key: 't1' })
+      await broker.committedOn('ot-t', 1)
+      const process = one(await spans(2), 'process ot-t')
+
+      expect(process.attributes['app.key']).toBe('t1')
+      for (const name of ['messaging.process.duration', 'messaging.client.consumed.messages']) {
+        expect((await points(name)).map(point => Object.keys(point.attributes).includes('app.key'))).toEqual([false])
+      }
+    })
+
+    it('keeps its own attribute when a hook returns the same name', async () => {
+      instrument({
+        sendAttributes: () => ({ 'messaging.destination.name': 'elsewhere' }),
+        processAttributes: () => ({ 'messaging.consumer.group.name': 'other' }),
+      })
+      const { template } = await boot('ot-basic')
+
+      await template.send('ot-t', 'v')
+      const done = await spans(2)
+
+      expect(one(done, 'send ot-t').attributes['messaging.destination.name']).toBe('ot-t')
+      expect(one(done, 'process ot-t').attributes['messaging.consumer.group.name']).toBe('ot-g')
+    })
+
+    it('leaves the cluster id out until it is known, also when a hook returns one', async () => {
+      const guess = () => ({ 'kafka.cluster.id': 'guessed' })
+      instrument({ sendAttributes: guess, processAttributes: guess })
+      const { template } = await boot('ot-basic')
+
+      await template.send('ot-t', 'v')
+      const done = await spans(2)
+
+      expect(Object.keys(one(done, 'send ot-t').attributes)).not.toContain('kafka.cluster.id')
+      expect(Object.keys(one(done, 'process ot-t').attributes)).not.toContain('kafka.cluster.id')
+    })
+
+    it('drops the attributes of a hook before its own when the tracer limits how many a span has', async () => {
+      const limited = new SDKTracerProvider({
+        spanLimits: { attributeCountLimit: 7 },
+        spanProcessors: [latch],
+      })
+      const extra = () => ({ 'app.a': 1, 'app.b': 2, 'app.c': 3, 'app.d': 4 })
+      instrument({ tracerProvider: limited, sendAttributes: extra, processAttributes: extra })
+      const { template } = await boot('ot-basic')
+
+      await template.send('ot-t', 'v')
+      const done = await spans(2)
+
+      expect(Object.keys(one(done, 'send ot-t').attributes)).toEqual([
+        'messaging.system',
+        'messaging.operation.type',
+        'messaging.operation.name',
+        'messaging.destination.name',
+        'app.a',
+        'app.b',
+        'app.c',
+      ])
+      expect(Object.keys(one(done, 'process ot-t').attributes)).toEqual([
+        'messaging.system',
+        'messaging.operation.type',
+        'messaging.operation.name',
+        'messaging.destination.name',
+        'messaging.consumer.group.name',
+        'messaging.destination.partition.id',
+        'messaging.kafka.offset',
+      ])
+    })
+
+    it('records the span and reports to diag.error when a hook throws', async () => {
+      const reported = vi.spyOn(diag, 'error').mockImplementation(() => undefined)
+      const sendError = new ErrSink('send hook')
+      const processError = new ErrSink('process hook')
+      instrument({
+        sendAttributes: () => {
+          throw sendError
+        },
+        processAttributes: () => {
+          throw processError
+        },
+      })
+      const { broker, template } = await boot('ot-basic')
+
+      await template.send('ot-t', 'v')
+      await broker.committedOn('ot-t', 1)
+      const done = await spans(2)
+
+      expect(done.map(span => span.name).toSorted()).toEqual(['process ot-t', 'send ot-t'])
+      expect(reported).toHaveBeenCalledTimes(2)
+      expect(reported.mock.calls[0]![1]).toBe(sendError)
+      expect(reported.mock.calls[1]![1]).toBe(processError)
+    })
   })
 })

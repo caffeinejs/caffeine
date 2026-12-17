@@ -104,7 +104,7 @@ let liCloseStarted = deferred<void>()
 let liCloseHeld = deferred<void>()
 let liCloseOutcome: unknown
 
-@KafkaHandler<[KafkaTemplate]>({ dependencies: [kafkaTemplate('b')] })
+@KafkaHandler([kafkaTemplate('b')])
 @Profile('li-close')
 class LateSender {
   readonly #b: KafkaTemplate
@@ -157,7 +157,7 @@ class HeldClient implements OnDestroy {
   }
 }
 
-@KafkaHandler<[HeldClient]>({ dependencies: [HeldClient] })
+@KafkaHandler([HeldClient])
 @Profile('li-held')
 class HeldConsumer {
   readonly #client: HeldClient
@@ -203,7 +203,7 @@ class ReadyCache implements OnBootstrap {
   }
 }
 
-@KafkaHandler<[ReadyCache]>({ dependencies: [ReadyCache] })
+@KafkaHandler([ReadyCache])
 @Profile('li-ready')
 class ReadyConsumer {
   constructor(readonly cache: ReadyCache) {}
@@ -237,7 +237,7 @@ class LateClient implements OnDestroy {
   }
 }
 
-@KafkaHandler<[Provider<LateClient>]>({ dependencies: [$i.provide(LateClient)] })
+@KafkaHandler([$i.provide(LateClient)])
 @Profile('li-late')
 class LateConsumer {
   readonly #client: Provider<LateClient>
@@ -584,8 +584,8 @@ describe('each instance', () => {
     const base = broker.clients()
     const failing: KafkaClients = {
       ...base,
-      createConsumer: (config, groupId): ConsumerClient => ({
-        ...base.createConsumer(config, groupId),
+      createConsumer: (config, groupId, instance): ConsumerClient => ({
+        ...base.createConsumer(config, groupId, instance),
         close: () => Promise.reject(boom),
       }),
     }

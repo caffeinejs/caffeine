@@ -75,6 +75,18 @@ describe('Lanes', () => {
     expect(lanes.take()).toEqual([o1])
   })
 
+  it('does not return a released record whose partition a join revoked meanwhile', () => {
+    const lanes = new Lanes(1)
+    const [o0] = partition0(lanes, 'a')
+    expect(lanes.take()).toEqual([o0])
+    lanes.rejoin(2, new Set(['t:1']))
+
+    lanes.release([o0])
+
+    expect(lanes.waiting).toBe(0)
+    expect(lanes.take()).toEqual([])
+  })
+
   it('does not hold back a later record of a key behind a settled one', () => {
     const lanes = new Lanes(3)
     const [o0, o1, o2] = partition0(lanes, 'k1', 'k2', 'k2')

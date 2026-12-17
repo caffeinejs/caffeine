@@ -90,7 +90,7 @@ expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaHandleContext['wrap']>().toEqualTypeOf<(runner: kafka.KafkaDeliveryRunner) => void>()
 expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
-expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'setHeader'>()
+expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
 expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
 expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
 expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()
@@ -106,6 +106,20 @@ void kafka.traced
 // @ts-expect-error — nor is the error view the log lines use.
 // oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
 void kafka.errorView
+
+// @ts-expect-error — nor is the tag the package puts on its clients.
+// oxlint-disable-next-line import/namespace -- the name is not exported, which is what is tested
+void kafka.KafkaClientOwner
+
+// The builder's wrap hands the delivery to a wrapper that runs it at once.
+expectTypeOf<Parameters<kafka.KafkaBuilder['wrap']>[0]>().toEqualTypeOf<
+  <T>(event: kafka.KafkaRecordEvent, fn: () => T) => T
+>()
+
+declare const builder: kafka.KafkaBuilder
+
+// @ts-expect-error — a wrapper cannot await before the delivery.
+builder.wrap(async (_event, fn) => fn())
 
 // The health options and the status they drive.
 expectTypeOf<keyof kafka.KafkaHealthOptions>().toEqualTypeOf<'disconnectGrace'>()

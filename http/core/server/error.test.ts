@@ -210,7 +210,7 @@ describe('a request that failed its schema', () => {
 describe('a request that fails its schema, on the Node application', () => {
   const JSON_BODY = { 'content-type': 'application/json' }
   const JSON_UTF8 = 'application/json; charset=utf-8'
-  const STAMPED = { correlation_id: expect.stringMatching(/^req-/), timestamp: expect.any(String) }
+  const STAMPED = { correlation_id: expect.any(String), timestamp: expect.any(String) }
   const IMG = '<img src=x onerror=alert(1)>'
 
   type NodeApp = WebApplication<never, never, unknown, NodeAdapter>
