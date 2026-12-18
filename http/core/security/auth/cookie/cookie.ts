@@ -107,9 +107,9 @@ export class CookieAuthenticationHandler
   }
 
   /**
-   * Injected at configure time (Forward/opaque-style) when durable remember-me is enabled, so the
-   * container-bound store and user provider resolve lazily. `roleClaimType` is the one every sign-in of the
-   * application's own users reads roles with, so a restored user has the roles they signed in with.
+   * Called by the authentication feature as the container starts, when durable remember-me is enabled. The store and
+   * the user provider are read from their providers when a request needs them. `roleClaimType` is the one every sign-in
+   * of the application's own users reads roles with, so a restored user has the roles they signed in with.
    */
   setRememberDeps(
     store: Provider<RememberMeTokenStore>,

@@ -1,10 +1,9 @@
 import { $t } from '@caffeinejs/application/schema'
-import type { Container } from '@caffeinejs/di'
 import { Router } from '@caffeinejs/http'
 
 import { toolRoutes, type ToolRouter } from '../tool.js'
 import { SecuritySchema, ServerRoutesSchema } from './routes.schema.js'
-import { RoutesTool } from './routes.tool.js'
+import type { RoutesTool } from './routes.tool.js'
 
 const routes: ToolRouter<RoutesTool, '/routes'> = new Router('/routes')
 
@@ -28,6 +27,6 @@ const security = routes
  * - `GET /routes`: every server's routes; `?server=<name>` one server's, `?server=` the application's own
  * - `GET /routes/security`: the schemes, the fallback policy and the gates
  */
-export function routesRouter(container: Container) {
-  return toolRoutes(new RoutesTool(container), list, security)
+export function routesRouter(tool: RoutesTool) {
+  return toolRoutes(tool, list, security)
 }

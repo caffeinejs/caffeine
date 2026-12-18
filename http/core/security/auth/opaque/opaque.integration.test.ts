@@ -1,4 +1,4 @@
-import { CaffeineIoC, ErrNoResolutionForKey, Injectable } from '@caffeinejs/di'
+import { CaffeineIoC, Injectable } from '@caffeinejs/di'
 import { describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../../../../application.js'
@@ -141,26 +141,36 @@ describe('OpaqueTokenAuthenticationHandler (application, DI-bound store)', () =>
   })
 
   // A wiring mistake answered as a bad token would send the application's author looking at their tokens.
-  it('fails the request, rather than refusing the token, when no store is bound', async () => {
+  it('fails the request, rather than refusing the token, when the store cannot be created', async () => {
     const onFail = vi.fn()
     const onError = vi.fn()
-    const app = createWebApplication({ adapter: adapter(), container: new CaffeineIoC({ decorators: false }) })
+    const failure = new Error('no database')
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(OpaqueTokenStore, t =>
+      t
+        .toFactory((): OpaqueTokenStore => {
+          throw failure
+        })
+        .lazy(),
+    )
+    const app = createWebApplication({ adapter: adapter(), container })
       .install(Authentication(auth => auth.addOpaqueToken(o => o.onFail(onFail))))
       .install(Authorization())
       .use(authentication())
       .onError((_ctx, err) => onError(err))
       .mount(
-        new Router('/opaque-unbound')
+        new Router('/opaque-broken')
           .authorize()
           .get('/')
           .handler(() => 'ok'),
       )
     await app.bootstrap()
 
-    const res = await app.request('/opaque-unbound', { headers: { authorization: 'Bearer good-token' } })
+    const res = await app.request('/opaque-broken', { headers: { authorization: 'Bearer good-token' } })
 
     expect(res.status).toBe(500)
-    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(ErrNoResolutionForKey))
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onError.mock.calls[0][0]).toBe(failure)
     expect(onFail).not.toHaveBeenCalled()
   })
 })

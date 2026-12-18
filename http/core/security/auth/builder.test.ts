@@ -1,5 +1,16 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
-import { CaffeineIoC, ErrScopeMismatch, type NamedToken, type Scope, Scopes, token } from '@caffeinejs/di'
+import {
+  CaffeineIoC,
+  ErrNoResolutionForKey,
+  ErrNoUniqueInjectionForKey,
+  ErrScopeMismatch,
+  ErrUnresolvableDependencies,
+  type InjectionToken,
+  type NamedToken,
+  type Scope,
+  Scopes,
+  token,
+} from '@caffeinejs/di'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 
 import { createWebApplication } from '../../../application.js'
@@ -13,11 +24,13 @@ import { AuthenticationBuilder } from './builder.js'
 import { RememberMeTokenStore } from './cookie/remember_me_token_store.js'
 import { buildCredentialPrincipal, CredentialsService } from './credentials/credentials.js'
 import { type CredentialUser, UserProvider } from './credentials/user_provider.js'
-import type { AuthSchemeDescriptor } from './descriptor.js'
 import { ErrAuthConfiguration, ErrAuthSchemeNotFound } from './errors.js'
 import { BaseAuthenticationHandler, type AuthenticationHandler, type SignInAuthenticationHandler } from './handler.js'
 import { kAuthSchemeDescriptors } from './keys.js'
+import { OAuth2AuthenticationHandler } from './oauth/index.js'
 import type { OAuth2AuthenticationOptionsBuilder } from './oauth/options.js'
+import { OpaqueTokenAuthenticationHandler } from './opaque/opaque.js'
+import { OpaqueTokenStore } from './opaque/opaque_token_store.js'
 import { RefreshTokenService } from './refresh/refresh.js'
 import { RefreshTokenStore } from './refresh/refresh_token_store.js'
 import { AuthenticationSchemeProvider } from './scheme_provider.js'
@@ -27,16 +40,8 @@ import { AuthenticateResult, AuthenticationTicket } from './ticket.js'
 // Long enough for HS256: a JWT scheme refuses a secret shorter than the hash it feeds.
 const SECRET = 'builder-test-secret-of-at-least-32-bytes'
 
-function makeKit(): FeatureConfigureKit {
-  const internal = vi.fn()
-  const toValue = vi.fn().mockReturnValue({ internal })
-  const bind = vi.fn().mockReturnValue({ toValue })
-  const wrap = vi.fn().mockReturnValue({ get: vi.fn() })
-  return {
-    container: { bind, wrap },
-    config: {},
-    store: {},
-  } as unknown as FeatureConfigureKit
+function makeKit(container = new CaffeineIoC({ decorators: false })): FeatureConfigureKit {
+  return { container, config: {}, store: {} } as unknown as FeatureConfigureKit
 }
 
 describe('AuthenticationBuilder[kFeatureConfigure]()', () => {
@@ -111,35 +116,30 @@ describe('AuthenticationBuilder[kFeatureConfigure]()', () => {
   })
 
   // A named token used to be stored as if it were the handler, and every request failed on
-  // "handler.authenticate is not a function". The container is asked only when the handler is: nothing is
-  // registered while features configure.
+  // "handler.authenticate is not a function".
   it.each([
     ['a symbol token', token<AuthenticationHandler>(Symbol('handler'))],
     ['a string token', token<AuthenticationHandler>('handler')],
     ['a class', StubHandler],
-  ])('resolves a strategy registered by %s from the container', (_label, key) => {
-    const bound = new Map<unknown, unknown>()
-    const kit = makeKit()
-    vi.mocked(kit.container.bind).mockImplementation(((k: unknown, configure: (spec: unknown) => void) => {
-      configure({ toValue: (value: unknown) => (bound.set(k, value), { internal: vi.fn() }) })
-    }) as never)
-    const builder = new AuthenticationBuilder().addStrategy('api', key as never)
+  ])('resolves a strategy registered by %s from the container', async (_label, key) => {
+    const container = new CaffeineIoC({ decorators: false })
+    const bound = handler()
+    container.bind(key as InjectionToken<AuthenticationHandler>, t => t.toValue(bound))
 
-    expect(builder[kFeatureConfigure](kit)).toBeUndefined()
-    expect(kit.container.wrap).not.toHaveBeenCalled()
+    void new AuthenticationBuilder().addStrategy('api', key as never)[kFeatureConfigure](makeKit(container))
+    await container.init()
 
-    const schemes = bound.get(AuthenticationSchemeProvider) as AuthenticationSchemeProvider
-    schemes.schemeFor('api')!.get()
-
-    expect(kit.container.wrap).toHaveBeenCalledWith(key)
+    expect(container.get(AuthenticationSchemeProvider).schemeFor('api')!.get()).toBe(bound)
   })
 
-  it('uses a strategy registered as an instance as it is', () => {
-    const kit = makeKit()
-    const builder = new AuthenticationBuilder().addStrategy('api', handler())
+  it('uses a strategy registered as an instance as it is', async () => {
+    const container = new CaffeineIoC({ decorators: false })
+    const built = handler()
 
-    expect(builder[kFeatureConfigure](kit)).toBeUndefined()
-    expect(kit.container.wrap).not.toHaveBeenCalled()
+    void new AuthenticationBuilder().addStrategy('api', built)[kFeatureConfigure](makeKit(container))
+    await container.init()
+
+    expect(container.get(AuthenticationSchemeProvider).schemeFor('api')!.get()).toBe(built)
   })
 })
 
@@ -421,10 +421,11 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
       await app.close()
     })
 
-    // Bound lazily by the application, the user provider is looked up only when a sign-in needs it.
-    it('looks the user provider up only when a sign-in needs it', async () => {
+    // In a container that builds nothing until it is asked, the strategy still has to be ready for its callback, and
+    // the user provider is still looked up only when a sign-in needs it.
+    it('signs in when the container is lazy, looking the user provider up only then', async () => {
       stubProvider()
-      const container = new CaffeineIoC()
+      const container = new CaffeineIoC({ lazy: true })
       let resolved = 0
       container.bind(UserProvider, t =>
         t
@@ -449,13 +450,59 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
 
       expect(resolved).toBe(0)
 
-      await callback(app)
+      const back = await callback(app)
 
+      expect(back.status).toBe(302)
       expect(resolved).toBe(1)
+      expect(own.persisted).toHaveLength(1)
       expect(own.persisted[0].principal.findFirst('sub')?.value).toBe('app-7')
 
       await app.close()
     })
+  })
+
+  // A handler the application replaces is replaced everywhere: one that refuses sign-ins would otherwise guard the
+  // routes of the application and not the callback that signs users in.
+  it('answers the callback with the handler a post-processor put in place of the strategy', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(url === `${PROVIDER}/token` ? { access_token: 'at' } : { id: 'u1' }),
+      })),
+    )
+    const container = new CaffeineIoC({ decorators: false })
+    container.postProcessors.add({
+      beforeInit: (_ctx, instance) => instance,
+      afterInit: (_ctx, instance) =>
+        instance instanceof OAuth2AuthenticationHandler
+          ? {
+              loginPath: instance.loginPath,
+              callbackPath: instance.callbackPath,
+              startSignIn: (ctx: IContext) => instance.startSignIn(ctx),
+              processCallback: () => Promise.reject(new Error('sign-ins are closed')),
+            }
+          : instance,
+    })
+    const own = new OwnSignIn()
+    const app = createWebApplication({ adapter: adapter(), container })
+      .install(Authentication(a => a.addStrategy('Own', own).addOAuth2('Google', oauth).default('Own')))
+      .use(authentication())
+    await app.bootstrap()
+
+    const started = await app.request('/auth/callback/login', { redirect: 'manual' })
+    const state = new URL(started.headers.get('location')!).searchParams.get('state')!
+    const cookie = started.headers
+      .getSetCookie()
+      .map(line => line.split(';')[0])
+      .join('; ')
+    const back = await app.request(`/auth/callback?code=c&state=${state}`, { headers: { cookie }, redirect: 'manual' })
+
+    expect(back.status).toBe(400)
+    expect(own.persisted).toHaveLength(0)
+
+    await app.close()
   })
 
   // A scheme registered by container key cannot be looked at while features configure, so its contract is checked
@@ -505,21 +552,16 @@ describe('AuthenticationBuilder: the scheme an OAuth strategy signs in to', () =
     await app.close()
   })
 
-  it('describes an OAuth strategy by the cookie it signs in to', () => {
-    const bound = new Map<unknown, unknown>()
-    const kit = makeKit()
-    vi.mocked(kit.container.bind).mockImplementation(((k: unknown, configure: (spec: unknown) => void) => {
-      configure({ toValue: (value: unknown) => (bound.set(k, value), { internal: vi.fn() }) })
-    }) as never)
-
+  it('describes an OAuth strategy by the cookie it signs in to', async () => {
+    const container = new CaffeineIoC({ decorators: false })
     const builder = new AuthenticationBuilder()
       .addCookie(c => c.sessionSecret(SECRET).secure(false).cookieName('app_session'))
       .addOAuth2('Google', oauth)
       .default('Cookie')
-    expect(builder[kFeatureConfigure](kit)).toBeUndefined()
+    void builder[kFeatureConfigure](makeKit(container))
+    await container.init()
 
-    const descriptors = bound.get(kAuthSchemeDescriptors) as Map<string, AuthSchemeDescriptor>
-    const described = descriptors.get('Google')!
+    const described = container.get(kAuthSchemeDescriptors).get('Google')!
 
     expect(described).toMatchObject({ kind: 'apiKey', in: 'cookie', name: 'app_session' })
     expect(described.flows).toBeDefined()
@@ -599,5 +641,116 @@ describe('AuthenticationBuilder: the services it binds', () => {
       .catch((reason: unknown) => reason)
 
     expect(error).toBeInstanceOf(ErrScopeMismatch)
+  })
+
+  // Each of these used to start, and fail the first request that needed what is missing.
+  it.each<[string, (a: AuthenticationBuilder) => unknown, (container: CaffeineIoC) => unknown]>([
+    ['the opaque token store', a => a.addOpaqueToken(), () => undefined],
+    [
+      'the remember-me store',
+      a => a.addCookie(c => c.sessionSecret(SECRET).secure(false).rememberMe()),
+      container => container.bind(UserProvider, t => t.toValue(new NoUsers())),
+    ],
+    [
+      'the user provider of a cookie scheme with remember-me',
+      a => a.addCookie(c => c.sessionSecret(SECRET).secure(false).rememberMe()),
+      container => container.bind(RememberMeTokenStore, t => t.toValue(new MemoryRememberMeTokenStore())),
+    ],
+    [
+      'the user provider of a strategy with localUsers',
+      a =>
+        a
+          .addCookie(c => c.sessionSecret(SECRET).secure(false))
+          .addOAuth2('Google', o => oauth(o).localUsers())
+          .default('Cookie'),
+      () => undefined,
+    ],
+    ['the key of a strategy', a => a.addStrategy('api', token<AuthenticationHandler>('missing')), () => undefined],
+    ['the key of the principal mapper', a => a.addStrategy('api', handler()).mapUser(PrincipalMapper), () => undefined],
+  ])('refuses to start when nothing is bound under %s', async (_, configure, bind) => {
+    const container = new CaffeineIoC({ decorators: false })
+    bind(container)
+    const app = createWebApplication({ adapter: adapter(), container }).install(Authentication(a => void configure(a)))
+
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toEqual([expect.any(ErrNoResolutionForKey)])
+  })
+
+  it('refuses to start when two handlers answer to the key of a strategy and neither is primary', async () => {
+    const key = token<AuthenticationHandler>('ambiguous')
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(token<AuthenticationHandler>('first'), t => t.toValue(handler()).names(key))
+    container.bind(token<AuthenticationHandler>('second'), t => t.toValue(handler()).names(key))
+    const app = createWebApplication({ adapter: adapter(), container }).install(
+      Authentication(a => a.addStrategy('api', key)),
+    )
+
+    const error = await app.bootstrap().catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(ErrUnresolvableDependencies)
+    expect((error as ErrUnresolvableDependencies).errors).toEqual([expect.any(ErrNoUniqueInjectionForKey)])
+  })
+
+  // A handler the application binds is the application's to wire: it needs nothing bound for the builder.
+  it('leaves a handler registered by container key with the store the application gave it', async () => {
+    const key = token<AuthenticationHandler>('own-opaque')
+    const own = new OpaqueTokenAuthenticationHandler('Own', { store: OpaqueTokenStore })
+    own.setStore({
+      get: () => ({ validate: () => new Principal(true, new Identity('Own', true, [new Claim('sub', 'u1', '')])) }),
+    })
+    const container = new CaffeineIoC({ decorators: false })
+    container.bind(key, t => t.toValue(own))
+    const app = createWebApplication({ adapter: adapter(), container })
+      .install(Authentication(a => a.addStrategy('Own', key)))
+      .use(authentication())
+      .mount(
+        new Router('/me')
+          .authorize()
+          .get('/')
+          .handler(ctx => ({ sub: ctx.user.findFirst('sub')?.value })),
+      )
+    await app.bootstrap()
+
+    const res = await app.request('/me', { headers: { authorization: 'Bearer tok' } })
+
+    expect(await res.json()).toEqual({ sub: 'u1' })
+
+    await app.close()
+  })
+
+  // The service reaches the store through the scheme, so the two depend on each other.
+  it('starts with a token store that injects AuthenticationService', async () => {
+    const container = new CaffeineIoC({ decorators: false })
+    let received: AuthenticationService | undefined
+    container.bind(OpaqueTokenStore, t =>
+      t.toFunction(
+        (service: AuthenticationService): OpaqueTokenStore => {
+          received = service
+          return { validate: () => null }
+        },
+        [AuthenticationService],
+      ),
+    )
+    const app = createWebApplication({ adapter: adapter(), container }).install(Authentication(a => a.addOpaqueToken()))
+    await app.bootstrap()
+
+    expect(received).toBe(app.container.get(AuthenticationService))
+
+    await app.close()
+  })
+
+  it('shares one AuthenticationService and one AuthenticationSchemeProvider when the default scope is transient', async () => {
+    const container = new CaffeineIoC({ decorators: false, defaultScopeID: Scopes.TRANSIENT })
+    const app = createWebApplication({ adapter: adapter(), container }).install(
+      Authentication(a => a.addStrategy('api', handler())),
+    )
+    await app.bootstrap()
+
+    expect(app.container.get(AuthenticationService)).toBe(app.container.get(AuthenticationService))
+    expect(app.container.get(AuthenticationSchemeProvider)).toBe(app.container.get(AuthenticationSchemeProvider))
+
+    await app.close()
   })
 })

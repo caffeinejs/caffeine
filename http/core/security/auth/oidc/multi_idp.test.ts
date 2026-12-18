@@ -1,8 +1,8 @@
 import { kFeatureConfigure, type FeatureConfigureKit } from '@caffeinejs/application'
+import { CaffeineIoC } from '@caffeinejs/di'
 import { describe, it, expect, vi } from 'vitest'
 
 import type { IContext } from '../../../../context.js'
-import type { HTTPSetupContext } from '../../../../plugin.js'
 import { Claim, Identity, Principal } from '../../identity.js'
 import { AuthenticationBuilder } from '../builder.js'
 import { ForwardAuthenticationHandler } from '../forward/forward.js'
@@ -46,31 +46,14 @@ function makeCtx(cookies: Record<string, string> = {}) {
   } as unknown as IContext
 }
 
-/** Minimal kit double — configure touches bind/wrap. What it binds is captured, keyed by the binding key. */
-function makeKit(): { kit: FeatureConfigureKit & HTTPSetupContext; bound: Map<unknown, unknown> } {
-  const bound = new Map<unknown, unknown>()
-  const binding = (key: unknown, configure: (t: unknown) => void) => {
-    configure({
-      toValue: (value: unknown) => {
-        bound.set(key, value)
-        return { internal: () => undefined }
-      },
-    })
-  }
-  const kit = {
-    container: {
-      bind: binding,
-      wrap: (v: unknown) => ({ get: () => v }),
-    },
-  } as unknown as FeatureConfigureKit & HTTPSetupContext
-
-  return { kit, bound }
+function makeKit(container = new CaffeineIoC({ decorators: false })): FeatureConfigureKit {
+  return { container, config: {}, store: {} } as unknown as FeatureConfigureKit
 }
 
 async function configure(build: (b: AuthenticationBuilder) => void): Promise<void> {
   const builder = new AuthenticationBuilder()
   build(builder)
-  await builder[kFeatureConfigure](makeKit().kit)
+  await builder[kFeatureConfigure](makeKit())
 }
 
 /**
@@ -386,7 +369,9 @@ describe('Forward wiring through configure', () => {
     builder.addStrategy('Target', target as never)
     builder.addStrategy('auth', forward)
     builder.default('auth')
-    await builder[kFeatureConfigure](makeKit().kit)
+    const container = new CaffeineIoC({ decorators: false })
+    await builder[kFeatureConfigure](makeKit(container))
+    await container.init()
 
     // Before the fix this threw reading `defaultAuthenticateScheme` of undefined.
     await expect(forward.authenticate(makeCtx())).resolves.toMatchObject({ succeeded: true })
