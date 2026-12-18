@@ -3,6 +3,7 @@ import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { ETagGenerator } from './cache_control.js'
+import type { HTTPCacheLock } from './lock.js'
 import type { CacheObserver } from './observer.js'
 import type { HTTPCacheStore } from './store.js'
 
@@ -13,8 +14,8 @@ export const DEFAULT_STATUS_HEADER = 'X-Cache'
 /**
  * What `HTTPCaching(...)` takes: a plain options object, resolved once as the plugin registers.
  *
- * `store` and `etagGenerator` each accept either the value itself or an {@link InjectionToken} to read it
- * from the container at plugin-setup time — `HTTPCaching` never binds either into the container itself.
+ * `store`, `etagGenerator`, `observer` and `lock` each accept either the value itself or an {@link InjectionToken} to
+ * read it from the container at plugin-setup time — `HTTPCaching` never binds any of them into the container itself.
  */
 export interface HTTPCachingOptions {
   /**
@@ -53,9 +54,17 @@ export interface HTTPCachingOptions {
   /**
    * How long a request waits for another's handler run on the same key before running the handler itself.
    * Defaults to ten seconds. Concurrent misses for one key run the handler once: the first leads, the rest wait for
-   * what it stores. `@CacheControl({ lock: false })` takes a route out of it.
+   * what it stores. `@CacheControl({ lock: false })` takes a route out of it. With `lock`, also how long a leader
+   * waits for it and how long a lease lasts.
    */
   lockTimeout?: Duration
+  /**
+   * Mutual exclusion across the replicas that share `store`, or a token to resolve one, so the misses that overlap one
+   * handler run are answered by it. Omitted, the wait is in this process alone. Lock keys carry no application name:
+   * applications that must not wait on each other need lock servers, or databases, of their own. Give it to one install
+   * per route: two installs given the same lock on one route make each miss wait `lockTimeout`.
+   */
+  lock?: HTTPCacheLock | InjectionToken<HTTPCacheLock>
   /**
    * The query parameters a store key carries, for every route of this install that does not list its own.
    * Parameters outside the list, `utm_source` for one, do not fragment the cache. `[]` leaves the whole query

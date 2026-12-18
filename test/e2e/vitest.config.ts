@@ -7,7 +7,8 @@ import { defineConfig } from 'vitest/config'
 // socket — against the dockerized Spring Authorization Server (test/services/oauthserver) and Redis
 // (test/services/redis) where a spec needs them — distlock and the caching Redis store
 // (caching/store/redis/redis.e2e.ts) against the dockerized Redis and Valkey, the HTTP cache through a staged
-// Redis outage (caching.chaos.e2e.ts) and across two Bun processes (caching_storefront.e2e.ts), and configuration
+// Redis outage (caching.chaos.e2e.ts) and across two Bun processes, and four that share a lock
+// (caching_storefront.e2e.ts), and configuration
 // against the dockerized Spring Cloud Config Server (test/services/configserver), and the resilience strategies
 // against a scripted dependency on a local socket (resilience_*.e2e.ts), which needs no service, multipart uploads
 // from real clients (multipart.e2e.ts), which needs none either, and idempotency against the dockerized PostgreSQL

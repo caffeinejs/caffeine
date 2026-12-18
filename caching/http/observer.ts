@@ -147,18 +147,23 @@ export interface CacheInvalidateEvent {
   readonly tags: readonly string[]
 }
 
-/** The store call that failed. `evict` is an eviction by tags. */
-export type CacheOperation = 'get' | 'put' | 'evict'
+/**
+ * The store or lock call that failed. `evict` is an eviction by tags; `lock` is an attempt on, or a release of, the
+ * `HTTPCacheLock`.
+ */
+export type CacheOperation = 'get' | 'put' | 'evict' | 'lock'
 
 /**
  * A store call that rejected, or was given up on after `storeTimeout`. The request went on without the cache:
- * a failed `get` was treated as a miss, a failed write or eviction was skipped.
+ * a failed `get` was treated as a miss, a failed write or eviction was skipped. A failed attempt on the lock ran the
+ * handler without it. A failed release may leave the key taken until `lockTimeout`; it is reported when the release
+ * settles, which may be after the response, and not inside the request's hook.
  */
 export interface CacheErrorEvent {
   readonly route: CacheRoute
   readonly operation: CacheOperation
   readonly error: unknown
-  /** The tags an `evict` failed to evict. Absent for a `get` or a `put`. */
+  /** The tags an `evict` failed to evict. Absent for a `get`, a `put` or a `lock`. */
   readonly tags?: readonly string[]
 }
 
@@ -166,7 +171,8 @@ export interface CacheErrorEvent {
  * Notified of what the HTTP cache did for each request on a route that declares caching.
  *
  * Every method is optional and called synchronously, inside the request's own hook, so whatever the request's
- * async context holds — an active tracing span, for one — is still current. `HTTPCaching` catches a method that
+ * async context holds — an active tracing span, for one — is still current, except `onError` for a failed lock
+ * release, called when the release settles. `HTTPCaching` catches a method that
  * throws, or whose returned promise rejects, logs the first from each method on the application logger, and never
  * lets it reach the response. A returned promise is not awaited.
  *

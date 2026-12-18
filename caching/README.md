@@ -189,7 +189,7 @@ An observer still hears of it, as `onBypass` with `reason: 'method'`.
 | `vary`                                                                     | Request headers the response depends on. Added to `Vary`, and their values become part of the key. `['*']` is never stored.                                                                                                        |
 | `varyByQuery`                                                              | The query parameters the key carries. Others, `utm_source` for one, do not fragment the cache. `[]` leaves the whole query out. Unset, the install's list applies, else the whole query.                                           |
 | `tags`                                                                     | What the entry is stored under, for `@CacheInvalidate` and `HTTPCacheStore.evictByTag`: a list of non-empty strings, or a function of the request that returns one. See "Invalidation".                                            |
-| `lock`                                                                     | `false` lets every concurrent miss run the handler. On by default: see "One handler run per miss".                                                                                                                                 |
+| `lock`                                                                     | `false` lets every concurrent miss run the handler, and keeps the route out of the lock across replicas. On by default: see "One handler run per miss".                                                                            |
 | `etag`                                                                     | `false` sends no generated `ETag`. Storing does not depend on it.                                                                                                                                                                  |
 | `methods`                                                                  | Methods whose responses are cached. Default `GET`, `HEAD`. Case-insensitive.                                                                                                                                                       |
 | `statusCodes`                                                              | Statuses that are cached, and replayed as they were. Default `200`.                                                                                                                                                                |
@@ -328,11 +328,58 @@ Concurrent requests that miss on one key run the handler once. The first to miss
 requests behind it wait for what it stores, up to `lockTimeout` (default ten seconds), and are served that. When the
 leader stored nothing — a private response, an error, a cookie, a write that failed — they run the handler
 themselves. A `HEAD` never leads, since its response is never stored, but it does wait. The wait is in this
-process: with several replicas, each runs the handler once.
+process: with several replicas, each runs the handler once, unless `lock` is given: see "One handler run per miss,
+across replicas".
 
 `@CacheControl({ lock: false })` takes a route out of it. A route whose handler streams
 should: such a response is never stored, so its followers wait until the handler returns the stream, and then
 run the handler themselves.
+
+## One handler run per miss, across replicas
+
+Give `HTTPCaching` a `lock` that the replicas share, and the misses that overlap one handler run on any replica are
+answered by that run. A `DistLock` from `@caffeinejs/distlock` is one as it is:
+
+```ts
+createWebApplication({ adapter: node() })
+  .install(DistributedLock(d => d.backend(new RedisLockBackend(lockClient))))
+  .use(HTTPCaching(b => b.store(store).lock(DistLock)))
+```
+
+The first miss on each replica tries the lock, for `lockTimeout`. The replica that gets it runs the handler, and
+releases the lock once its write settled. A replica refused reads the store between attempts, about every 50 ms, and
+is served the entry once it lands. It runs the handler itself when the lock frees with nothing stored, or after waiting
+`lockTimeout`. The requests behind it on its own replica wait on it as they always do, so they may wait up to about two
+`lockTimeout`s: the wait for the lock, then the run.
+
+The lock key is `http-cache:` and a SHA-256 of the store key: the lock server, its logs and its traces get the digest,
+never the URL or a `Vary` header value, though one who can guess a key can recognize its digest. Lock keys carry no application name, so replicas of one application share them, and
+applications that must not wait on each other need lock servers, or databases, of their own. Give the lock to one
+install per route: two installs over one route given the same lock make each miss wait `lockTimeout`.
+
+A lock that rejects, or does not answer within `storeTimeout`, is reported to `onError` as `lock`, and the request runs
+the handler without it. `DistLock` warns on its own logger at each failed attempt, so during a lock outage it logs at
+the request rate. To keep that out of the application's logs, give the cache a lock service of its own:
+
+```ts
+const cacheLock = new CaffeineDistLock(new RedisLockBackend(lockClient), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
+
+HTTPCaching(b => b.store(store).lock(cacheLock))
+```
+
+Only the runs that overlap are joined. Each of these runs the handler once more:
+
+- a replica whose first request read a miss just before the holder wrote;
+- each waiting replica, when the holder dies or runs past `lockTimeout`;
+- a waiting request whose client left or whose handler timeout answered it: the server still runs its handler;
+- the requests behind a replica's own run that stored nothing, or ran past `lockTimeout`, each, as without a lock.
+
+When the origin keeps failing, the replicas take the lock one after another rather than run at once. A lock that hangs
+adds up to `storeTimeout` to each miss. A request that `staleWhileRevalidate` lets be answered stale never tries the
+lock: each replica revalidates once.
+
+The lock relies on a store that returns the latest write it acknowledged, such as one Redis server. A store that reads
+from a replica can hide the holder's write, and the waiting replicas then run the handler.
 
 ## Stale entries
 
@@ -387,9 +434,10 @@ context, with the `container` and the application `logger`.
 | `varyByQuery`   | The query parameters a key carries, for every route that does not list its own.                                                                               |
 | `maxEntrySize`  | The largest payload stored, a count of bytes such as `1 * MiB`; `'1mb'` in configuration. A larger response goes out and is not stored, and `onSkip` is told. |
 | `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                            |
-| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds.                                                                                      |
+| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also how long a leader waits for it and how long a lease lasts.         |
+| `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                       |
 
-`store`, `etagGenerator` and `observer` each take the value or a container token. A token bound to nothing fails
+`store`, `etagGenerator`, `observer` and `lock` each take the value or a container token. A token bound to nothing fails
 at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the container for you.
 
 It installs on the whole application, or on one route group with `router.use(HTTPCaching(...))` or
@@ -661,7 +709,7 @@ HTTPCaching((b, { logger }) => b.store(store).observer(composeObservers(metrics,
 | `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream`, `empty` (no body at all), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
 | `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                      |
 | `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                               |
-| `onError`        | A store call rejected or timed out: `get`, `put` or `evict`, with its tags for an `evict`.                                                                                                                                                                    |
+| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                  |
 
 `event.key` holds the query string and the value of every `vary` header, credentials included when a route
 varies on one. Do not use it as a metric attribute. `loggingCacheObserver` leaves keys out unless
@@ -674,7 +722,7 @@ Observers cost nothing when absent: no event is built for a route nobody observe
 
 All of these fail `app.bootstrap()` with `ErrConfiguration`:
 
-- `HTTPCaching` has no `store`, or a `store`, `etagGenerator` or `observer` token is bound to nothing
+- `HTTPCaching` has no `store`, or a `store`, `etagGenerator`, `observer` or `lock` token is bound to nothing
 - `ttl` is below one second, `storeTimeout` or `lockTimeout` is not a positive duration of at most
   `MAX_TIMER_DELAY` (about 24.8 days), another duration option is negative or not a number, or `maxEntrySize` is not
   a whole number of bytes
@@ -686,7 +734,8 @@ uncached.
 
 ## Limits
 
-- One handler run per miss holds in one process. Replicas do not share a lock.
+- One handler run per miss holds in one process. Replicas share a lock only when `lock` is given, and then only for
+  the runs that overlap: see "One handler run per miss, across replicas".
 - A `GET` already running when a mutation evicts does not leave its older response behind: the eviction hides it.
   Three narrow cases stay, all for a tag that had no marker yet when the `GET` read it, the first under that tag or
   the first since its marker lapsed. The older response is then served until its `ttl` ends; keep `ttl` short where it

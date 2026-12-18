@@ -3,13 +3,15 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import type { CacheOperation } from './observer.js'
 
-/** Reported to `CacheObserver.onError` for a store call that did not settle within `storeTimeout`. */
+/** Reported to `CacheObserver.onError` for a store or lock call that did not settle within `storeTimeout`. */
 export class ErrCacheStoreTimeout extends Error {
   readonly code = 'ERR_CACHE_STORE_TIMEOUT'
 
   constructor(operation: CacheOperation, timeout: Duration) {
     super(
-      errMessage(`Cannot wait for the cache store: "${operation}" did not settle within ${timeout}ms`)
+      errMessage(
+        `Cannot wait for the cache ${operation === 'lock' ? 'lock' : 'store'}: "${operation}" did not settle within ${timeout}ms`,
+      )
         .reference('@caffeinejs/caching', ErrCacheStoreTimeout)
         .build(),
     )
