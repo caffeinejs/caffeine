@@ -8,14 +8,7 @@ import {
 } from './_compile.js'
 import { buildAOPInterceptors, buildWeavingMap, kAspectLabel, type MethodAspect } from './aop.js'
 import { AspectSpec } from './aspect_spec.js'
-import {
-  newBinding,
-  Binding,
-  configurationOf,
-  injectedBindings,
-  receivedBindings,
-  selectedBindings,
-} from './binding.js'
+import { newBinding, Binding, configurationOf, receivedBindings, selectedBindings } from './binding.js'
 import { BindingSpec, kBuildBinding } from './binding_spec.js'
 import { decideConditions, detachFrom, type ConditionOps, type HeldBinding } from './conditional.js'
 import {
@@ -2182,11 +2175,6 @@ export class CaffeineIoC implements Container {
       }
       for (const injection of binding.injectableProperties.values()) {
         follow(binding, injection)
-      }
-      if (binding.aliasTarget !== undefined) {
-        for (const target of injectedBindings(this.getBindings(binding.aliasTarget), false)) {
-          reach(target)
-        }
       }
       if (binding.source !== undefined) {
         for (const configuration of this.getBindings(binding.source.ctor)) {

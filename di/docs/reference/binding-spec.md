@@ -7,7 +7,6 @@
   - [toFactory](#tofactory)
   - [toAsyncFactory](#toasyncfactory)
   - [toFunction](#tofunction)
-  - [aliasOf](#aliasof)
 - [Modifiers](#modifiers)
   - [lifetime](#lifetime)
   - [names](#names)
@@ -145,19 +144,6 @@ dependencies declares them; `toFactory` takes none.
 
 ```ts
 di.bind(Greeter, t => t.toFunction((name: string) => `Hello, ${name}!`, ['app.name']))
-```
-
-### aliasOf
-
-```ts
-aliasOf(key)
-```
-
-Registers the key as an alias for another key. Resolving the key is identical
-to resolving the target.
-
-```ts
-di.bind(IUserService, t => t.aliasOf(UserServiceImpl))
 ```
 
 ---

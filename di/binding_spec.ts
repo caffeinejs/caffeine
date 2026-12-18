@@ -1,15 +1,15 @@
 import { Binding } from './binding.js'
 import { type ConditionHelpers, type Conditions, toConditions } from './conditional.js'
 import { DeferredCtor } from './deferred_ctor.js'
-import { ErrInvalidBinding, ErrNoResolutionForKey } from './errors.js'
-import type { Factory, FactoryContext } from './factory.js'
+import { ErrInvalidBinding } from './errors.js'
+import type { FactoryContext } from './factory.js'
 import { Injection, InjectionDescriptor, InjectionsFor, ResolveInjection } from './injection.js'
 import { functionFactory } from './internal/core/factory/function_closure.js'
 import { keyedFactory } from './internal/core/factory/keyed.js'
 import { valueFactory } from './internal/core/factory/value.js'
 import { notNil } from './internal/util/assert/index.js'
 import { errMessage } from './internal/util/errutil/index.js'
-import { InjectionToken, Identifier, NamedToken, TypedKey, isNamedKey, keyStr } from './key.js'
+import { InjectionToken, Identifier, NamedToken, isNamedKey, keyStr } from './key.js'
 import { PostResolutionInterceptor } from './post_resolution_interceptor.js'
 import type { Scope } from './scope.js'
 import { AbstractCtor, Ctor } from './types.js'
@@ -316,37 +316,6 @@ export class BindingSpec<TValue, K = unknown> {
 
     this.binding.factory = functionFactory<V>(fn as (...args: unknown[]) => V)
     this.binding.injections = normalized
-
-    return this
-  }
-
-  /**
-   * Binds the key as an alias of the given target key.
-   * Resolving this key will delegate to the target's factory, including its scope.
-   *
-   * @param targetKey - The key to alias.
-   *
-   * @example
-   * ```ts
-   * container.bind(AbstractRepo, t => t.aliasOf(ConcreteRepo))
-   * container.get(AbstractRepo) === container.get(ConcreteRepo) // true (singleton)
-   * ```
-   */
-  aliasOf(targetKey: InjectionToken<TValue>): this {
-    this.binding.aliasTarget = targetKey
-    this.binding.factoryCreator = (_k, _b, container): Factory<TValue> => {
-      const other = container.getBinding(targetKey as TypedKey<TValue>)
-      if (!other) {
-        throw new ErrNoResolutionForKey(
-          errMessage(
-            `Cannot resolve alias "${keyStr(this.key!)}": no binding registered for key "${keyStr(targetKey)}"`,
-          )
-            .reference('@caffeinejs/di', ErrNoResolutionForKey)
-            .build(),
-        )
-      }
-      return () => (other.factory as Factory<TValue>)(other.ctx!)
-    }
 
     return this
   }

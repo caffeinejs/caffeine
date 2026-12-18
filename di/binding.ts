@@ -1,7 +1,7 @@
 import type { Condition } from './conditional.js'
 import { ContainerOps } from './container_interface.js'
 import { DeferredCtor } from './deferred_ctor.js'
-import { Factory, AsyncFactory, FactoryCreator } from './factory.js'
+import { Factory, AsyncFactory } from './factory.js'
 import { collectsMany, InjectionDescriptor } from './injection.js'
 import { InjectionResolver } from './injection_resolver.js'
 import { Identifier, InjectionToken, NamedToken } from './key.js'
@@ -77,16 +77,6 @@ export interface Binding<T = any> {
    * any interceptors configured to it
    */
   factory: Factory<T> | AsyncFactory<T>
-
-  /**
-   * The factory creator for the binding.
-   */
-  factoryCreator?: FactoryCreator<T>
-
-  /**
-   * The key an `aliasOf(...)` binding resolves to, so start-up can order it after that key's binding.
-   */
-  aliasTarget?: InjectionToken
 
   /**
    * The conditions this binding must meet to be registered, decided when the container compiles.
@@ -216,8 +206,6 @@ export function newBinding<T>(initial: Partial<Binding<T>> = {}): Binding<T> {
     scopeID: initial.scopeID!,
     unscopedFactory: initial.unscopedFactory!,
     factory: initial.factory!,
-    factoryCreator: initial.factoryCreator,
-    aliasTarget: initial.aliasTarget,
     labels: initial.labels || [],
     tags: initial.tags || new Map(),
     internal: initial.internal ?? false,
