@@ -45,10 +45,19 @@ import type { RetryStrategy } from './retry/retry.js'
 import { type RegistrySerde, registrySerde } from './schema_registry.js'
 
 /**
- * A consumed record handed to a `@KafkaListener` method. Alias of the platformatic `Message`. Header values are the
- * bytes sent; a header sent with a null value is present with `undefined`.
+ * A consumed record handed to a `@KafkaListener` method: the platformatic `Message`. Header values are the bytes sent;
+ * a header sent with a null value is present with `undefined`.
  */
-export type KafkaMessage<Value = unknown> = Message<string, Value, string, Buffer | undefined>
+export interface KafkaMessage<Value = unknown> extends Omit<
+  Message<string | undefined, Value, string, Buffer | undefined>,
+  'key'
+> {
+  /**
+   * `undefined` for a record whose key could not be deserialized, and, with the default key deserializer, for one sent
+   * without a key.
+   */
+  key: string | undefined
+}
 
 /** A header value a record is sent with: text, sent as UTF-8, or bytes, sent as they are. */
 export type KafkaHeaderValue = string | Buffer
@@ -69,21 +78,6 @@ export type KafkaAckMode = 'auto' | 'record' | 'manual'
  * committed.
  */
 export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
-
-/** A record whose key or value could not be deserialized, with the bytes of both. */
-export interface DeserializationErrorRecord {
-  topic: string
-  partition: number
-  offset: bigint
-  /** The part that could not be deserialized. The value is not tried once the key failed. */
-  payloadType: 'key' | 'value'
-  rawKey?: Buffer
-  rawValue?: Buffer
-  headers?: Map<string, Buffer | undefined>
-}
-
-/** Handles a record whose key/value could not be deserialized. Runs instead of the listener. */
-export type DeserializationErrorHandler = (error: unknown, record: DeserializationErrorRecord) => void | Promise<void>
 
 /** Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. */
 export interface TopicProvisioning {
@@ -266,7 +260,6 @@ export interface ResolvedKafkaConfig {
   retryable?: Ctor<Error>[]
   classifier?: ErrorClassifier
   recoverer?: KafkaRecoverer
-  onDeserializationError?: DeserializationErrorHandler
   maxRecoveryFailures?: number
   concurrency: number
   maxBuffered: number
@@ -294,7 +287,6 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & {
       | 'retryable'
       | 'classifier'
       | 'recoverer'
-      | 'onDeserializationError'
       | 'onFailure'
       | 'onSendError'
       | 'wrap'
@@ -661,7 +653,6 @@ export function resolveConfig(
     retryable: config.retryable,
     classifier: config.classifier,
     recoverer: config.recoverer,
-    onDeserializationError: config.onDeserializationError,
     maxRecoveryFailures,
     concurrency,
     maxBuffered,

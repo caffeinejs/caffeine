@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import { compileValidator, toSchemaIssue } from '@caffeinejs/application/schema'
 import type { Provider } from '@caffeinejs/di'
 import { type Duration, Second } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -8,7 +9,6 @@ import { authenticationFailure } from '../clients.js'
 import {
   type ConsumerClient,
   type ConsumerStream,
-  type DeserializationErrorRecord,
   isPositiveInteger,
   type KafkaAckMode,
   type KafkaConsumerEvent,
@@ -20,9 +20,11 @@ import {
 } from '../config.js'
 import type { ListenerSpec } from '../decorators/registrar.js'
 import {
+  ErrKafkaDeserialization,
   ErrKafkaGroupConflict,
   ErrKafkaInvalidOption,
   ErrKafkaInvalidRetryAttempt,
+  ErrKafkaInvalidValue,
   ErrKafkaInvalidTopicName,
   ErrKafkaMissingGroupID,
   ErrKafkaMissingTopic,
@@ -66,7 +68,7 @@ import { kSend, kSendBytes, RetryHeaders } from '../symbols.js'
 import type { KafkaTemplate } from '../template.js'
 import { deliverBatch, type KafkaBatchContext, splitBatch } from './batch.js'
 import { KafkaContext, kSignals } from './context.js'
-import { type DeserError, extractDeserError, rawOf, wrapDeserializers } from './deser.js'
+import { extractDeserError, rawOf, wrapDeserializers } from './deser.js'
 import type { HandlerObject, Handlers } from './handlers.js'
 import { Lanes } from './lanes.js'
 import { compileArgs, compileBatchArgs } from './pick_compiler.js'
@@ -122,6 +124,8 @@ interface Route {
   errorHandling: RouteErrorHandling
   /** Set for a batch listener: how its arguments are picked from a batch, and its retry policy. */
   batch?: { readonly extract: ReturnType<typeof compileBatchArgs>; readonly policy: RetryPolicy }
+  /** The compiled `schema.value`, when the listener has one. */
+  schema?: ReturnType<typeof compileValidator>['~standard']
 }
 
 /** A consumer group: one platformatic `Consumer` subscribed to the union of its listeners' topics. */
@@ -263,6 +267,26 @@ function parseAttempt(value: string | undefined): number | undefined {
   }
   const attempt = Number(value)
   return Number.isSafeInteger(attempt) ? attempt : undefined
+}
+
+type ValueSchema = NonNullable<Route['schema']>
+
+// Checks a record's value against a listener's schema. Resolves with the listener's own copy of the record, holding the
+// schema's output, or with the error to recover the record with. A schema that throws refuses the record.
+async function checkValue(
+  schema: ValueSchema,
+  message: KafkaMessage,
+  listener: string,
+): Promise<{ readonly view: KafkaMessage } | { readonly refused: ErrKafkaInvalidValue }> {
+  let result: Awaited<ReturnType<ValueSchema['validate']>>
+  try {
+    result = await schema.validate(message.value)
+  } catch (error) {
+    return { refused: new ErrKafkaInvalidValue(message.topic, listener, [], { cause: error }) }
+  }
+  return result.issues === undefined
+    ? { view: { ...message, value: result.value } }
+    : { refused: new ErrKafkaInvalidValue(message.topic, listener, result.issues.map(toSchemaIssue)) }
 }
 
 /** The one commit decision for a record, shared by every route it is dispatched to. */
@@ -1057,10 +1081,11 @@ export class KafkaListenerContainer {
           ...(batch === undefined
             ? {}
             : { batch: { extract: compileBatchArgs(spec.parameters), policy: batch.policy } }),
+          ...(spec.schema === undefined ? {} : { schema: compileValidator(spec.schema.value)['~standard'] }),
         }
 
-        // A batch listener that names a topic twice reads it once.
-        for (const topic of batch === undefined ? spec.topics : new Set(spec.topics)) {
+        // A listener that names a topic twice reads it once.
+        for (const topic of new Set(spec.topics)) {
           const readerKey = JSON.stringify([groupId, topic])
           const reader = topicReaders.get(readerKey)
           if (reader !== undefined && (reader.batch || batch !== undefined)) {
@@ -1441,13 +1466,13 @@ export class KafkaListenerContainer {
 
   // Delivers one record and settles it in its lanes, committing what the watermark passed. A rejection fails the
   // session: the record stays uncommitted. Never rejects.
-  async #handle(w: Worker, s: Session, message: KafkaMessage): Promise<void> {
+  async #handle(w: Worker, s: Session, message: KafkaMessage, refused?: Error): Promise<void> {
     const pending: PendingCommit = { requested: false, settled: false }
     const { wrap } = this.#runtime.config
     try {
       await (handleChannel.hasSubscribers || wrap !== undefined
-        ? this.#wrapDelivery(w, [message], () => this.#deliver(w, s, message, pending))
-        : this.#deliver(w, s, message, pending))
+        ? this.#wrapDelivery(w, [message], () => this.#deliver(w, s, message, pending, refused))
+        : this.#deliver(w, s, message, pending, refused))
     } catch (error) {
       // A record a join detached fails nothing: the partition's new owner handles it.
       if (!this.#halted(w, s) && !s.lanes.holds(message)) {
@@ -1492,9 +1517,10 @@ export class KafkaListenerContainer {
     this.#schedule(w, s)
   }
 
-  // Delivers one batch of a batch listener, part by part: a record that failed to deserialize is handled alone, in its
-  // place, and never reaches the listener. A rejection fails the session at the first record still running: that one and
-  // the ones after it stay uncommitted. Never rejects.
+  // Delivers one batch of a batch listener, part by part: a record that failed to deserialize, or whose value its schema
+  // refused, is handled alone, in its place, and never reaches the listener. The schema runs before the parts are
+  // delivered, so outside the `handle` span and `wrap`. A rejection fails the session at the first record still running:
+  // that one and the ones after it stay uncommitted. Never rejects.
   async #handleBatch(w: Worker, s: Session, records: KafkaMessage[]): Promise<void> {
     const signal = s.lanes.signalOf(records[0])
     const pending: PendingCommit = { requested: false, settled: false }
@@ -1503,13 +1529,41 @@ export class KafkaListenerContainer {
     const outside = AsyncLocalStorage.snapshot()
     const { wrap } = this.#runtime.config
     try {
-      for (const part of splitBatch(records)) {
+      // Set: a batch lane exists only for a topic whose one route is a batch listener.
+      const route = w.group.routes.get(records[0].topic)![0]
+      // What the listener's schema made of each record, when it has one.
+      let checks:
+        | {
+            readonly refusals: Map<KafkaMessage, ErrKafkaInvalidValue>
+            readonly views: Map<KafkaMessage, KafkaMessage>
+          }
+        | undefined
+      if (route.schema !== undefined) {
+        checks = { refusals: new Map(), views: new Map() }
+        for (const record of records) {
+          signal.throwIfAborted()
+          if (extractDeserError(record) !== undefined) {
+            continue
+          }
+          const checked = await checkValue(route.schema, record, String(route.handlerName))
+          if ('refused' in checked) {
+            checks.refusals.set(record, checked.refused)
+          } else {
+            checks.views.set(record, checked.view)
+          }
+        }
+      }
+      const alone = (record: KafkaMessage): boolean =>
+        extractDeserError(record) !== undefined || checks?.refusals.has(record) === true
+      for (const part of splitBatch(records, alone)) {
         signal.throwIfAborted()
-        if (extractDeserError(part[0]) !== undefined) {
-          await this.#handle(w, s, part[0])
+        // Handed its refusal: a second run of the schema cannot decide otherwise, nor call the batch listener with the
+        // arguments of one record.
+        if (part.length === 1 && alone(part[0])) {
+          await this.#handle(w, s, part[0], checks?.refusals.get(part[0]))
           continue
         }
-        const deliver = (): Promise<void> => this.#deliverBatch(w, s, part, pending, signal, outside)
+        const deliver = (): Promise<void> => this.#deliverBatch(w, s, part, pending, signal, outside, checks?.views)
         await (handleChannel.hasSubscribers || wrap !== undefined ? this.#wrapDelivery(w, part, deliver) : deliver())
       }
     } catch (error) {
@@ -1529,6 +1583,7 @@ export class KafkaListenerContainer {
   }
 
   // Runs records of one partition through their topic's batch listener, retrying and recovering as `deliverBatch` says.
+  // The listener gets the copy `views` holds for a record its schema checked; everything else keeps the records.
   #deliverBatch(
     w: Worker,
     s: Session,
@@ -1536,6 +1591,7 @@ export class KafkaListenerContainer {
     pending: PendingCommit,
     signal: AbortSignal,
     outside: <R>(fn: () => R) => R,
+    views: ReadonlyMap<KafkaMessage, KafkaMessage> | undefined,
   ): Promise<void> {
     // Set: a batch lane exists only for a topic whose one route is a batch listener.
     const route = w.group.routes.get(records[0].topic)![0]
@@ -1571,7 +1627,10 @@ export class KafkaListenerContainer {
           },
         }
         try {
-          const args = await extract(rest, context)
+          const args = await extract(
+            views === undefined ? rest : rest.map(record => views.get(record) ?? record),
+            context,
+          )
           // As for one record: a join or an expired drain in between means the listener never starts.
           if (!this.#acts(w, s, rest[0])) {
             return
@@ -1780,13 +1839,21 @@ export class KafkaListenerContainer {
 
   // A retry topic maps to its source topic, so routing is by that source, not the retry topic the record arrived on;
   // the attempt comes from the record's header.
-  // Sets `pending.requested` when the record is to be committed; the caller commits it through the lanes.
-  async #deliver(w: Worker, s: Session, message: KafkaMessage, pending: PendingCommit): Promise<void> {
+  // Sets `pending.requested` when the record is to be committed; the caller commits it through the lanes. `refused` is
+  // the error a batch's check already refused the record with: it is recovered with it, unchecked again.
+  async #deliver(w: Worker, s: Session, message: KafkaMessage, pending: PendingCommit, refused?: Error): Promise<void> {
     const group = w.group
     const deserError = extractDeserError(message)
+    // No listener runs for this record: recovery gets the bytes the broker sent, in place of the failure the wrappers
+    // left on it. They are the engine's copies when the group keeps them, else the buffers the deserializer received.
+    let keyBytes: Buffer | null | undefined
     if (deserError !== undefined) {
-      pending.requested = await this.#handleDeserError(w, s, deserError, message, pending)
-      return
+      const raw = rawOf(message)
+      message.value = raw?.captured ? raw.value : deserError.rawValue
+      if (deserError.payloadType === 'key') {
+        keyBytes = raw?.captured ? raw.key : deserError.rawKey
+        message.key = undefined
+      }
     }
 
     // The `x-original-topic` header is provenance metadata only (a dead-letter listener must route by its actual
@@ -1808,17 +1875,37 @@ export class KafkaListenerContainer {
       if (!this.#acts(w, s, message)) {
         return
       }
+      // Refused before the listener runs: a deserialization failure first; then, in `#dispatch`, an invalid attempt
+      // header; the schema runs only when the attempt header is valid.
+      let refusal = refused
+      let view = message
+      if (refusal === undefined && deserError !== undefined) {
+        refusal = new ErrKafkaDeserialization(message.topic, deserError.payloadType, keyBytes, {
+          cause: deserError.error,
+        })
+      } else if (refusal === undefined && attempt !== undefined && route.schema !== undefined) {
+        const checked = await checkValue(route.schema, message, String(route.handlerName))
+        // The check can outlive the drain or a join that revoked the partition: the record then goes no further.
+        if (!this.#acts(w, s, message)) {
+          return
+        }
+        if ('refused' in checked) {
+          refusal = checked.refused
+        } else {
+          view = checked.view
+        }
+      }
       const context = new KafkaContext({
-        message,
+        message: view,
         groupId: group.groupId,
         instance: this.#runtime.name,
         consumer: s.consumer,
         stream: s.stream,
         template: this.#template,
         sourceTopic,
-        attempt: attempt ?? 0,
+        attempt: refusal !== undefined ? 0 : (attempt ?? 0),
       })
-      await this.#dispatch(w, s, route, message, context, sourceTopic, attempt, header, pending)
+      await this.#dispatch(w, s, route, message, context, sourceTopic, attempt, header, pending, refusal)
     }
   }
 
@@ -1960,6 +2047,7 @@ export class KafkaListenerContainer {
     attempt: number | undefined,
     header: string | undefined,
     pending: PendingCommit,
+    refusal?: Error,
   ): Promise<void> {
     const eh = route.errorHandling
     const signals = context[kSignals]
@@ -2113,9 +2201,10 @@ export class KafkaListenerContainer {
       },
     }
 
-    // A retry-topic record with a missing or malformed attempt header: the listener never runs, the record is recovered.
-    if (attempt === undefined) {
-      await delivery.recover(new ErrKafkaInvalidRetryAttempt(message.topic, header))
+    // Refused before the listener ran: its key or value could not be deserialized, its value failed the schema, or, on a
+    // retry topic, its attempt header is missing or malformed. It is recovered and never retried.
+    if (refusal !== undefined || attempt === undefined) {
+      await delivery.recover(refusal ?? new ErrKafkaInvalidRetryAttempt(message.topic, header))
       await delivery.commitAdvance()
       return
     }
@@ -2126,7 +2215,8 @@ export class KafkaListenerContainer {
     if (!this.#acts(w, s, message)) {
       return
     }
-    const args = await route.extract(message, context)
+    // The listener's own copy of the record, which holds its schema's output.
+    const args = await route.extract(context.message, context)
     // Arguments can resolve after the drain gave up on this run or a join revoked its partition; the handler then
     // never starts.
     if (!this.#acts(w, s, message)) {
@@ -2158,7 +2248,7 @@ export class KafkaListenerContainer {
     }
   }
 
-  // A recoverer, dead-letter publish or deserialization-error handler rejected: reports it and rethrows, so the record
+  // A recoverer or dead-letter publish rejected: reports it and rethrows, so the record
   // stays uncommitted and the loop fails. Under `maxRecoveryFailures`, the nth failed delivery of the record returns
   // instead, and the record is treated as recovered.
   #recoveryFailed(
@@ -2252,43 +2342,10 @@ export class KafkaListenerContainer {
       attempt,
       err: errorView(error, config.errorDetail),
     }
-    if (stage === 'retry' || stage === 'deserialization') {
+    if (stage === 'retry') {
       log.warn(fields, 'Kafka record failed')
     } else {
       log.error({ ...fields, capped }, 'Kafka record failed')
     }
-  }
-
-  // A record whose key/value failed to deserialize never reaches the listener — it goes to the dedicated
-  // deserialization-error handler (falling back to the observation hook). Resolves with whether the record is to be
-  // committed; rejects when that handler rejects, until `maxRecoveryFailures` is reached.
-  async #handleDeserError(
-    w: Worker,
-    s: Session,
-    deserError: DeserError,
-    message: KafkaMessage,
-    pending: PendingCommit,
-  ): Promise<boolean> {
-    const config = this.#runtime.config
-    const record: DeserializationErrorRecord = {
-      topic: message.topic,
-      partition: message.partition,
-      offset: message.offset,
-      payloadType: deserError.payloadType,
-      rawKey: deserError.rawKey,
-      rawValue: deserError.rawValue,
-      headers: message.headers,
-    }
-
-    this.#report(w, message, pending, 'deserialization', 0, deserError.error, false)
-    if (config.onDeserializationError !== undefined) {
-      try {
-        await config.onDeserializationError(deserError.error, record)
-      } catch (error) {
-        this.#recoveryFailed(w, s, message, pending, error, 'recoverer', 0)
-      }
-    }
-
-    return config.ackMode !== 'auto'
   }
 }

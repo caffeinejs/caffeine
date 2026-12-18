@@ -1,5 +1,6 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
+import type { AnySchema } from '@caffeinejs/application/schema'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
@@ -67,6 +68,8 @@ export interface ListenerSpec {
    * retry topics.
    */
   batch?: boolean | number
+  /** The value schema from `@KafkaListener` `schema`; checked before the listener runs. */
+  schema?: { value: AnySchema }
 }
 
 /**
@@ -87,6 +90,7 @@ export class ListenerBuilder {
   #concurrency?: number
   #maxBuffered?: number
   #batch?: boolean | number
+  #schema?: { value: AnySchema }
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -150,6 +154,11 @@ export class ListenerBuilder {
     return this
   }
 
+  schema(schema: { value: AnySchema }): this {
+    this.#schema = schema
+    return this
+  }
+
   toListener(): ListenerSpec {
     return {
       handlerName: this.#handlerName ?? '',
@@ -164,6 +173,7 @@ export class ListenerBuilder {
       concurrency: this.#concurrency,
       maxBuffered: this.#maxBuffered,
       batch: this.#batch,
+      schema: this.#schema,
     }
   }
 }

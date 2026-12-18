@@ -83,7 +83,7 @@ export class KafkaContext<Value = unknown> {
     return this.#message.offset
   }
 
-  get key(): string {
+  get key(): string | undefined {
     return this.#message.key
   }
 

@@ -5,6 +5,7 @@ import {
   ErrKafka,
   ErrKafkaAuthentication,
   ErrKafkaBatchRecord,
+  ErrKafkaDeserialization,
   ErrKafkaGroupConflict,
   ErrKafkaIdempotentAcks,
   ErrKafkaInvalidDuration,
@@ -14,6 +15,7 @@ import {
   ErrKafkaInvalidParameter,
   ErrKafkaInvalidRetryAttempt,
   ErrKafkaInvalidTopicName,
+  ErrKafkaInvalidValue,
   ErrKafkaInvalidHandlerLifetime,
   ErrKafkaListenerConfiguration,
   ErrKafkaSchemaFetch,
@@ -70,6 +72,55 @@ describe('ErrKafkaBatchRecord', () => {
     expect(err.code).toBe('ERR_KAFKA_BATCH_RECORD')
     expect(err.index).toBe(2)
     expect(err.cause).toBe(cause)
+  })
+})
+
+describe('ErrKafkaDeserialization', () => {
+  it('carries its code and name, the failed part, the key bytes and the cause', () => {
+    const key = Buffer.from('K')
+    const cause = new Error('decoder failure')
+    const err = new ErrKafkaDeserialization('orders', 'key', key, { cause })
+
+    expect(err).toBeInstanceOf(ErrKafka)
+    expect(err.name).toBe('ErrKafkaDeserialization')
+    expect(err.code).toBe('ERR_KAFKA_DESERIALIZATION')
+    expect(err.part).toBe('key')
+    expect(err.key).toBe(key)
+    expect(err.cause).toBe(cause)
+  })
+})
+
+describe('ErrKafkaInvalidValue', () => {
+  it('carries its code and name, the issues and the cause', () => {
+    const issues = [{ path: 'qty', message: 'no' }]
+    const cause = new Error('schema down')
+    const refused = new ErrKafkaInvalidValue('orders', 'onOrder', issues)
+    const thrown = new ErrKafkaInvalidValue('orders', 'onOrder', [], { cause })
+
+    expect(refused).toBeInstanceOf(ErrKafka)
+    expect(refused.name).toBe('ErrKafkaInvalidValue')
+    expect(refused.code).toBe('ERR_KAFKA_INVALID_VALUE')
+    expect(refused.issues).toBe(issues)
+    expect(refused.cause).toBe(undefined)
+    expect(thrown.cause).toBe(cause)
+  })
+
+  it('never quotes an issue message, nor a later issue, and cuts the path after 128 characters', () => {
+    const err = new ErrKafkaInvalidValue('orders', 'onOrder', [
+      { path: `${'a.'.repeat(64)}Z`, message: 'secret-token' },
+      { path: 'second.path', message: 'other' },
+    ])
+
+    expect(err.message).not.toContain('secret-token')
+    expect(err.message).not.toContain('Z')
+    expect(err.message).not.toContain('second.path')
+  })
+
+  it('tells a refusal without issues from a schema that threw', () => {
+    const refused = new ErrKafkaInvalidValue('orders', 'onOrder', [])
+    const thrown = new ErrKafkaInvalidValue('orders', 'onOrder', [], { cause: new Error('schema down') })
+
+    expect(refused.message).not.toBe(thrown.message)
   })
 })
 

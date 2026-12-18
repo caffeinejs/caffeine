@@ -144,7 +144,7 @@ class RetryConsumer {
 const RETRY_TOPIC = 'pr-retry-pr-retry-retry-0'
 
 // Both run before the next record starts, when a record cannot be deserialized.
-const failureHooks = ['onFailure', 'onDeserializationError'] as const
+const failureHooks = ['onFailure', 'recoverer'] as const
 
 /** A value deserializer that fails on `bad`. */
 function refuseBad(data?: Buffer): string {

@@ -1,4 +1,4 @@
-import type { DeserializationErrorRecord, KafkaDeserializers, KafkaMessage } from '../config.js'
+import type { KafkaDeserializers, KafkaMessage } from '../config.js'
 
 /**
  * Marks the sentinel a wrapped deserializer returns when the real deserializer throws, so a deserialization
@@ -7,7 +7,10 @@ import type { DeserializationErrorRecord, KafkaDeserializers, KafkaMessage } fro
 export const kDeserError = Symbol('@caffeinejs/kafka:deser-error')
 
 /** A captured deserialization failure, carried on the record via the {@link kDeserError} sentinel. */
-export interface DeserError extends Pick<DeserializationErrorRecord, 'payloadType' | 'rawKey' | 'rawValue'> {
+export interface DeserError {
+  payloadType: 'key' | 'value'
+  rawKey?: Buffer
+  rawValue?: Buffer
   error: unknown
 }
 

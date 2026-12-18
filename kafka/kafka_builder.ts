@@ -15,7 +15,6 @@ import { defaultDeserializers, defaultSerializers } from './clients.js'
 import {
   type KafkaConsumerConfig,
   type KafkaProducerConfig,
-  type DeserializationErrorHandler,
   type KafkaAckMode,
   type KafkaClients,
   type KafkaConfig,
@@ -77,7 +76,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #retryable?: Ctor<Error>[]
   #classifier?: ErrorClassifier
   #recoverer?: KafkaRecoverer
-  #onDeserializationError?: DeserializationErrorHandler
   #maxRecoveryFailures?: number
   #concurrency?: number
   #maxBuffered?: number
@@ -191,8 +189,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * written here as other bytes, with no error either.
    *
    * Every listener of the instance then expects values written with a schema; one that reads a topic without schemas
-   * sets its own `deserializers.value`. A value in another format, or whose schema the registry does not know, goes to
-   * {@link onDeserializationError}. Set that handler: without it the record is logged and skipped.
+   * sets its own `deserializers.value`. A value in another format, or whose schema the registry does not know, goes,
+   * without running the listener, to recovery as `ErrKafkaDeserialization`: the recoverer, or the listener's
+   * dead-letter topic.
    *
    * Any other failure to read a schema, such as a registry that is down or a schema that does not compile, says nothing
    * about the record: the consumer closes, and reopens after a backoff from the group's committed offset, or by
@@ -202,7 +201,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    *
    * Protobuf needs `protobufTypeMapper` on the registry object, to name the message of a schema. Protobuf imports are not
    * supported, `google/protobuf/timestamp.proto` and the like included: each value of a message that uses an imported type
-   * goes to {@link onDeserializationError}, and so does each value when the mapper names a message the schema lacks.
+   * goes to recovery the same way, and so does each value when the mapper names a message the schema lacks.
    *
    * A JSON schema does not compile by default when it has the `$id` of another version, or anything that Ajv's strict
    * mode refuses, such as a `format`, an unknown keyword, a `type` that lists more than one type besides `null`, or a
@@ -274,7 +273,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted. */
+  /**
+   * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted, or when a record is
+   * refused before the listener ran.
+   */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options
     return this
@@ -299,7 +301,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Terminal recoverer invoked after retries are exhausted. Overrides the built-in dead-letter recoverer.
+   * Terminal recoverer invoked after retries are exhausted, and for a record refused before the listener ran
+   * (`ErrKafkaDeserialization`, `ErrKafkaInvalidValue`, `ErrKafkaInvalidRetryAttempt`). Overrides the built-in
+   * dead-letter recoverer.
    *
    * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
    * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
@@ -308,19 +312,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    */
   recoverer(recoverer: KafkaRecoverer): this {
     this.#recoverer = recoverer
-    return this
-  }
-
-  /**
-   * Handles records that fail deserialization (routed here instead of the listener).
-   *
-   * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
-   * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
-   * or by `fallbackMode` when the group has none (`latest` then skips the record). Under `auto` the library may already
-   * have committed the record, so it may not be redelivered.
-   */
-  onDeserializationError(handler: DeserializationErrorHandler): this {
-    this.#onDeserializationError = handler
     return this
   }
 
@@ -606,7 +597,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         retryable: this.#retryable,
         classifier: this.#classifier,
         recoverer: this.#recoverer,
-        onDeserializationError: this.#onDeserializationError,
         onFailure: this.#onFailure,
         disconnectGrace: this.#disconnectGrace,
         onSendError: this.#onSendError,

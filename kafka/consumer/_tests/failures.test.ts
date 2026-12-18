@@ -11,7 +11,7 @@ import type { KafkaMessage } from '../../config.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
-import { ErrKafkaInvalidRetryAttempt } from '../../errors.js'
+import { ErrKafkaDeserialization, ErrKafkaInvalidRetryAttempt } from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { type LogRecord, RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
@@ -188,7 +188,7 @@ function expectFailures(
   expect(hooked).toHaveLength(seen.length)
   expect(logs).toHaveLength(seen.length)
   for (const [index, failure] of seen.entries()) {
-    const severe = failure.stage !== 'retry' && failure.stage !== 'deserialization'
+    const severe = failure.stage !== 'retry'
     expect(logs[index]!.level).toBe(severe ? 'error' : 'warn')
     expect(logs[index]!.fields).toStrictEqual({
       groupId: failure.groupId,
@@ -352,12 +352,12 @@ describe('failure reporting', () => {
     )
   })
 
-  it('reports a deserialization failure, then a rejected onDeserializationError as recoverer', async () => {
+  it('reports a deserialization failure as recover, then a rejected recoverer', async () => {
     const handlerError = new ErrSink('handler down')
     const failures = observeFailures()
     const { broker, hooked, errored, failureLogs } = await boot(
       ['fl-deser'],
-      k => k.deadLetter().onDeserializationError(() => Promise.reject(handlerError)),
+      k => k.deadLetter().recoverer(() => Promise.reject(handlerError)),
       { applyDeserializers: true },
     )
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -370,12 +370,13 @@ describe('failure reporting', () => {
       hooked,
       failureLogs(),
       [
-        ['deserialization', 0, false, 'fl-deser', 0n],
+        ['recover', 0, false, 'fl-deser', 0n],
         ['recoverer', 0, false, 'fl-deser', 0n],
       ],
-      [thrown[0], handlerError],
+      [failures.seen[0]!.error, handlerError],
     )
-    expect(thrown[0]).toBeInstanceOf(SyntaxError)
+    expect(failures.seen[0]!.error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect((failures.seen[0]!.error as ErrKafkaDeserialization).cause).toBe(thrown[0])
   })
 
   it('reports a retry-topic record with an invalid attempt header as recover at attempt 0', async () => {

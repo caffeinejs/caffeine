@@ -1,3 +1,4 @@
+import type { SchemaIssue } from '@caffeinejs/application/schema'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
@@ -209,6 +210,79 @@ export class ErrKafkaInvalidRetryAttempt extends ErrKafka {
     )
     this.name = 'ErrKafkaInvalidRetryAttempt'
   }
+}
+
+// The longest path an error quotes: a record's keys are the producer's, so the line stays bounded.
+const MAX_PATH = 128
+
+/**
+ * Passed to the recoverer when a record's key or value cannot be deserialized, so the listener never ran for it. It is
+ * never retried. The record's `value` then holds the value's bytes as the broker sent them. When the key failed, the
+ * record's `key` is `undefined` and {@link key} holds its bytes. `cause` is what the deserializer threw.
+ *
+ * The bytes are copies the engine took before the deserializer ran when the listener's group has a recoverer, a
+ * dead-letter topic or a retry topic. Otherwise they are the buffers the deserializer received.
+ */
+export class ErrKafkaDeserialization extends ErrKafka {
+  constructor(
+    topic: string,
+    /** The part that could not be deserialized. The value is not tried once the key failed. */
+    readonly part: 'key' | 'value',
+    /** The key's bytes when the key failed; `null` or `undefined` for a record with no key. */
+    readonly key: Buffer | null | undefined,
+    options: { cause: unknown },
+  ) {
+    super(
+      errMessage(`Cannot deserialize the ${part} of a record from topic "${topic}"`)
+        .solutions('Set deserializers on the @KafkaListener that reads the topic to ones that read its records')
+        .reference('@caffeinejs/kafka', ErrKafkaDeserialization)
+        .build(),
+      'ERR_KAFKA_DESERIALIZATION',
+      options,
+    )
+    this.name = 'ErrKafkaDeserialization'
+  }
+}
+
+/**
+ * Passed to the recoverer when a record's value does not match the `schema.value` of its `@KafkaListener`, or the
+ * schema threw, so the listener never ran for it. It is never retried. `issues` lists what the schema refused, empty
+ * when it threw; the thrown error is then the `cause`. An issue's message comes from the schema's library and can quote
+ * the value; the error's own message never does.
+ */
+export class ErrKafkaInvalidValue extends ErrKafka {
+  constructor(
+    topic: string,
+    listener: string,
+    readonly issues: readonly SchemaIssue[],
+    options?: { cause: unknown },
+  ) {
+    super(
+      errMessage(
+        `Cannot handle a record from topic "${topic}" in listener "${listener}": ${invalidValue(issues, options !== undefined)}`,
+      )
+        .solutions(
+          'Produce values that schema.value on the @KafkaListener accepts',
+          'Or change schema.value to accept them',
+        )
+        .reference('@caffeinejs/kafka', ErrKafkaInvalidValue)
+        .build(),
+      'ERR_KAFKA_INVALID_VALUE',
+      options,
+    )
+    this.name = 'ErrKafkaInvalidValue'
+  }
+}
+
+// What the schema found and where, without its library's message.
+function invalidValue(issues: readonly SchemaIssue[], threw: boolean): string {
+  if (threw) {
+    return 'its schema threw'
+  }
+  const [first] = issues
+  const path = first === undefined || first.path.length <= MAX_PATH ? first?.path : `${first.path.slice(0, MAX_PATH)}…`
+  const where = path === undefined || path === '' ? '' : `, the first at "${path}"`
+  return `its value does not match the schema: ${issues.length} ${issues.length === 1 ? 'error' : 'errors'}${where}`
 }
 
 /** Thrown at start when a retry or dead-letter topic name is not one Kafka accepts, or two groups map to one retry topic. */
