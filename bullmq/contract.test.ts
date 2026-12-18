@@ -2,7 +2,7 @@ import { $t } from '@caffeinejs/application/schema'
 import { describe, expect, it } from 'vitest'
 
 import { job, queue } from './contract.js'
-import { $queue, $worker } from './tokens.js'
+import { $queue, $queueEvents, $worker } from './tokens.js'
 
 describe('queue contract', () => {
   it('gives each job its name, its queue and its schema', () => {
@@ -29,6 +29,15 @@ describe('queue contract', () => {
     const second = queue('media', { resize: job() })
 
     expect($queue(first)).toBe($queue(first))
-    expect(new Set([$queue(first), $worker(first), $queue(second), $worker(second)]).size).toBe(4)
+    expect(
+      new Set([
+        $queue(first),
+        $worker(first),
+        $queueEvents(first),
+        $queue(second),
+        $worker(second),
+        $queueEvents(second),
+      ]).size,
+    ).toBe(6)
   })
 })

@@ -7,6 +7,8 @@ export type {
   ConnectionFlags,
   JobProcessor,
   JobWrapper,
+  QueueEventsConfigurer,
+  QueueEventsSettings,
   QueueSettings,
   WorkerConfigurer,
   WorkerSettings,

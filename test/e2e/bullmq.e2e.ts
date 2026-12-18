@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { type Application, createApplication } from '@caffeinejs/application'
 import {
   $flowProducer,
   $queue,
+  $queueEvents,
   $worker,
   BullMQ,
   type BullMQConfigurer,
@@ -21,15 +23,7 @@ import { Profile, token } from '@caffeinejs/di'
 import { createWebApplication, Router } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import {
-  createPostgresBackend,
-  DelayedError,
-  type Job,
-  Queue,
-  QueueEvents,
-  UnrecoverableError,
-  withBackend,
-} from 'bullmq'
+import { createPostgresBackend, DelayedError, type Job, Queue, UnrecoverableError, withBackend } from 'bullmq'
 import { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -116,7 +110,20 @@ class HeardEvents {
     HeardEvents.completed.push(jobId)
   }
 }
-void [ThrottledProcessor, HeardEvents]
+
+const Replayed = queue('replayed', { call: job() })
+
+@QueueEventsHandler(Replayed, { queueEvents: { lastEventId: '0-0' } })
+@Profile('bullmq-replayed')
+class ReplayedEvents {
+  static readonly completed: string[] = []
+
+  @OnQueueEvent('completed')
+  completed({ jobId }: { jobId: string }): void {
+    ReplayedEvents.completed.push(jobId)
+  }
+}
+void [ThrottledProcessor, HeardEvents, ReplayedEvents]
 
 describe.skipIf(!redisUp)('BullMQ over Redis', () => {
   it('runs an added job and stores its result', async () => {
@@ -200,10 +207,6 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
 
   it('answers a request that waits for a job while the application closes', async () => {
     const Reports = queue('reports', { build: job<{ id: number }, string>() })
-    const events = new QueueEvents('reports', { connection: { url: REDIS_URL }, prefix: PREFIX })
-    onTestFinished(() => events.close())
-    await events.waitUntilReady()
-
     const handling = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const router = new Router('/')
@@ -227,6 +230,7 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
       .mount(router)
     onTestFinished(() => app.close())
     await app.run({ host: '127.0.0.1', port: 0 })
+    const events = app.container.get($queueEvents(Reports))
 
     const answer = app.request('/report')
     await handling.promise
@@ -242,6 +246,47 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ report: 'report 1' })
     await closing
+  })
+
+  it('waits for a job through the injected queue events, where no worker starts', async () => {
+    const Builds = queue('builds', { build: job<{ id: number }, string>() })
+    const api = createApplication({ logger: false }).install(
+      BullMQ(b =>
+        b
+          .config({ connection: { url: REDIS_URL } })
+          .prefix(PREFIX)
+          .workers(false)
+          .queue(Builds),
+      ),
+    )
+    onTestFinished(() => api.close())
+    await api.bootstrap()
+    const release = Promise.withResolvers<true>()
+    await start(b =>
+      b.queue(Builds).worker(Builds, {
+        // Reports progress until released, so the events object hears the job whenever its first read comes.
+        build: async job => {
+          for (let tick = 1; ; tick++) {
+            await job.updateProgress(tick)
+            if (await Promise.race([release.promise, delay(50, false)])) {
+              return `build ${job.data.id}`
+            }
+          }
+        },
+      }),
+    )
+    const events = api.container.get($queueEvents(Builds))
+
+    const added = await api.container.get($queue(Builds)).add('build', { id: 1 })
+    await new Promise<void>(resolve => events.on('progress', ({ jobId }) => jobId === added.id && resolve()))
+    const completed = new Promise(resolve =>
+      events.on('completed', heard => heard.jobId === added.id && resolve(heard)),
+    )
+    const result = added.waitUntilFinished(events, 10 * Second)
+    release.resolve(true)
+
+    expect(await result).toBe('build 1')
+    expect(await completed).toMatchObject({ jobId: added.id, returnvalue: 'build 1' })
   })
 
   it("schedules every run of a job scheduler with the queue's own repeat strategy", async () => {
@@ -337,6 +382,17 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     const added = await app.container.get($queue(Heard)).add('call', {})
 
     await vi.waitFor(() => expect(HeardEvents.completed).toEqual([added.id]), { timeout: 15_000 })
+  })
+
+  it('replays the stream for a handler class that sets lastEventId', async () => {
+    const worker = await start(b => b.queue(Replayed).worker(Replayed, { call: () => undefined }))
+    const added = await worker.container.get($queue(Replayed)).add('call', {})
+    await finished(added)
+    await worker.close()
+
+    await start(b => b.queue(Replayed), ['bullmq-replayed'])
+
+    await vi.waitFor(() => expect(ReplayedEvents.completed).toEqual([added.id]), { timeout: 15_000 })
   })
 
   it('uses a client bound in the container and leaves it open', async () => {

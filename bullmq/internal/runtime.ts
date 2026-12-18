@@ -6,7 +6,7 @@ import type { FlowProducer, Queue, QueueEvents, Worker } from 'bullmq'
 import type { QueueRef } from '../contract.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { settledWithin, subscribe, type Subscription } from './events.js'
-import type { InstancePlan, InstanceSettings, QueuePlan } from './plan.js'
+import type { InstancePlan, InstanceSettings, QueueEventsPlan } from './plan.js'
 import { WorkerHost } from './worker_host.js'
 
 interface Listener {
@@ -46,6 +46,15 @@ export class BullMQRuntime {
     return queue
   }
 
+  /** A new queue events object each time, running at once. The container keeps it, and closes it. */
+  createQueueEvents(ref: QueueRef): QueueEvents {
+    const events = new this.#settings.classes.QueueEvents(ref.name, this.#plan.eventsOptions(ref)) as QueueEvents
+    events.on('error', err => this.#log.error({ err, queue: ref.name }, 'BullMQ queue events reported an error'))
+    this.#run(ref, events)
+
+    return events
+  }
+
   /** A new flow producer each time. The container keeps it, and closes it. */
   createFlowProducer(): FlowProducer {
     const producer = new this.#settings.classes.FlowProducer(this.#plan.flowProducerOptions()) as FlowProducer
@@ -70,10 +79,10 @@ export class BullMQRuntime {
           ({ worker }) => this.#settings.startWorkers && worker !== undefined && worker.settings.autorun !== false,
         )
         .map(({ ref }) => this.#host(ref))
-      const listeners = queues.filter(({ listeners }) => listeners.length > 0).map(queue => this.#listen(queue))
+      const listeners = queues.flatMap(({ listeners }) => listeners).map(plan => this.#listen(plan))
 
       hosts.forEach(host => host.start())
-      listeners.forEach(listener => this.#run(listener))
+      listeners.forEach(listener => this.#run(listener.queue, listener.events))
     } catch (error) {
       await this.stop()
       throw error
@@ -132,15 +141,19 @@ export class BullMQRuntime {
     return host
   }
 
-  #listen({ ref, listeners }: QueuePlan): Listener {
-    const events = new this.#settings.classes.QueueEvents(ref.name, this.#plan.eventsOptions(ref)) as QueueEvents
-    const listener = { queue: ref, events, subscription: subscribe(events, listeners, this.#log) }
+  #listen(plan: QueueEventsPlan): Listener {
+    const { queue, settings } = plan
+    const events = new this.#settings.classes.QueueEvents(
+      queue.name,
+      this.#plan.eventsOptions(queue, settings),
+    ) as QueueEvents
+    const listener = { queue, events, subscription: subscribe(events, [plan], this.#log) }
     this.#listeners.push(listener)
 
     return listener
   }
 
-  #run({ queue, events }: Listener): void {
+  #run(queue: QueueRef, events: QueueEvents): void {
     // Resolves only once the listener closes, so nothing waits for it.
     events.run().catch((err: unknown) => this.#log.error({ err, queue: queue.name }, 'BullMQ queue events stopped'))
   }

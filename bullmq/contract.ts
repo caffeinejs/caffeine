@@ -66,7 +66,7 @@ export type JobRefs<S extends JobDefinitions> = {
 export interface QueueRef<S extends JobDefinitions = any> {
   readonly name: string
   readonly jobs: JobRefs<S>
-  readonly [kKeys]: { readonly queue: symbol; readonly worker: symbol }
+  readonly [kKeys]: { readonly queue: symbol; readonly worker: symbol; readonly events: symbol }
 }
 
 /** The BullMQ `Job` a handler of `J` receives: `JobOf<typeof Emails.jobs.welcome>`. */
@@ -176,6 +176,7 @@ export function queue<const S extends JobDefinitions>(name: string, jobs: S): Qu
     [kKeys]: Object.freeze({
       queue: Symbol(`@caffeinejs/bullmq:queue:${name}`),
       worker: Symbol(`@caffeinejs/bullmq:worker:${name}`),
+      events: Symbol(`@caffeinejs/bullmq:queue-events:${name}`),
     }),
   })
 }

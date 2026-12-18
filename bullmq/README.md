@@ -227,7 +227,7 @@ instance of the application receives every event**:
 ```ts
 import { OnQueueEvent, QueueEventsHandler } from '@caffeinejs/bullmq'
 
-@QueueEventsHandler(Emails, [Audit])
+@QueueEventsHandler(Emails, [Audit], { queueEvents: { lastEventId: '0' } })
 export class EmailEvents {
   constructor(private readonly audit: Audit) {}
 
@@ -239,9 +239,43 @@ export class EmailEvents {
 ```
 
 - `@OnWorkerEvent('failed')` fires on every failed attempt. `@OnQueueEvent('failed')` fires once, when no attempt is left.
-- Queue events start when the listener has connected, shortly after the application runs. To read from an earlier point, set
-  `queueEvents: { lastEventId }` on `b.queue(...)`.
+- Each class listens on a BullMQ `QueueEvents` of its own, one connection each.
+- Queue events start when the listener has connected, shortly after the application runs. To read from an earlier point,
+  set `lastEventId` in the class's `queueEvents`, as above.
+- `queueEvents` on `b.queue(...)` sets the options of every `QueueEvents` of the queue, the one `$queueEvents(...)` gives
+  included. A class's own options win.
+- `queueEvents` on the decorator may also be a function that writes the options from the configuration.
 - An error in an event method is logged.
+
+## Wait for a job
+
+```ts
+import { $queue, $queueEvents, type TypedQueue } from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+import { Second } from '@caffeinejs/std/duration'
+import type { QueueEvents } from 'bullmq'
+
+@Injectable([$queue(Reports), $queueEvents(Reports)])
+export class ReportBuilder {
+  constructor(
+    private readonly reports: TypedQueue<typeof Reports>,
+    private readonly events: QueueEvents,
+  ) {}
+
+  async build(id: number) {
+    const added = await this.reports.add('build', { id })
+
+    return added.waitUntilFinished(this.events, 30 * Second)
+  }
+}
+```
+
+- Give `waitUntilFinished` a `ttl`. Closing the application ends no wait.
+- The `QueueEvents` opens its connection when first injected, also where no worker starts. The container closes it.
+- A `lastEventId` on `b.queue(...)` makes this object replay from there too, and a wait on a reused job ID can end with
+  the earlier job's result. Set `lastEventId` on the class instead.
+- More than 10 waits at once on one queue object make Node print `MaxListenersExceededWarning`: each wait adds a listener
+  to the queue. To allow up to 50, call `this.reports.setMaxListeners(50)` in the constructor.
 
 ## Add a flow
 

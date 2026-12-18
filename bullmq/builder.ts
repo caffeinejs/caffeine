@@ -34,7 +34,7 @@ import {
   type WorkerRegistration,
 } from './internal/index.js'
 import { DEFAULT_INSTANCE, kProcessor, kQueueEvents, kRuntime } from './symbols.js'
-import { $flowProducer, $queue, $worker } from './tokens.js'
+import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
 
 const DEFAULT_DRAIN_TIMEOUT: Duration = 20 * Second
 
@@ -137,9 +137,9 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Serves a contract's queue on this instance: `$queue(...)` becomes injectable, and the queue's processor and event
-   * classes run here. `settings.settings` reaches the queue's worker too, which schedules every run of a job
-   * scheduler but the first.
+   * Serves a contract's queue on this instance: `$queue(...)` and `$queueEvents(...)` become injectable, and the
+   * queue's processor and event classes run here. `settings.settings` reaches the queue's worker too, which schedules
+   * every run of a job scheduler but the first.
    */
   queue(queue: QueueRef, settings: QueueSettings = {}): this {
     const same = [...this.#queues.keys()].some(({ name }) => name === queue.name)
@@ -331,6 +331,13 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
           .toFunction(runtime => runtime.worker(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy(),
+      )
+      container.bind($queueEvents(queue), t =>
+        t
+          .toFunction(runtime => runtime.createQueueEvents(queue), [this.#runtime])
+          .lifetime(Scopes.SINGLETON)
+          .lazy()
+          .preDestroy(events => events.close()),
       )
     }
     container.bind($flowProducer(this.#name), t =>
