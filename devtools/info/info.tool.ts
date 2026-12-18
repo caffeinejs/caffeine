@@ -1,9 +1,8 @@
 import { createRequire } from 'node:module'
 import { hostname } from 'node:os'
 
-import { RunInfoContrib } from '@caffeinejs/application'
+import type { RunInfoContrib } from '@caffeinejs/application'
 import type { ConfigStore } from '@caffeinejs/application/config'
-import type { Container } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 
 import type { ToolInfo } from '../tool.js'
@@ -17,12 +16,12 @@ export const infoTool: ToolInfo = {
 
 /** Reads what the application is and the process it runs in. */
 export class InfoTool {
-  readonly #container: Container
   readonly #store: ConfigStore<unknown>
+  readonly #contrib: RunInfoContrib
 
-  constructor(container: Container, store: ConfigStore<unknown>) {
-    this.#container = container
+  constructor(store: ConfigStore<unknown>, contrib: RunInfoContrib) {
     this.#store = store
+    this.#contrib = contrib
   }
 
   read(): InfoRecord {
@@ -33,7 +32,7 @@ export class InfoTool {
       application: {
         name: typeof name === 'string' ? name : '',
         profiles: [...this.#store.profiles],
-        contrib: [...(this.#container.getOptional(RunInfoContrib)?.entries ?? [])],
+        contrib: [...this.#contrib.entries],
       },
       runtime: {
         caffeine: caffeineVersion(),

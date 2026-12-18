@@ -2,12 +2,12 @@ import { newConfiguration, RunInfoContrib } from '@caffeinejs/application'
 import { loadConfig } from '@caffeinejs/application/config'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
-import { CaffeineIoC } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { testClient } from '@caffeinejs/testing/http'
 import { describe, expect, it } from 'vitest'
 
 import { infoRouter } from './info.route.js'
+import { InfoTool } from './info.tool.js'
 
 /** What an operator asks first of a running process: which application, under which profiles, on what. */
 describe('infoRouter', () => {
@@ -18,10 +18,10 @@ describe('infoRouter', () => {
         .build().config,
       { profiles: ['staging'], start: false },
     )
-    const container = new CaffeineIoC({ decorators: false })
-    await using info = testClient(infoRouter(container, store), { container })
+    const contrib = new RunInfoContrib()
+    await using info = testClient(infoRouter(new InfoTool(store, contrib)))
     await info.$ready()
-    container.get(RunInfoContrib).push({ source: 'kafka', topics: 2 })
+    contrib.push({ source: 'kafka', topics: 2 })
 
     const res = await info.info.get()
 

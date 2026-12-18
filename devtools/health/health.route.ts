@@ -1,9 +1,8 @@
-import type { Container } from '@caffeinejs/di'
 import { ProblemSchema, Router } from '@caffeinejs/http'
 
 import { toolRoutes, type ToolRouter } from '../tool.js'
 import { HealthSchema, ProbeSchema } from './health.schema.js'
-import { HealthTool } from './health.tool.js'
+import type { HealthTool } from './health.tool.js'
 
 const health: ToolRouter<HealthTool, '/health'> = new Router('/health')
 
@@ -24,6 +23,6 @@ const one = health
  * - `GET /health`: availability and every group
  * - `GET /health/:group`: one group, `liveness`, `readiness` or `startup`
  */
-export function healthRouter(container: Container) {
-  return toolRoutes(new HealthTool(container), all, one)
+export function healthRouter(tool: HealthTool) {
+  return toolRoutes(tool, all, one)
 }
