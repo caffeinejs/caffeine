@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { RedisClient } from 'bun'
 
+import { markersFor, markersHold } from '../../http/markers.js'
 import type {
   HTTPCacheCallOptions,
   HTTPCacheEntry,
@@ -76,24 +77,13 @@ export class BunRedisHTTPCacheStore implements HTTPCacheStore {
     }
 
     const { meta, payload } = splitEntry(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
-    const recorded = meta.g
-    if (recorded !== undefined) {
-      let current = versions
-      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
-      if (unnamed.length > 0) {
-        options?.signal?.throwIfAborted()
-        const more = await Promise.all(unnamed.map(tag => this.#client.get(this.#tagKey(tag))))
-        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, more[i] ?? undefined] as const)])
-      }
+    const current = await markersHold(meta.g, versions, async tags => {
+      options?.signal?.throwIfAborted()
+      const more = await Promise.all(tags.map(tag => this.#client.get(this.#tagKey(tag))))
+      return more.map(marker => marker ?? undefined)
+    })
 
-      for (const tag in recorded) {
-        if (recorded[tag] !== current.get(tag)) {
-          return { versions }
-        }
-      }
-    }
-
-    return { entry: decodeEntry(payload, meta), versions }
+    return current ? { entry: decodeEntry(payload, meta), versions } : { versions }
   }
 
   async put(key: string, entry: HTTPCacheEntry, options: HTTPCachePutOptions): Promise<void> {
@@ -107,7 +97,11 @@ export class BunRedisHTTPCacheStore implements HTTPCacheStore {
 
     let markers: Record<string, string> | undefined
     if (options.tags !== undefined && options.tags.size > 0) {
-      markers = await this.#markersOf(options.tags)
+      markers = await markersFor(
+        options.tags,
+        async (tag, marker) =>
+          (await this.#client.set(this.#tagKey(tag), marker, ...this.#markerExpiry, 'NX')) !== null,
+      )
       if (markers === undefined) {
         return
       }
@@ -122,25 +116,6 @@ export class BunRedisHTTPCacheStore implements HTTPCacheStore {
 
     const list = typeof tags === 'string' ? [tags] : tags
     await Promise.all(list.map(tag => this.#client.set(this.#tagKey(tag), randomUUID(), ...this.#markerExpiry)))
-  }
-
-  // A tag with no marker when its version was read gets one now. One that appeared since may be an eviction's, so the
-  // entry is left out: `undefined`.
-  async #markersOf(versions: HTTPCacheTagVersions): Promise<Record<string, string> | undefined> {
-    const markers = await Promise.all(
-      Array.from(versions, async ([tag, version]): Promise<[string, string] | undefined> => {
-        if (version !== undefined) {
-          return [tag, version]
-        }
-
-        const created = randomUUID()
-        const reply = await this.#client.set(this.#tagKey(tag), created, ...this.#markerExpiry, 'NX')
-
-        return reply === null ? undefined : [tag, created]
-      }),
-    )
-
-    return markers.includes(undefined) ? undefined : Object.fromEntries(markers as [string, string][])
   }
 
   // The keys `RedisHTTPCacheStore` uses: both stores may share a server.
