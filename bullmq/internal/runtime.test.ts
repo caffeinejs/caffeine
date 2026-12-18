@@ -137,6 +137,100 @@ describe('objects', () => {
   })
 })
 
+describe('createFlowProducer', () => {
+  const given = {
+    defaultJobOptions: { removeOnComplete: true },
+    queues: new Map<QueueRef, QueueSettings>([
+      [Emails, { defaultJobOptions: { attempts: 3 } }],
+      [Media, {}],
+    ]),
+  }
+  const emailsLeaf = { name: 'welcome', queueName: 'emails', data: {} }
+  const mediaLeaf = { name: 'resize', queueName: 'media', data: {} }
+
+  it('gives each node of a registered queue its options, so a flow job retries as one from queue.add does', async () => {
+    const { runtime, flowProducers } = setup(given)
+    const flow = {
+      ...emailsLeaf,
+      opts: { priority: 1 },
+      children: [mediaLeaf, { ...emailsLeaf, opts: { attempts: 1 } }, { name: 'x', queueName: 'other', data: {} }],
+    }
+    const before = structuredClone(flow)
+
+    await runtime.createFlowProducer().add(flow)
+
+    expect(flowProducers[0]!.calls[0]!.flows).toStrictEqual([
+      {
+        ...emailsLeaf,
+        opts: { removeOnComplete: true, attempts: 3, priority: 1 },
+        children: [
+          { ...mediaLeaf, opts: { removeOnComplete: true } },
+          { ...emailsLeaf, opts: { removeOnComplete: true, attempts: 1 } },
+          { name: 'x', queueName: 'other', data: {} },
+        ],
+      },
+    ])
+    expect(flow).toStrictEqual(before)
+  })
+
+  it("lets the queuesOptions given to add win over the queue's, and a node's opts over both", async () => {
+    const { runtime, flowProducers } = setup(given)
+    const opts = { queuesOptions: { emails: { defaultJobOptions: { attempts: 5 } } } }
+
+    await runtime
+      .createFlowProducer()
+      .add({ ...emailsLeaf, children: [{ ...emailsLeaf, opts: { attempts: 1 } }] }, opts)
+
+    const [call] = flowProducers[0]!.calls
+    expect(call!.flows).toStrictEqual([
+      {
+        ...emailsLeaf,
+        opts: { removeOnComplete: true, attempts: 5 },
+        children: [{ ...emailsLeaf, opts: { removeOnComplete: true, attempts: 1 } }],
+      },
+    ])
+    expect(call!.opts).toStrictEqual(opts)
+  })
+
+  it('leaves the queuesOptions of a queue it does not register to BullMQ, which applies them itself', async () => {
+    const { runtime, flowProducers } = setup(given)
+    const other = { name: 'x', queueName: 'other', data: {} }
+    const opts = { queuesOptions: { other: { defaultJobOptions: { attempts: 2 } } } }
+
+    await runtime.createFlowProducer().add(other, opts)
+
+    const [call] = flowProducers[0]!.calls
+    expect(call!.flows).toStrictEqual([other])
+    expect(call!.opts).toStrictEqual(opts)
+  })
+
+  it('gives the options in addBulk too, children included, where BullMQ takes no queuesOptions', async () => {
+    const { runtime, flowProducers } = setup(given)
+
+    await runtime.createFlowProducer().addBulk([{ ...emailsLeaf, children: [mediaLeaf] }, mediaLeaf])
+
+    expect(flowProducers[0]!.calls[0]!.flows).toStrictEqual([
+      {
+        ...emailsLeaf,
+        opts: { removeOnComplete: true, attempts: 3 },
+        children: [{ ...mediaLeaf, opts: { removeOnComplete: true } }],
+      },
+      { ...mediaLeaf, opts: { removeOnComplete: true } },
+    ])
+  })
+
+  // BullMQ passes a trace's context to a flow job only when its node has `opts`.
+  it('leaves a node without opts as it is when its queue has no job options, so its tracing does not change', async () => {
+    const { runtime, flowProducers } = setup({ queues: new Map([[Emails, {}]]) })
+    const producer = runtime.createFlowProducer()
+
+    await producer.add(emailsLeaf)
+    await producer.addBulk([emailsLeaf])
+
+    expect(flowProducers[0]!.calls.map(({ flows }) => flows)).toStrictEqual([[emailsLeaf], [emailsLeaf]])
+  })
+})
+
 describe('start and stop', () => {
   it('runs every worker but one that opts out of running by itself', async () => {
     const { runtime, workers } = setup({

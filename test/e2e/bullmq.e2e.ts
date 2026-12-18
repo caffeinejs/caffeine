@@ -357,6 +357,28 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     expect(order[2]).toBe('publish')
   })
 
+  it('stores a flow job with the options of its queue, from add and from addBulk', async () => {
+    const app = await start(b =>
+      b
+        .defaultJobOptions({ removeOnFail: 7 })
+        .queue(Albums, { defaultJobOptions: { attempts: 3 } })
+        .workers(false),
+    )
+    const producer = app.container.get($flowProducer())
+
+    const added = await producer.add(
+      flow(Albums.jobs.publish, { albumID: '1' }, { children: [flow(Albums.jobs.cover, { albumID: '1a' })] }),
+    )
+    const [bulk] = await producer.addBulk([flow(Albums.jobs.publish, { albumID: '2' })])
+
+    const albums = plainQueue('albums')
+    const ids = [added.job.id!, added.children![0]!.job.id!, bulk!.job.id!]
+    for (const id of ids) {
+      const stored = await albums.getJob(id)
+      expect(stored!.opts).toMatchObject({ attempts: 3, removeOnFail: 7 })
+    }
+  })
+
   it('runs a sandboxed file in a process of its own', async () => {
     const file = fileURLToPath(new URL('./_testdata/bullmq_media.cjs', import.meta.url))
     const app = await start(b => b.queue(Media).worker(Media, file))

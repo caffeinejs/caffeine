@@ -298,8 +298,10 @@ export class AlbumPublisher {
 }
 ```
 
-A [flow](https://docs.bullmq.io/guide/flows) takes neither the queue's `defaultJobOptions` nor its instance. Set `opts` on each
-node, and use the producer of the instance that serves the queues.
+A [flow](https://docs.bullmq.io/guide/flows) node of a queue the producer's instance registers gets that queue's job
+options, as `queue.add` does. A node's `opts` win key by key, and the `queuesOptions` given to `add` win over the
+queue's. A producer uses the options of the queues its own instance registers, matched by name, so use the producer of
+the instance that serves the queues.
 
 ## Configure from the environment
 
