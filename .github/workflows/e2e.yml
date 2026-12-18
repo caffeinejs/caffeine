@@ -1,0 +1,117 @@
+name: E2E
+
+# The end-to-end tests against real services. CI runs them on every change, without the long ones. The scheduled
+# runs, on Mondays and Thursdays, add them, and so does a run started by hand unless switched off there.
+on:
+  workflow_call:
+    inputs:
+      long:
+        description: Run the tests that take more than half a minute each too
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      long:
+        description: Run the tests that take more than half a minute each too
+        type: boolean
+        default: true
+  schedule:
+    - cron: '30 3 * * 1,4'
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # A service that is down fails its spec instead of skipping it.
+      CAFFEINE_E2E_STRICT: '1'
+      # Off when CI calls this workflow. On for a scheduled run and, unless switched off there, one started by hand.
+      CAFFEINE_E2E_LONG: ${{ (github.event_name == 'schedule' || inputs.long) && '1' || '0' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./.github/actions/setup
+        with:
+          node-version: '24'
+
+      - name: Build
+        run: npm run build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # `mode=max` keeps the Maven dependency stage. Separate scopes: one shared scope is overwritten by the last target.
+      - name: Build Service Images
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
+        env:
+          # The docker exporter used by `load` rejects the provenance attestation Buildx turns on in GitHub Actions.
+          BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
+        with:
+          # Build from the checkout rather than the Git context the action defaults to. Unlike `docker compose`, Bake
+          # resolves a compose file's `build: .` from where it runs, so each target below names its own directory.
+          source: .
+          files: |
+            test/services/configserver/docker-compose.yml
+            test/services/oauthserver/docker-compose.yml
+          load: true
+          set: |
+            configserver.context=test/services/configserver
+            oauthserver.context=test/services/oauthserver
+            configserver.cache-from=type=gha,scope=e2e-configserver
+            configserver.cache-to=type=gha,mode=max,scope=e2e-configserver,ignore-error=true
+            oauthserver.cache-from=type=gha,scope=e2e-oauthserver
+            oauthserver.cache-to=type=gha,mode=max,scope=e2e-oauthserver,ignore-error=true
+
+      # `--no-build` fails if Bake did not load the tag, instead of rebuilding on the default driver.
+      # A bare `wait` returns 0 when a child fails, and this shell has `-e`.
+      - name: Services
+        run: |
+          docker compose -f test/services/configserver/docker-compose.yml up --wait --wait-timeout 300 --no-build &
+          config_pid=$!
+          docker compose -f test/services/oauthserver/docker-compose.yml up --wait --wait-timeout 300 --no-build &
+          oauth_pid=$!
+          docker compose -f test/services/redis/docker-compose.yml up --wait --wait-timeout 120 &
+          redis_pid=$!
+          docker compose -f test/services/postgres/docker-compose.yml up --wait --wait-timeout 120 &
+          postgres_pid=$!
+          docker compose -f test/services/kafka/docker-compose.yml up --wait --wait-timeout 180 &
+          kafka_pid=$!
+          status=0
+          wait "$config_pid" || status=$?
+          wait "$oauth_pid" || status=$?
+          wait "$redis_pid" || status=$?
+          wait "$postgres_pid" || status=$?
+          wait "$kafka_pid" || status=$?
+          exit "$status"
+
+      - name: E2E
+        run: npm run test:e2e
+
+      - name: E2E on Bun
+        run: npm run test:e2e:bun
+
+      # The suite creates a database of its own there, and drops it.
+      - name: E2E Petstore
+        env:
+          POSTGRES_URL: postgres://caffeine@127.0.0.1:5432/caffeine
+        run: npm test -w @caffeinejs/example-petstore -- payments.repository.pg --passWithNoTests=false
+
+      - name: Service Logs
+        if: ${{ failure() }}
+        run: |
+          docker compose -f test/services/configserver/docker-compose.yml logs
+          docker compose -f test/services/oauthserver/docker-compose.yml logs
+          docker compose -f test/services/redis/docker-compose.yml logs
+          docker compose -f test/services/postgres/docker-compose.yml logs
+          docker compose -f test/services/kafka/docker-compose.yml logs

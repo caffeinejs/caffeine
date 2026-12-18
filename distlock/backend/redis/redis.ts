@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type { Duration } from '@caffeinejs/std/duration'
+import type { RedisClientType } from '@redis/client'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
 
@@ -8,14 +9,7 @@ import type { DistLockBackend, LockLease } from '../../backend.js'
  * The part of a node-redis client this backend calls. A client from `createClient()` satisfies it, imported from
  * `@redis/client` or from `redis`, which re-exports it.
  */
-export interface RedisLockClient {
-  set(
-    key: string,
-    value: string,
-    options: { expiration: { type: 'PX'; value: number }; condition: 'NX' },
-  ): Promise<unknown>
-  eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>
-}
+export type RedisLockClient = Pick<RedisClientType, 'set' | 'eval'>
 
 const EXTEND = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`
 const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`

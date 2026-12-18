@@ -1,5 +1,13 @@
 import { Day, Second, Hour, Millisecond } from '@caffeinejs/std/duration'
-import { AbortError, RESP_TYPES, createClient, type createCluster } from '@redis/client'
+import {
+  AbortError,
+  RESP_TYPES,
+  type RedisClientType,
+  type RedisClusterType,
+  type RedisModules,
+  createClient,
+  type createCluster,
+} from '@redis/client'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import { describeHTTPCacheStoreContract, elapseDate, versionsOf } from '../../http/store.testkit.js'
@@ -54,14 +62,18 @@ function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value:
       })
     }
 
-    return {
-      get: key =>
+    const commands = {
+      get: (key: string) =>
         run('get', key, () => {
           const value = live(key)
 
           return value === undefined ? null : buffers ? replyAs(value) : value.toString()
         }),
-      set: (key, value, options) =>
+      set: (
+        key: string,
+        value: string | Buffer,
+        options?: { expiration?: { type: 'PX'; value: number }; condition?: 'NX' },
+      ) =>
         run('set', key, () => {
           if (options?.condition === 'NX' && live(key) !== undefined) {
             return null
@@ -75,6 +87,8 @@ function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value:
           return 'OK'
         }),
     }
+
+    return commands as unknown as RedisHTTPCacheCommands
   }
 
   function live(key: string): Buffer | undefined {
@@ -111,8 +125,8 @@ function fakeHTTPServer(shape: 'client' | 'cluster' = 'client', replyAs: (value:
       held = true
     },
     /** Forgets a string key, as a server does under an `allkeys-*` eviction policy. */
-    drop(key: string) {
-      strings.delete(key)
+    drop(key: string): boolean {
+      return strings.delete(key)
     },
     /** Forgets what was sent, and starts the batch count over. */
     reset() {
@@ -155,7 +169,11 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     expect((await store.get('k', { tags: ['pets', 'all'] })).entry?.payload).toBe('v')
 
     expect(sent).toHaveLength(3)
-    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:k', 'get caffeine:cache:t:all', 'get caffeine:cache:t:pets'])
+    expect(sentIn(sent, 0)).toEqual([
+      'get caffeinejs:cache:e:k',
+      'get caffeinejs:cache:t:all',
+      'get caffeinejs:cache:t:pets',
+    ])
   })
 
   it('reads a tag the read left out in a second batch, and nothing more for an untagged entry', async () => {
@@ -168,17 +186,17 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
 
     expect((await store.get('tagged', { tags: ['pets'] })).entry?.payload).toBe('v')
     expect(sent).toHaveLength(3)
-    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:tagged', 'get caffeine:cache:t:pets'])
-    expect(sentIn(sent, 2)).toEqual(['get caffeine:cache:t:all'])
+    expect(sentIn(sent, 0)).toEqual(['get caffeinejs:cache:e:tagged', 'get caffeinejs:cache:t:pets'])
+    expect(sentIn(sent, 2)).toEqual(['get caffeinejs:cache:t:all'])
 
     server.reset()
     expect((await store.get('plain', { tags: ['pets'] })).entry?.payload).toBe('v')
     expect(sent).toHaveLength(2)
-    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:e:plain', 'get caffeine:cache:t:pets'])
+    expect(sentIn(sent, 0)).toEqual(['get caffeinejs:cache:e:plain', 'get caffeinejs:cache:t:pets'])
 
     server.reset()
     expect((await store.get('plain')).entry?.payload).toBe('v')
-    expect(sent.map(item => item.key)).toEqual(['caffeine:cache:e:plain'])
+    expect(sent.map(item => item.key)).toEqual(['caffeinejs:cache:e:plain'])
   })
 
   it('writes alone under known versions, after one batch of SETs for new tags, and evicts with one batch of SETs', async () => {
@@ -190,7 +208,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
 
     server.reset()
     await store.put('k', httpEntry, { ttl: 60 * Second, tags: known })
-    expect(sent.map(item => [item.command, item.key])).toEqual([['set', 'caffeine:cache:e:k']])
+    expect(sent.map(item => [item.command, item.key])).toEqual([['set', 'caffeinejs:cache:e:k']])
 
     server.reset()
     await store.put('k', httpEntry, {
@@ -202,8 +220,12 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
       ]),
     })
     expect(sent).toHaveLength(4)
-    expect(sentIn(sent, 0)).toEqual(['set caffeine:cache:t:d', 'set caffeine:cache:t:e', 'set caffeine:cache:t:f'])
-    expect(sentIn(sent, 3)).toEqual(['set caffeine:cache:e:k'])
+    expect(sentIn(sent, 0)).toEqual([
+      'set caffeinejs:cache:t:d',
+      'set caffeinejs:cache:t:e',
+      'set caffeinejs:cache:t:f',
+    ])
+    expect(sentIn(sent, 3)).toEqual(['set caffeinejs:cache:e:k'])
 
     server.reset()
     await store.evictByTag(['a', 'b', 'c'])
@@ -247,7 +269,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     }
   })
 
-  it('puts the prefix in front of every key as given, nothing for an empty one, and caffeine:cache: unset', async () => {
+  it('puts the prefix in front of every key as given, nothing for an empty one, and caffeinejs:cache: unset', async () => {
     async function keysWith(prefix?: string) {
       const server = fakeHTTPServer()
       const store = new RedisHTTPCacheStore(server.client, prefix === undefined ? {} : { prefix })
@@ -260,7 +282,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     const bare = await keysWith('')
 
     expect(await keysWith('app:')).toEqual(bare.map(key => `app:${key}`))
-    expect(await keysWith()).toEqual(bare.map(key => `caffeine:cache:${key}`))
+    expect(await keysWith()).toEqual(bare.map(key => `caffeinejs:cache:${key}`))
   })
 
   // Redis hashes the first `{...}` of a key: a brace in the prefix would decide the slot.
@@ -306,7 +328,7 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
     await store.evictByTag('pets')
     expect((await store.get('k')).entry).toBeUndefined()
 
-    server.drop('caffeine:cache:t:pets')
+    expect(server.drop('caffeinejs:cache:t:pets')).toBe(true)
     expect((await store.get('k')).entry).toBeUndefined()
     expect((await store.get('k', { tags: ['pets'] })).entry).toBeUndefined()
 
@@ -341,9 +363,9 @@ describe('RedisHTTPCacheStore and the commands it sends', () => {
       store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
     ])
 
-    expect(server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeine:cache:e:'))).toHaveLength(
-      1,
-    )
+    expect(
+      server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeinejs:cache:e:')),
+    ).toHaveLength(1)
     const stored = [(await store.get('a')).entry, (await store.get('b')).entry].filter(entry => entry !== undefined)
     expect(stored).toHaveLength(1)
   })
@@ -498,7 +520,7 @@ describe('RedisHTTPCacheStore and a signal', () => {
     const view: RedisHTTPCacheView = {
       ...fakeHTTPServer().client.withTypeMapping({} as never),
       get: key =>
-        key.startsWith('caffeine:cache:e:')
+        String(key).startsWith('caffeinejs:cache:e:')
           ? Promise.reject(down)
           : new Promise((_resolve, reject) => slower.push(() => reject(down))),
     }
@@ -525,5 +547,18 @@ describe('RedisHTTPCacheClient', () => {
   it('is satisfied by a node-redis client and by a node-redis cluster client', () => {
     expectTypeOf<ReturnType<typeof createClient>>().toExtend<RedisHTTPCacheClient>()
     expectTypeOf<ReturnType<typeof createCluster>>().toExtend<RedisHTTPCacheClient>()
+  })
+
+  it('is satisfied by a client and a cluster client on RESP 2', () => {
+    expectTypeOf<RedisClientType<{}, {}, {}, 2>>().toExtend<RedisHTTPCacheClient>()
+    expectTypeOf<RedisClusterType<{}, {}, {}, 2>>().toExtend<RedisHTTPCacheClient>()
+  })
+
+  // The `redis` package gives every client it creates its modules, such as `json`.
+  it('is satisfied by a client and a cluster client that carry modules', () => {
+    type Modules = { json: { get: RedisModules[string][string] } }
+
+    expectTypeOf<RedisClientType<Modules>>().toExtend<RedisHTTPCacheClient>()
+    expectTypeOf<RedisClusterType<Modules>>().toExtend<RedisHTTPCacheClient>()
   })
 })

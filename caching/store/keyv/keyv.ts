@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { type Duration, formatDuration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { markersFor, markersHold } from '../../http/markers.js'
 import type {
   HTTPCacheCallOptions,
   HTTPCacheEntry,
@@ -23,7 +24,7 @@ export class ErrKeyvCache extends Error {
   }
 }
 
-const DEFAULT_PREFIX = 'caffeine:cache:'
+const DEFAULT_PREFIX = 'caffeinejs:cache:'
 
 /**
  * The part of a `Keyv` this store calls. A `Keyv` satisfies it, and so does a cache-manager `Cache`, whose stores
@@ -43,7 +44,7 @@ export interface KeyvHTTPCacheClient {
 
 export interface KeyvHTTPCacheStoreOptions {
   /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeine:cache:`;
+   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeinejs:cache:`;
    * `''` puts nothing in front.
    */
   prefix?: string
@@ -126,23 +127,11 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
     }
 
     const envelope = JSON.parse(String(raw)) as HTTPEnvelope
-    const recorded = envelope.g
-    if (recorded !== undefined) {
-      let current = versions
-      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
-      if (unnamed.length > 0) {
-        const more = await Promise.all(unnamed.map(tag => this.#client.get(this.#tagKey(tag))))
-        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, marker(more[i])] as const)])
-      }
+    const current = await markersHold(envelope.g, versions, async tags =>
+      (await Promise.all(tags.map(tag => this.#client.get(this.#tagKey(tag))))).map(marker),
+    )
 
-      for (const tag in recorded) {
-        if (recorded[tag] !== current.get(tag)) {
-          return { versions }
-        }
-      }
-    }
-
-    return { entry: decodeEntry(envelope), versions }
+    return current ? { entry: decodeEntry(envelope), versions } : { versions }
   }
 
   // A ttl of 0 means "never expires" to both backends, so a ttl that is not positive must not reach one — and
@@ -157,7 +146,15 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
 
     let markers: Record<string, string> | undefined
     if (options.tags !== undefined && options.tags.size > 0) {
-      markers = await this.#markersOf(options.tags)
+      markers = await markersFor(options.tags, async (tag, created) => {
+        const tagKey = this.#tagKey(tag)
+        if (marker(await this.#client.get(tagKey)) !== undefined) {
+          return false
+        }
+
+        await this.#client.set(tagKey, created, this.#tagTtlMs)
+        return true
+      })
       if (markers === undefined) {
         return
       }
@@ -175,30 +172,6 @@ export class KeyvHTTPCacheStore implements HTTPCacheStore {
     }
 
     await Promise.all(list.map(tag => this.#client.set(this.#tagKey(tag), randomUUID(), this.#tagTtlMs)))
-  }
-
-  // A tag with no marker when its version was read gets one now. One that appeared since may be an eviction's, so the
-  // entry is left out: `undefined`.
-  async #markersOf(versions: HTTPCacheTagVersions): Promise<Record<string, string> | undefined> {
-    const markers = await Promise.all(
-      Array.from(versions, async ([tag, version]): Promise<[string, string] | undefined> => {
-        if (version !== undefined) {
-          return [tag, version]
-        }
-
-        const tagKey = this.#tagKey(tag)
-        if (marker(await this.#client.get(tagKey)) !== undefined) {
-          return undefined
-        }
-
-        const created = randomUUID()
-        await this.#client.set(tagKey, created, this.#tagTtlMs)
-
-        return [tag, created]
-      }),
-    )
-
-    return markers.includes(undefined) ? undefined : Object.fromEntries(markers as [string, string][])
   }
 
   // `e:` entries and `t:` tag markers. Without the split an entry and a tag of the same name share a key.

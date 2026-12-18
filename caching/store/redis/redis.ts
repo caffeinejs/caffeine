@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import { type Duration, formatDuration } from '@caffeinejs/std/duration'
-import { errMessage } from '@caffeinejs/std/err'
-import { RESP_TYPES } from '@redis/client'
+import { RESP_TYPES, type RedisClientType } from '@redis/client'
 
+import { markersFor, markersHold } from '../../http/markers.js'
 import type {
   HTTPCacheCallOptions,
   HTTPCacheEntry,
@@ -13,34 +12,15 @@ import type {
   HTTPCacheStore,
   HTTPCacheTagVersions,
 } from '../../http/store.js'
-
-/** Thrown for a {@link RedisHTTPCacheStore} that is set up, or called, in a way it cannot serve. */
-export class ErrRedisCache extends Error {
-  readonly code = 'ERR_REDIS_CACHE'
-
-  constructor(message: string) {
-    super(message)
-    this.name = 'ErrRedisCache'
-  }
-}
-
-const DEFAULT_PREFIX = 'caffeine:cache:'
+import { type RedisHTTPCacheStoreOptions, decodeEntry, encodeEntry, prefixOf, splitEntry, tagTtlOf } from './entry.js'
 
 type BufferMapping = { [RESP_TYPES.BLOB_STRING]: typeof Buffer }
 
 // One view whose bulk replies are Buffers, so a payload comes back as the bytes that went in.
 const BUFFER_MAPPING: BufferMapping = { [RESP_TYPES.BLOB_STRING]: Buffer }
 
-/** The commands {@link RedisHTTPCacheStore} sends. Every one of them names a single key. */
-export interface RedisHTTPCacheCommands {
-  get(key: string): Promise<unknown>
-  /** Answers `null` when `condition` is `NX` and the key exists. */
-  set(
-    key: string,
-    value: string | Buffer,
-    options?: { expiration?: { type: 'PX'; value: number }; condition?: 'NX' },
-  ): Promise<unknown>
-}
+/** The commands {@link RedisHTTPCacheStore} sends, as node-redis types them. Every one of them names a single key. */
+export type RedisHTTPCacheCommands = Pick<RedisClientType<{}, {}, {}, 3, BufferMapping>, 'get' | 'set'>
 
 /** What `withTypeMapping` hands back: the commands, and on a single-server client a way to bind a signal to them. */
 export interface RedisHTTPCacheView extends RedisHTTPCacheCommands {
@@ -59,35 +39,6 @@ export interface RedisHTTPCacheView extends RedisHTTPCacheCommands {
 export interface RedisHTTPCacheClient {
   withTypeMapping(typeMapping: BufferMapping): RedisHTTPCacheView
   withCommandOptions(options: { typeMapping: BufferMapping; abortSignal: AbortSignal }): RedisHTTPCacheCommands
-}
-
-export interface RedisHTTPCacheStoreOptions {
-  /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeine:cache:`;
-   * `''` puts nothing in front. May not hold `{` or `}`.
-   */
-  prefix?: string
-  /**
-   * How long a tag marker is kept: a non-negative duration. Defaults to `0`, which never expires.
-   *
-   * Set it to bound how many markers the server holds, and keep it well above the longest `ttl` plus the longest stale
-   * window: a marker that lapses takes every entry recorded under it down with it, since what they recorded no longer
-   * matches, so the entries under a tag miss at least once per `tagTtl`. Keep it above the longest a handler runs too:
-   * an eviction whose marker lapses first is missed by a response already being produced.
-   */
-  tagTtl?: Duration
-}
-
-// s status code · k payload kind (s string, b bytes) · h headers · t etag · l last-modified · a stored at ·
-// g the marker of each tag the entry was written under.
-interface HTTPMeta {
-  s: number
-  k: 's' | 'b'
-  h: HTTPCacheEntry['headers']
-  t?: string
-  l?: string
-  a?: number
-  g?: Record<string, string>
 }
 
 /**
@@ -119,17 +70,7 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
   readonly #markerExpiry: { expiration?: { type: 'PX'; value: number } }
 
   constructor(client: RedisHTTPCacheClient, options?: RedisHTTPCacheStoreOptions) {
-    this.#prefix = options?.prefix ?? DEFAULT_PREFIX
-
-    // Redis hashes the first `{...}` of a key, so a brace would decide the slot.
-    if (hasBrace(this.#prefix)) {
-      throw new ErrRedisCache(
-        errMessage(`Cannot create a Redis cache with the prefix "${this.#prefix}": it holds a brace`)
-          .reference('@caffeinejs/caching', ErrRedisCache)
-          .build(),
-      )
-    }
-
+    this.#prefix = prefixOf(options?.prefix)
     const tagTtl = tagTtlOf(options?.tagTtl)
     this.#markerExpiry = tagTtl === 0 ? {} : { expiration: { type: 'PX', value: tagTtl } }
     this.#client = client
@@ -153,26 +94,12 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
       return { versions }
     }
 
-    const stored = typeof value === 'string' ? Buffer.from(value) : (value as Buffer)
-    const metaEnd = stored.indexOf('\n')
-    const meta = JSON.parse(stored.toString('utf8', 0, metaEnd)) as HTTPMeta
-    const recorded = meta.g
-    if (recorded !== undefined) {
-      let current = versions
-      const unnamed = Object.keys(recorded).filter(tag => !versions.has(tag))
-      if (unnamed.length > 0) {
-        const more = await Promise.all(unnamed.map(tag => commands.get(this.#tagKey(tag))))
-        current = new Map([...versions, ...unnamed.map((tag, i) => [tag, text(more[i])] as const)])
-      }
+    const { meta, payload } = splitEntry(typeof value === 'string' ? Buffer.from(value) : value)
+    const current = await markersHold(meta.g, versions, async tags =>
+      (await Promise.all(tags.map(tag => commands.get(this.#tagKey(tag))))).map(text),
+    )
 
-      for (const tag in recorded) {
-        if (recorded[tag] !== current.get(tag)) {
-          return { versions }
-        }
-      }
-    }
-
-    return { entry: decodeEntry(stored.subarray(metaEnd + 1), meta), versions }
+    return current ? { entry: decodeEntry(payload, meta), versions } : { versions }
   }
 
   async put(key: string, entry: HTTPCacheEntry, options: HTTPCachePutOptions): Promise<void> {
@@ -188,7 +115,11 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
     let markers: Record<string, string> | undefined
     if (options.tags !== undefined && options.tags.size > 0) {
-      markers = await this.#markersOf(options.tags, commands)
+      markers = await markersFor(
+        options.tags,
+        async (tag, marker) =>
+          (await commands.set(this.#tagKey(tag), marker, { ...this.#markerExpiry, condition: 'NX' })) !== null,
+      )
       if (markers === undefined) {
         return
       }
@@ -207,28 +138,6 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
 
     const commands = this.#commands(options?.signal)
     await Promise.all(list.map(tag => commands.set(this.#tagKey(tag), randomUUID(), this.#markerExpiry)))
-  }
-
-  // A tag with no marker when its version was read gets one now. One that appeared since may be an eviction's, so the
-  // entry is left out: `undefined`.
-  async #markersOf(
-    versions: HTTPCacheTagVersions,
-    commands: RedisHTTPCacheCommands,
-  ): Promise<Record<string, string> | undefined> {
-    const markers = await Promise.all(
-      Array.from(versions, async ([tag, version]): Promise<[string, string] | undefined> => {
-        if (version !== undefined) {
-          return [tag, version]
-        }
-
-        const created = randomUUID()
-        const reply = await commands.set(this.#tagKey(tag), created, { ...this.#markerExpiry, condition: 'NX' })
-
-        return reply === null ? undefined : [tag, created]
-      }),
-    )
-
-    return markers.includes(undefined) ? undefined : Object.fromEntries(markers as [string, string][])
   }
 
   #commands(signal: AbortSignal | undefined): RedisHTTPCacheCommands {
@@ -251,78 +160,10 @@ export class RedisHTTPCacheStore implements HTTPCacheStore {
   }
 }
 
-function hasBrace(value: string): boolean {
-  return value.includes('{') || value.includes('}')
-}
-
-function tagTtlOf(tagTtl: Duration | undefined): number {
-  if (tagTtl === undefined) {
-    return 0
-  }
-
-  // Checked before rounding: a negative fraction of a millisecond would round to 0, which means never expires.
-  if (!(Number.isFinite(tagTtl) && tagTtl >= 0)) {
-    throw new ErrRedisCache(
-      errMessage(
-        `Cannot create a Redis cache with the tagTtl "${formatDuration(tagTtl)}": it is not a non-negative duration`,
-      )
-        .solutions(
-          'Write tagTtl as a Duration, such as 1 * Hour',
-          'Leave tagTtl unset, or set it to 0, for markers that never expire',
-        )
-        .reference('@caffeinejs/caching', ErrRedisCache)
-        .build(),
-    )
-  }
-
-  return Math.ceil(tagTtl)
-}
-
 function text(value: unknown): string | undefined {
   if (value === null || value === undefined) {
     return undefined
   }
 
   return Buffer.isBuffer(value) ? value.toString() : String(value)
-}
-
-function httpMetaOf(entry: HTTPCacheEntry, markers: Record<string, string> | undefined): HTTPMeta {
-  return {
-    s: entry.statusCode,
-    k: typeof entry.payload === 'string' ? 's' : 'b',
-    h: entry.headers,
-    t: entry.etag,
-    l: entry.lastModified,
-    a: entry.storedAt,
-    g: markers,
-  }
-}
-
-// The metadata as one line of JSON, then the payload as it is. `JSON.stringify` escapes every newline it is given, so
-// the first one always ends the metadata.
-function encodeEntry(entry: HTTPCacheEntry, markers: Record<string, string> | undefined): string | Buffer {
-  const meta = `${JSON.stringify(httpMetaOf(entry, markers))}\n`
-  const payload = entry.payload
-
-  return typeof payload === 'string' ? meta + payload : Buffer.concat([Buffer.from(meta), payload])
-}
-
-function decodeEntry(payload: Buffer, meta: HTTPMeta): HTTPCacheEntry {
-  const entry: HTTPCacheEntry = {
-    payload: meta.k === 'b' ? payload : payload.toString(),
-    statusCode: meta.s,
-    headers: meta.h,
-  }
-
-  if (meta.t !== undefined) {
-    entry.etag = meta.t
-  }
-  if (meta.l !== undefined) {
-    entry.lastModified = meta.l
-  }
-  if (meta.a !== undefined) {
-    entry.storedAt = meta.a
-  }
-
-  return entry
 }
