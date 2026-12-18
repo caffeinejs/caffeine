@@ -26,8 +26,9 @@ export interface QueueProcessorOptions<C = unknown> {
  *
  * The class is a singleton unless `@Lifetime` says otherwise. With `@Lifetime(Scopes.TRANSIENT)` each job gets an
  * instance of its own, whose `onDestroy` runs once the job ends; a failing `onDestroy` is logged and never changes
- * the job's outcome. Start-up refuses every other scope: the request scope belongs to HTTP requests, and a refresh would
- * destroy a processor under a running job.
+ * the job's outcome. Its `@OnJobError` methods run on that instance, but each `@OnWorkerEvent` call builds and destroys
+ * an instance of its own, so keep a class with event methods a singleton. Start-up refuses every other scope: the
+ * request scope belongs to HTTP requests, and a refresh would destroy a processor under a running job.
  *
  * @example
  * ```ts

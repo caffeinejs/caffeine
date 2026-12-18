@@ -155,6 +155,8 @@ export class InvoiceProcessor {
 - Commit in the handler, not in `onDestroy`. An `onDestroy` that fails is logged, and the job keeps its outcome.
 - The processor owns its connection. A transient service it injects gets another one, which nobody closes: pass yours to its
   methods instead.
+- Each `@OnWorkerEvent` call builds and destroys an instance of its own, and so opens a connection of its own; it never
+  sees the job's instance. `@OnJobError` runs on the job's instance. Keep a processor with event methods a singleton.
 - A processor has no other scope: a request-scoped or a refreshable one fails start-up. A request-scoped service throws
   `ErrOutOfScope` inside a handler, because a job has no HTTP request.
 

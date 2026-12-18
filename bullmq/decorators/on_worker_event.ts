@@ -8,6 +8,9 @@ import type { OnMethod } from './on_method.js'
  *
  * It cannot change the job: what it throws is logged. `failed` fires on every failed attempt, not only the last one.
  *
+ * On a transient processor each call builds and destroys an instance of its own: it never sees the instance that ran
+ * the job.
+ *
  * @example
  * ```ts
  * @OnWorkerEvent('failed')
