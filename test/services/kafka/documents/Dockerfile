@@ -1,6 +1,6 @@
 # A Java application on Confluent's own client, for the specs that exchange records with one. Its jars come from the
 # schema registry image, the one docker-compose.yml runs, so the build downloads none.
-FROM confluentinc/cp-schema-registry:8.3.3@sha256:0716873acb9ba88ab1c1cd127d8d9b092ba0ed928eec1e45f5549983042484b4 AS confluent
+FROM confluentinc/cp-schema-registry:8.4.1@sha256:fbc6b579ae0df2a978871653f868f6a6c398ebb305e53745a7b36dd13b8adc87 AS confluent
 
 FROM eclipse-temurin:25-jdk@sha256:a3004be8af9de358fb952d3535a3c3475d16d32430b9dff29f91a6fb8f9c8677 AS builder
 WORKDIR /build
