@@ -1,5 +1,4 @@
-import { ApplicationAvailability, ApplicationHealth, type ProbeResult } from '@caffeinejs/application/health'
-import type { Container } from '@caffeinejs/di'
+import type { ApplicationAvailability, ApplicationHealth, ProbeResult } from '@caffeinejs/application/health'
 import { ErrHTTPNotFound } from '@caffeinejs/http'
 
 import type { ToolInfo } from '../tool.js'
@@ -17,16 +16,18 @@ export const healthTool: ToolInfo = {
 
 /** Runs the application's probes, keeping every indicator's outcome and details. */
 export class HealthTool {
-  readonly #container: Container
+  readonly #health: ApplicationHealth
+  readonly #availability: ApplicationAvailability
 
-  constructor(container: Container) {
-    this.#container = container
+  constructor(health: ApplicationHealth, availability: ApplicationAvailability) {
+    this.#health = health
+    this.#availability = availability
   }
 
   async health(): Promise<HealthRecord> {
     const [liveness, readiness, startup] = await Promise.all(GROUPS.map(group => this.#probe(group)))
 
-    return { availability: availabilityOf(this.#container), groups: { liveness, readiness, startup } }
+    return { availability: availabilityOf(this.#availability), groups: { liveness, readiness, startup } }
   }
 
   /** @throws ErrHTTPNotFound when `group` is not `liveness`, `readiness` or `startup`. */
@@ -39,11 +40,10 @@ export class HealthTool {
   }
 
   async #probe(group: Group): Promise<ProbeRecord> {
-    const health = this.#container.get(ApplicationHealth)
     const probes = {
-      liveness: () => health.liveness(),
-      readiness: () => health.readiness(),
-      startup: () => health.startup(),
+      liveness: () => this.#health.liveness(),
+      readiness: () => this.#health.readiness(),
+      startup: () => this.#health.startup(),
     }
 
     return recordOf(await probes[group]())
@@ -58,9 +58,7 @@ function recordOf(result: ProbeResult): ProbeRecord {
   return { ok: result.ok, checks: [...result.checks], outcomes: [...result.outcomes] }
 }
 
-function availabilityOf(container: Container): AvailabilityRecord {
-  const availability = container.get(ApplicationAvailability)
-
+function availabilityOf(availability: ApplicationAvailability): AvailabilityRecord {
   return {
     live: availability.live,
     ready: availability.ready,

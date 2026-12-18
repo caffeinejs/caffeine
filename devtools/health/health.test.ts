@@ -1,9 +1,18 @@
-import { ApplicationAvailability, HealthIndicator, up, down, type HealthReport } from '@caffeinejs/application/health'
-import { CaffeineIoC } from '@caffeinejs/di'
+import {
+  ApplicationAvailability,
+  ApplicationHealth,
+  HealthIndicator,
+  HealthRegistry,
+  up,
+  down,
+  type HealthReport,
+} from '@caffeinejs/application/health'
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { testClient } from '@caffeinejs/testing/http'
 import { describe, expect, it } from 'vitest'
 
 import { healthRouter } from './health.route.js'
+import { HealthTool } from './health.tool.js'
 
 /** The probes answer a status; an operator chasing why needs each indicator's details, which only this shows. */
 describe('healthRouter', () => {
@@ -32,13 +41,12 @@ describe('healthRouter', () => {
   }
 
   async function client() {
-    const container = new CaffeineIoC({ decorators: false })
-    container.bind(Database, t => t.toSelf().extends(HealthIndicator))
-    container.bind(Mailer, t => t.toSelf().extends(HealthIndicator))
-    const health = testClient(healthRouter(container), { container })
+    const availability = new ApplicationAvailability()
+    const registry = new HealthRegistry({ get: () => [new Database(), new Mailer()] }, undefined, newNoopLogger())
+    const health = testClient(healthRouter(new HealthTool(new ApplicationHealth(availability, registry), availability)))
     await health.$ready()
     // Readiness asks its indicators only once the application has started and accepts traffic.
-    container.get(ApplicationAvailability).markStarted().acceptTraffic()
+    availability.markStarted().acceptTraffic()
 
     return health
   }

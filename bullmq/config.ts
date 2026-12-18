@@ -47,9 +47,21 @@ export type ConnectionFlags = Pick<QueueBaseOptions, 'skipVersionCheck' | 'skipW
 
 /** A queue's own options: BullMQ's `QueueOptions` without what the instance decides. */
 export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'telemetry'> & {
-  /** Options of the `QueueEvents` the queue's `@QueueEventsHandler` classes listen on. */
-  queueEvents?: Omit<QueueEventsOptions, 'connection' | 'prefix' | 'autorun'>
+  /**
+   * Options of every `QueueEvents` of the queue: the one each `@QueueEventsHandler` class listens on, whose own options win
+   * key by key, and `$queueEvents(...)`'s.
+   */
+  queueEvents?: QueueEventsSettings
 }
+
+/** A `QueueEvents`'s own options: BullMQ's `QueueEventsOptions` without what the instance decides. */
+export type QueueEventsSettings = Omit<QueueEventsOptions, 'connection' | 'prefix' | 'autorun'>
+
+/** Fills in a `QueueEvents`'s options from the application's configuration, once it has resolved. */
+export type QueueEventsConfigurer<C = unknown> = (
+  options: QueueEventsSettings,
+  kit: Pick<FeatureConfigureKit<C>, 'config'>,
+) => void | undefined
 
 /** A worker's own options: BullMQ's `WorkerOptions` without what the instance decides. */
 export type WorkerSettings = Omit<WorkerOptions, 'connection' | 'prefix' | 'telemetry'>

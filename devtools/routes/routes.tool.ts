@@ -1,5 +1,4 @@
-import type { Container } from '@caffeinejs/di'
-import { AuthenticationSchemeProvider, kAuthzOpts, RouteInventory } from '@caffeinejs/http'
+import type { AuthenticationSchemeProvider, AuthorizationOptions, RouteInventory } from '@caffeinejs/http'
 
 import type { ToolInfo } from '../tool.js'
 import type { SecurityRecord, ServerRoutesRecord } from './routes.schema.js'
@@ -12,10 +11,18 @@ export const routesTool: ToolInfo = {
 
 /** Reads every server's routes and what protects them, as the application registered them. */
 export class RoutesTool {
-  readonly #container: Container
+  readonly #inventory: RouteInventory
+  readonly #schemes: AuthenticationSchemeProvider | undefined
+  readonly #authz: AuthorizationOptions | undefined
 
-  constructor(container: Container) {
-    this.#container = container
+  constructor(
+    inventory: RouteInventory,
+    schemes: AuthenticationSchemeProvider | undefined,
+    authz: AuthorizationOptions | undefined,
+  ) {
+    this.#inventory = inventory
+    this.#schemes = schemes
+    this.#authz = authz
   }
 
   /** Every server's routes, or only those of the server `only` names: `''` for the application's own. */
@@ -24,17 +31,14 @@ export class RoutesTool {
   }
 
   security(): SecurityRecord {
-    const schemes = this.#container.getOptional(AuthenticationSchemeProvider)
-    const authz = this.#container.getOptional(kAuthzOpts)
-
     return {
       authentication: {
-        schemes: [...(schemes?.schemeNames ?? [])],
-        defaultScheme: schemes?.defaultAuthenticateScheme || undefined,
+        schemes: [...(this.#schemes?.schemeNames ?? [])],
+        defaultScheme: this.#schemes?.defaultAuthenticateScheme || undefined,
       },
       authorization: {
-        fallbackPolicy: authz?.fallbackPolicy?.name,
-        defaultPolicy: authz?.authorizeDecoratorDefaultPolicy.name,
+        fallbackPolicy: this.#authz?.fallbackPolicy?.name,
+        defaultPolicy: this.#authz?.authorizeDecoratorDefaultPolicy.name,
       },
       gates: this.#servers().map(entry => ({
         server: entry.server,
@@ -44,8 +48,6 @@ export class RoutesTool {
   }
 
   #servers(): ServerRoutesRecord[] {
-    return this.#container
-      .get(RouteInventory)
-      .servers.map(entry => ({ ...entry, server: entry.server ?? '' }) as ServerRoutesRecord)
+    return this.#inventory.servers.map(entry => ({ ...entry, server: entry.server ?? '' }) as ServerRoutesRecord)
   }
 }

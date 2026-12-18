@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { deferred, type FakeBullMQ, fakeBullMQ, FakeQueueEvents, instanceSettings } from '../bullmq.testkit.js'
 import type { BullMQClasses, QueueSettings, WorkerSettings } from '../config.js'
 import { job, queue, type QueueRef } from '../contract.js'
-import { OnQueueEvent, QueueEventsHandler } from '../decorators/index.js'
+import { OnQueueEvent, QueueEventsHandler, type QueueEventsHandlerOptions } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { RecordingLogger } from '../log.testkit.js'
 import type { ClassSource } from './instance.js'
@@ -35,8 +35,12 @@ function worker(ref: QueueRef, settings: WorkerSettings = {}): WorkerRegistratio
   return { queue: ref, work: { kind: 'functions', handlers }, settings }
 }
 
-function listener(ref: QueueRef, onCompleted: () => unknown = () => undefined): ClassSource {
-  @QueueEventsHandler(ref)
+function listener(
+  ref: QueueRef,
+  onCompleted: () => unknown = () => undefined,
+  options?: QueueEventsHandlerOptions,
+): ClassSource {
+  @QueueEventsHandler(ref, options)
   class Handler {
     @OnQueueEvent('completed')
     onCompleted(): void {}
@@ -72,26 +76,58 @@ describe('objects', () => {
     expect(workers).toHaveLength(1)
   })
 
-  it('are a new queue and a new flow producer on every call: the container is what keeps them', () => {
+  it('are a new queue, queue events object and flow producer on every call: the container is what keeps them', () => {
     const { runtime } = setup()
 
     expect(runtime.createQueue(Emails)).not.toBe(runtime.createQueue(Emails))
+    expect(runtime.createQueueEvents(Emails)).not.toBe(runtime.createQueueEvents(Emails))
     expect(runtime.createFlowProducer()).not.toBe(runtime.createFlowProducer())
   })
 
+  it("build queue events for user code with the queue's options, running at once", () => {
+    const { runtime, plan, queueEvents } = setup({
+      queues: new Map([[Emails, { queueEvents: { lastEventId: '0' } }]]),
+    })
+
+    expect(runtime.createQueueEvents(Emails)).toBe(queueEvents[0])
+    expect(queueEvents[0]!.opts).toEqual(plan.eventsOptions(Emails))
+    expect(queueEvents[0]!.opts.lastEventId).toBe('0')
+    expect(queueEvents[0]!.isRunning()).toBe(true)
+  })
+
   it('log the errors they report, which would end the process with no listener', () => {
-    const { runtime, queues, flowProducers, log } = setup()
+    const { runtime, queues, queueEvents, flowProducers, log } = setup()
     const failure = new Error('connection lost')
     runtime.createQueue(Emails)
+    runtime.createQueueEvents(Emails)
     runtime.createFlowProducer()
 
     queues[0]!.emit('error', failure)
+    queueEvents[0]!.emit('error', failure)
     flowProducers[0]!.emit('error', failure)
 
     const errors = log.at('error')
-    expect(errors).toHaveLength(2)
+    expect(errors).toHaveLength(3)
     expect(errors[0]!.fields.err).toBe(failure)
     expect(errors[1]!.fields.err).toBe(failure)
+    expect(errors[2]!.fields.err).toBe(failure)
+  })
+
+  it('log queue events for user code that stop by themselves', async () => {
+    const failure = new Error('connection lost')
+    class Stopping extends FakeQueueEvents {
+      override run(): Promise<void> {
+        return Promise.reject(failure)
+      }
+    }
+    const classes = { ...fakeBullMQ().classes, QueueEvents: Stopping as unknown as BullMQClasses['QueueEvents'] }
+    const { runtime, log } = setup({ classes })
+
+    runtime.createQueueEvents(Emails)
+    await new Promise(setImmediate)
+
+    expect(log.at('error')).toHaveLength(1)
+    expect(log.at('error')[0]!.fields.err).toBe(failure)
   })
 
   it('refuse a worker nobody declared', () => {
@@ -142,6 +178,30 @@ describe('start and stop', () => {
     expect(workers).toEqual([])
     expect(queueEvents.map(fake => fake.isRunning())).toEqual([true])
     expect(runtime.startedWorkers()).toEqual([])
+  })
+
+  it('gives each handler class a queue events object of its own, with its own options, and only its methods', async () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const { runtime, queueEvents } = setup({
+      queues: new Map([[Emails, { queueEvents: { lastEventId: '0' } }]]),
+      listeners: [listener(Emails, first), listener(Emails, second, { queueEvents: { lastEventId: '7' } })],
+    })
+
+    await runtime.start()
+    const byCursor = (id: string) => queueEvents.find(({ opts }) => opts.lastEventId === id)!
+
+    expect(queueEvents).toHaveLength(2)
+    expect([byCursor('0').isRunning(), byCursor('7').isRunning()]).toEqual([true, true])
+    byCursor('0').emit('completed')
+    await new Promise(setImmediate)
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([1, 0])
+    byCursor('7').emit('completed')
+    await new Promise(setImmediate)
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([1, 1])
+
+    await runtime.stop()
+    expect(queueEvents.map(({ closed }) => closed)).toEqual([true, true])
   })
 
   it('opens no queue events for a queue nobody listens to, which would hold a connection for nothing', async () => {

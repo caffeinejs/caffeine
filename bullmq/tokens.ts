@@ -1,5 +1,5 @@
 import { type NamedToken, token } from '@caffeinejs/di'
-import type { FlowProducer, Worker } from 'bullmq'
+import type { FlowProducer, QueueEvents, Worker } from 'bullmq'
 
 import type { JobDefinitions, QueueRef, QueueView } from './contract.js'
 import { DEFAULT_INSTANCE, kKeys } from './symbols.js'
@@ -16,6 +16,18 @@ export function $queue<S extends JobDefinitions>(queue: QueueRef<S>): NamedToken
  */
 export function $worker(queue: QueueRef): NamedToken<Worker> {
   return token<Worker>(queue[kKeys].worker)
+}
+
+/**
+ * The key of a queue's `QueueEvents`, such as for `job.waitUntilFinished(events, ttl)`. First injection creates it and
+ * starts its connection; it receives the events written from its first read of the stream on. The container closes it.
+ *
+ * Closing it does not end a wait: give `waitUntilFinished` a `ttl`. A `lastEventId` set on the queue applies here too:
+ * the object replays from there, and a wait on a reused job id may settle with the earlier job's result. A
+ * `@QueueEventsHandler` class listens on an object of its own.
+ */
+export function $queueEvents(queue: QueueRef): NamedToken<QueueEvents> {
+  return token<QueueEvents>(queue[kKeys].events)
 }
 
 /** The key of an instance's `FlowProducer`, the default instance's when left out. */

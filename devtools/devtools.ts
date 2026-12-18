@@ -1,18 +1,22 @@
 import {
   FeatureBuilder,
   kFeatureName,
+  RunInfoContrib,
   type BootstrapKit,
   type Feature,
   type FeatureConfigureKit,
   type FeatureConfigurer,
 } from '@caffeinejs/application'
 import type { ConfigStore } from '@caffeinejs/application/config'
+import { ApplicationAvailability, ApplicationHealth } from '@caffeinejs/application/health'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import type { Container } from '@caffeinejs/di'
 import {
+  AuthenticationSchemeProvider,
   authentication,
   ErrHTTPMisdirectedRequest,
   ErrHTTPUnsupportedMediaType,
+  kAuthzOpts,
   listenersOf,
   RouteInventory,
   Router,
@@ -32,13 +36,13 @@ import { ErrDevToolsConfiguration, ErrDevToolsInProduction } from './errors.js'
 import { eventsRouter } from './events/events.route.js'
 import { EventsTool, eventsTool } from './events/events.tool.js'
 import { healthRouter } from './health/health.route.js'
-import { healthTool } from './health/health.tool.js'
+import { HealthTool, healthTool } from './health/health.tool.js'
 import { infoRouter } from './info/info.route.js'
-import { infoTool } from './info/info.tool.js'
+import { InfoTool, infoTool } from './info/info.tool.js'
 import { refreshablesRouter } from './refreshables/refreshables.route.js'
 import { RefreshablesTool, refreshablesTool } from './refreshables/refreshables.tool.js'
 import { routesRouter } from './routes/routes.route.js'
-import { routesTool } from './routes/routes.tool.js'
+import { RoutesTool, routesTool } from './routes/routes.tool.js'
 import { runtimeRouter } from './runtime/runtime.route.js'
 import { RuntimeTool, runtimeTool } from './runtime/runtime.tool.js'
 import type { ToolInfo } from './tool.js'
@@ -330,7 +334,7 @@ function devToolsPlugin<C>(options: DevToolsOptions, events?: EventsTool): HTTPP
 
     router.mount(
       // Linked where they serve: under the scope's path.
-      indexRouter(context.container, `${context.server.prefix}${options.path}`, TOOLS),
+      indexRouter(context.container.get(RouteInventory), `${context.server.prefix}${options.path}`, TOOLS),
       ...builtInRouters(context.container, context.store as ConfigStore<unknown>, options, events),
     )
 
@@ -356,11 +360,17 @@ function builtInRouters(
   events: EventsTool | undefined,
 ) {
   return [
-    infoRouter(container, store),
-    healthRouter(container),
+    infoRouter(new InfoTool(store, container.get(RunInfoContrib))),
+    healthRouter(new HealthTool(container.get(ApplicationHealth), container.get(ApplicationAvailability))),
     diRouter(container),
     configRouter(new ConfigTool(store, { showValues: options.showConfigValues, redact: options.redact })),
-    routesRouter(container),
+    routesRouter(
+      new RoutesTool(
+        container.get(RouteInventory),
+        container.getOptional(AuthenticationSchemeProvider),
+        container.getOptional(kAuthzOpts),
+      ),
+    ),
     refreshablesRouter(new RefreshablesTool(container)),
     eventsRouter(events ?? new EventsTool(container.hooks)),
     runtimeRouter(new RuntimeTool()),
@@ -368,12 +378,12 @@ function builtInRouters(
 }
 
 /** `GET /devtools`: every tool, linked to each route it serves, as the application registered them. */
-function indexRouter(container: Container, path: string, tools: readonly ToolInfo[]) {
+function indexRouter(inventory: RouteInventory, path: string, tools: readonly ToolInfo[]) {
   return new Router('')
     .get('')
     .schema({ response: { 200: DevToolsIndexSchema } })
     .handler((): DevToolsIndex => {
-      const routes = container.get(RouteInventory).servers.flatMap(server => server.routes)
+      const routes = inventory.servers.flatMap(server => server.routes)
 
       return {
         tools: tools.map(tool => {

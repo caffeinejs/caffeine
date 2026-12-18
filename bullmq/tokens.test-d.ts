@@ -1,8 +1,8 @@
 import { Injectable } from '@caffeinejs/di'
-import type { FlowProducer, Worker } from 'bullmq'
+import type { FlowProducer, QueueEvents, Worker } from 'bullmq'
 
 import { job, queue, type TypedQueue } from './contract.js'
-import { $flowProducer, $queue, $worker } from './tokens.js'
+import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
 
 /**
  * Each key injects into a parameter of its own type and into no other. Only the types check it, so
@@ -12,11 +12,12 @@ import { $flowProducer, $queue, $worker } from './tokens.js'
 const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 const Media = queue('media', { resize: job<{ url: string }>() })
 
-@Injectable([$queue(Emails), $worker(Emails), $flowProducer(), $flowProducer('reports')])
+@Injectable([$queue(Emails), $worker(Emails), $queueEvents(Emails), $flowProducer(), $flowProducer('reports')])
 class Signup {
   constructor(
     readonly emails: TypedQueue<typeof Emails>,
     readonly worker: Worker,
+    readonly events: QueueEvents,
     readonly flows: FlowProducer,
     readonly reports: FlowProducer,
   ) {}
@@ -36,3 +37,10 @@ class WrongKey {
   constructor(readonly emails: TypedQueue<typeof Emails>) {}
 }
 void WrongKey
+
+// @ts-expect-error — queue events are not a queue.
+@Injectable([$queueEvents(Emails)])
+class WrongEvents {
+  constructor(readonly emails: TypedQueue<typeof Emails>) {}
+}
+void WrongEvents
