@@ -66,4 +66,12 @@ describe('BunRedisLockBackend', () => {
 
     expect(await new BunRedisLockBackend(client).extend({ key: 'k', token: 't', expiresAt: 0 }, TTL)).toBeUndefined()
   })
+
+  it('releases the key of the lease it holds, under its token', async () => {
+    const { client, eval: evaluate } = stubClient()
+
+    await new BunRedisLockBackend(client).release({ key: 'k', token: 't', expiresAt: 0 })
+
+    expect(evaluate.mock.calls).toEqual([[expect.stringMatching(/"del"/), 1, 'k', 't']])
+  })
 })
