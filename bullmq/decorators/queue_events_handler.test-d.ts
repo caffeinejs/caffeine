@@ -1,3 +1,5 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
+
 import { job, queue } from '../contract.js'
 import { QueueEventsHandler } from './index.js'
 
@@ -36,3 +38,32 @@ class MissingDependency {
   constructor(readonly audit: Audit) {}
 }
 void MissingDependency
+
+@QueueEventsHandler(Emails, { queueEvents: { lastEventId: '0' } })
+class WithOptions {}
+void WithOptions
+
+@QueueEventsHandler(Emails, [Audit], {
+  queueEvents: (options, { config }: Pick<FeatureConfigureKit<{ replay: string }>, 'config'>) => {
+    options.lastEventId = config.replay
+  },
+})
+class WithConfiguredOptions {
+  constructor(readonly audit: Audit) {}
+}
+void WithConfiguredOptions
+
+// @ts-expect-error — the class cannot reach its object to run it by hand.
+@QueueEventsHandler(Emails, { queueEvents: { autorun: false } })
+class NotRunning {}
+void NotRunning
+
+// @ts-expect-error — the instance decides the connection.
+@QueueEventsHandler(Emails, { queueEvents: { connection: {} } })
+class OwnConnection {}
+void OwnConnection
+
+// @ts-expect-error — the instance decides the prefix.
+@QueueEventsHandler(Emails, { queueEvents: { prefix: 'other' } })
+class OwnPrefix {}
+void OwnPrefix

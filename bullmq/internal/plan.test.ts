@@ -324,6 +324,77 @@ describe('the listeners of each queue', () => {
       new Map([['onFailed', 'failed']]),
     ])
   })
+
+  it("gives each class its own options over the queue's, key by key", () => {
+    const Emails = queue('emails', { welcome: job() })
+
+    // A key the class leaves undefined, as a configuration function may, keeps the queue's value.
+    @QueueEventsHandler(Emails, { queueEvents: { lastEventId: '42', blockingTimeout: undefined } })
+    class Audit {}
+
+    const plan = planOf({
+      queues: new Map([[Emails, { queueEvents: { lastEventId: '0', blockingTimeout: 5000 } }]]),
+      listeners: [Audit],
+    })
+
+    expect(plan.eventsOptions(Emails, plan.queues.get(Emails)!.listeners[0]!.settings)).toEqual({
+      connection,
+      lastEventId: '42',
+      blockingTimeout: 5000,
+      autorun: false,
+    })
+  })
+
+  it("writes a class's queue events options from the application configuration", () => {
+    const Emails = queue('emails', { welcome: job() })
+    const config = { replay: '17' }
+    let seen: unknown
+
+    @QueueEventsHandler(Emails, {
+      queueEvents: (options, kit) => {
+        seen = kit.config
+        options.lastEventId = (kit.config as typeof config).replay
+      },
+    })
+    class Audit {}
+
+    const plan = planOf({ queues: queuesOf(Emails), listeners: [Audit], config })
+
+    expect(plan.queues.get(Emails)!.listeners[0]!.settings).toEqual({ lastEventId: '17' })
+    expect(seen).toBe(config)
+  })
+
+  it("runs a class's queue events function only for the instance that registers its queue", () => {
+    const Emails = queue('emails', { welcome: job() })
+    const Media = queue('media', { resize: job() })
+    let runs = 0
+
+    @QueueEventsHandler(Emails, { queueEvents: () => void runs++ })
+    class Audit {}
+
+    planOf({ queues: queuesOf(Media), listeners: [Audit] })
+    expect(runs).toBe(0)
+
+    planOf({ queues: queuesOf(Emails), listeners: [Audit] })
+    expect(runs).toBe(1)
+  })
+
+  it('keeps what a queue events function threw as the cause', () => {
+    const Emails = queue('emails', { welcome: job() })
+    const failure = new TypeError('no such key')
+
+    @QueueEventsHandler(Emails, {
+      queueEvents: () => {
+        throw failure
+      },
+    })
+    class Audit {}
+
+    const error = thrownBy(() => planOf({ queues: queuesOf(Emails), listeners: [Audit] }))
+
+    expect(error).toBeInstanceOf(ErrBullMQConfiguration)
+    expect((error as Error).cause).toBe(failure)
+  })
 })
 
 describe('what each BullMQ object is constructed with', () => {

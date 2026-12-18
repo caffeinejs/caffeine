@@ -1,3 +1,4 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import { type Ctor, reflect } from '@caffeinejs/di'
 import type { Duration } from '@caffeinejs/std/duration'
@@ -20,11 +21,19 @@ import {
   definedOnly,
   type JobProcessor,
   type JobWrapper,
+  type QueueEventsSettings,
   type QueueSettings,
   type WorkerSettings,
 } from '../config.js'
 import type { QueueRef } from '../contract.js'
-import { JobHandler, OnJobError, OnQueueEvent, OnWorkerEvent, type QueueProcessorOptions } from '../decorators/index.js'
+import {
+  JobHandler,
+  OnJobError,
+  OnQueueEvent,
+  OnWorkerEvent,
+  type QueueEventsHandlerOptions,
+  type QueueProcessorOptions,
+} from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { kProcessor, kQueueEvents } from '../symbols.js'
 import type { ClassSource } from './instance.js'
@@ -61,6 +70,7 @@ export interface WorkerPlan {
 export interface QueueEventsPlan {
   readonly queue: QueueRef
   readonly target: ClassSource
+  readonly settings: QueueEventsSettings
   readonly events: ReadonlyMap<Method, keyof QueueEventsListener>
 }
 
@@ -132,8 +142,10 @@ export class InstancePlan {
     return { ...this.#baseOptions(this.queues.get(ref)!.worker!.settings), autorun: false }
   }
 
-  eventsOptions(ref: QueueRef): QueueEventsOptions {
-    const { telemetry: _, ...base } = this.#baseOptions(this.#settings.queues.get(ref)!.queueEvents)
+  /** The options of a `QueueEvents` of the queue: `own` over the queue's `queueEvents`. */
+  eventsOptions(ref: QueueRef, own: QueueEventsSettings = {}): QueueEventsOptions {
+    const queue = this.#settings.queues.get(ref)!.queueEvents
+    const { telemetry: _, ...base } = this.#baseOptions({ ...queue, ...definedOnly(own) })
 
     return { ...base, autorun: false }
   }
@@ -199,15 +211,23 @@ function planWorkers(
 }
 
 function planListeners(
-  { queues }: InstanceSettings,
+  settings: InstanceSettings,
   listeners: readonly ClassSource[],
 ): ReadonlyMap<QueueRef, readonly QueueEventsPlan[]> {
   const plans = new Map<QueueRef, QueueEventsPlan[]>()
 
   for (const target of listeners) {
-    const { queue } = reflect.get<{ queue: QueueRef }>(target.type, kQueueEvents)!
-    if (queues.has(queue)) {
-      const plan = { queue, target, events: reflect.members(target.type, OnQueueEvent) }
+    const { queue, queueEvents } = reflect.get<QueueEventsHandlerOptions & { queue: QueueRef }>(
+      target.type,
+      kQueueEvents,
+    )!
+    if (settings.queues.has(queue)) {
+      const plan = {
+        queue,
+        target,
+        settings: settingsOf(target.type, queueEvents, settings.config, 'queueEvents'),
+        events: reflect.members(target.type, OnQueueEvent),
+      }
       plans.set(queue, [...(plans.get(queue) ?? []), plan])
     }
   }
@@ -228,7 +248,7 @@ function planClass(
   return {
     queue,
     owner: type.name,
-    settings: mergeWorkerSettings(settings, queue, settingsOf(type, options.worker, settings.config)),
+    settings: mergeWorkerSettings(settings, queue, settingsOf(type, options.worker, settings.config, 'worker')),
     notRetryable: options.notRetryable ?? [],
     work: {
       kind: 'class',
@@ -304,21 +324,24 @@ function errorsOf(type: Function): ReadonlyMap<Function, Method> {
   return errors
 }
 
-function settingsOf(
+// The options a decorator gives one BullMQ object: as they are, or written by a function of the configuration.
+function settingsOf<T extends object>(
   type: Function,
-  worker: QueueProcessorOptions['worker'],
+  own: T | ((options: T, kit: Pick<FeatureConfigureKit<unknown>, 'config'>) => void) | undefined,
   config: ConfigSnapshot<unknown>,
-): WorkerSettings {
-  if (typeof worker !== 'function') {
-    return worker ?? {}
+  key: 'worker' | 'queueEvents',
+): T {
+  if (typeof own !== 'function') {
+    return own ?? ({} as T)
   }
 
-  const settings: WorkerSettings = {}
+  const settings = {} as T
   try {
-    worker(settings, { config })
+    own(settings, { config })
   } catch (cause) {
+    const what = key === 'worker' ? 'worker' : 'queue events'
     throw new ErrBullMQConfiguration(
-      errMessage(`Cannot configure the worker of "${type.name}": its "worker" function threw`)
+      errMessage(`Cannot configure the ${what} of "${type.name}": its "${key}" function threw`)
         .solutions('Read the cause, and check the configuration keys the function uses')
         .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
         .build(),

@@ -7,10 +7,11 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { fakeBullMQ } from './bullmq.testkit.js'
 import { job, queue, type TypedQueue } from './contract.js'
+import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
 import { ErrBullMQConfiguration, ErrBullMQUnknownJob } from './errors.js'
 import { BullMQ, type BullMQConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import { $flowProducer, $queue, $worker } from './tokens.js'
+import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
 
 const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 const connection = { host: 'redis.example.com' }
@@ -336,24 +337,69 @@ describe('settings', () => {
 
 describe('bindings', () => {
   it('hand out the instance objects, each created once and only when something needs it', async () => {
-    const { app, queues, workers, flowProducers } = await boot(b =>
+    const { app, queues, workers, queueEvents, flowProducers } = await boot(b =>
       b
         .connection(connection)
         .queue(Emails)
         .worker(Emails, { welcome: () => {} }),
     )
-    expect([queues, workers, flowProducers]).toEqual([[], [], []])
+    expect([queues, workers, queueEvents, flowProducers]).toEqual([[], [], [], []])
 
     const { container } = app
     expect(container.get($queue(Emails))).toBe(queues[0])
     expect(container.get($queue(Emails))).toBe(queues[0])
     expect(container.get($worker(Emails))).toBe(workers[0])
+    expect(container.get($queueEvents(Emails))).toBe(queueEvents[0])
+    expect(container.get($queueEvents(Emails))).toBe(queueEvents[0])
     expect(container.get($flowProducer())).toBe(flowProducers[0])
     expect(container.get($flowProducer())).toBe(flowProducers[0])
-    expect([queues.length, workers.length, flowProducers.length]).toEqual([1, 1, 1])
+    expect([queues.length, workers.length, queueEvents.length, flowProducers.length]).toEqual([1, 1, 1, 1])
 
     await app.close()
-    expect([...queues, ...workers, ...flowProducers].map(({ closed }) => closed)).toEqual([true, true, true])
+    expect([...queues, ...workers, ...queueEvents, ...flowProducers].map(({ closed }) => closed)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ])
+  })
+
+  it('hand out queue events that run by themselves, where no worker starts and before run()', async () => {
+    const { app, queueEvents } = await boot(b =>
+      b
+        .connection(connection)
+        .workers(false)
+        .queue(Emails, { queueEvents: { lastEventId: '0' } }),
+    )
+
+    expect(app.container.get($queueEvents(Emails))).toBe(queueEvents[0])
+    expect(queueEvents[0]!.isRunning()).toBe(true)
+    expect(queueEvents[0]!.opts.lastEventId).toBe('0')
+
+    await app.close()
+    expect(queueEvents[0]!.closed).toBe(true)
+  })
+
+  it("hand out queue events of their own, never a handler class's, whose cursor is its own", async () => {
+    @QueueEventsHandler(Emails, { queueEvents: { lastEventId: '7' } })
+    @Profile('builder-handler')
+    class EmailEvents {
+      @OnQueueEvent('completed')
+      onCompleted(): void {}
+    }
+    void EmailEvents
+    const { app, queueEvents } = await boot(b => b.connection(connection).queue(Emails), {
+      profiles: ['builder-handler'],
+    })
+    await app.run()
+
+    const injected: unknown = app.container.get($queueEvents(Emails))
+
+    expect(queueEvents).toHaveLength(2)
+    expect(queueEvents.filter(events => events !== injected).map(({ opts }) => opts.lastEventId)).toEqual(['7'])
+    expect(queueEvents.find(events => events === injected)!.opts.lastEventId).toBe(undefined)
+    await app.close()
+    expect(queueEvents.map(({ closes }) => closes)).toEqual([1, 1])
   })
 
   it('inject into a component, its worker lazily', async () => {
