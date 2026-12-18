@@ -56,7 +56,7 @@ describe.each(targets)('a storefront on Bun, cached in $name', ({ name, url, up 
 
   describe.skipIf(!ready)(url, { timeout: 60_000 }, () => {
     const { hostname, port } = new URL(url)
-    const prefix = `caffeine:cache:storefront:${randomUUID()}:`
+    const prefix = `caffeinejs:cache:storefront:${randomUUID()}:`
     let relay: TCPProxy
     let catalog: Upstream
     let a: Instance

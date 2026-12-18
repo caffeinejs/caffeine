@@ -67,8 +67,8 @@ function fakeServer() {
     client: commands as unknown as RedisClient,
     sent,
     /** Forgets a key, as a server does under an `allkeys-*` eviction policy. */
-    drop(key: string) {
-      strings.delete(key)
+    drop(key: string): boolean {
+      return strings.delete(key)
     },
     /** Forgets what was sent, and starts the batch count over. */
     reset() {
@@ -106,8 +106,8 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
     expect((await store.get('k', { tags: ['pets'] })).entry?.payload).toBe('v')
 
     expect(sent).toHaveLength(3)
-    expect(sentIn(sent, 0)).toEqual(['get caffeine:cache:t:pets', 'getBuffer caffeine:cache:e:k'])
-    expect(sentIn(sent, 2)).toEqual(['get caffeine:cache:t:all'])
+    expect(sentIn(sent, 0)).toEqual(['get caffeinejs:cache:t:pets', 'getBuffer caffeinejs:cache:e:k'])
+    expect(sentIn(sent, 2)).toEqual(['get caffeinejs:cache:t:all'])
   })
 
   it('evicts with one batch of SETs, and sends nothing for an empty eviction', async () => {
@@ -119,7 +119,7 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
 
     await store.evictByTag(['a', 'b'])
     expect(sent).toHaveLength(2)
-    expect(sentIn(sent, 0)).toEqual(['set caffeine:cache:t:a', 'set caffeine:cache:t:b'])
+    expect(sentIn(sent, 0)).toEqual(['set caffeinejs:cache:t:a', 'set caffeinejs:cache:t:b'])
   })
 
   it('puts the prefix in front of every key as given', async () => {
@@ -180,9 +180,9 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
       store.put('b', httpEntry, { ttl: 60 * Second, tags: versions }),
     ])
 
-    expect(server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeine:cache:e:'))).toHaveLength(
-      1,
-    )
+    expect(
+      server.sent.filter(item => item.command === 'set' && item.key.startsWith('caffeinejs:cache:e:')),
+    ).toHaveLength(1)
     const stored = [(await store.get('a')).entry, (await store.get('b')).entry].filter(entry => entry !== undefined)
     expect(stored).toHaveLength(1)
   })
@@ -194,7 +194,7 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
     await store.put('k', httpEntry, { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
     await store.evictByTag('pets')
 
-    server.drop('caffeine:cache:t:pets')
+    expect(server.drop('caffeinejs:cache:t:pets')).toBe(true)
 
     expect((await store.get('k')).entry).toBeUndefined()
     expect((await store.get('k', { tags: ['pets'] })).entry).toBeUndefined()
@@ -223,7 +223,7 @@ describe('BunRedisHTTPCacheStore and a signal', () => {
     controller.abort()
 
     await expect(putting).rejects.toBe(controller.signal.reason)
-    expect(sent.map(item => item.key)).toEqual(['caffeine:cache:t:pets'])
+    expect(sent.map(item => item.key)).toEqual(['caffeinejs:cache:t:pets'])
   })
 
   it('reads no marker for a get aborted while its entry is on the way', async () => {
@@ -237,7 +237,7 @@ describe('BunRedisHTTPCacheStore and a signal', () => {
     controller.abort()
 
     await expect(getting).rejects.toBe(controller.signal.reason)
-    expect(server.sent.map(item => item.key)).toEqual(['caffeine:cache:e:k'])
+    expect(server.sent.map(item => item.key)).toEqual(['caffeinejs:cache:e:k'])
   })
 })
 

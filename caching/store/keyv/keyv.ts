@@ -23,7 +23,7 @@ export class ErrKeyvCache extends Error {
   }
 }
 
-const DEFAULT_PREFIX = 'caffeine:cache:'
+const DEFAULT_PREFIX = 'caffeinejs:cache:'
 
 /**
  * The part of a `Keyv` this store calls. A `Keyv` satisfies it, and so does a cache-manager `Cache`, whose stores
@@ -43,7 +43,7 @@ export interface KeyvHTTPCacheClient {
 
 export interface KeyvHTTPCacheStoreOptions {
   /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeine:cache:`;
+   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeinejs:cache:`;
    * `''` puts nothing in front.
    */
   prefix?: string

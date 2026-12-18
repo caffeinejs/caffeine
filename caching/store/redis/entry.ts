@@ -17,7 +17,7 @@ export class ErrRedisCache extends Error {
 
 export interface RedisHTTPCacheStoreOptions {
   /**
-   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeine:cache:`;
+   * Put in front of every key this store writes, as given: no separator is added. Defaults to `caffeinejs:cache:`;
    * `''` puts nothing in front. May not hold `{` or `}`.
    */
   prefix?: string
@@ -32,7 +32,7 @@ export interface RedisHTTPCacheStoreOptions {
   tagTtl?: Duration
 }
 
-const DEFAULT_PREFIX = 'caffeine:cache:'
+const DEFAULT_PREFIX = 'caffeinejs:cache:'
 
 export function prefixOf(prefix: string = DEFAULT_PREFIX): string {
   // Redis hashes the first `{...}` of a key, so a brace would decide the slot.

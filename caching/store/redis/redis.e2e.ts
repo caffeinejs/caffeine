@@ -171,7 +171,7 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
 
     const newStore = () => {
       const recorded = recording(client)
-      const prefix = `caffeine:cache:e2e:${randomUUID()}:`
+      const prefix = `caffeinejs:cache:e2e:${randomUUID()}:`
 
       return { store: storeOn(recorded.client, { prefix }), sent: recorded.sent, prefix }
     }
@@ -220,7 +220,7 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
 
     // Two application instances share the server, not the process: one evicting a tag is a miss on the other.
     it('lets one instance evict what another instance reads', async () => {
-      const prefix = `caffeine:cache:e2e:${randomUUID()}:`
+      const prefix = `caffeinejs:cache:e2e:${randomUUID()}:`
       const writer = storeOn(client, { prefix })
       const reader = storeOn(client, { prefix })
       const stranger = storeOn(client, { prefix: `${prefix}other:` })
@@ -241,7 +241,7 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
       await nodeClient.connect()
 
       try {
-        const prefix = `caffeine:cache:e2e:${randomUUID()}:`
+        const prefix = `caffeinejs:cache:e2e:${randomUUID()}:`
         const onNodeRedis = storeOn(nodeClient, { prefix })
         const onBunRedis = storeOn(client, { prefix })
         const payload = Buffer.from([0x00, 0x0a, 0xff, 0x7b])
@@ -335,7 +335,7 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
     // The marker a put creates is the one command that carries both an expiry and a condition.
     it('lets the marker a put created lapse after tagTtl, and the entry with it', async () => {
       const store = storeOn(client, {
-        prefix: `caffeine:cache:e2e:${randomUUID()}:`,
+        prefix: `caffeinejs:cache:e2e:${randomUUID()}:`,
         tagTtl: 1 * Second,
       })
       await store.put('k', httpEntry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })

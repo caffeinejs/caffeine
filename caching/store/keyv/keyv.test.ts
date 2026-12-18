@@ -65,7 +65,7 @@ describe('KeyvHTTPCacheStore', () => {
     await store.put('k', entry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
     await store.evictByTag('pets')
 
-    expect([...kv.data.keys()].sort()).toEqual(['caffeine:cache:e:k', 'caffeine:cache:t:pets'])
+    expect([...kv.data.keys()].sort()).toEqual(['caffeinejs:cache:e:k', 'caffeinejs:cache:t:pets'])
   })
 
   // A backend only ever has to round-trip a string, which every Keyv adapter does; bytes that are not valid
@@ -77,7 +77,7 @@ describe('KeyvHTTPCacheStore', () => {
 
     await store.put('bin', entry(bytes), { ttl: 60 * Second })
 
-    const written = kv.sets.find(set => set.key === 'caffeine:cache:e:bin')!.value
+    const written = kv.sets.find(set => set.key === 'caffeinejs:cache:e:bin')!.value
     expect(typeof written).toBe('string')
     expect(written).toContain(bytes.toString('base64'))
   })
@@ -125,13 +125,13 @@ describe('KeyvHTTPCacheStore', () => {
     const store = new KeyvHTTPCacheStore(kv)
     const versions = await versionsOf(store, 'pets')
     await store.evictByTag('pets')
-    const marker = kv.data.get('caffeine:cache:t:pets')?.value
+    const marker = kv.data.get('caffeinejs:cache:t:pets')?.value
 
     await store.put('k', entry('v'), { ttl: 60 * Second, tags: versions })
 
     expect((await store.get('k')).entry).toBeUndefined()
-    expect(kv.data.has('caffeine:cache:e:k')).toBe(false)
-    expect(kv.data.get('caffeine:cache:t:pets')?.value).toBe(marker)
+    expect(kv.data.has('caffeinejs:cache:e:k')).toBe(false)
+    expect(kv.data.get('caffeinejs:cache:t:pets')?.value).toBe(marker)
   })
 
   // An entry written before its tag's first eviction is hidden by that eviction's marker. Once that marker is gone
@@ -164,7 +164,7 @@ describe('KeyvHTTPCacheStore', () => {
       await store.put('k', entry('v'), { ttl: 60 * Second, tags: await versionsOf(store, 'pets') })
       await store.evictByTag('pets')
 
-      kv.data.delete('caffeine:cache:t:pets')
+      expect(kv.data.delete('caffeinejs:cache:t:pets')).toBe(true)
 
       expect((await store.get('k')).entry).toBeUndefined()
     })
