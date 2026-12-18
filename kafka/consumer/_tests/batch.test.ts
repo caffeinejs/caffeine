@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { tracingChannel } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
+import type { AnySchema } from '@caffeinejs/application/schema'
 import { Profile } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +13,12 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener, type KafkaListenerOptions } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
-import { ErrKafkaBatchRecord, ErrKafkaGroupConflict, ErrKafkaInvalidOption } from '../../errors.js'
+import {
+  ErrKafkaBatchRecord,
+  ErrKafkaGroupConflict,
+  ErrKafkaInvalidOption,
+  ErrKafkaInvalidValue,
+} from '../../errors.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
 import { RecordingLogger } from '../../log.testkit.js'
 import { KAFKA_CHANNELS, type KafkaFailure, type KafkaHandleContext } from '../../observability/observability.js'
@@ -111,6 +117,12 @@ function scenario(name: string, options: Partial<KafkaListenerOptions>, retry?: 
   return Scenario
 }
 
+type StandardSchema = Extract<AnySchema, { readonly '~standard': unknown }>
+
+const standard = (validate: StandardSchema['~standard']['validate']): StandardSchema => ({
+  '~standard': { version: 1, vendor: 'test', validate },
+})
+
 const asText = { value: ((data: Buffer) => readText(data)) as never }
 
 function readText(data: Buffer): string {
@@ -128,6 +140,18 @@ scenario('b-twice', { topic: undefined, topics: ['b-twice', 'b-twice'], batch: 1
 scenario('b-retry', { batch: 10 }, { attempts: 2 })
 scenario('b-slow', { batch: 10 }, { attempts: 2, backoff: { type: 'fixed', delay: 10 * Second } })
 scenario('b-deser', { batch: 10, deserializers: asText })
+// Every value the `b-schema` schema was handed, in order.
+let checked: unknown[] = []
+
+scenario('b-schema', {
+  batch: 10,
+  schema: {
+    value: standard(v => {
+      checked.push(v)
+      return v === 'bad' ? { issues: [{ message: 'no' }] } : { value: String(v).toUpperCase() }
+    }),
+  },
+})
 scenario('b-auto', { batch: 10, autocommit: false })
 scenario('b-bad-zero', { batch: 0 })
 scenario('b-bad-fraction', { batch: 1.5 })
@@ -263,6 +287,7 @@ let apps: Array<{ close(): Promise<void> }> = []
 
 beforeEach(() => {
   script = new Script()
+  checked = []
   single = []
   singles = Promise.withResolvers<void>()
 })
@@ -639,7 +664,7 @@ describe('batch listeners', () => {
       const rejected: unknown[] = []
       const { broker, topic } = await boot('b-deser', {
         broker: { applyDeserializers: true },
-        configure: k => k.onDeserializationError((_error, record) => void rejected.push(record.offset)),
+        configure: k => k.recoverer(record => void rejected.push(record.offset)),
         backlog: ['a', 'b', 'bad', 'c', 'd'],
       })
 
@@ -655,7 +680,7 @@ describe('batch listeners', () => {
       const down = new ErrBoom('handler down')
       const { broker, engine, topic } = await boot('b-deser', {
         broker: { applyDeserializers: true },
-        configure: k => k.onDeserializationError(() => Promise.reject(down)),
+        configure: k => k.recoverer(() => Promise.reject(down)),
       })
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const failed = Promise.withResolvers<unknown>()
@@ -666,6 +691,36 @@ describe('batch listeners', () => {
 
       expect(script.calls.map(call => call.values)).toEqual([['a']])
       await committedTo(broker, topic, 0n)
+    })
+  })
+
+  describe('a value its schema refuses', () => {
+    it('leaves it out of the batch and recovers it in its place, checking each value once', async () => {
+      const events: unknown[] = []
+      const errors: unknown[] = []
+      script.listener = call => void events.push(['handle', ...call.values])
+      const { broker, topic } = await boot('b-schema', {
+        configure: k =>
+          k.recoverer((record, error, ctx) => {
+            events.push(['recover', record.offset, ctx.attempt])
+            errors.push(error)
+          }),
+        backlog: ['a', 'b', 'bad', 'c', 'd'],
+      })
+
+      expect(await script.called(2)).toEqual([
+        ['A', 'B'],
+        ['C', 'D'],
+      ])
+      await committedTo(broker, topic, 4n)
+      expect(events).toEqual([
+        ['handle', 'A', 'B'],
+        ['recover', 2n, 0],
+        ['handle', 'C', 'D'],
+      ])
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toBeInstanceOf(ErrKafkaInvalidValue)
+      expect(checked).toEqual(['a', 'b', 'bad', 'c', 'd'])
     })
   })
 

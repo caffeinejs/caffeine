@@ -308,7 +308,8 @@ function validateStandard(schema: StandardSchemaV1, input: unknown): SchemaValid
   return { ok: true, value: result.value }
 }
 
-function toSchemaIssue(issue: StandardSchemaV1.Issue): SchemaIssue {
+/** Turns a Standard Schema issue into a {@link SchemaIssue}: its path as dotted keys (`items.0.qty`), and its message. */
+export function toSchemaIssue(issue: StandardSchemaV1.Issue): SchemaIssue {
   const path = (issue.path ?? []).map(segment => String(typeof segment === 'object' ? segment.key : segment)).join('.')
 
   return { path, message: issue.message }

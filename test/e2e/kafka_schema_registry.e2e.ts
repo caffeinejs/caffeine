@@ -3,7 +3,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createApplication } from '@caffeinejs/application'
 import { Profile } from '@caffeinejs/di'
 import {
-  type DeserializationErrorRecord,
+  deadLetterRecoverer,
+  ErrKafkaDeserialization,
   ErrKafkaSchemaFetch,
   ErrKafkaSchemaFormat,
   ErrKafkaSend,
@@ -13,7 +14,9 @@ import {
   KafkaHandler,
   KafkaListener,
   KafkaListenerContainer,
+  type KafkaMessage,
   KafkaParams,
+  type KafkaRecoverer,
   KafkaTemplate,
   type KafkaOutboundMessage,
 } from '@caffeinejs/kafka'
@@ -178,7 +181,7 @@ const UNREGISTERED_ID = 2_000_000_000
 // What a handler saw of one delivery.
 interface Seen {
   readonly topic: string
-  readonly key: string
+  readonly key: string | undefined
   readonly value: unknown
   readonly headers: Map<string, Buffer | undefined>
   readonly schemaID: number | undefined
@@ -786,7 +789,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         // A record may be handled twice after a reopen: the distinct ones are what must all arrive.
         const handled = await recorder.until(handler, all => new Set(all.map(entry => entry.key)).size >= 3)
 
-        expect([...new Set(handled.map(entry => entry.key))].sort()).toEqual(['a-1', 'a-2', 'b-1'])
+        expect(new Set(handled.map(entry => entry.key))).toEqual(new Set(['a-1', 'a-2', 'b-1']))
         await expect.poll(readiness, { timeout: 30_000, interval: 100 }).toBe('up')
         await expect
           .poll(() => committedOffset(group, OUTAGE), { timeout: 30_000, interval: 100 })
@@ -832,20 +835,25 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
       async context => {
         const group = `caffeine-e2e-sr-payments-${RUN}`
         const errors: unknown[] = []
-        const bad: Array<{ error: unknown; record: DeserializationErrorRecord }> = []
+        const bad: Array<{ error: ErrKafkaDeserialization; record: KafkaMessage }> = []
+        let deadLetter: KafkaRecoverer | undefined
         const badArrived = Promise.withResolvers<void>()
         const payments = await startApp(context, 'kafka-sr-payments', group, k =>
           k
             .schemaRegistry(newRegistry())
             .retryTopics({ attempts: 3, backoff: { type: 'fixed', delay: 200 * Millisecond } })
-            .deadLetter()
-            .onDeserializationError((error, record) => {
-              bad.push({ error, record })
-              if (bad.length === 3) {
-                badArrived.resolve()
+            .recoverer((record, error, ctx) => {
+              if (error instanceof ErrKafkaDeserialization) {
+                bad.push({ error, record })
+                if (bad.length === 3) {
+                  badArrived.resolve()
+                }
+                return
               }
+              return deadLetter!(record, error, ctx)
             }),
         )
+        deadLetter = deadLetterRecoverer(payments.container.get(KafkaTemplate))
         payments.container.get(KafkaListenerContainer).on('error', ({ error }) => errors.push(error))
         const ledger = payments.container.get(PaymentsConsumer)
         const checkout = await startApp(context, 'kafka-sr-checkout', `caffeine-e2e-sr-checkout-${RUN}`, k =>
@@ -930,12 +938,12 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         ])
 
         expect(bad).toHaveLength(3)
-        const format = bad.filter(entry => entry.error instanceof ErrKafkaSchemaFormat)
+        const format = bad.filter(entry => entry.error.cause instanceof ErrKafkaSchemaFormat)
         const withSchema = (id: number) =>
-          bad.filter(entry => (entry.error as { missingSchema?: number }).missingSchema === id)
-        expect(format.map(entry => entry.record.rawValue?.toString('hex'))).toEqual([plainJSON.toString('hex')])
-        expect(withSchema(UNREGISTERED_ID).map(entry => entry.record.rawValue)).toEqual([unknownID])
-        expect(withSchema(-2).map(entry => entry.record.rawValue)).toEqual([garbage])
+          bad.filter(entry => (entry.error.cause as { missingSchema?: number }).missingSchema === id)
+        expect(format.map(entry => entry.record.value)).toEqual([plainJSON])
+        expect(withSchema(UNREGISTERED_ID).map(entry => entry.record.value)).toEqual([unknownID])
+        expect(withSchema(-2).map(entry => entry.record.value)).toEqual([garbage])
         expect(await committedOffset(group, ORDERS_PIPELINE, [0, 1, 2])).toBe(22n)
         expect(idV2).not.toBe(idV1)
       },

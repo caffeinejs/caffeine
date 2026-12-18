@@ -6,7 +6,6 @@ import {
   type ConsumerOptions,
   defaultConsumerOptions,
   findErrorBy,
-  jsonDeserializer,
   jsonSerializer,
   type MessagesStreamFallbackModeValue,
   MessagesStreamModes,
@@ -15,6 +14,7 @@ import {
   stringDeserializer,
   stringSerializer,
 } from '@platformatic/kafka'
+import sjson from 'secure-json-parse'
 
 import {
   type AdminClient,
@@ -39,10 +39,34 @@ export const defaultSerializers: KafkaSerializers = {
   value: jsonSerializer,
 }
 
-/** Default consumer deserializers: string keys and JSON values (mirrors the serializers). */
+// A `__proto__` key refuses the value; a `constructor` key is data like any other.
+const PARSE_OPTIONS = { protoAction: 'error', constructorAction: 'ignore' } as const
+
+/**
+ * Reads a value as JSON, refusing one that holds a `__proto__` key: copied onto an object, that key would set its
+ * prototype, and give the value properties its schema never checked.
+ *
+ * @throws SyntaxError for text that is not JSON, or that holds a forbidden key.
+ */
+function jsonValueDeserializer(data?: Buffer): unknown {
+  if (!Buffer.isBuffer(data)) {
+    return undefined
+  }
+  const text = data.toString('utf-8')
+  // A leading byte order mark, which the secure parser strips, goes to `JSON.parse`, which refuses it.
+  if (text.charCodeAt(0) === 0xfeff) {
+    return JSON.parse(text) as unknown
+  }
+  return sjson.parse(text, undefined, PARSE_OPTIONS) as unknown
+}
+
+/**
+ * Default consumer deserializers: string keys and JSON values (mirrors the serializers). A JSON value holding a
+ * `__proto__` key fails to deserialize.
+ */
 export const defaultDeserializers: KafkaDeserializers = {
   key: stringDeserializer,
-  value: jsonDeserializer,
+  value: jsonValueDeserializer,
 }
 
 /** Writes a header value: text as UTF-8, bytes as they are, and a missing value as a null header. */

@@ -1,5 +1,6 @@
 import type { FeatureConfigureKit } from '@caffeinejs/application'
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
+import type { AnySchema } from '@caffeinejs/application/schema'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers } from '../config.js'
@@ -54,6 +55,23 @@ export interface KafkaListenerOptions {
    * retry topics.
    */
   batch?: boolean | number
+  /**
+   * Checks each record's value before the listener runs, against a `$t` schema or a Standard Schema, compiled once at
+   * start.
+   *
+   * The listener, its `KafkaContext` and its pickers receive the schema's output in a copy of the record that is the
+   * listener's own: a `$t` schema fills its defaults and converts types, as on an HTTP route. The output is never written
+   * back to the record. A schema that changes its input changes the record's value, though: a `$t` schema does, even
+   * when it refuses the value, so a later listener of the topic in the group, a recoverer and `onFailure` see it
+   * changed.
+   *
+   * A value the schema refuses, or a schema that throws, never reaches the listener and is never retried:
+   * `ErrKafkaInvalidValue` goes to recovery at attempt 0 (the recoverer, or the listener's dead-letter topic with the
+   * bytes the broker sent). Without either it is logged, and committed as a recovered record is under the ack mode.
+   * On a batch listener each record is checked alone, and a refused one is left out of the batch and recovered in its
+   * place. `send()` does not check values.
+   */
+  schema?: { value: AnySchema }
 }
 
 /**
@@ -70,6 +88,7 @@ export type KafkaListenerConfigurer<C = unknown> = (
 // Read field by field, so what a getter answers is kept, and with the topics copied: an options object reused and
 // changed for another class must not change this listener.
 function read(options: KafkaListenerOptions) {
+  const schema = options.schema
   return {
     topics: [...(options.topics ?? (options.topic !== undefined ? [options.topic] : []))],
     groupId: options.groupId,
@@ -78,6 +97,7 @@ function read(options: KafkaListenerOptions) {
     concurrency: options.concurrency,
     maxBuffered: options.maxBuffered,
     batch: options.batch,
+    schema: schema === undefined ? undefined : { value: schema.value },
   }
 }
 
@@ -131,6 +151,9 @@ export function KafkaListener<C = unknown>(options: KafkaListenerOptions | Kafka
       }
       if (own.batch !== undefined) {
         builder.batch(own.batch)
+      }
+      if (own.schema !== undefined) {
+        builder.schema(own.schema)
       }
     })
   }

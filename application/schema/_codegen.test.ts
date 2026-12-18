@@ -149,6 +149,21 @@ describe('compileDefault', () => {
     expect(compileDefault(schema)({ a: 1 })).toStrictEqual({ a: 1, b: 2 })
   })
 
+  it('keeps a "__proto__" key sent as data when it merges an object default, so it never becomes the prototype', () => {
+    const schema = $t.Object({ a: $t.Integer() }, { default: { a: 0 } })
+
+    const merged = compileDefault(schema)(JSON.parse('{"__proto__":{"admin":true}}')) as Record<string, unknown>
+
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype)
+    expect(merged.admin).toBe(undefined)
+    expect(Object.getOwnPropertyDescriptor(merged, '__proto__')).toStrictEqual({
+      value: { admin: true },
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  })
+
   it('fills a missing property from its default, a copy each time', () => {
     const fill = compileDefault($t.Object({ tags: $t.Array($t.String(), { default: ['x'] }) }))
 

@@ -442,6 +442,31 @@ describe('header codec', () => {
   })
 })
 
+describe('default value deserializer', () => {
+  const read = (text: string): unknown =>
+    (defaultDeserializers.value as (data?: Buffer) => unknown)(Buffer.from(text, 'utf8'))
+
+  it('reads JSON, a text that mentions proto, holds an escape or a constructor holding prototype included', () => {
+    expect(read('{"qty":3,"tags":["a"]}')).toStrictEqual({ qty: 3, tags: ['a'] })
+    expect(read(String.raw`{"protocol":"h2","note":"\u0041"}`)).toStrictEqual({ protocol: 'h2', note: 'A' })
+    // `toStrictEqual` would read the `constructor` key as the object's class.
+    expect(JSON.stringify(read('{"constructor":{"prototype":"v1"}}'))).toBe('{"constructor":{"prototype":"v1"}}')
+    expect((defaultDeserializers.value as (data?: Buffer) => unknown)(undefined)).toBe(undefined)
+  })
+
+  // A key that becomes a prototype lets a producer give the value properties its schema never sees.
+  it.each([
+    ['a __proto__ key', '{"opts":{"__proto__":{"admin":true}}}'],
+    ['an escaped __proto__ key', String.raw`{"__pr\u006fto__":{"admin":true}}`],
+  ])('refuses %s', (_name, text) => {
+    expect(() => read(text)).toThrow(SyntaxError)
+  })
+
+  it('refuses a value starting with a byte order mark, as JSON.parse does', () => {
+    expect(() => read('\uFEFF{"protocol":"h2"}')).toThrow(SyntaxError)
+  })
+})
+
 describe('sendFailure', () => {
   // The reason a failed send gives in its first line: never the error's own message, which may quote a record.
   it.each([

@@ -1,7 +1,6 @@
 import type { KafkaMessage } from '../config.js'
 import { ErrKafkaBatchRecord } from '../errors.js'
 import { delayFor, type RetryPolicy, sleep } from '../retry/error_handling.js'
-import { extractDeserError } from './deser.js'
 
 /** What a batch listener receives for `@KafkaParams` `context()`: the attempt and the commit of its batch. */
 export interface KafkaBatchContext {
@@ -91,12 +90,15 @@ export async function deliverBatch(d: BatchDelivery): Promise<void> {
   }
 }
 
-/** Cuts a batch at each record that failed to deserialize; such a record is alone in its part. */
-export function splitBatch(records: readonly KafkaMessage[]): KafkaMessage[][] {
+/** Cuts a batch around the records `alone` names: each becomes a part of its own, in its place. */
+export function splitBatch(
+  records: readonly KafkaMessage[],
+  alone: (record: KafkaMessage) => boolean,
+): KafkaMessage[][] {
   const parts: KafkaMessage[][] = []
   let run: KafkaMessage[] = []
   for (const record of records) {
-    if (extractDeserError(record) === undefined) {
+    if (!alone(record)) {
       run.push(record)
       continue
     }

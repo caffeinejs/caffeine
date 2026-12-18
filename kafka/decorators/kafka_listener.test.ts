@@ -1,9 +1,13 @@
+import { $t } from '@caffeinejs/application/schema'
 import { describe, it, expect } from 'vitest'
 
 import { ErrKafkaListenerConfiguration } from '../errors.js'
 import { KafkaHandler } from './kafka_handler.js'
 import { KafkaListener, type KafkaListenerOptions } from './kafka_listener.js'
 import { getHandlerListeners } from './registrar.js'
+
+const Order = $t.Object({ qty: $t.Integer() })
+const Other = $t.Object({ id: $t.String() })
 
 describe('@KafkaListener', () => {
   it('records a listener spec per decorated method', () => {
@@ -73,8 +77,23 @@ describe('@KafkaListener', () => {
     expect([batchOf('onA'), batchOf('onB'), batchOf('onC'), batchOf('onD')]).toEqual([10, true, false, undefined])
   })
 
+  it('carries schema in the spec as given, and leaves it unset otherwise', () => {
+    @KafkaHandler()
+    class SchemaConsumer {
+      @KafkaListener({ topic: 'a', schema: { value: Order } })
+      onA() {}
+
+      @KafkaListener({ topic: 'b' })
+      onB() {}
+    }
+
+    const schemaOf = (name: string) => getHandlerListeners(SchemaConsumer, {}).find(s => s.handlerName === name)?.schema
+    expect(schemaOf('onA')?.value).toBe(Order)
+    expect(schemaOf('onB')).toBe(undefined)
+  })
+
   it('keeps the options each class was given when the object is reused', () => {
-    const options: KafkaListenerOptions = { topic: 'first' }
+    const options: KafkaListenerOptions = { topic: 'first', schema: { value: Order } }
     const topics = ['x']
 
     @KafkaHandler()
@@ -83,6 +102,7 @@ describe('@KafkaListener', () => {
       onFirst() {}
     }
     options.topic = 'second'
+    options.schema!.value = Other
 
     @KafkaHandler()
     class Second {
@@ -100,6 +120,7 @@ describe('@KafkaListener', () => {
     expect(getHandlerListeners(First, {})[0]?.topics).toEqual(['first'])
     expect(getHandlerListeners(Second, {})[0]?.topics).toEqual(['second'])
     expect(getHandlerListeners(Listed, {})[0]?.topics).toEqual(['x'])
+    expect(getHandlerListeners(First, {})[0]?.schema?.value).toBe(Order)
   })
 
   it('keeps the options each class had when it was decorated, with one decorator applied twice', () => {
@@ -124,9 +145,16 @@ describe('@KafkaListener', () => {
   })
 
   it('reads the options a class provides through getters', () => {
+    let schemaReads = 0
+
     class Options implements KafkaListenerOptions {
       get topic() {
         return 'orders'
+      }
+
+      get schema() {
+        schemaReads++
+        return { value: Order }
       }
 
       get groupId() {
@@ -142,6 +170,8 @@ describe('@KafkaListener', () => {
 
     const [spec] = getHandlerListeners(GetterConsumer, {})
     expect([spec?.topics, spec?.groupId]).toEqual([['orders'], 'orders-service'])
+    expect(schemaReads).toBe(1)
+    expect(spec?.schema?.value).toBe(Order)
   })
 
   it('takes every option a callback writes', () => {
@@ -157,6 +187,7 @@ describe('@KafkaListener', () => {
         o.concurrency = config.tuning.concurrency
         o.maxBuffered = config.tuning.maxBuffered
         o.batch = 10
+        o.schema = { value: Order }
       })
       onOrder() {}
     }
@@ -172,6 +203,7 @@ describe('@KafkaListener', () => {
       batch: 10,
     })
     expect(spec?.deserializers).toBe(deserializers)
+    expect(spec?.schema?.value).toBe(Order)
   })
 
   it('lets the decorator written first win where two on one method set the same option', () => {
