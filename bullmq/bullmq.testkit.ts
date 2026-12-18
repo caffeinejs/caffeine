@@ -16,6 +16,8 @@ class FakeObject extends EventEmitter {
   /** How many times `close()` was called. */
   closes = 0
   closed = false
+  /** The answer of the object's backend to a store read. */
+  backendAnswer: () => Promise<boolean> = async () => false
 
   readonly #closeGate: Promise<void> | undefined
 
@@ -26,6 +28,10 @@ class FakeObject extends EventEmitter {
   ) {
     super()
     this.#closeGate = closeGate
+  }
+
+  getBackend(): { hasQueueMetaField(field: string): Promise<boolean> } {
+    return { hasQueueMetaField: () => this.backendAnswer() }
   }
 
   async close(): Promise<void> {
@@ -80,8 +86,6 @@ export class FakeQueueEvents extends FakeRunner {}
 
 export class FakeWorker extends FakeRunner {
   paused = false
-  /** The answer of the worker's backend to a health check. */
-  backendAnswer: () => Promise<boolean> = async () => false
   readonly cancelled: (string | undefined)[] = []
 
   readonly #jobs = new Map<Promise<unknown>, AbortController>()
@@ -97,10 +101,6 @@ export class FakeWorker extends FakeRunner {
 
   isPaused(): boolean {
     return this.paused
-  }
-
-  getBackend(): { hasQueueMetaField(field: string): Promise<boolean> } {
-    return { hasQueueMetaField: () => this.backendAnswer() }
   }
 
   cancelAllJobs(reason?: string): void {

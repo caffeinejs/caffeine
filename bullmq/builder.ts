@@ -62,7 +62,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   #defaultWorkerOptions: WorkerSettings = {}
   #workers?: boolean
   #drainTimeout?: Duration
-  #health = false
+  #health: false | { flowProducer: boolean } = false
   #logger?: Logger | false
 
   constructor(name: string = DEFAULT_INSTANCE, configure?: FeatureConfigurer<never, C>) {
@@ -221,12 +221,16 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Adds this instance's workers to the application's readiness check. Off by default.
+   * Adds this instance to the application's readiness check: its workers, and the queues and flow producer it has
+   * opened. Off by default. Queue events are not checked: a blocking read holds their connection.
    *
    * Readiness only, never liveness: restarting the process does not bring the store back.
+   *
+   * The flow producer's check reads `<prefix>::meta`, a key outside every queue. Pass `{ flowProducer: false }` when
+   * the store's access rules deny it.
    */
-  health(enabled: boolean = true): this {
-    this.#health = enabled
+  health(check: boolean | { flowProducer?: boolean } = true): this {
+    this.#health = check === false ? false : { flowProducer: check === true || check.flowProducer !== false }
     return this
   }
 
@@ -358,10 +362,14 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
         .preDestroy(producer => producer.close()),
     )
 
-    if (this.#health) {
+    const health = this.#health
+    if (health) {
       container.bind(token<BullMQHealthIndicator>(Symbol(`@caffeinejs/bullmq:health:${this.#name}`)), t =>
         t
-          .toClass(BullMQHealthIndicator, [this.#runtime, kSettings])
+          .toFunction(
+            (runtime, settings) => new BullMQHealthIndicator(runtime, settings, health),
+            [this.#runtime, kSettings],
+          )
           .lifetime(Scopes.SINGLETON)
           .extends(HealthIndicator),
       )

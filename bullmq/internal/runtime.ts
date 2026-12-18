@@ -33,6 +33,8 @@ export class BullMQRuntime {
   readonly #log: Logger
   readonly #hosts = new Map<QueueRef, WorkerHost>()
   readonly #listeners: Listener[] = []
+  readonly #queues: Queue[] = []
+  readonly #flowProducers: FlowProducer[] = []
 
   constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger) {
     this.#settings = settings
@@ -48,10 +50,21 @@ export class BullMQRuntime {
     return [...this.#hosts.values()].filter(({ started }) => started).map(({ worker }) => worker)
   }
 
+  /** Every queue this instance created, so far. */
+  queues(): readonly Queue[] {
+    return [...this.#queues]
+  }
+
+  /** Every flow producer this instance created, so far. */
+  flowProducers(): readonly FlowProducer[] {
+    return [...this.#flowProducers]
+  }
+
   /** A new queue each time. The container keeps it, and closes it. */
   createQueue(ref: QueueRef): Queue {
     const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
     queue.on('error', err => this.#log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
+    this.#queues.push(queue)
 
     return queue
   }
@@ -78,6 +91,7 @@ export class BullMQRuntime {
     const Producer = withJobDefaults(this.#settings.classes.FlowProducer, defaults)
     const producer = new Producer(this.#plan.flowProducerOptions()) as FlowProducer
     producer.on('error', err => this.#log.error({ err }, 'The BullMQ flow producer reported an error'))
+    this.#flowProducers.push(producer)
 
     return producer
   }

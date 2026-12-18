@@ -84,6 +84,21 @@ describe('objects', () => {
     expect(runtime.createFlowProducer()).not.toBe(runtime.createFlowProducer())
   })
 
+  it('records every queue and flow producer it creates, for the readiness check', () => {
+    const { runtime, queues, flowProducers } = setup()
+    expect(runtime.queues()).toEqual([])
+    expect(runtime.flowProducers()).toEqual([])
+
+    runtime.createQueue(Emails)
+    runtime.createQueue(Emails)
+    runtime.createFlowProducer()
+
+    expect(runtime.queues()).toHaveLength(2)
+    expect(queues.every(queue => runtime.queues().includes(queue as never))).toBe(true)
+    expect(runtime.flowProducers()).toHaveLength(1)
+    expect(runtime.flowProducers()[0]).toBe(flowProducers[0])
+  })
+
   it("build queue events for user code with the queue's options, running at once", () => {
     const { runtime, plan, queueEvents } = setup({
       queues: new Map([[Emails, { queueEvents: { lastEventId: '0' } }]]),

@@ -321,7 +321,10 @@ A builder method wins over the block. There is no default server: without a `url
 - **Separate environments** on one Redis server with `prefix`. PostgreSQL ignores it: use one `schema` per environment.
 - **Start no worker** in a process that only adds jobs with `b.workers(false)`.
 - **Use a second server** with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one instance.
-- **Report to readiness** with `b.health()`.
+- **Report to readiness** with `b.health()`. It checks that each worker runs or is paused, and that the workers, and
+  the queues and flow producer the instance has opened, reach their store. One nobody has injected yet is not checked,
+  nor are queue events: a blocking read holds their connection. The flow producer's check reads `<prefix>::meta`, a
+  key outside every queue: when the store's access rules deny it, use `b.health({ flowProducer: false })`.
 
 ### PostgreSQL
 
