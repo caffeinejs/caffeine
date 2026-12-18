@@ -64,6 +64,7 @@ export default defineConfig({
       '@caffeinejs/distlock': fileURLToPath(new URL('../../distlock/index.ts', import.meta.url)),
       '@caffeinejs/kafka/otel': fileURLToPath(new URL('../../kafka/otel/index.ts', import.meta.url)),
       '@caffeinejs/kafka': fileURLToPath(new URL('../../kafka/index.ts', import.meta.url)),
+      '@caffeinejs/bullmq/otel': fileURLToPath(new URL('../../bullmq/otel/index.ts', import.meta.url)),
       '@caffeinejs/bullmq': fileURLToPath(new URL('../../bullmq/index.ts', import.meta.url)),
       // Source too, so it runs on the one copy of @caffeinejs/http above, not a second one from dist.
       '@caffeinejs/static/build': fileURLToPath(new URL('../../static/build/index.ts', import.meta.url)),

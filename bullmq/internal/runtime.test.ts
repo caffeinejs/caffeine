@@ -24,7 +24,7 @@ interface Given extends Partial<InstanceSettings> {
 function setup({ bull = fakeBullMQ(), listeners = [], ...given }: Given = {}) {
   const log = new RecordingLogger()
   const settings = instanceSettings({ classes: bull.classes, queues: new Map([[Emails, {}]]), ...given })
-  const plan = new InstancePlan(settings, connection, [], listeners)
+  const plan = new InstancePlan(settings, connection, undefined, [], listeners)
   const runtime = new BullMQRuntime(settings, plan, log)
 
   return { runtime, plan, log, ...bull }

@@ -47,15 +47,19 @@ class WithOptions {
 }
 void WithOptions
 
-@QueueProcessor(Emails, [Mailer], {
-  worker: (options, { config }: Kit) => {
-    options.concurrency = config.emails.concurrency
-  },
+@QueueProcessor(Emails, [Mailer], (options, { config }: Kit) => {
+  options.worker = { concurrency: config.emails.concurrency }
 })
 class WithConfiguration {
   constructor(readonly mailer: Mailer) {}
 }
 void WithConfiguration
+
+@QueueProcessor(Emails, (options, { config }: Kit) => {
+  options.notRetryable = config.emails.names.length > 0 ? [ErrBounced] : []
+})
+class OnlyConfiguration {}
+void OnlyConfiguration
 
 // @ts-expect-error — the constructor takes something else.
 @QueueProcessor(Emails, [Clock])
@@ -80,18 +84,16 @@ void MissingDependencyWithOptions
 
 // What the decorator is called with, checked apart from a class.
 const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) => void)[] = [
-  QueueProcessor(Emails, {
-    worker: (options, { config }: Kit) => {
-      // @ts-expect-error — a key the configuration lacks.
-      options.concurrency = config.emails.concurency
-    },
+  QueueProcessor(Emails, (options, { config }: Kit) => {
+    // @ts-expect-error — a key the configuration lacks.
+    options.worker = { concurrency: config.emails.concurency }
   }),
 
-  QueueProcessor(Emails, {
-    worker: options => {
+  QueueProcessor(Emails, options => {
+    options.worker = {
       // @ts-expect-error — an option BullMQ's worker does not have.
-      options.concurency = 5
-    },
+      concurency: 5,
+    }
   }),
 
   // @ts-expect-error — the instance decides the connection.
@@ -104,7 +106,17 @@ const decorators: ((target: Ctor<unknown, []>, context: ClassDecoratorContext) =
   QueueProcessor(Emails, { dependencies: [Mailer] }),
 
   // @ts-expect-error — the function is synchronous: nothing waits on a promise.
-  QueueProcessor(Emails, { worker: async () => undefined }),
+  QueueProcessor(Emails, async () => undefined),
+
+  // @ts-expect-error — the function writes the options; what it returns is not read.
+  QueueProcessor(Emails, () => ({ worker: {} })),
+
+  QueueProcessor(Emails, {
+    // @ts-expect-error — a function goes in place of the whole options, not under worker.
+    worker(options) {
+      options.concurrency = 5
+    },
+  }),
 
   // @ts-expect-error — a queue is named by its contract.
   QueueProcessor('emails'),

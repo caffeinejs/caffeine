@@ -43,15 +43,32 @@ void MissingDependency
 class WithOptions {}
 void WithOptions
 
-@QueueEventsHandler(Emails, [Audit], {
-  queueEvents: (options, { config }: Pick<FeatureConfigureKit<{ replay: string }>, 'config'>) => {
-    options.lastEventId = config.replay
-  },
+@QueueEventsHandler(Emails, [Audit], (options, { config }: Pick<FeatureConfigureKit<{ replay: string }>, 'config'>) => {
+  options.queueEvents = { lastEventId: config.replay }
 })
 class WithConfiguredOptions {
   constructor(readonly audit: Audit) {}
 }
 void WithConfiguredOptions
+
+// @ts-expect-error — the function is synchronous: nothing waits on a promise.
+@QueueEventsHandler(Emails, async () => undefined)
+class Async {}
+void Async
+
+// @ts-expect-error — the function writes the options; what it returns is not read.
+@QueueEventsHandler(Emails, () => ({ queueEvents: {} }))
+class Returns {}
+void Returns
+
+@QueueEventsHandler(Emails, {
+  // @ts-expect-error — a function goes in place of the whole options, not under queueEvents.
+  queueEvents(options) {
+    options.lastEventId = '0'
+  },
+})
+class Nested {}
+void Nested
 
 // @ts-expect-error — the class cannot reach its object to run it by hand.
 @QueueEventsHandler(Emails, { queueEvents: { autorun: false } })

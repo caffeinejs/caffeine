@@ -56,7 +56,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
   #connection?: BullMQConnection | InjectionToken<BullMQConnection>
   #flags: ConnectionFlags = {}
   #prefix?: string
-  #telemetry?: Telemetry
+  #telemetry?: Telemetry | InjectionToken<Telemetry>
   #classes: BullMQClasses = { Queue, Worker, QueueEvents, FlowProducer }
   #defaultJobOptions: DefaultJobOptions = {}
   #defaultWorkerOptions: WorkerSettings = {}
@@ -109,8 +109,14 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Traces and measures every object of this instance, e.g. `new BullMQOtel('api')` from `bullmq-otel`. */
-  telemetry(telemetry: Telemetry): this {
+  /**
+   * Traces and measures every queue, worker and flow producer of this instance: `otel()` from
+   * `@caffeinejs/bullmq/otel`, another BullMQ `Telemetry`, or the container key of one. A key is resolved when the
+   * container initializes, and the instance keeps what it resolves until it closes.
+   */
+  telemetry(telemetry: Telemetry): this
+  telemetry<T extends Telemetry>(key: InjectionToken<T>): this
+  telemetry(telemetry: Telemetry | InjectionToken<Telemetry>): this {
     this.#telemetry = telemetry
     return this
   }
@@ -261,7 +267,6 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
       config,
       flags: this.#flags,
       prefix: this.#prefix ?? this.#config.prefix,
-      telemetry: this.#telemetry,
       classes: this.#classes,
       defaultJobOptions: this.#defaultJobOptions,
       defaultWorkerOptions: this.#defaultWorkerOptions,
@@ -295,20 +300,25 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
         : t.toValue(logger || newNoopLogger())
       ).lifetime(Scopes.SINGLETON),
     )
-    container.bind(kPlan, t =>
-      t
-        .toFunction(
-          (settings, connection) =>
-            new InstancePlan(
-              settings,
-              connection,
-              classSources(container, kProcessor),
-              classSources(container, kQueueEvents),
-            ),
-          [kSettings, connectionKey],
-        )
-        .lifetime(Scopes.SINGLETON),
-    )
+    const telemetry = this.#telemetry
+    const plan = (settings: InstanceSettings, connection: BullMQConnection, resolved: Telemetry | undefined) =>
+      new InstancePlan(
+        settings,
+        connection,
+        resolved,
+        classSources(container, kProcessor),
+        classSources(container, kQueueEvents),
+      )
+    // A given key is an ordinary required dependency: nothing bound to it fails start-up. A value is passed as it is.
+    if (isValidKey<Telemetry>(telemetry)) {
+      container.bind(kPlan, t => t.toFunction(plan, [kSettings, connectionKey, telemetry]).lifetime(Scopes.SINGLETON))
+    } else {
+      container.bind(kPlan, t =>
+        t
+          .toFunction((settings, connection) => plan(settings, connection, telemetry), [kSettings, connectionKey])
+          .lifetime(Scopes.SINGLETON),
+      )
+    }
     container.bind(this.#runtime, t =>
       t
         .toClass(BullMQRuntime, [kSettings, kPlan, kLog])

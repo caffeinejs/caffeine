@@ -16,7 +16,7 @@ npm install -E @caffeinejs/bullmq bullmq ioredis
 | ------------------ | ------------------------- |
 | Redis or Valkey    | `ioredis`                 |
 | PostgreSQL         | `pg` instead of `ioredis` |
-| Traces and metrics | `bullmq-otel`             |
+| Traces and metrics | `@opentelemetry/api`      |
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
@@ -101,15 +101,13 @@ Constructor dependencies come second and options last. Leave out what the class 
 
 A start-up error tells you about a job without a handler, and about a second processor of the same queue.
 
-To read worker options from the configuration, pass a function and name the configuration's type:
+To read the options from the configuration, pass a function instead of the object and name the configuration's type:
 
 ```ts
 import type { FeatureConfigureKit } from '@caffeinejs/application'
 
-@QueueProcessor(Emails, {
-  worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
-    options.concurrency = config.emails.concurrency
-  },
+@QueueProcessor(Emails, (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+  options.worker = { concurrency: config.emails.concurrency }
 })
 ```
 
@@ -349,6 +347,17 @@ limit, and 2 seconds of the time left are kept to put the jobs back. Event liste
 - Pass the `signal` to what a long handler awaits. BullMQ recovers the job of a handler that ignores it as stalled, once, unless
   `maxStalledCount` allows more.
 - A job can run twice, after a crash for example. Make handlers safe to repeat.
+
+## Traces and metrics
+
+```ts
+import { otel } from '@caffeinejs/bullmq/otel'
+
+BullMQ(b => b.connection({ host: 'localhost' }).telemetry(otel()).queue(Emails))
+```
+
+Spans and metrics go to the SDK registered with the OpenTelemetry API, or to the `tracerProvider` and `meterProvider` passed
+to `otel(...)`. `.telemetry(key)` takes a BullMQ `Telemetry` bound in the container instead.
 
 ## Before production
 

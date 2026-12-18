@@ -12,3 +12,7 @@ void bullmq.BullMQBuilder
 // The schema and the options name the same keys, so a new option cannot miss the configuration.
 expectTypeOf<keyof bullmq.BullMQConfig>().toEqualTypeOf<'connection' | 'prefix' | 'workers' | 'drainTimeout'>()
 expectTypeOf<keyof InferConfig<typeof BullMQConfigSchema>>().toEqualTypeOf<keyof bullmq.BullMQConfig>()
+
+// The configurers are published beside their decorators.
+expectTypeOf<bullmq.QueueProcessorConfigurer>().toBeFunction()
+expectTypeOf<bullmq.QueueEventsHandlerConfigurer>().toBeFunction()
