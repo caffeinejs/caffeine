@@ -111,7 +111,9 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         const k = key('expires-at')
 
         const lease = await backend.tryAcquire(k, 5_000)
-        const serverExpiry = Date.now() + (await admin.pTTL(k))
+        // The clock is read after the reply: read before, the round trip would make the expiry look earlier.
+        const ttl = await admin.pTTL(k)
+        const serverExpiry = Date.now() + ttl
 
         // pTTL truncates to whole milliseconds, hence the slack.
         expect(lease!.expiresAt).toBeLessThanOrEqual(serverExpiry + 2)

@@ -55,7 +55,7 @@ describe('KafkaHealthIndicator', () => {
 })
 
 function noopClients(): KafkaClients {
-  const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
+  const producer: ProducerClient = { send: () => Promise.resolve({}), close: () => Promise.resolve() }
   const consumer: ConsumerClient = {
     consume: () =>
       Promise.resolve(Object.assign({ async *[Symbol.asyncIterator]() {} }, { close: () => Promise.resolve() })),

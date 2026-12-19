@@ -521,11 +521,13 @@ describe.skipIf(!up)('kafka', () => {
     }
   })
 
-  const send = (topic: string, ...values: string[]): Promise<void> =>
-    app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+  const send = async (topic: string, ...values: string[]): Promise<void> => {
+    await app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(values.map(value => ({ topic, value })))
+  }
 
-  const sendMessages = (messages: KafkaOutboundMessage[]): Promise<void> =>
-    app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(messages)
+  const sendMessages = async (messages: KafkaOutboundMessage[]): Promise<void> => {
+    await app.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(messages)
+  }
 
   // A delivery application in its own group, closed when the test finishes.
   async function startDelivery(
@@ -568,7 +570,7 @@ describe.skipIf(!up)('kafka', () => {
   }
 
   it('writes what KafkaTemplate sends with its key, value and headers', async ({ onTestFinished, signal }) => {
-    await app.container
+    const result = await app.container
       .get<KafkaTemplate>(KafkaTemplate)
       .send(SENT, { order: 42 }, { key: 'k1', headers: { 'x-trace': 't1' } })
     // A send that outlives the timeout must not open a consumer the next test would inherit.
@@ -600,6 +602,7 @@ describe.skipIf(!up)('kafka', () => {
     expect(received?.value).toEqual({ order: 42 })
     expect(received?.headers.get('x-trace')).toBe('t1')
     expect(received?.partition).toBe(0)
+    expect(result).toEqual({ topic: SENT, partition: received!.partition, offset: received!.offset })
   })
 
   it("creates retry topics with the source topic's partition count at startup", async () => {

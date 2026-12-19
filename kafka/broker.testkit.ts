@@ -12,6 +12,7 @@ import type {
   KafkaFallbackMode,
   KafkaMessage,
   KafkaOutboundMessage,
+  KafkaSendResult,
   TopicSpec,
 } from './config.js'
 import { kRaw } from './consumer/deser.js'
@@ -420,8 +421,11 @@ export class FakeBroker {
     }
   }
 
-  /** Appends a record to its partition log and delivers it to every open stream on its topic, as a producer's send does. */
-  produce(message: KafkaOutboundMessage): void {
+  /**
+   * Appends a record to its partition log and delivers it to every open stream on its topic, as a producer's send does,
+   * and returns its offset.
+   */
+  produce(message: KafkaOutboundMessage): bigint {
     const partition = message.partition ?? 0
     let partitions = this.#log.get(message.topic)
     if (partitions === undefined) {
@@ -441,6 +445,7 @@ export class FakeBroker {
       }
     }
     this.#settle()
+    return offset
   }
 
   /** Resolves once `count` records of `topic` have been committed, with those records. */
@@ -491,7 +496,7 @@ export class FakeBroker {
   }
 
   // A producer's send: rejects with the first error `sendError` gives for its messages, else records and delivers them.
-  #send(messages: KafkaOutboundMessage[], acks: number | undefined): Promise<void> {
+  #send(messages: KafkaOutboundMessage[], acks: number | undefined): Promise<{ offsets?: KafkaSendResult[] }> {
     const failure = messages
       .map(message => {
         const attempt = (this.#sendsTo.get(message.topic) ?? 0) + 1
@@ -503,11 +508,17 @@ export class FakeBroker {
       return Promise.reject(failure)
     }
     this.sendAcks.push(acks)
+    const written = new Map<string, KafkaSendResult>()
     for (const message of messages) {
       this.sent.push(message)
-      this.produce(message)
+      const partition = message.partition ?? 0
+      const offset = this.produce(message)
+      const key = `${message.topic}\0${partition}`
+      if (!written.has(key)) {
+        written.set(key, { topic: message.topic, partition, offset })
+      }
     }
-    return Promise.resolve()
+    return Promise.resolve(acks === 0 ? {} : { offsets: [...written.values()] })
   }
 
   clients(): KafkaClients {

@@ -6,7 +6,14 @@ import { noopSerializer } from '@platformatic/kafka'
 import { describe, it, expect } from 'vitest'
 
 import { FakeBroker } from './broker.testkit.js'
-import type { KafkaClients, KafkaSerializers, ProducerClient, ResolvedKafkaConfig } from './config.js'
+import type {
+  KafkaClients,
+  KafkaOutboundMessage,
+  KafkaSendResult,
+  KafkaSerializers,
+  ProducerClient,
+  ResolvedKafkaConfig,
+} from './config.js'
 import { resolveConnection } from './connection.js'
 import { ErrKafkaSend } from './errors.js'
 import { KAFKA_CHANNELS, type KafkaSendContext, type KafkaSendRecord } from './observability/observability.js'
@@ -30,6 +37,8 @@ interface FakeRuntimeOptions {
   /** Replaces the built-in fake clients. */
   clients?: KafkaClients
   onSendError?: (error: ErrKafkaSend) => void
+  /** What the fake producer's `send` resolves for the messages it was given. */
+  offsets?: (messages: KafkaOutboundMessage[]) => { offsets?: KafkaSendResult[] }
 }
 
 function fakeRuntime(options: FakeRuntimeOptions = {}): {
@@ -50,7 +59,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
       const producer: ProducerClient = {
         send(sendOptions) {
           sent.push({ messages: sendOptions.messages, producer: order, acks: sendOptions.acks })
-          return Promise.resolve()
+          return Promise.resolve(options.offsets?.(sendOptions.messages) ?? {})
         },
         close() {
           closedCount++
@@ -98,7 +107,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
 }
 
 // The error a send rejected with; fails the test when it fulfilled or rejected with anything else.
-async function sendError(sending: Promise<void>): Promise<ErrKafkaSend> {
+async function sendError(sending: Promise<unknown>): Promise<ErrKafkaSend> {
   const outcome = await sending.then(
     () => undefined,
     (error: unknown) => error,
@@ -153,9 +162,121 @@ describe('KafkaTemplate', () => {
     const { runtime, sent, created } = fakeRuntime()
     const template = new KafkaTemplate(runtime)
 
-    await template.sendBatch([])
+    expect(await template.sendBatch([])).toEqual([])
     expect(sent).toHaveLength(0)
     expect(created()).toBe(0)
+  })
+
+  it('send resolves the partition and offset the producer reports', async () => {
+    const { runtime } = fakeRuntime({ offsets: () => ({ offsets: [{ topic: 'orders', partition: 2, offset: 7n }] }) })
+    const template = new KafkaTemplate(runtime)
+
+    expect(await template.send('orders', 1)).toEqual({ topic: 'orders', partition: 2, offset: 7n })
+  })
+
+  it('sendMessage resolves the partition and offset the producer reports', async () => {
+    const { runtime } = fakeRuntime({ offsets: () => ({ offsets: [{ topic: 'orders', partition: 2, offset: 7n }] }) })
+    const template = new KafkaTemplate(runtime)
+
+    expect(await template.sendMessage({ topic: 'orders', value: 1 })).toEqual({
+      topic: 'orders',
+      partition: 2,
+      offset: 7n,
+    })
+  })
+
+  it("sendBatch resolves one entry per partition, in the producer's order", async () => {
+    const { runtime } = fakeRuntime({
+      offsets: () => ({
+        offsets: [
+          { topic: 'b', partition: 0, offset: 9n },
+          { topic: 'a', partition: 1, offset: 4n },
+        ],
+      }),
+    })
+    const template = new KafkaTemplate(runtime)
+
+    expect(
+      await template.sendBatch([
+        { topic: 'a', value: 1, partition: 1 },
+        { topic: 'b', value: 2, partition: 0 },
+      ]),
+    ).toEqual([
+      { topic: 'b', partition: 0, offset: 9n },
+      { topic: 'a', partition: 1, offset: 4n },
+    ])
+  })
+
+  it('passes a -1 offset through when the broker assigned none', async () => {
+    const { runtime } = fakeRuntime({ offsets: () => ({ offsets: [{ topic: 'orders', partition: 0, offset: -1n }] }) })
+    const template = new KafkaTemplate(runtime)
+
+    expect(await template.send('orders', 1)).toEqual({ topic: 'orders', partition: 0, offset: -1n })
+  })
+
+  it('hands out copies holding only topic, partition and offset', async () => {
+    const entry = { topic: 'orders', partition: 0, offset: 1n, extra: true }
+    const { runtime } = fakeRuntime({ offsets: () => ({ offsets: [entry] }) })
+    const template = new KafkaTemplate(runtime)
+
+    const result = await template.send('orders', 1)
+
+    expect(result).not.toBe(entry)
+    expect(Object.keys(result!).sort()).toEqual(['offset', 'partition', 'topic'])
+  })
+
+  it('sendBatch resolves the first offset of each partition it wrote', async () => {
+    const broker = new FakeBroker()
+    const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+    await template.send('t', 'x', { partition: 0 })
+    await template.send('t', 'x', { partition: 0 })
+
+    const results = await template.sendBatch([
+      { topic: 't', value: 'a', partition: 0 },
+      { topic: 't', value: 'b', partition: 0 },
+      { topic: 't', value: 'c', partition: 1 },
+    ])
+
+    expect(results).toEqual([
+      { topic: 't', partition: 0, offset: 2n },
+      { topic: 't', partition: 1, offset: 0n },
+    ])
+  })
+
+  describe('with acks none', () => {
+    const acksNone = { acks: 0, idempotent: false, compression: 'none' } as const
+
+    it('sendMessage resolves undefined', async () => {
+      const broker = new FakeBroker()
+      const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients(), producer: acksNone }).runtime)
+
+      expect(await template.sendMessage({ topic: 't', value: 'x', partition: 0 })).toBe(undefined)
+    })
+
+    it('send resolves undefined and still writes the record', async () => {
+      const broker = new FakeBroker()
+      const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients(), producer: acksNone }).runtime)
+
+      expect(await template.send('t', 'x', { partition: 0 })).toBe(undefined)
+
+      const acknowledged = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+      expect(await acknowledged.send('t', 'y', { partition: 0 })).toEqual({ topic: 't', partition: 0, offset: 1n })
+    })
+
+    it('sendBatch resolves an empty array and still writes every record', async () => {
+      const broker = new FakeBroker()
+      const template = new KafkaTemplate(fakeRuntime({ clients: broker.clients(), producer: acksNone }).runtime)
+
+      expect(
+        await template.sendBatch([
+          { topic: 't', value: 'a', partition: 0 },
+          { topic: 't', value: 'b', partition: 0 },
+        ]),
+      ).toEqual([])
+
+      const acknowledged = new KafkaTemplate(fakeRuntime({ clients: broker.clients() }).runtime)
+      expect(await acknowledged.send('t', 'y', { partition: 0 })).toEqual({ topic: 't', partition: 0, offset: 2n })
+    })
   })
 
   it('closes the producer only when one was created', async () => {
@@ -500,6 +621,18 @@ describe('send channel', () => {
     expect(started[0]!.records.map(record => record.topic)).toEqual(['orders'])
     expect(ended).toEqual([started[0]])
     expect(ended[0]!.error).toBe(undefined)
+  })
+
+  it("resolves the producer's offsets to the caller and keeps them off the context", async ({ onTestFinished }) => {
+    const entry = { topic: 'orders', partition: 1, offset: 5n }
+    const { runtime } = fakeRuntime({ offsets: () => ({ offsets: [entry] }) })
+    const template = new KafkaTemplate(runtime)
+    const { ended } = observe(onTestFinished)
+
+    expect(await template.send('orders', 'v')).toEqual(entry)
+
+    expect(ended).toHaveLength(1)
+    expect((ended[0] as { result?: unknown }).result).toBe(undefined)
   })
 
   it('sends a header Buffer as it was when set, whatever the subscriber does to it afterwards', async ({

@@ -14,6 +14,7 @@ export type {
   KafkaOutboundMessage,
   KafkaProducerAcks,
   KafkaProducerConfig,
+  KafkaSendResult,
   KafkaSerializers,
   ProducerClient,
   TopicProvisioning,

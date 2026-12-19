@@ -295,9 +295,20 @@ export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & {
     >
   >
 
+/**
+ * Where a send wrote: a topic's partition, and the offset of the send's first record in it. `offset` is `-1n` when the
+ * broker assigned none.
+ */
+export interface KafkaSendResult {
+  topic: string
+  partition: number
+  offset: bigint
+}
+
 /** The producer surface the integration depends on (a narrow view of the platformatic `Producer`). */
 export interface ProducerClient {
-  send(options: { messages: KafkaOutboundMessage[]; acks?: number }): Promise<unknown>
+  /** Resolves one offset per partition written, that of the call's first record there; none when `acks` is `0`. */
+  send(options: { messages: KafkaOutboundMessage[]; acks?: number }): Promise<{ offsets?: KafkaSendResult[] }>
   close(force?: boolean): Promise<void>
 }
 
