@@ -974,6 +974,7 @@ export class Application<TConfig = unknown> {
       container: this.#container,
       config: this.configSnapshot,
       store: this.configStore,
+      name: this.#name,
     }
   }
 

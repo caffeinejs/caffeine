@@ -4,9 +4,15 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { RedisClient } from 'bun'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
-
-const EXTEND = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`
-const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`
+import {
+  ACQUIRE,
+  counterKey,
+  DEFAULT_PREFIX,
+  EXTEND,
+  lockKey,
+  RELEASE,
+  type RedisLockBackendOptions,
+} from '../redis/protocol.js'
 
 /**
  * A backend that locks on keys of one Redis or Valkey server, through Bun's own client.
@@ -20,13 +26,19 @@ const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call
  * `connect()`.
  *
  * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
- * hand that key to a second holder while the first still believes it holds it.
+ * hand that key to a second holder while the first still believes it holds it. The fencing counter is lost the
+ * same ways a key is: a failover to a replica that missed an increment, or a crash of a server that had not yet
+ * written it to disk, hands a number out again.
  */
 export class BunRedisLockBackend implements DistLockBackend {
   readonly #client: RedisClient
+  readonly #prefix: string
+  readonly #counter: string
 
-  constructor(client: RedisClient) {
+  constructor(client: RedisClient, options?: RedisLockBackendOptions) {
     this.#client = client
+    this.#prefix = options?.prefix ?? DEFAULT_PREFIX
+    this.#counter = counterKey(this.#prefix)
   }
 
   async tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined> {
@@ -34,29 +46,29 @@ export class BunRedisLockBackend implements DistLockBackend {
 
     // `PX` takes whole milliseconds.
     const px = Math.ceil(ttl)
-    const token = randomUUID()
+    const holderID = randomUUID()
     const start = Date.now()
-    const reply = await this.#client.set(key, token, 'PX', String(px), 'NX')
-    if (reply !== 'OK') {
+    const reply: unknown = await this.#client.eval(ACQUIRE, 2, lockKey(this.#prefix, key), this.#counter, holderID, px)
+    if (reply === 0) {
       return undefined
     }
 
     // The key was written at or after `start`, so this is the earliest the server can expire it.
-    return { key, token, expiresAt: start + px }
+    return { key, holderID, fencingToken: reply as number, expiresAt: start + px }
   }
 
   async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
     const px = Math.ceil(ttl)
     const start = Date.now()
-    const reply: unknown = await this.#client.eval(EXTEND, 1, lease.key, lease.token, px)
+    const reply: unknown = await this.#client.eval(EXTEND, 1, lockKey(this.#prefix, lease.key), lease.holderID, px)
     if (reply !== 1) {
       return undefined
     }
 
-    return { key: lease.key, token: lease.token, expiresAt: start + px }
+    return { key: lease.key, holderID: lease.holderID, fencingToken: lease.fencingToken, expiresAt: start + px }
   }
 
   async release(lease: LockLease): Promise<void> {
-    await this.#client.eval(RELEASE, 1, lease.key, lease.token)
+    await this.#client.eval(RELEASE, 1, lockKey(this.#prefix, lease.key), lease.holderID)
   }
 }

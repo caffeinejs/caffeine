@@ -624,6 +624,39 @@ describe('application name and profiles', () => {
     expect(app.name).toBe('petstore')
   })
 
+  it('hands a feature the application name as it configures', async () => {
+    const conf = newConfiguration(caffeineSchema)
+      .source(new InlineConfigSource({ caffeine: { name: 'petstore' } }))
+      .build().config
+    let handed: string | undefined
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }), config: conf }).install({
+      get [kFeatureName](): string {
+        return 'reader'
+      },
+      [kFeatureConfigure](kit: FeatureConfigureKit): void {
+        handed = kit.name
+      },
+    })
+    await app.bootstrap()
+
+    expect(handed).toBe('petstore')
+  })
+
+  it('hands a feature an empty application name when the configuration sets none', async () => {
+    let handed: string | undefined
+    const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install({
+      get [kFeatureName](): string {
+        return 'reader'
+      },
+      [kFeatureConfigure](kit: FeatureConfigureKit): void {
+        handed = kit.name
+      },
+    })
+    await app.bootstrap()
+
+    expect(handed).toBe('')
+  })
+
   it('applies CAFFEINE_PROFILES to the container', async () => {
     vi.stubEnv('CAFFEINE_PROFILES', 'eu')
 

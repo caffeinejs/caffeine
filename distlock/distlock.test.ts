@@ -4,9 +4,10 @@ import { MAX_TIMER_DELAY, Minute, Second, type Duration } from '@caffeinejs/std/
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend, LockLease } from './backend.js'
+import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import { CaffeineDistLock, DistLock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 import { DistributedLock } from './plugin.js'
 
 /** Records what reached the backend, so the caller's signal can be followed all the way down. */
@@ -74,8 +75,47 @@ describe('distributed lock', () => {
     const second = await lock.acquire('orders:rebuild', { wait: 2 * Second, retryDelay: 5 })
 
     expect(second.key).toBe('orders:rebuild')
-    expect(second.token).not.toBe(held.token)
+    expect(second.holderID).not.toBe(held.holderID)
   })
+
+  it('hands the holder the fencing token the backend granted', async () => {
+    const backend = new FaultyBackend()
+    const lock = await newLock(backend)
+    backend.forgedFencingToken = 731
+
+    const held = await lock.tryAcquire('k')
+
+    expect(held!.fencingToken).toBe(731)
+  })
+
+  it('gives each holder of a key a greater fencing token than the last', async () => {
+    const lock = await newLock()
+
+    const first = await lock.acquire('orders:rebuild')
+    await first.release()
+    const second = await lock.acquire('orders:rebuild')
+
+    expect(second.fencingToken).toBeGreaterThan(first.fencingToken)
+  })
+
+  it.each([0, -1, 1.5, Number.NaN, 2 ** 53, '7'])(
+    'refuses a key granted with the fencing token %s, and hands the key back',
+    async forged => {
+      const backend = new FaultyBackend()
+      const lock = await newLock(backend)
+      backend.forgedFencingToken = forged
+
+      const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrLockFencingToken)
+      expect((error as ErrLockFencingToken).code).toBe('ERR_LOCK_FENCING_TOKEN')
+      expect((error as ErrLockFencingToken).cause).toBeUndefined()
+
+      backend.forgedFencingToken = undefined
+
+      expect(await lock.tryAcquire('k')).toBeDefined()
+    },
+  )
 
   // Giving up has to be loud and has to say which key, or a caller cannot tell one stuck lock from another.
   it('throws ErrLockNotAcquired naming the key once the wait budget is spent', async () => {

@@ -31,7 +31,7 @@ export type AcquireMode = 'try' | 'wait' | 'once'
  */
 export type AcquireOutcome = 'acquired' | 'held' | 'timeout' | 'aborted' | 'error'
 
-/** How an extension ended. `lost` means the backend no longer holds the key under this lease's token. */
+/** How an extension ended. `lost` means the backend no longer holds the key under this lease's holder id. */
 export type ExtendOutcome = 'extended' | 'lost' | 'error'
 
 /** How a `once` call ended. `failed` is any rejection: the action threw, or the acquisition itself did. */
@@ -70,6 +70,8 @@ export interface AcquireContext extends LockEventBase, TracedFailure {
   readonly waited?: Duration
   /** Present when `outcome` is `acquired`. */
   readonly leaseID?: number
+  /** The lease's fencing token. It is unbounded, so fine on a span and never a metric attribute. */
+  readonly fencingToken?: number
   readonly expiresAt?: number
 }
 
@@ -117,10 +119,11 @@ export interface ContendedMessage extends LockEventBase {
 
 /**
  * A lease this process believed it held and no longer does. `taken`: the backend holds the key under another
- * token, or not at all. `error`: a renewal could not reach the backend.
+ * holder id, or not at all. `error`: a renewal could not reach the backend.
  */
 export interface LostMessage extends LockEventBase {
   readonly leaseID: number
+  readonly fencingToken: number
   readonly reason: 'taken' | 'error'
   readonly renewal: boolean
 }

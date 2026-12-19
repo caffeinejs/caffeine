@@ -140,6 +140,22 @@ describe('instrumentDistLock spans', () => {
     expect(release.attributes['distlock.lapsed']).toBe(false)
   })
 
+  it('records the fencing token on the acquire span and on no metric', async () => {
+    const otel = instrument()
+    const lock = await newLock()
+
+    const token = await lock.withLock('orders:1', held => held.fencingToken)
+
+    const acquire = otel.spans().find(span => span.name === 'distlock.acquire')!
+    expect(acquire.attributes['distlock.fencing_token']).toBe(token)
+
+    const attributes = await otel.allAttributes()
+    expect(attributes).not.toEqual([])
+    for (const point of attributes) {
+      expect(Object.keys(point)).not.toContain('distlock.fencing_token')
+    }
+  })
+
   it('nests the acquisition a once call made under the once span', async () => {
     const otel = instrument()
     const lock = await newLock()

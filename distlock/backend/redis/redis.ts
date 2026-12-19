@@ -4,15 +4,21 @@ import type { Duration } from '@caffeinejs/std/duration'
 import type { RedisClientType } from '@redis/client'
 
 import type { DistLockBackend, LockLease } from '../../backend.js'
+import {
+  ACQUIRE,
+  counterKey,
+  DEFAULT_PREFIX,
+  EXTEND,
+  lockKey,
+  RELEASE,
+  type RedisLockBackendOptions,
+} from './protocol.js'
 
 /**
  * The part of a node-redis client this backend calls. A client from `createClient()` satisfies it, imported from
  * `@redis/client` or from `redis`, which re-exports it.
  */
-export type RedisLockClient = Pick<RedisClientType, 'set' | 'eval'>
-
-const EXTEND = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end`
-const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end`
+export type RedisLockClient = Pick<RedisClientType, 'eval'>
 
 /**
  * A backend that locks on keys of one Redis or Valkey server.
@@ -21,13 +27,19 @@ const RELEASE = `if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call
  * it. Closing it is the application's job, after the lock service has been disposed.
  *
  * It is a single-instance lock. A server that fails over to a replica which had not yet received a key can
- * hand that key to a second holder while the first still believes it holds it.
+ * hand that key to a second holder while the first still believes it holds it. The fencing counter is lost the
+ * same ways a key is: a failover to a replica that missed an increment, or a crash of a server that had not yet
+ * written it to disk, hands a number out again.
  */
 export class RedisLockBackend implements DistLockBackend {
   readonly #client: RedisLockClient
+  readonly #prefix: string
+  readonly #counter: string
 
-  constructor(client: RedisLockClient) {
+  constructor(client: RedisLockClient, options?: RedisLockBackendOptions) {
     this.#client = client
+    this.#prefix = options?.prefix ?? DEFAULT_PREFIX
+    this.#counter = counterKey(this.#prefix)
   }
 
   async tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined> {
@@ -35,32 +47,35 @@ export class RedisLockBackend implements DistLockBackend {
 
     // `PX` takes whole milliseconds.
     const px = Math.ceil(ttl)
-    const token = randomUUID()
+    const holderID = randomUUID()
     const start = Date.now()
-    const reply = await this.#client.set(key, token, {
-      expiration: { type: 'PX', value: px },
-      condition: 'NX',
+    const reply = await this.#client.eval(ACQUIRE, {
+      keys: [lockKey(this.#prefix, key), this.#counter],
+      arguments: [holderID, String(px)],
     })
-    if (reply !== 'OK') {
+    if (reply === 0) {
       return undefined
     }
 
     // The key was written at or after `start`, so this is the earliest the server can expire it.
-    return { key, token, expiresAt: start + px }
+    return { key, holderID, fencingToken: reply as number, expiresAt: start + px }
   }
 
   async extend(lease: LockLease, ttl: Duration): Promise<LockLease | undefined> {
     const px = Math.ceil(ttl)
     const start = Date.now()
-    const reply = await this.#client.eval(EXTEND, { keys: [lease.key], arguments: [lease.token, String(px)] })
+    const reply = await this.#client.eval(EXTEND, {
+      keys: [lockKey(this.#prefix, lease.key)],
+      arguments: [lease.holderID, String(px)],
+    })
     if (reply !== 1) {
       return undefined
     }
 
-    return { key: lease.key, token: lease.token, expiresAt: start + px }
+    return { key: lease.key, holderID: lease.holderID, fencingToken: lease.fencingToken, expiresAt: start + px }
   }
 
   async release(lease: LockLease): Promise<void> {
-    await this.#client.eval(RELEASE, { keys: [lease.key], arguments: [lease.token] })
+    await this.#client.eval(RELEASE, { keys: [lockKey(this.#prefix, lease.key)], arguments: [lease.holderID] })
   }
 }

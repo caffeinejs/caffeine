@@ -5,8 +5,8 @@ import { errMessage } from '@caffeinejs/std/err'
 export class ErrDistLock extends Error {
   readonly code: string
 
-  constructor(message: string, code: string) {
-    super(message)
+  constructor(message: string, code: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'ErrDistLock'
     this.code = code
   }
@@ -34,5 +34,28 @@ export class ErrLockNotAcquired extends ErrDistLock {
       'ERR_LOCK_NOT_ACQUIRED',
     )
     this.name = 'ErrLockNotAcquired'
+  }
+}
+
+/**
+ * Thrown when a backend grants a key with a fencing token that is not a positive safe integer. The service tries to
+ * hand the key back first; when that fails, its error is the `cause`.
+ */
+export class ErrLockFencingToken extends ErrDistLock {
+  constructor(key: string, fencingToken: unknown, options?: ErrorOptions) {
+    super(
+      errMessage(
+        `Cannot acquire lock "${key}": the backend granted it with a fencing token of type "${typeof fencingToken}" that is not a positive safe integer`,
+      )
+        .solutions(
+          'Return a whole number of at least 1 as fencingToken from tryAcquire of the backend, greater on each acquisition of a key',
+          'Convert a counter that a database driver returns as text or as a bigint with Number()',
+        )
+        .reference('@caffeinejs/distlock', ErrLockFencingToken)
+        .build(),
+      'ERR_LOCK_FENCING_TOKEN',
+      options,
+    )
+    this.name = 'ErrLockFencingToken'
   }
 }

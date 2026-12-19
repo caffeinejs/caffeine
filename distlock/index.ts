@@ -8,6 +8,6 @@ export {
   type OnceOptions,
   type OnceResult,
 } from './distlock.js'
-export { ErrDistLock, ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+export { ErrDistLock, ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 export { DEFAULT_DIST_LOCK_OPTIONS, type DistLockConfig, type DistLockOptions } from './options.js'
 export { DistributedLock, type DistLockConfigurer } from './plugin.js'
