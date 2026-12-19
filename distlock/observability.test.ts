@@ -10,7 +10,7 @@ import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
   DIST_LOCK_CHANNELS,
@@ -294,24 +294,6 @@ describe('distlock diagnostics channels', () => {
     expect(messages<LostMessage>(published, 'lost')[0]).toMatchObject({ leaseID: held.leaseID, reason: 'error' })
     expect(held.lost).toBe(true)
     expect(log.at('warn').map(r => r.msg)).toEqual(['lock backend failed'])
-  })
-
-  it('logs a failed hand-back of a refused key and keeps it as the cause of the refusal', async () => {
-    const backend = new FaultyBackend()
-    const { lock, log } = await newApp(backend)
-    backend.forgedFencingToken = 0
-    backend.failRelease = true
-
-    const error = await lock.tryAcquire('k').catch((e: unknown) => e)
-
-    expect(error).toBeInstanceOf(ErrLockFencingToken)
-    const warnings = log.at('warn')
-    expect(warnings.map(r => [r.msg, r.fields.operation])).toEqual([
-      ['lock backend failed', 'release'],
-      ['lock backend failed', 'acquire'],
-    ])
-    expect((error as ErrLockFencingToken).cause).toBe(warnings[0]!.fields.err)
-    expect(warnings[1]!.fields.err).toBe(error)
   })
 
   // `once` leaves the key standing on success, so a release event there would describe something that did not

@@ -8,6 +8,8 @@ import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import { CaffeineDistLock, DistLock } from './distlock.js'
 import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
+import { RecordingLogger } from './log.testkit.js'
+import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 
 /** Records what reached the backend, so the caller's signal can be followed all the way down. */
@@ -116,6 +118,23 @@ describe('distributed lock', () => {
       expect(await lock.tryAcquire('k')).toBeDefined()
     },
   )
+
+  it('logs a failed hand-back of a refused key and keeps its error as the cause of the refusal', async () => {
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const lock = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.forgedFencingToken = 0
+    backend.failRelease = true
+
+    const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrLockFencingToken)
+    const warnings = log.at('warn')
+    expect(warnings.map(r => r.fields.operation)).toEqual(['release', 'acquire'])
+    expect((error as ErrLockFencingToken).cause).toBeInstanceOf(Error)
+    expect((error as ErrLockFencingToken).cause).toBe(warnings[0]!.fields.err)
+    expect(warnings[1]!.fields.err).toBe(error)
+  })
 
   // Giving up has to be loud and has to say which key, or a caller cannot tell one stuck lock from another.
   it('throws ErrLockNotAcquired naming the key once the wait budget is spent', async () => {
