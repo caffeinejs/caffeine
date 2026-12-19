@@ -16,7 +16,7 @@ import {
   type HTTPCachePutOptions,
   type HTTPCacheStore,
 } from '../index.js'
-import { WatchedStore, counter, gate, turn } from './_latch.js'
+import { WatchedStore, counter, gate, turn } from '../latch.testkit.js'
 
 class Recording {
   readonly hits: CacheHitEvent[] = []

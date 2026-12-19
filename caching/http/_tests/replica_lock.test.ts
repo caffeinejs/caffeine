@@ -20,8 +20,8 @@ import {
   type HTTPCachePutOptions,
   type HTTPCachingOptions,
 } from '../index.js'
+import { WatchedStore, counter, gate, turn, whenAborted } from '../latch.testkit.js'
 import { lockKey } from '../lock.js'
-import { WatchedStore, counter, gate, turn, whenAborted } from './_latch.js'
 
 class Recorder {
   readonly hits: CacheHitEvent[] = []
@@ -52,6 +52,8 @@ class SharedLock implements HTTPCacheLock {
   keepOnRelease = false
   /** Refusals wait for `refuseNow()`, as from a lock server slow to answer. */
   deferRefusals = false
+  /** Attempts wait for this before the key is looked at, as from a lock server slow to answer. */
+  arrival: Promise<void> | undefined
   readonly #held = new Set<string>()
   readonly #waiting: (() => void)[] = []
 
@@ -69,6 +71,11 @@ class SharedLock implements HTTPCacheLock {
       return new Promise<undefined>(resolve => this.#waiting.push(() => resolve(undefined)))
     }
 
+    const arrival = this.arrival
+    return arrival === undefined ? this.#answer(key) : arrival.then(() => this.#answer(key))
+  }
+
+  #answer(key: string) {
     if (this.#held.has(key)) {
       this.refusals.tick()
       if (this.deferRefusals) {
@@ -239,7 +246,7 @@ describe('a lock across replicas', () => {
     const bLeader = b.app.request('/data')
     await lock.refusals.reached(1)
     const bFollowers = [b.app.request('/data'), b.app.request('/data')]
-    await store.reads.reached(6)
+    await store.reads.reached(7)
     await turn()
 
     g.open()
@@ -362,6 +369,65 @@ describe('a lock across replicas', () => {
     expect((a.rec.errors[0].error as ErrCacheStoreTimeout).code).toBe('ERR_CACHE_STORE_TIMEOUT')
   })
 
+  it('gives back a lease the lock granted after the cache gave up on the attempt', async () => {
+    const lock = new SharedLock()
+    let arrive!: () => void
+    lock.arrival = new Promise<void>(resolve => (arrive = resolve))
+    const a = await replica({
+      store: new LoggedStore([]),
+      lock,
+      handler: () => ({ ok: true }),
+      storeTimeout: 1 * Second,
+    })
+    fakeClock()
+
+    const request = a.app.request('/data')
+    await lock.attempts.reached(1)
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const response = await request
+
+    expect(lock.releases.count).toBe(0)
+    arrive()
+    await turn()
+
+    expect(response.status).toBe(200)
+    expect(lock.releases.count).toBe(1)
+    expect(a.rec.errors).toHaveLength(1)
+    expect(a.rec.errors[0].operation).toBe('lock')
+  })
+
+  it('reports the release of a late lease that does not settle within storeTimeout', async () => {
+    const lock = new SharedLock()
+    lock.releaseFailure = { error: new Error('never'), sync: false }
+    let arrive!: () => void
+    lock.arrival = new Promise<void>(resolve => (arrive = resolve))
+    const a = await replica({
+      store: new LoggedStore([]),
+      lock,
+      handler: () => ({ ok: true }),
+      storeTimeout: 1 * Second,
+    })
+    fakeClock()
+
+    const request = a.app.request('/data')
+    await lock.attempts.reached(1)
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    await request
+    arrive()
+    await lock.releases.reached(1)
+
+    // The attempt given up on, and nothing yet of the release: it has its own storeTimeout to run.
+    await vi.advanceTimersByTimeAsync(1 * Second - 1 * Millisecond)
+    expect(a.rec.errors).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(1 * Millisecond)
+    await turn()
+
+    expect(a.rec.errors).toHaveLength(2)
+    expect(a.rec.errors[1].operation).toBe('lock')
+    expect(a.rec.errors[1].error).toBeInstanceOf(ErrCacheStoreTimeout)
+  })
+
   it('reports a release that fails once it settles, after the response', async () => {
     const lock = new SharedLock()
     const err = new Error('release failed')
@@ -426,7 +492,7 @@ describe('a lock across replicas', () => {
     const bLeader = b.app.request('/data')
     await lock.refusals.reached(1)
     const bFollowers = [b.app.request('/data'), b.app.request('/data')]
-    await store.reads.reached(5)
+    await store.reads.reached(6)
     await turn()
 
     await vi.advanceTimersByTimeAsync(1 * Second)
@@ -466,7 +532,7 @@ describe('a lock across replicas', () => {
     const socket = await rawGet(b.port)
     await lock.refusals.reached(1)
     const follower = b.app.request('/data')
-    await store.reads.reached(4)
+    await store.reads.reached(5)
     await turn()
 
     socket.destroy()
@@ -518,6 +584,39 @@ describe('a lock across replicas', () => {
     expect(b.rec.hits.map(hit => hit.coalesced)).toEqual([true])
     expect(calls).toBe(1)
     expect(lock.attempts.count - lock.refusals.count).toBe(1)
+  })
+
+  it('serves a replica the entry the holder wrote between its miss and its first attempt', async () => {
+    const lock = new SharedLock()
+    const store = new LoggedStore([])
+    const g = newGate()
+    let calls = 0
+    const handler = async () => {
+      calls++
+      await g.hold()
+      return { n: calls }
+    }
+    const a = await replica({ store, lock, handler })
+    const b = await replica({ store, lock, handler })
+
+    const aRequest = a.app.request('/data')
+    await g.seen
+    let arrive!: () => void
+    lock.arrival = new Promise<void>(resolve => (arrive = resolve))
+    const bRequest = b.app.request('/data')
+    await lock.attempts.reached(2)
+
+    g.open()
+    await aRequest
+    await lock.releases.reached(1)
+    arrive()
+    const bResponse = await bRequest
+
+    expect(calls).toBe(1)
+    expect(bResponse.headers.get('x-cache')).toBe('HIT')
+    expect(await bResponse.json()).toEqual({ n: 1 })
+    expect(b.rec.misses).toEqual([])
+    expect(lock.releases.count).toBe(2)
   })
 
   it('makes no store call after the wait ended, when the lock refuses late', async () => {
@@ -631,6 +730,45 @@ describe('a lock across replicas', () => {
 
     lock.refuseNow()
     expect((await leader).status).toBe(200)
+  })
+
+  // A handler timeout answers the request and its handler never runs, so no store hook is left to give the lease back.
+  it('gives back a lease granted after a handler timeout answered, when the cache has no storeTimeout', async () => {
+    const lock = new SharedLock()
+    let arrive!: () => void
+    lock.arrival = new Promise<void>(resolve => (arrive = resolve))
+    const router = new Router('')
+    router
+      .get('/data')
+      .config({ cache: { ttl: 60 * Second } })
+      .handler(() => ({ ok: true }))
+    const app = createWebApplication({ adapter: node(), container: new CaffeineIoC({ decorators: false }) })
+    app.server(() => ({ handlerTimeout: 1 * Second }))
+    app
+      .use(
+        cachePlugin({
+          store: new LoggedStore([]),
+          etagGenerator: undefined,
+          statusHeader: 'X-Cache',
+          flights: new Map(),
+          lockTimeout: 10 * Second,
+          lock,
+        }),
+      )
+      .mount(router)
+    closers.push(() => app.close())
+    await app.bootstrap()
+    fakeClock()
+
+    const request = app.request('/data')
+    await lock.attempts.reached(1)
+    await vi.advanceTimersByTimeAsync(1 * Second)
+    const response = await request
+    arrive()
+    await turn()
+
+    expect(response.status).toBe(503)
+    expect(lock.releases.count).toBe(1)
   })
 
   it('reports a release that does not settle within storeTimeout', async () => {

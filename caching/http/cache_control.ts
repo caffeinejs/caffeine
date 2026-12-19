@@ -28,7 +28,7 @@ import {
 } from './_util.js'
 import { Flight, type FlightOutcome, type FlightTable } from './flight.js'
 import { lockKey, pauseFor, releaseLock, tryLock, type HTTPCacheLease, type HTTPCacheLock } from './lock.js'
-import type { CacheBypassReason, CacheMissReason, CacheObserver } from './observer.js'
+import type { CacheBypassReason, CacheMissReason, CacheObserver, CacheRoute } from './observer.js'
 import type { HTTPCacheEntry, HTTPCacheRead, HTTPCacheStore, HTTPCacheTagVersions } from './store.js'
 import { withStoreSignal } from './store_signal.js'
 
@@ -291,12 +291,13 @@ interface CacheRequestState {
  * runs. A follower whose own request ends first stops waiting.
  *
  * With `lock`, the first miss on each replica also tries the lock, under `http-cache:` and a hash of the store key, for
- * `lockTimeout`. A replica refused reads the store between attempts and is served the entry once it lands; it runs the
- * handler once the lock frees with nothing stored, or after waiting `lockTimeout`, and its own waiting requests wait on
- * that run. The holder releases once its write settled. A request `staleWhileRevalidate` lets be answered stale never
- * tries the lock. A lock that rejects, or does not answer within `storeTimeout`, is reported to `observer.onError` as
- * `lock`, and the request runs the handler without it. A leader whose request ends while it waits stops waiting: the
- * handler the server still runs for it answers its followers. This relies on a store that returns the latest write it
+ * `lockTimeout`. The replica that gets it reads the store once more, and runs the handler when the entry is still not
+ * there. A replica refused reads the store between attempts and is served the entry once it lands; it runs the handler
+ * once the lock frees with nothing stored, or after waiting `lockTimeout`, and its own waiting requests wait on that
+ * run. The holder releases once its write settled. A request `staleWhileRevalidate` lets be answered stale never tries
+ * the lock. A lock that rejects, or does not answer within `storeTimeout`, is reported to `observer.onError` as `lock`,
+ * and the request runs the handler without it. A leader whose request ends while it waits stops waiting: the handler
+ * the server still runs for it answers its followers. This relies on a store that returns the latest write it
  * acknowledged.
  *
  * A conditional request is answered `304` in two shapes. From the store, the `304` carries only what guides a
@@ -681,7 +682,6 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   ): Promise<boolean> {
     const state = stateOf(ctx)
     const lockID = lockKey(key)
-    let waited = false
 
     // The end of the wait, on a timer rather than the clock, so a clock step does not move it. From then on the
     // followers wait on this request's run, even when a lock or store call it is in never answers; a pause ends.
@@ -709,24 +709,24 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
     for (;;) {
       const attempt = await acquire(ctx, lockID)
-      if (attempt !== undefined && attempt !== 'failed') {
-        state.lease = attempt
-      }
+      const granted = attempt !== undefined && attempt !== 'failed' ? attempt : undefined
 
+      // A lease that reaches a request already over is given back at once: a handler timeout's answer leaves no store
+      // hook to do it.
       if (ctx.signal.aborted) {
+        if (granted !== undefined) {
+          releaseLock(granted, storeTimeout).catch(releaseFailed(routeOf(ctx)))
+        }
         return over()
       }
 
-      if (attempt === 'failed' || (attempt !== undefined && !waited)) {
-        return run()
+      if (granted !== undefined) {
+        state.lease = granted
       }
 
-      if (attempt === undefined) {
-        // Refused past the deadline: no further call.
-        if (expired.aborted) {
-          return run()
-        }
-        waited = true
+      // Failed, or refused past the deadline: no further call.
+      if (attempt === 'failed' || (attempt === undefined && expired.aborted)) {
+        return run()
       }
 
       const found = await readStore(ctx, key)
@@ -755,7 +755,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
   // 'failed' when the lock rejected or did not answer: reported, and the request goes on without it.
   async function acquire(ctx: IContext, id: string): Promise<HTTPCacheLease | undefined | 'failed'> {
     try {
-      return await tryLock(lock!, id, lockTimeout!, ctx.signal, storeTimeout)
+      return await tryLock(lock!, id, lockTimeout!, ctx.signal, storeTimeout, releaseFailed(routeOf(ctx)))
     } catch (error) {
       if (!ctx.signal.aborted) {
         observer?.onError?.({ route: routeOf(ctx), operation: 'lock', error })
@@ -771,10 +771,14 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     const lease = state?.lease
     if (lease !== undefined) {
       state!.lease = undefined
-      releaseLock(lease, storeTimeout).catch((error: unknown) => {
-        observer?.onError?.({ route: routeOf(ctx), operation: 'lock', error })
-      })
+      releaseLock(lease, storeTimeout).catch(releaseFailed(routeOf(ctx)))
     }
+  }
+
+  // A release that failed: told when it settles, which may be after the response. It is given the route, never the
+  // request: a lock call that stays pending would keep the request alive with it.
+  function releaseFailed(route: CacheRoute): (error: unknown) => void {
+    return error => observer?.onError?.({ route, operation: 'lock', error })
   }
 
   async function follow(ctx: IContext, key: string, directives: RequestCacheControl, flight: Flight): Promise<void> {

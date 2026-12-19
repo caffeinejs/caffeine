@@ -1,4 +1,4 @@
-import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
+import { MemoryHTTPCacheStore } from '../store/memory/index.js'
 import type {
   HTTPCacheCallOptions,
   HTTPCacheEntry,
@@ -6,7 +6,7 @@ import type {
   HTTPCachePutOptions,
   HTTPCacheRead,
   HTTPCacheStore,
-} from '../index.js'
+} from './index.js'
 
 /** A handler that waits to be let go, so requests pile up behind it on purpose. */
 export function gate() {

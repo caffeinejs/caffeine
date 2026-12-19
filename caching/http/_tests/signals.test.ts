@@ -20,7 +20,7 @@ import {
   type HTTPCacheRead,
   type HTTPCacheStore,
 } from '../index.js'
-import { WatchedStore, turn, whenAborted } from './_latch.js'
+import { WatchedStore, turn, whenAborted } from '../latch.testkit.js'
 
 /** Keeps every call with the signal it was handed. `hang` makes a call settle only through that signal. */
 class RecordingStore implements HTTPCacheStore {

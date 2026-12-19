@@ -346,11 +346,11 @@ createWebApplication({ adapter: node() })
   .use(HTTPCaching(b => b.store(store).lock(DistLock)))
 ```
 
-The first miss on each replica tries the lock, for `lockTimeout`. The replica that gets it runs the handler, and
-releases the lock once its write settled. A replica refused reads the store between attempts, about every 50 ms, and
-is served the entry once it lands. It runs the handler itself when the lock frees with nothing stored, or after waiting
-`lockTimeout`. The requests behind it on its own replica wait on it as they always do, so they may wait up to about two
-`lockTimeout`s: the wait for the lock, then the run.
+The first miss on each replica tries the lock, for `lockTimeout`. The replica that gets it reads the store once more,
+runs the handler when the entry is still not there, and releases the lock once its write settled. A replica refused
+reads the store between attempts, about every 50 ms, and is served the entry once it lands. It runs the handler itself
+when the lock frees with nothing stored, or after waiting `lockTimeout`. The requests behind it on its own replica wait
+on it as they always do, so they may wait up to about two `lockTimeout`s: the wait for the lock, then the run.
 
 The lock key is `http-cache:` and a SHA-256 of the store key: the lock server, its logs and its traces get the digest,
 never the URL or a `Vary` header value, though one who can guess a key can recognize its digest. Lock keys carry no application name, so replicas of one application share them, and
@@ -369,7 +369,6 @@ HTTPCaching(b => b.store(store).lock(cacheLock))
 
 Only the runs that overlap are joined. Each of these runs the handler once more:
 
-- a replica whose first request read a miss just before the holder wrote;
 - each waiting replica, when the holder dies or runs past `lockTimeout`;
 - a waiting request whose client left or whose handler timeout answered it: the server still runs its handler;
 - the requests behind a replica's own run that stored nothing, or ran past `lockTimeout`, each, as without a lock.
