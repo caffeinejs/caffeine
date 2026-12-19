@@ -46,11 +46,10 @@ answering to its key, or the primary among several; for `allOf`, `ordered` and
 `$i.object` fields are followed. Bindings sharing a name or a label are joined by
 dashed group edges.
 
-Dependencies the container wires outside injections have no edge: `aliasOf`,
-`$i.config`, the configuration class behind a `@Provides` method, and aspects. A
-key replaced with `rebind` while other bindings still name or extend it shows
-those bindings as candidates too, though the container injects only the
-replacement.
+Dependencies the container wires outside injections have no edge: `$i.config`,
+the configuration class behind a `@Provides` method, and aspects. A key
+replaced with `rebind` while other bindings still name or extend it shows those
+bindings as candidates too, though the container injects only the replacement.
 
 ```ts
 const graph = buildBindingGraph(container)

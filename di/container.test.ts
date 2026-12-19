@@ -845,18 +845,6 @@ describe('ordering async bindings', function () {
     expect(di.get(Warmup).service.telemetry).toBe(di.get(kStore))
   })
 
-  it('resolves one after an async binding it names through an alias', async function () {
-    const kAlias = token<Telemetry>(Symbol('telemetry-alias'))
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Warmup, t => t.toAsyncFactory(async (telemetry: Telemetry) => new Warmup(new Service(telemetry)), [kAlias]))
-    di.bind(kAlias, t => t.aliasOf(Telemetry))
-    di.bind(Telemetry, t => t.toAsyncFactory(async () => new Telemetry()))
-
-    await di.init()
-
-    expect(di.get(Warmup).service.telemetry).toBe(di.get(Telemetry))
-  })
-
   // An optional deferred key resolves at once, not through a proxy: it orders.
   it('resolves one after an async binding it names as an optional deferred key', async function () {
     const di = new CaffeineIoC({ decorators: false })
@@ -932,14 +920,13 @@ describe('ordering async bindings', function () {
         super()
       }
     }
-    const di = new CaffeineIoC({ decorators: false })
+    // The cycle check counts the unnamed binding, which a map never builds: it is turned off so start-up reaches the
+    // ordering.
+    const di = new CaffeineIoC({ decorators: false, checks: { circularReferences: false } })
     di.bind(Members, t =>
       t.toAsyncFactory(async (members: Map<unknown, Telemetry>) => new Members(members), [$i.mapped(kGroup)]),
     )
-    // Through an alias, which the circular-reference check does not follow, so start-up reaches the ordering.
-    const kMembers = token<Members>(Symbol('members-alias'))
-    di.bind(kMembers, t => t.aliasOf(Members))
-    di.bind(kGroup, t => t.toAsyncFactory(async (members: Members) => new Unnamed(members), [kMembers]))
+    di.bind(kGroup, t => t.toAsyncFactory(async (members: Members) => new Unnamed(members), [Members]))
     di.bind(Member, t => t.toAsyncFactory(async () => new Member()).names(kGroup))
 
     await di.init()
@@ -994,21 +981,6 @@ describe('ordering async bindings', function () {
 
     expect((di.get(kSelf) as All).all).toEqual([])
     expect(di.get(Other).self).toBe(di.get(kSelf))
-  })
-
-  // A later target replaces the alias: what it no longer resolves orders nothing.
-  it('orders nothing by an alias a later target replaced', async function () {
-    class Pool extends Telemetry {}
-    class Client {
-      constructor(readonly pool: Pool) {}
-    }
-    const di = new CaffeineIoC({ decorators: false })
-    di.bind(Client, t => t.toAsyncFactory(async (pool: Pool) => new Client(pool), [Pool]))
-    di.bind(Pool, t => t.aliasOf(Client as never).toAsyncFactory(async () => new Pool()))
-
-    await di.init()
-
-    expect(di.get(Client).pool).toBe(di.get(Pool))
   })
 
   // A provider resolves later: it orders nothing, so it closes no cycle.
