@@ -862,8 +862,8 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
         const checkoutNext = await startApp(context, 'kafka-sr-checkout', `caffeine-e2e-sr-checkout-next-${RUN}`, k =>
           k.schemaRegistry(newRegistry()),
         )
-        const sends = (application: typeof checkout, orders: Order[], schemaID: number): Promise<void> =>
-          application.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(
+        const sends = async (application: typeof checkout, orders: Order[], schemaID: number): Promise<void> => {
+          await application.container.get<KafkaTemplate>(KafkaTemplate).sendBatch(
             orders.map((order): KafkaOutboundMessage => ({
               topic: ORDERS_PIPELINE,
               key: order.id,
@@ -871,6 +871,7 @@ describe.skipIf(!up || !registryUp)('kafka schema registry', () => {
               metadata: { schemas: { value: schemaID } },
             })),
           )
+        }
 
         // 1. Release v1: six orders from checkout, three from a Java service, then the two that fail.
         const idV1 = await registerSchema(`${ORDERS_PIPELINE}-value`, PIPELINE_V1)

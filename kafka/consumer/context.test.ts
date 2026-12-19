@@ -76,14 +76,22 @@ describe('KafkaContext', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 
-  it('send() proxies the instance template', async () => {
-    const send = vi.fn().mockResolvedValue(undefined)
+  it('send() proxies the instance template and resolves its result', async () => {
+    const entry = { topic: 'other', partition: 0, offset: 3n }
+    const send = vi.fn().mockResolvedValue(entry)
     const template = { send } as unknown as KafkaTemplate
     const ctx = makeContext(fakeMessage(), template)
 
-    await ctx.send('other', { hi: 1 }, { key: 'kk' })
+    expect(await ctx.send('other', { hi: 1 }, { key: 'kk' })).toBe(entry)
 
     expect(send).toHaveBeenCalledWith('other', { hi: 1 }, { key: 'kk' })
+  })
+
+  it('send() resolves undefined when the template does, as under acks none', async () => {
+    const template = { send: vi.fn().mockResolvedValue(undefined) } as unknown as KafkaTemplate
+    const ctx = makeContext(fakeMessage(), template)
+
+    expect(await ctx.send('other', { hi: 1 })).toBe(undefined)
   })
 
   it('names the topic a retry-topic record came from, and its own topic for any other', () => {

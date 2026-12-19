@@ -91,7 +91,7 @@ class FakeBroker {
               }
             }
           }
-          return Promise.resolve()
+          return Promise.resolve({})
         },
         close: () => Promise.resolve(),
       }),
