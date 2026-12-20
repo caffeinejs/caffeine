@@ -3,7 +3,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import sjson from 'secure-json-parse'
 
 import { ErrCaffeineWebApplication } from '../error/common.js'
-import { ErrHTTP, ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
+import { ErrHTTP, ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
 import { parseQuery } from './query.js'
 
 /** The methods whose request body is read: never a GET, HEAD or TRACE body. */
@@ -14,12 +14,6 @@ export const DEFAULT_BODY_LIMIT: ByteSize = 1 * MiB
 
 /** The media types a route parses a body of. */
 export type ParsedMediaType = 'application/json' | 'text/plain' | 'application/x-www-form-urlencoded'
-
-const PARSED: ReadonlySet<string> = new Set<ParsedMediaType>([
-  'application/json',
-  'text/plain',
-  'application/x-www-form-urlencoded',
-])
 
 type ReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
 
@@ -82,19 +76,6 @@ export class ErrRequestBodyDiscarded extends ErrCaffeineWebApplication {
 /** Whether `value` is a body limit: a whole number of bytes above 0. */
 export function isBodyLimit(value: unknown): value is ByteSize {
   return Number.isSafeInteger(value) && (value as number) > 0
-}
-
-/**
- * The media type a body whose `Content-Type` has `essence`, as `mediaTypeEssence` reads it, is parsed as.
- *
- * @throws ErrHTTPUnsupportedMediaType for an essence that is not a media type, or one no parser reads.
- */
-export function parsedMediaType(essence: string): ParsedMediaType {
-  if (!PARSED.has(essence)) {
-    throw new ErrHTTPUnsupportedMediaType(`Unsupported media type "${essence}"`)
-  }
-
-  return essence as ParsedMediaType
 }
 
 /**

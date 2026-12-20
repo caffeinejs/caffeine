@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createWebApplication } from '../application.js'
-import { Controller, Get, type HTTPPlugin, Use, type WebApplication } from '../index.js'
+import { Args, Controller, Get, $p, Post, type HTTPPlugin, Use, type WebApplication } from '../index.js'
 import { adapter } from '../platform/adapter.testkit.js'
 
 /**
@@ -45,7 +45,30 @@ class PlainController {
   }
 }
 
-void [StampedController, PlainController]
+const xml: HTTPPlugin = ({ server }) => {
+  server.bodyParser('application/xml', () => 'xml')
+}
+
+@Use(xml)
+@Controller('/parsed')
+class ParsedController {
+  @Post('/')
+  @Args([$p.body()])
+  post(body: unknown) {
+    return { body: body ?? null }
+  }
+}
+
+@Controller('/unparsed')
+class UnparsedController {
+  @Post('/')
+  @Args([$p.body()])
+  post(body: unknown) {
+    return { body: body ?? null }
+  }
+}
+
+void [StampedController, PlainController, ParsedController, UnparsedController]
 
 describe('HTTPPlugin on a controller', () => {
   let app: WebApplication | undefined
@@ -67,5 +90,16 @@ describe('HTTPPlugin on a controller', () => {
     expect((await app.request('/ctl/other')).headers.get('x-all')).toBe('yes')
 
     expect((await app.request('/plain')).headers.get('x-all')).toBeNull()
+  })
+
+  it("keeps a parser a controller's @Use plugin adds to that controller's routes", async () => {
+    app = createWebApplication({ adapter: adapter() })
+    await app.bootstrap()
+    const init = { method: 'POST', body: new TextEncoder().encode('x'), headers: { 'content-type': 'application/xml' } }
+
+    const parsed = await app.request('/parsed', init)
+    expect({ status: parsed.status, body: await parsed.json() }).toEqual({ status: 200, body: { body: 'xml' } })
+
+    expect((await app.request('/unparsed', init)).status).toBe(415)
   })
 })

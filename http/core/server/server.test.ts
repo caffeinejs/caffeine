@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
+import type { HTTPPlugin } from '../../plugin.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -3041,6 +3042,110 @@ describe('onAfterHandler', () => {
 
     expect(res.status).toBe(503)
     expect(cancel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('body parsers by scope', () => {
+  const xml: HTTPPlugin = ({ server }) => {
+    server.bodyParser('application/xml', () => 'xml')
+  }
+  const inside = () => new Router('/in').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+  const outside = () => new Router('/out').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+  function send(served: FetchApp, path: string, type: string) {
+    return fetchOn(served, path, {
+      method: 'POST',
+      body: new TextEncoder().encode('x'),
+      headers: { 'content-type': type },
+    })
+  }
+
+  async function expectAnswer(res: Response, body: unknown): Promise<void> {
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ body })
+  }
+
+  it('covers every route with a parser a plugin adds on the application', async () => {
+    const served = await serve(inside(), a => a.mount(outside()).use(xml))
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'xml')
+  })
+
+  it("keeps a parser a router's plugin adds to that router's routes", async () => {
+    const served = await serve(inside().use(xml), a => a.mount(outside()))
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+    expect((await send(served, '/out', 'application/xml')).status).toBe(415)
+  })
+
+  it("starts a scope from its parent's parsers", async () => {
+    const served = await serve(inside().use(xml), a => a.mount(outside()).bodyParser('application/yaml', () => 'yaml'))
+
+    await expectAnswer(await send(served, '/in', 'application/yaml'), 'yaml')
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+  })
+
+  it("keeps a scope's removal inside it", async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.removeBodyParser('text/plain')
+      }),
+      a => a.mount(outside()),
+    )
+
+    expect((await send(served, '/in', 'text/plain')).status).toBe(415)
+    await expectAnswer(await send(served, '/out', 'text/plain'), 'x')
+  })
+
+  it("keeps its parent's RegExps and strings with parameters in a scope that adds its own", async () => {
+    const served = await serve(inside().use(xml), a =>
+      a
+        .mount(outside())
+        .bodyParser(/^text\/x-/, () => 're')
+        .bodyParser('a/b; x=1', () => 'param'),
+    )
+
+    await expectAnswer(await send(served, '/in', 'text/x-y'), 're')
+    await expectAnswer(await send(served, '/in', 'a/b; x=1'), 'param')
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+  })
+
+  it("reads a router's parsers from the routers it is nested in", async () => {
+    const deep = new Router('/deep').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+    const served = await serve(inside().use(xml).mount(deep), a => a.mount(outside()))
+
+    await expectAnswer(await send(served, '/in/deep', 'application/xml'), 'xml')
+  })
+
+  it('refuses in a scope a type the scope above added', async () => {
+    await expect(serve(inside().use(xml), a => a.mount(outside()).use(xml))).rejects.toMatchObject({
+      code: 'ERR_CONFIGURATION',
+    })
+  })
+
+  it('lets a scope replace "*"', async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.bodyParser('*', () => 'inner')
+      }),
+      a => a.mount(outside()).bodyParser('*', () => 'outer'),
+    )
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'inner')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'outer')
+  })
+
+  it('lets a scope add again a type it removed', async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.removeBodyParser('application/xml').bodyParser('application/xml', () => 'inner')
+      }),
+      a => a.mount(outside()).use(xml),
+    )
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'inner')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'xml')
   })
 })
 

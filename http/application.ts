@@ -23,7 +23,15 @@ import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import { FluentRouteSource } from './core/routing/programmatic/source.js'
 import type { RoutesOf } from './core/routing/programmatic/types.js'
 import type { IRouteGroup } from './core/routing/route.js'
+import type { BodyMode } from './core/routing/spec.js'
 import { AuthorizationBuilder } from './core/security/authz/index.js'
+import type {
+  BodyOf,
+  BodyParserMethods,
+  BodyParserArgs,
+  BodyParserSource,
+  BodyParserType,
+} from './core/server/body_parser.js'
 import type { Context } from './core/server/context.js'
 import { configurationError, USE_ADAPTER } from './core/server/error.js'
 import {
@@ -90,7 +98,11 @@ export interface WebApplicationOptions<
  */
 export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends AnyServerAdapter = AnyServerAdapter>
   extends Application<C>
-  implements IServer<AdapterInstance<A>>, RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C>
+  implements
+    IServer<AdapterInstance<A>>,
+    RequestHookMethods<Record<never, never>, C>,
+    ServerHookMethods<C>,
+    BodyParserMethods
 {
   /** Phantom — names the routes mounted on this application, for `RoutesOf`. Never assigned, never read. */
   declare readonly __routes?: ROUTES
@@ -258,6 +270,45 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     this.assertConfigurable()
     this.#own.uses.add(plugin)
     return this
+  }
+
+  /**
+   * Adds a parser for request bodies of `type` to the application's own server: see
+   * {@link BodyParserMethods.bodyParser}. A listener has its own: `.listener(name, l => l.bodyParser(...))`.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...options: BodyParserArgs<M>
+  ): this {
+    return this.use(({ server }) => {
+      server.bodyParser<M>(type, parser, ...options)
+    })
+  }
+
+  /**
+   * Removes the parser the application's own server has for each `type`: see
+   * {@link BodyParserMethods.removeBodyParser}.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  removeBodyParser(type: BodyParserType): this {
+    return this.use(({ server }) => {
+      server.removeBodyParser(type)
+    })
+  }
+
+  /**
+   * Removes every parser of the application's own server: see {@link BodyParserMethods.removeAllBodyParsers}.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  removeAllBodyParsers(): this {
+    return this.use(({ server }) => {
+      server.removeAllBodyParsers()
+    })
   }
 
   /**

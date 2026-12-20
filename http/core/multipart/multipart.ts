@@ -96,8 +96,8 @@ export class MultipartBuilder {
  * declare no body schema or one that holds `$t.File()` or `$t.Files()`: only those mark a body schema as an upload, and
  * a Standard Schema body never does. On a covered route a `multipart/form-data` body is left unread for
  * {@link multipartBody} and `$multipart`: `ctx.req.body()` stays `undefined`, and the body schema is not validated
- * against it. A route outside its scope, or one whose body schema describes a parsed body, answers such a body with a
- * 415.
+ * against it. On a route that reads a parsed body, outside its scope or with a body schema that describes a parsed
+ * body, such a body goes to the route's body parsers, and answers 415 when none takes it.
  *
  * The route's `bodyLimit`, else the server's, holds the whole body: raise it on an upload route. A bad boundary is a
  * 400 and a declared `Content-Length` over the limit a 413, both before the handler runs. They come after the route's
