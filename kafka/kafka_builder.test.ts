@@ -47,7 +47,7 @@ function noopClients(): KafkaClients {
   }
   return {
     createProducer: config => {
-      const producer: ProducerClient = { send: () => Promise.resolve(), close: () => Promise.resolve() }
+      const producer: ProducerClient = { send: () => Promise.resolve({}), close: () => Promise.resolve() }
       configs.set(producer, config)
       return producer
     },

@@ -1,6 +1,6 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
+import type { ConsumerClient, ConsumerStream, KafkaMessage, KafkaSendResult } from '../config.js'
 import type { KafkaTemplate, SendOptions } from '../template.js'
 
 /**
@@ -146,11 +146,11 @@ export class KafkaContext<Value = unknown> {
   }
 
   /**
-   * Produces a message through this instance's `KafkaTemplate`.
+   * Produces a message through this instance's `KafkaTemplate`, and resolves as its `send` does.
    *
    * @throws ErrKafkaSend when the send fails.
    */
-  send<T = unknown>(topic: string, value: T, options?: SendOptions): Promise<void> {
+  send<T = unknown>(topic: string, value: T, options?: SendOptions): Promise<KafkaSendResult | undefined> {
     return this.#template.send(topic, value, options)
   }
 }

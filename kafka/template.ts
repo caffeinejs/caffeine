@@ -1,7 +1,13 @@
 import { noopSerializer } from '@platformatic/kafka'
 
 import { sendFailure } from './clients.js'
-import type { KafkaHeaderValue, KafkaOutboundMessage, KafkaSerializers, ProducerClient } from './config.js'
+import type {
+  KafkaHeaderValue,
+  KafkaOutboundMessage,
+  KafkaSendResult,
+  KafkaSerializers,
+  ProducerClient,
+} from './config.js'
 import { ErrKafkaSend } from './errors.js'
 import { type KafkaSendContext, type KafkaSendRecord, sendChannel, traced } from './observability/observability.js'
 import type { KafkaRuntime } from './runtime.js'
@@ -31,8 +37,9 @@ export class KafkaTemplate {
   }
 
   /**
-   * The lazily-created underlying producer. Exposed for advanced use (transactions, batching, ...). A `send()` made
-   * directly on it without `acks` gets the library's default: `-1` when the producer is idempotent, else `1`.
+   * The lazily-created underlying producer, for a send this template does not wrap. Its type offers `send` and `close`
+   * only. A `send()` made directly on it without `acks` gets the library's default: `-1` when the producer is
+   * idempotent, else `1`.
    * Its sends are neither wrapped in {@link ErrKafkaSend} nor reported to `onSendError`.
    */
   producer(): ProducerClient {
@@ -41,33 +48,45 @@ export class KafkaTemplate {
   }
 
   /**
-   * Sends a single value to a topic.
+   * Sends a single value to a topic, and resolves where it was written: `undefined` when the producer's `acks` is
+   * `none`.
    *
    * @throws ErrKafkaSend when the send fails, with the record built from the arguments.
    */
-  async send<Value = unknown>(topic: string, value: Value, options: SendOptions = {}): Promise<void> {
-    await this.#send([{ topic, value, key: options.key, headers: options.headers, partition: options.partition }])
+  async send<Value = unknown>(
+    topic: string,
+    value: Value,
+    options: SendOptions = {},
+  ): Promise<KafkaSendResult | undefined> {
+    const [result] = await this.#send([
+      { topic, value, key: options.key, headers: options.headers, partition: options.partition },
+    ])
+    return result
   }
 
   /**
-   * Sends a fully-formed message.
+   * Sends a fully-formed message, and resolves where it was written: `undefined` when the producer's `acks` is
+   * `none`.
    *
    * @throws ErrKafkaSend when the send fails, with the message given.
    */
-  async sendMessage<Value = unknown>(message: KafkaOutboundMessage<Value>): Promise<void> {
-    await this.#send([message])
+  async sendMessage<Value = unknown>(message: KafkaOutboundMessage<Value>): Promise<KafkaSendResult | undefined> {
+    const [result] = await this.#send([message])
+    return result
   }
 
   /**
    * Sends a batch of messages in one call; the producer sends each partition leader's records in its own request.
+   * Resolves one entry per partition written, holding the offset of the batch's first record in that partition, not
+   * one per record; none when the producer's `acks` is `none`.
    *
    * @throws ErrKafkaSend when the send fails, with every message given, in order: some may have been written.
    */
-  async sendBatch(messages: KafkaOutboundMessage[]): Promise<void> {
+  async sendBatch(messages: KafkaOutboundMessage[]): Promise<KafkaSendResult[]> {
     if (messages.length === 0) {
-      return
+      return []
     }
-    await this.#send([...messages])
+    return this.#send([...messages])
   }
 
   // Sends a record as given, unwrapped and unreported. Internal: the engine forwards a retry or dead letter this way
@@ -78,11 +97,12 @@ export class KafkaTemplate {
     )
   }
 
-  async #send(records: KafkaOutboundMessage[]): Promise<void> {
+  async #send(records: KafkaOutboundMessage[]): Promise<KafkaSendResult[]> {
     try {
-      await this.#publish(records, messages =>
+      const { offsets = [] } = await this.#publish(records, messages =>
         this.producer().send({ messages, acks: this.#runtime.config.producer.acks }),
       )
+      return offsets.map(({ topic, partition, offset }) => ({ topic, partition, offset }))
     } catch (error) {
       const failure = new ErrKafkaSend(records, sendFailure(error), { cause: error })
       this.#report(failure)
@@ -95,11 +115,10 @@ export class KafkaTemplate {
   // they were.
   async #publish(
     records: readonly KafkaOutboundMessage[],
-    send: (records: KafkaOutboundMessage[]) => Promise<unknown>,
-  ): Promise<void> {
+    send: (records: KafkaOutboundMessage[]) => Promise<{ offsets?: KafkaSendResult[] }>,
+  ): Promise<{ offsets?: KafkaSendResult[] }> {
     if (!sendChannel.hasSubscribers) {
-      await send([...records])
-      return
+      return send([...records])
     }
     const copies = records.map(record => ({
       ...record,
@@ -118,13 +137,15 @@ export class KafkaTemplate {
       return Object.freeze(view) as KafkaSendRecord
     })
     const ctx: KafkaSendContext = { instance: this.#runtime.name, records: Object.freeze(views) }
+    let result: { offsets?: KafkaSendResult[] } = {}
     await traced(
       sendChannel,
       () => ctx,
       async () => {
-        await send(copies)
+        result = await send(copies)
       },
     )
+    return result
   }
 
   // The hook only observes: neither its throw nor its rejection reaches the caller or the process.
