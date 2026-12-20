@@ -6,6 +6,7 @@ import type { HookBatch } from '../lifecycle/batch.js'
 import {
   callbackEntry,
   REQUEST_HOOK_NAMES,
+  type BeforeValidationEntry,
   type ErrorEntry,
   type HookEntry,
   type RequestHookName,
@@ -18,6 +19,7 @@ import type { Context } from './context.js'
 /** One flat array per request point: what a route runs. */
 export interface StoreHooks {
   readonly onRequest: readonly HookEntry<Context>[]
+  readonly onBeforeValidation: readonly BeforeValidationEntry<Context>[]
   readonly onBeforeHandler: readonly HookEntry<Context>[]
   readonly onSend: readonly SendEntry<Context>[]
   readonly onResponse: readonly HookEntry<Context>[]
@@ -143,6 +145,7 @@ type Mutable = { [K in keyof StoreHooks]: StoreHooks[K] extends readonly (infer 
 function empty(): Mutable {
   return {
     onRequest: [],
+    onBeforeValidation: [],
     onBeforeHandler: [],
     onSend: [],
     onResponse: [],

@@ -209,4 +209,22 @@ describe('compileLevel', () => {
     expect(status).toBe(404)
     expect(trace).toEqual(['m', 'p'])
   })
+
+  // No route says how to read the body of a request none matched: it is left unread.
+  it("runs a server's onBeforeValidation hook on a request no route matches, its body unread", async () => {
+    const seen: unknown[] = []
+    app = createWebApplication()
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+      .onBeforeValidation((_ctx, body) => void seen.push(body))
+    await app.bootstrap()
+
+    const res = await app.request('/nowhere', {
+      method: 'POST',
+      body: '{"a":1}',
+      headers: { 'content-type': 'application/json' },
+    })
+
+    expect(res.status).toBe(404)
+    expect(seen).toEqual([undefined])
+  })
 })

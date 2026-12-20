@@ -194,9 +194,9 @@ describe('WebApplication on… methods', () => {
     }
   })
 
-  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
-  // compile. Each hook pushes its method's name, and they are added in reverse, so a wrong point changes the trace. The
-  // second request ends aborted: its caller cancels the body.
+  // Every request hook but `onBeforeValidation`, `onSend` and `onError` has one function type: a method wired to
+  // another point would still compile. Each hook pushes its method's name, and they are added in reverse, so a wrong
+  // point changes the trace. The second request ends aborted: its caller cancels the body.
   it('runs each hook at the point its method names', async () => {
     const trace: string[] = []
     let ended = Promise.withResolvers<void>()
@@ -221,6 +221,7 @@ describe('WebApplication on… methods', () => {
       .onSend(() => void trace.push('onSend'))
       .onError(() => void trace.push('onError'))
       .onBeforeHandler(() => void trace.push('onBeforeHandler'))
+      .onBeforeValidation(() => void trace.push('onBeforeValidation'))
       .onRequest(() => void trace.push('onRequest'))
       .mount(failing)
 
@@ -241,12 +242,14 @@ describe('WebApplication on… methods', () => {
       'onRoute',
       'onReady',
       'onRequest',
+      'onBeforeValidation',
       'onBeforeHandler',
       'onError',
       'onSend',
       'onResponse',
       'onRequestEnd',
       'onRequest',
+      'onBeforeValidation',
       'onBeforeHandler',
       'onSend',
       'onRequestAborted',

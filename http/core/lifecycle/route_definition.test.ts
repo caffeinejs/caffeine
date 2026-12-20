@@ -44,6 +44,16 @@ describe('openDefinition', () => {
     expect(open.added.onBeforeHandler).toBe(undefined)
   })
 
+  it("records an onBeforeValidation hook given position 'last' apart from the default ones", () => {
+    const open = openDefinition(route, group, ['POST'], '/pets')
+    const last = (): void => undefined
+
+    open.definition.onBeforeValidation(last, { position: 'last' })
+
+    expect(open.placed.last.onBeforeValidation).toEqual([last])
+    expect(open.added.onBeforeValidation).toBe(undefined)
+  })
+
   // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
   it("refuses position 'first' outside onSend", () => {
     const open = openDefinition(route, group, ['POST'], '/pets')
@@ -53,12 +63,13 @@ describe('openDefinition', () => {
     )
   })
 
-  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
-  // compile.
+  // Every request hook but `onBeforeValidation`, `onSend` and `onError` has one function type: a method wired to
+  // another point would still compile.
   it('adds each hook at the point its method names', () => {
     const open = openDefinition(route, group, ['GET'], '/pets')
     const hooks = {
       onRequest: () => undefined,
+      onBeforeValidation: () => undefined,
       onBeforeHandler: () => undefined,
       onSend: () => undefined,
       onResponse: () => undefined,
@@ -69,6 +80,7 @@ describe('openDefinition', () => {
 
     open.definition
       .onRequest(hooks.onRequest)
+      .onBeforeValidation(hooks.onBeforeValidation)
       .onBeforeHandler(hooks.onBeforeHandler)
       .onSend(hooks.onSend)
       .onResponse(hooks.onResponse)
@@ -78,6 +90,7 @@ describe('openDefinition', () => {
 
     expect(open.added).toEqual({
       onRequest: [hooks.onRequest],
+      onBeforeValidation: [hooks.onBeforeValidation],
       onBeforeHandler: [hooks.onBeforeHandler],
       onSend: [hooks.onSend],
       onResponse: [hooks.onResponse],

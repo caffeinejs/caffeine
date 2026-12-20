@@ -1199,7 +1199,10 @@ export class ContextRequest implements IRequest<
     return this.#forwarded('x-forwarded-proto')?.toLowerCase() ?? this.#platform.protocol(this.#native)
   }
 
-  /** The parsed body, as validation left it; `undefined` before the body is read, and for a request with none. */
+  /**
+   * The body as read, as an `onBeforeValidation` hook replaced it, or as validation left it; `undefined` until one of
+   * them sets it.
+   */
   body(): InferBody<Record<never, never>> {
     return this.#body
   }

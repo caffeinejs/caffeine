@@ -2,6 +2,7 @@ import { ErrInvalidDecorator } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type {
+  OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,
   RequestHook,
@@ -63,6 +64,16 @@ export function OnRequest(): MethodDecorator
 export function OnRequest(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
 export function OnRequest(...fns: RequestHook[]): ClassOrMethodDecorator {
   return hookDecorator('onRequest', fns)
+}
+
+/**
+ * Runs once the body is read, before the request is validated, and may replace the body with what it returns: see
+ * {@link OnBeforeValidationHook}. Forms as {@link OnRequest}.
+ */
+export function OnBeforeValidation(): MethodDecorator
+export function OnBeforeValidation(fn: OnBeforeValidationHook, ...fns: OnBeforeValidationHook[]): ClassOrMethodDecorator
+export function OnBeforeValidation(...fns: OnBeforeValidationHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onBeforeValidation', fns)
 }
 
 /** Runs right before the handler. Forms as {@link OnRequest}. */

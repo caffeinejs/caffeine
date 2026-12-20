@@ -136,6 +136,7 @@ export interface IRoute<R = unknown> {
  */
 export interface CompiledHooks<R = unknown> {
   readonly onRequest: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
+  readonly onBeforeValidation: readonly ((req: R, ctx: IContext, body: unknown) => unknown)[]
   readonly onBeforeHandler: readonly ((req: R, ctx: IContext) => void | PromiseLike<void>)[]
   readonly onSend: readonly ((
     req: R,
