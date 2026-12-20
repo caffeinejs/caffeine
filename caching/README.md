@@ -346,20 +346,20 @@ createWebApplication({ adapter: node() })
   .use(HTTPCaching(b => b.store(store).lock(DistLock)))
 ```
 
-The first miss on each replica tries the lock, for `lockTimeout`. The replica that gets it reads the store once more,
-runs the handler when the entry is still not there, and releases the lock once its write settled. A replica refused
-reads the store between attempts, about every 50 ms, and is served the entry once it lands. It runs the handler itself
-when the lock frees with nothing stored, or after waiting `lockTimeout`. The requests behind it on its own replica wait
-on it as they always do, so they may wait up to about two `lockTimeout`s: the wait for the lock, then the run.
+The first miss on each replica takes the lock. Holding it, that request reads the store once more: it is served the
+entry another replica stored meanwhile, or it runs the handler and releases the lock once its write settled. The
+requests behind it on its own replica wait on it as they always do.
 
-The lock key is `http-cache:` and a SHA-256 of the store key: the lock server, its logs and its traces get the digest,
-never the URL or a `Vary` header value, though one who can guess a key can recognize its digest. Lock keys carry no application name, so replicas of one application share them, and
-applications that must not wait on each other need lock servers, or databases, of their own. Give the lock to one
-install per route: two installs over one route given the same lock make each miss wait `lockTimeout`.
+An `HTTPCacheLock` has one method, `acquire(key, { signal })`. It waits until `key` is free and resolves with an
+`HTTPCacheLease`, whose `release()` gives the key back and must do nothing once the lease lapsed and another holder took
+the key. The lock owns its timing: how long it waits, how long a lease lasts, and whether it renews one. `acquire`
+rejects when the lock gives up, and should reject when `signal` aborts, which it does at the end of the request and at
+`lockTimeout`.
 
-A lock that rejects, or does not answer within `storeTimeout`, is reported to `onError` as `lock`, and the request runs
-the handler without it. `DistLock` warns on its own logger at each failed attempt, so during a lock outage it logs at
-the request rate. To keep that out of the application's logs, give the cache a lock service of its own:
+The cache waits for `acquire` at most `lockTimeout`, whatever the lock does with the signal, and releases a lease that
+arrives later. A lock that rejects, gives up, or does not answer by then is reported to `onError` as `lock`, and the
+request runs the handler without it. `DistLock` warns on its own logger at each failed attempt, so during a lock outage
+it logs at the request rate. To keep that out of the application's logs, give the cache a lock service of its own:
 
 ```ts
 const cacheLock = new CaffeineDistLock(new RedisLockBackend(lockClient), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
@@ -367,18 +367,54 @@ const cacheLock = new CaffeineDistLock(new RedisLockBackend(lockClient), DEFAULT
 HTTPCaching(b => b.store(store).lock(cacheLock))
 ```
 
-Only the runs that overlap are joined. Each of these runs the handler once more:
+The lock key is `http-cache:` and a SHA-256 of the store key: the lock server, its logs and its traces get the digest,
+never the URL or a `Vary` header value, though one who can guess a key can recognize its digest. Lock keys carry no
+application name, so replicas of one application share them, and applications that must not wait on each other need
+lock servers, or databases, of their own: applications that share a lock server and route paths wait on each other.
+Give the lock to one install per route: two installs over one route given the same lock make each miss wait until the
+lock gives up or `lockTimeout`.
 
-- each waiting replica, when the holder dies or runs past `lockTimeout`;
-- a waiting request whose client left or whose handler timeout answered it: the server still runs its handler;
-- the requests behind a replica's own run that stored nothing, or ran past `lockTimeout`, each, as without a lock.
-
-When the origin keeps failing, the replicas take the lock one after another rather than run at once. A lock that hangs
-adds up to `storeTimeout` to each miss. A request that `staleWhileRevalidate` lets be answered stale never tries the
-lock: each replica revalidates once.
+A request that `staleWhileRevalidate` lets be answered stale never takes the lock: each replica revalidates once.
 
 The lock relies on a store that returns the latest write it acknowledged, such as one Redis server. A store that reads
-from a replica can hide the holder's write, and the waiting replicas then run the handler.
+from a lagging replica hides the holder's write, and the waiting replicas then run the handler.
+
+### Sizing `lockTimeout`
+
+On a replica, the lock's wait, the store read, the handler run and the write all count against `lockTimeout`, from the
+first miss. Size it for the lock's wait plus the handler run, and make the lock wait on a replica longer than the
+holder's run:
+
+- Other replicas are served the holder's entry only when their lock's wait outlasts the holder's run. A replica's own
+  followers are served only when its lock's wait plus its run fit in `lockTimeout`. Past either, that replica runs
+  unlocked runs, and each replica whose lock gave up reports `lock`.
+- With many replicas, the waiting ones take the lock one at a time, each with a `get` and a release. The ones at the back
+  of the queue may reach the end of their wait and run, though the entry is stored.
+
+### Limits of the lock
+
+Only the runs that overlap are joined. Beyond that:
+
+- **A lock that does not answer**, or waits past `lockTimeout`: every locked miss waits `lockTimeout`, then the leader
+  and every request behind it on that replica run the handler at once. That is worse than no lock: one run per request
+  after a stall, instead of one run per replica.
+- **A lock that gives up before the holder stored:** that replica runs the handler without reading the store, even when
+  the holder stores a moment later.
+- **A holder that dies:** the waiting replicas wait until its lease lapses or their wait ends, then run.
+- **A run that stores nothing**, such as a `5xx`, a response the policy does not store, or a refused write: the next
+  replica takes the lock and runs, one replica after another, so a `staleIfError` answer on those replicas comes after
+  the runs ahead of them. The requests behind the leader on its own replica run the handler, as without a lock, unless
+  the leader's `5xx` was replaced by a stale entry: those the route covers are then served that entry, as without a lock.
+- **The lease is the lock's.** A lease that lapses while its holder still runs lets the next replica run. With a lock
+  that renews, a handler that never returns keeps the key taken until its process ends; `handlerTimeout` bounds it.
+- **A waiting leader whose client leaves:** `acquire`'s signal aborts, and the server still runs its handler, without
+  the lock. That run answers the requests behind it.
+- **A waiting leader whose handler timeout answers it:** the handler does not run. The requests behind it run the
+  handler, or are served the stale entry that replaced the `503`, when the route covers them.
+- **A release that fails** is reported when it settles, which may be after the response, and may leave the key taken
+  until the lease lapses. A release that never settles is never reported, and keeps its lease object alive until the
+  lock's client settles it; so does the release of a lease from an `acquire` that never settles.
+- **A write given up on after `storeTimeout` that still lands:** the release may come before the write.
 
 ## Stale entries
 
@@ -433,7 +469,7 @@ context, with the `container` and the application `logger`.
 | `varyByQuery`   | The query parameters a key carries, for every route that does not list its own.                                                                               |
 | `maxEntrySize`  | The largest payload stored, a count of bytes such as `1 * MiB`; `'1mb'` in configuration. A larger response goes out and is not stored, and `onSkip` is told. |
 | `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                            |
-| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also how long a leader waits for it and how long a lease lasts.         |
+| `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also the longest the cache waits for it.                                |
 | `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                       |
 
 `store`, `etagGenerator`, `observer` and `lock` each take the value or a container token. A token bound to nothing fails

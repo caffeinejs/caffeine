@@ -1,11 +1,12 @@
-// Run by `bun <file> <redis url> <key prefix> <catalog origin> [<lock redis url> <lock timeout>]` from
+// Run by `bun <file> <redis url> <key prefix> <catalog origin> [<lock redis url> <lock timeout> <lock wait>]` from
 // test/e2e/caching_storefront.e2e.ts: one instance of a storefront in front of a catalog service, on the built packages
 // with the Bun adapter, its responses cached in Redis through Bun's own client. It prints one line with where it
-// listens. Given the last two, its instances share a lock in the Redis at the lock URL, and `GET /_lock` tells how
-// often this instance was refused the lock, how often a lock call did not answer, and how many product reads arrived.
+// listens. Given the last three, its instances share a lock in the Redis at the lock URL, and `GET /_lock` tells how
+// often this instance found the lock taken (each `contended` attempt of its `DistLock`), how often it gave up on the
+// lock at `lockTimeout`, and how many product reads arrived.
 
 import { newNoopLogger } from '@caffeinejs/application/logger'
-import { ErrCacheStoreTimeout, HTTPCaching, type HTTPCacheLock } from '@caffeinejs/caching/http'
+import { ErrCacheStoreTimeout, HTTPCaching } from '@caffeinejs/caching/http'
 import { BunRedisHTTPCacheStore } from '@caffeinejs/caching/store/redisbun'
 import { CaffeineDistLock, DEFAULT_DIST_LOCK_OPTIONS } from '@caffeinejs/distlock'
 import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
@@ -14,12 +15,12 @@ import { bun } from '@caffeinejs/http-bun'
 import { Hour, parseDuration, Second } from '@caffeinejs/std/duration'
 import { RedisClient } from 'bun'
 
-const [redisURL, prefix, catalog, lockURL, lockTimeout] = process.argv.slice(2)
+const [redisURL, prefix, catalog, lockURL, lockTimeout, lockWait] = process.argv.slice(2)
 if (redisURL === undefined || prefix === undefined || catalog === undefined) {
   throw new Error('Expected a Redis URL, a key prefix and the origin of the catalog')
 }
-if ((lockURL === undefined) !== (lockTimeout === undefined)) {
-  throw new Error('Expected a lock Redis URL and a lock timeout together')
+if (new Set([lockURL, lockTimeout, lockWait].map(v => v === undefined)).size > 1) {
+  throw new Error('Expected a lock Redis URL, a lock timeout and a lock wait together')
 }
 
 // The options caching/README.md gives. The connection is awaited, so that the first page rendered is stored.
@@ -32,22 +33,16 @@ const counts = { refused: 0, lockTimeouts: 0, arrived: 0 }
 const lockClient = lockURL === undefined ? undefined : new RedisClient(lockURL, clientOptions)
 await lockClient?.connect()
 const distLock =
-  lockClient === undefined
-    ? undefined
-    : new CaffeineDistLock(new BunRedisLockBackend(lockClient), DEFAULT_DIST_LOCK_OPTIONS, newNoopLogger())
-const counting: HTTPCacheLock | undefined =
-  distLock === undefined
-    ? undefined
-    : {
-        async tryAcquire(key, options) {
-          const lease = await distLock.tryAcquire(key, options)
-          if (lease === undefined) {
-            counts.refused++
-          }
-
-          return lease
-        },
-      }
+  lockClient !== undefined && lockWait !== undefined
+    ? new CaffeineDistLock(
+        new BunRedisLockBackend(lockClient),
+        { ...DEFAULT_DIST_LOCK_OPTIONS, wait: parseDuration(lockWait) },
+        newNoopLogger(),
+      )
+    : undefined
+distLock?.events.on('contended', () => {
+  counts.refused++
+})
 
 const tagOf = (req: IContext['req']): string[] => [`product:${req.param('id')}`]
 
@@ -99,8 +94,8 @@ const app = createWebApplication({ adapter: bun() })
   .use(
     HTTPCaching(b => {
       b.store(new BunRedisHTTPCacheStore(client, { prefix, tagTtl: 1 * Hour })).storeTimeout(1 * Second)
-      if (counting !== undefined && lockTimeout !== undefined) {
-        b.lock(counting)
+      if (distLock !== undefined && lockTimeout !== undefined) {
+        b.lock(distLock)
           .lockTimeout(parseDuration(lockTimeout))
           .observer({
             onError: event => {
@@ -114,7 +109,7 @@ const app = createWebApplication({ adapter: bun() })
   )
   .mount(products)
 
-if (counting !== undefined) {
+if (distLock !== undefined) {
   app.mount(locks)
   app.onRequest(ctx => {
     if (ctx.req.method === 'GET' && ctx.req.path.startsWith('/products/')) {

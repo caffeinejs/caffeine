@@ -26,8 +26,8 @@ import { startUpstream, type Upstream } from './internal/upstream.js'
  *
  * A second block runs four instances that share a lock (`HTTPCaching(b => b.lock(...))`) and stages the thundering
  * herds and the failures around it. It departs from the rule above in one place: it reads `GET /_lock` on each
- * instance, a counter the fixture keeps of the times the lock refused it. No relay or catalog signal tells that an
- * instance is waiting on the lock, and a herd must be waiting before the catalog is allowed to answer.
+ * instance, a counter the fixture keeps of the times its lock found the key taken. No relay or catalog signal tells
+ * that an instance is waiting on the lock, and a herd must be waiting before the catalog is allowed to answer.
  */
 
 const HAS_BUN = spawnSync('bun', ['--version']).status === 0
@@ -382,7 +382,8 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
         prefix,
         catalog.origin,
         `redis://127.0.0.1:${lockRelay.port}`,
-        '3s',
+        '6s',
+        '4s',
       ])
 
     const instances = () => [a, b, c, d]
@@ -391,7 +392,10 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
     const asked = (path: string) =>
       catalog.arrivals.filter(arrival => arrival.method === 'GET' && arrival.path === path).length
 
-    /** What one instance counted: how often the lock refused it, and how often a lock call did not answer. */
+    /**
+     * What one instance counted: the times its lock found the key taken, the times it gave up on the lock at
+     * `lockTimeout`, and the product reads that arrived.
+     */
     async function counts(instance: Instance): Promise<LockCounts> {
       const res = await fetch(`${instance.origin}/_lock`)
       return (await res.json()) as LockCounts
@@ -399,7 +403,7 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
 
     const countsOfAll = (fleet: readonly Instance[]) => Promise.all(fleet.map(counts))
 
-    /** How many of `before`'s instances were refused the lock since `before` was read. */
+    /** How many times each instance's lock found the key taken since `before`. */
     async function refusedSince(fleet: readonly Instance[], before: readonly LockCounts[]): Promise<number[]> {
       const now = await countsOfAll(fleet)
       return now.map((count, i) => count.refused - before[i]!.refused)
@@ -564,6 +568,9 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       const id = `orphaned-${randomUUID()}`
       const path = `/prices/${id}`
       const others = [b, c, d]
+      // The product's tag gets its marker first: instances that write under a tag with none at the same moment lose all
+      // but one write, and the requests waiting behind a lost write run the handler, lock or not.
+      await changePrice(a, id, 7)
       const before = await countsOfAll(others)
       catalog.setDefault('hang')
       const rendering = Promise.allSettled([read(a, `/products/${id}`)])
@@ -601,23 +608,42 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
     it('asks an origin that keeps failing once per instance, one after another', async () => {
       const id = `broken-${randomUUID()}`
       const path = `/prices/${id}`
-      catalog.setDefault({ status: 503, body: { error: 'down' }, delay: 300 })
+      const down = { status: 503, body: { error: 'down' } }
+      const start = catalog.arrivals.length
+      // Each call is held until the instances still waiting are seen asking for the lock again, then answered 503.
+      catalog.setDefault('hang')
+      const reads = Promise.all(instances().map(instance => read(instance, `/products/${id}`)))
+      const settled = reads.catch(() => undefined)
+      try {
+        for (let k = 1; k <= 4; k++) {
+          await catalog.arrived(start + k)
+          const held = await countsOfAll(instances())
+          await eventually(async () => {
+            const refused = await refusedSince(instances(), held)
+            expect(refused.filter(count => count >= 1).length).toBeGreaterThanOrEqual(4 - k)
+          })
+          expect(catalog.inFlight).toBe(1)
+          expect(asked(path)).toBe(k)
+          catalog.releaseHung(down)
+        }
+      } finally {
+        catalog.setDefault(down)
+        catalog.releaseHung(down)
+        await settled
+      }
 
-      const pages = await Promise.all(instances().map(instance => read(instance, `/products/${id}`)))
-
+      const pages = await reads
       expect(pages.map(page => page.status)).toEqual([503, 503, 503, 503])
       expect(asked(path)).toBe(4)
-      const arrivals = catalog.arrivals.filter(arrival => arrival.path === path).map(arrival => arrival.at)
-      // A run starts only after the previous holder's 503, which comes no sooner than 300 ms after its arrival.
-      for (let i = 1; i < arrivals.length; i++) {
-        expect(arrivals[i]! - arrivals[i - 1]!).toBeGreaterThanOrEqual(300)
-      }
     })
 
     it('asks the catalog once per instance, as without a lock, when the lock server is gone', async () => {
       const answer = { status: 200, body: { price: 5 } }
       const id = `unlocked-${randomUUID()}`
       const path = `/prices/${id}`
+      // The product's tag gets its marker first: instances that write under a tag with none at the same moment lose all
+      // but one write, and the requests waiting behind a lost write run the handler, lock or not.
+      await changePrice(a, id, 5)
       lockRelay.refuse()
       lockRelay.dropConnections()
       try {
@@ -667,8 +693,8 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       })
     })
 
-    // Last of the block: the held replies may leave lock keys taken until the lock timeout.
-    it('costs each instance one call after the store timeout when the lock server does not answer', async () => {
+    // Last of the block: the held replies may leave lock keys taken until their leases lapse.
+    it('goes on without the lock after lockTimeout when the lock server does not answer', async () => {
       const id = `held-${randomUUID()}`
       const path = `/prices/${id}`
       catalog.setDefault({ status: 200, body: { price: 5 } })
@@ -687,7 +713,7 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       )
       expect(asked(path)).toBe(4)
       const now = await countsOfAll(instances())
-      expect(now.map((count, i) => count.lockTimeouts - before[i]!.lockTimeouts).every(delta => delta >= 1)).toBe(true)
+      expect(now.map((count, i) => count.lockTimeouts - before[i]!.lockTimeouts)).toEqual([1, 1, 1, 1])
     })
   })
 })

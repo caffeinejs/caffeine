@@ -154,9 +154,9 @@ export interface CacheInvalidateEvent {
 export type CacheOperation = 'get' | 'put' | 'evict' | 'lock'
 
 /**
- * A store call that rejected, or was given up on after `storeTimeout`. The request went on without the cache:
- * a failed `get` was treated as a miss, a failed write or eviction was skipped. A failed attempt on the lock ran the
- * handler without it. A failed release may leave the key taken until `lockTimeout`; it is reported when the release
+ * A store call that rejected, or was given up on after `storeTimeout`; a lock that rejected, or did not answer within
+ * `lockTimeout`. A failed `get` was treated as a miss, a failed write or eviction was skipped, a failed lock ran the
+ * handler without it. A failed release may leave the key taken until its lease lapses; it is reported when the release
  * settles, which may be after the response, and not inside the request's hook.
  */
 export interface CacheErrorEvent {

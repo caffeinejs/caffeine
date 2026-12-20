@@ -78,7 +78,7 @@ export class HTTPCachingOptionsBuilder {
 
   /**
    * How long a request waits for another's handler run on the same key before running the handler itself. Default ten
-   * seconds. With `lock`, also how long a leader waits for it and how long a lease lasts.
+   * seconds. With `lock`, also the longest the cache waits for it.
    */
   lockTimeout(timeout: Duration): this {
     this.#lockTimeout = timeout

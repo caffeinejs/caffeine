@@ -3,7 +3,10 @@ import { errMessage } from '@caffeinejs/std/err'
 
 import type { CacheOperation } from './observer.js'
 
-/** Reported to `CacheObserver.onError` for a store or lock call that did not settle within `storeTimeout`. */
+/**
+ * Reported to `CacheObserver.onError` for a store call that did not settle within `storeTimeout`, or a lock that did not
+ * answer within `lockTimeout`.
+ */
 export class ErrCacheStoreTimeout extends Error {
   readonly code = 'ERR_CACHE_STORE_TIMEOUT'
 
@@ -20,7 +23,7 @@ export class ErrCacheStoreTimeout extends Error {
 }
 
 /**
- * Runs one store call under the signal it is owed: the request's, `storeTimeout`'s, both, or none.
+ * Runs one store or lock call under the signal it is owed: the request's, the timeout's, both, or none.
  *
  * With no timeout the call is handed the request signal as is — no timer, no promise of this function's own.
  * With one, the call gets a signal of its own that aborts with either, and the promise handed back rejects with

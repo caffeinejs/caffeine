@@ -54,15 +54,17 @@ export interface HTTPCachingOptions {
   /**
    * How long a request waits for another's handler run on the same key before running the handler itself.
    * Defaults to ten seconds. Concurrent misses for one key run the handler once: the first leads, the rest wait for
-   * what it stores. `@CacheControl({ lock: false })` takes a route out of it. With `lock`, also how long a leader
-   * waits for it and how long a lease lasts.
+   * what it stores. `@CacheControl({ lock: false })` takes a route out of it. With `lock`, also the longest the cache
+   * waits for it.
    */
   lockTimeout?: Duration
   /**
    * Mutual exclusion across the replicas that share `store`, or a token to resolve one, so the misses that overlap one
    * handler run are answered by it. Omitted, the wait is in this process alone. Lock keys carry no application name:
    * applications that must not wait on each other need lock servers, or databases, of their own. Give it to one install
-   * per route: two installs given the same lock on one route make each miss wait `lockTimeout`.
+   * per route: two installs given the same lock on one route make each miss wait until the lock gives up or
+   * `lockTimeout`. The lock's wait plus the handler run should fit in `lockTimeout`: the requests behind a replica's
+   * first miss wait `lockTimeout` from that miss, whatever it waits on.
    */
   lock?: HTTPCacheLock | InjectionToken<HTTPCacheLock>
   /**
