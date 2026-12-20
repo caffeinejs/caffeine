@@ -410,7 +410,12 @@ const inRange = (value: number, min: number, max: number): boolean =>
 const isIntegerIn = (value: number, min: number, max: number): boolean =>
   Number.isSafeInteger(value) && value >= min && value <= max
 
-function checkDuration(option: string, value: Duration | undefined, min: 0 | 'positive', solution: string): void {
+export function checkDuration(
+  option: string,
+  value: Duration | undefined,
+  min: 0 | 'positive',
+  solution: string,
+): void {
   if (value === undefined) {
     return
   }

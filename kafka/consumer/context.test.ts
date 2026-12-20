@@ -1,7 +1,8 @@
-import { Millisecond } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond } from '@caffeinejs/std/duration'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConsumerClient, ConsumerStream, KafkaMessage } from '../config.js'
+import { ErrKafkaInvalidDuration } from '../errors.js'
 import { KafkaTemplate } from '../template.js'
 import { KafkaContext, kSignals } from './context.js'
 
@@ -74,6 +75,29 @@ describe('KafkaContext', () => {
     ctx.nack(1500 * Millisecond)
 
     expect(commit).not.toHaveBeenCalled()
+  })
+
+  it.each([-1 * Millisecond, Number.NaN, Number.POSITIVE_INFINITY, MAX_TIMER_DELAY + 1 * Millisecond])(
+    'nack() refuses the delay %s, which a timer cannot wait for',
+    delay => {
+      const ctx = makeContext(fakeMessage(), {} as KafkaTemplate)
+
+      let thrown: unknown
+      try {
+        ctx.nack(delay)
+      } catch (err) {
+        thrown = err
+      }
+
+      expect(thrown).toBeInstanceOf(ErrKafkaInvalidDuration)
+      expect((thrown as ErrKafkaInvalidDuration).code).toBe('ERR_KAFKA_INVALID_DURATION')
+    },
+  )
+
+  it.each([0, MAX_TIMER_DELAY])('nack() does not refuse the delay %s, a bound of what a timer can wait for', delay => {
+    const ctx = makeContext(fakeMessage(), {} as KafkaTemplate)
+
+    expect(() => ctx.nack(delay)).not.toThrow()
   })
 
   it('send() proxies the instance template and resolves its result', async () => {

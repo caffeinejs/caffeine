@@ -1,6 +1,12 @@
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { ConsumerClient, ConsumerStream, KafkaMessage, KafkaSendResult } from '../config.js'
+import {
+  checkDuration,
+  type ConsumerClient,
+  type ConsumerStream,
+  type KafkaMessage,
+  type KafkaSendResult,
+} from '../config.js'
 import type { KafkaTemplate, SendOptions } from '../template.js'
 
 /**
@@ -143,8 +149,13 @@ export class KafkaContext<Value = unknown> {
     return this.ack()
   }
 
-  /** Requests in-process re-delivery of this message, optionally after a delay. */
+  /**
+   * Requests in-process re-delivery of this message, optionally after a delay.
+   *
+   * @throws ErrKafkaInvalidDuration when `delay` is not a duration from 0ms to 2147483647ms.
+   */
   nack(delay?: Duration): void {
+    checkDuration('nack delay', delay, 0, 'Pass ctx.nack() a duration such as 500 * Millisecond')
     this[kSignals].nacked = true
     this[kSignals].nackDelay = delay
   }
