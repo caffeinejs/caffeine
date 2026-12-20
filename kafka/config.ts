@@ -81,10 +81,14 @@ export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
 
 /**
  * Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. Blocking retry
- * declares none: its dead-letter topic is never created.
+ * declares none: its dead-letter topic is never created. A dead-letter topic is created only when `deadLetter` publishes
+ * to the one the strategy names.
  */
 export interface TopicProvisioning {
-  /** Create declared retry/DLT topics via the `Admin` client at startup. Default `true`. */
+  /**
+   * Create the retry topics a strategy declares, and the dead-letter topic `deadLetter` publishes to, via the `Admin`
+   * client at startup. Default `true`.
+   */
   autoCreate?: boolean
   /** Partition count for auto-created topics (a strategy's per-topic value wins). Default `1`. */
   partitions?: number
@@ -122,7 +126,10 @@ export type KafkaProducerAcks = 'all' | 'leader' | 'none'
 /** A compression codec the producer can write with. */
 export type KafkaCompression = CompressionAlgorithmValue
 
-/** Producer settings. Each one left unset keeps the default named on it. */
+/**
+ * Producer settings. Each one left unset keeps the default named on it. A record with a key goes to the partition the
+ * Java client picks for that key; one without a key takes its topic's partitions in turn.
+ */
 export interface KafkaProducerConfig {
   /** Default `all`. `leader` and `none` need `idempotent: false`. */
   acks?: KafkaProducerAcks
@@ -137,16 +144,26 @@ export interface KafkaProducerConfig {
    * limit: one send, or what gathers while a request is in flight, can exceed it. Default 16 KiB.
    */
   maxBatchSize?: ByteSize
+  /**
+   * How many times the producer sends a failed request again before the send rejects. Default 3. An idempotent
+   * producer needs at least 2: `@platformatic/kafka` turns 0 and 1 into retries without end.
+   */
+  retries?: number
+  /** How long the producer waits before each retry. Default 1 second. */
+  retryDelay?: Duration
+  /**
+   * How long a send may take, whatever it waits for (`linger`, an earlier request, a retry), before it rejects.
+   * Unset: a send has no deadline of its own, and `retries` bounds a request that keeps failing. A request already
+   * sent is not taken back, so a send that rejected this way may still be written.
+   */
+  sendTimeout?: Duration
 }
 
 /** Consumer settings, for every consumer of the instance. Each one left unset keeps `@platformatic/kafka`'s default. */
 export interface KafkaConsumerConfig {
   /** How long the group waits for a heartbeat before it drops the consumer. Default 60 seconds. */
   sessionTimeout?: Duration
-  /**
-   * How long the group waits for every member to rejoin during a rebalance. Default 102 seconds. Once set, a request
-   * may take that long, and 30 seconds more, before the client gives up on it.
-   */
+  /** How long the group waits for every member to rejoin during a rebalance. Default 102 seconds. */
   rebalanceTimeout?: Duration
   /** How often the consumer sends a heartbeat; shorter than both timeouts. Default 3 seconds. */
   heartbeatInterval?: Duration
@@ -156,10 +173,7 @@ export interface KafkaConsumerConfig {
   fetchMaxSize?: ByteSize
   /** The most bytes one fetch returns from one partition. Default 1 MiB, or `fetchMaxSize` when that is smaller. */
   fetchMaxPartitionSize?: ByteSize
-  /**
-   * How long the broker may hold a fetch for `fetchMinSize`; 0 answers at once. Default 5 seconds. Once set, a request
-   * may take that long, and 30 seconds more, before the client gives up on it.
-   */
+  /** How long the broker may hold a fetch for `fetchMinSize`; 0 answers at once. Default 5 seconds. */
   fetchMaxWait?: Duration
 }
 
@@ -197,7 +211,10 @@ export interface KafkaConfig {
   drainTimeout?: Duration
   /** Instance-default retry policy for failing handlers (blocking retry). Overridable per listener. */
   retry?: RetryPolicy
-  /** Auto-creation of the retry/dead-letter topics a non-blocking strategy declares. */
+  /**
+   * Auto-creation of the retry topics a non-blocking strategy declares, and of its dead-letter topic when `deadLetter`
+   * publishes to it.
+   */
   topicProvisioning?: TopicProvisioning
   /**
    * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` enables the built-in dead-letter
@@ -245,6 +262,9 @@ export interface ResolvedKafkaConfig {
     compression: KafkaCompression
     linger?: Duration
     maxBatchSize?: ByteSize
+    retries: number
+    retryDelay?: Duration
+    sendTimeout?: Duration
   }
   consumer: KafkaConsumerConfig
   groupId?: string
@@ -393,11 +413,6 @@ const MAX_BUFFERED = 1024
 const INT16 = 32_767
 const INT32 = 2_147_483_647
 const POSITIVE_TIMER = 'is not a positive duration of at most 2147483647ms'
-/**
- * How much longer than the broker may hold a request the client waits for its answer: the broker holds a fetch up to
- * `fetchMaxWait` and a group join up to `rebalanceTimeout`, and the client must not give up on either before then.
- */
-export const REQUEST_MARGIN = 30 * Second
 const TIMER = 'is not a duration from 0ms to 2147483647ms'
 const ACKS: Record<KafkaProducerAcks, number> = {
   all: ProduceAcks.ALL,
@@ -478,6 +493,36 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
   if (idempotent && acks !== 'all') {
     throw new ErrKafkaIdempotentAcks(acks)
   }
+  const retries = producer.retries ?? 3
+  if (!isIntegerIn(retries, 0, Number.MAX_SAFE_INTEGER)) {
+    throw new ErrKafkaInvalidOption(
+      'producer.retries',
+      retries,
+      'is not an integer of at least 0',
+      'Set producer.retries to an integer such as 3',
+    )
+  }
+  if (idempotent && retries < 2) {
+    throw new ErrKafkaInvalidOption(
+      'producer.retries',
+      retries,
+      'is below 2 on an idempotent producer, which @platformatic/kafka would then retry without end',
+      'Set producer.retries to at least 2',
+      'Or set producer.idempotent to false',
+    )
+  }
+  checkDuration(
+    'producer.retryDelay',
+    producer.retryDelay,
+    0,
+    'Set producer.retryDelay to a duration such as 1 * Second',
+  )
+  checkDuration(
+    'producer.sendTimeout',
+    producer.sendTimeout,
+    'positive',
+    'Set producer.sendTimeout to a positive duration, such as 2 * Minute',
+  )
 
   return {
     acks: ACKS[acks],
@@ -485,38 +530,29 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
     compression: producer.compression ?? 'none',
     linger: producer.linger,
     maxBatchSize: producer.maxBatchSize,
+    retries,
+    retryDelay: producer.retryDelay,
+    sendTimeout: producer.sendTimeout,
   }
 }
 
 function resolveConsumer(consumer: KafkaConsumerConfig = {}): KafkaConsumerConfig {
   const timeouts = [
     ['consumer.sessionTimeout', consumer.sessionTimeout, 'such as 45 * Second'],
+    ['consumer.rebalanceTimeout', consumer.rebalanceTimeout, 'such as 60 * Second'],
     ['consumer.heartbeatInterval', consumer.heartbeatInterval, 'such as 3 * Second'],
   ] as const
   for (const [option, value, example] of timeouts) {
     checkDuration(option, value, 'positive', `Set ${option} to a positive duration, ${example}`)
   }
 
-  // The request timeout above a rebalance or fetch wait must still fit a timer.
-  const longestWait = MAX_TIMER_DELAY - REQUEST_MARGIN
-  const { rebalanceTimeout, fetchMaxWait } = consumer
-  if (rebalanceTimeout !== undefined && !(rebalanceTimeout > 0 && inRange(rebalanceTimeout, 0, longestWait))) {
-    throw new ErrKafkaInvalidDuration(
-      'consumer.rebalanceTimeout',
-      rebalanceTimeout,
-      `is not a positive duration of at most ${longestWait}ms`,
-      'Set consumer.rebalanceTimeout to a positive duration, such as 60 * Second',
-    )
-  }
   // 0 asks for an immediate answer.
-  if (fetchMaxWait !== undefined && !inRange(fetchMaxWait, 0, longestWait)) {
-    throw new ErrKafkaInvalidDuration(
-      'consumer.fetchMaxWait',
-      fetchMaxWait,
-      `is not a duration from 0ms to ${longestWait}ms`,
-      'Set consumer.fetchMaxWait to a duration such as 500 * Millisecond',
-    )
-  }
+  checkDuration(
+    'consumer.fetchMaxWait',
+    consumer.fetchMaxWait,
+    0,
+    'Set consumer.fetchMaxWait to a duration such as 500 * Millisecond',
+  )
   checkGroupTimeouts(consumer)
 
   checkSize('consumer.fetchMinSize', consumer.fetchMinSize, 0, 'Set consumer.fetchMinSize to a size such as 1 * KiB')

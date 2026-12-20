@@ -110,8 +110,11 @@ interface RouteErrorHandling {
   strategy: RetryStrategy
   classify: ErrorClassifier
   recover?: KafkaRecoverer
-  /** The built-in dead-letter recoverer's topic for a source topic; unset when a recoverer or a `topic` option names it. */
-  deadLetterTopic?: (source: string) => string
+  /**
+   * The built-in dead-letter recoverer's topic for a source topic, and whether the strategy names it; unset when a
+   * recoverer or a `topic` option names the topic.
+   */
+  deadLetterTopic?: (source: string) => { readonly topic: string; readonly declared: boolean }
   /** Whether `recover` is the built-in dead-letter recoverer. */
   deadLetter: boolean
   ackMode: KafkaAckMode
@@ -288,6 +291,11 @@ async function checkValue(
   return result.issues === undefined
     ? { view: { ...message, value: result.value } }
     : { refused: new ErrKafkaInvalidValue(message.topic, listener, result.issues.map(toSchemaIssue)) }
+}
+
+// Under `tombstones`, a record without a value passes unchecked.
+function passTombstones(schema: ValueSchema): ValueSchema {
+  return { ...schema, validate: value => (value === undefined ? { value } : schema.validate(value)) }
 }
 
 /** The one commit decision for a record. */
@@ -1051,6 +1059,7 @@ export class KafkaListenerContainer {
         const errorHandling = this.#errorHandling(spec, groupId)
         const batch = this.#batchOf(spec, handler, settings, errorHandling)
 
+        const compiled = spec.schema === undefined ? undefined : compileValidator(spec.schema.value)['~standard']
         const route: Route = {
           handlerName: spec.handlerName,
           provider,
@@ -1059,7 +1068,9 @@ export class KafkaListenerContainer {
           ...(batch === undefined
             ? {}
             : { batch: { size: batch.size, extract: compileBatchArgs(spec.parameters), policy: batch.policy } }),
-          ...(spec.schema === undefined ? {} : { schema: compileValidator(spec.schema.value)['~standard'] }),
+          ...(compiled === undefined
+            ? {}
+            : { schema: spec.schema?.tombstones === true ? passTombstones(compiled) : compiled }),
         }
 
         // A listener that names a topic twice reads it once.
@@ -1094,22 +1105,15 @@ export class KafkaListenerContainer {
             retryTopicOwners.set(retryTopic.topic, { source: topic, groupId })
             plan.retryTopics.set(retryTopic.topic, { spec: retryTopic, source: topic })
           }
-          // With the built-in recoverer, the strategy's dead-letter topic comes through its resolved name.
-          const dlt =
-            errorHandling.deadLetterTopic !== undefined && errorHandling.strategy.deadLetterTopic !== undefined
-              ? errorHandling.deadLetterTopic(topic)
-              : errorHandling.strategy.deadLetterTopic?.(topic, groupId)
-          if (dlt !== undefined) {
-            checkTopicName(dlt, groupId)
-            if (!plan.deadLetterTopics.has(dlt)) {
-              plan.deadLetterTopics.set(dlt, topic)
+          // The engine creates a dead-letter topic only where its own recoverer publishes to a topic the strategy
+          // names. Under blocking retry, a strategy that names none, a `topic` option or a recoverer of the
+          // application, the topic is the application's to create.
+          const deadLetter = errorHandling.deadLetterTopic?.(topic)
+          if (deadLetter !== undefined) {
+            checkTopicName(deadLetter.topic, groupId)
+            if (deadLetter.declared && !plan.deadLetterTopics.has(deadLetter.topic)) {
+              plan.deadLetterTopics.set(deadLetter.topic, topic)
             }
-          }
-          // The built-in dead-letter topic is checked here and provisioned only when the strategy declares it: under
-          // blocking retry it must exist.
-          const recovererTopic = errorHandling.deadLetterTopic?.(topic)
-          if (recovererTopic !== undefined) {
-            checkTopicName(recovererTopic, groupId)
           }
         }
         plans.push(plan)
@@ -1718,7 +1722,11 @@ export class KafkaListenerContainer {
   // for the revoked ones and drop what was fetched for a partition before it was acquired.
   #rejoined(w: Worker, lanes: Lanes, s: Session | undefined, payload: KafkaConsumerEventPayload): void {
     const detail = payload.detail as
-      | { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> | null }
+      | {
+          generationId?: number
+          memberId?: string | null
+          assignments?: Array<{ topic: string; partitions: number[] }> | null
+        }
       | undefined
     if (detail?.assignments === undefined || detail.assignments === null) {
       return
@@ -1726,17 +1734,18 @@ export class KafkaListenerContainer {
     const assigned = new Set(
       detail.assignments.flatMap(({ topic, partitions }) => partitions.map(partition => `${topic}:${partition}`)),
     )
-    lanes.rejoin(detail.generationId ?? 0, assigned)
-    // A partition this consumer lost counts its records' recovery failures afresh if it comes back.
+    const renewed = lanes.rejoin(detail.generationId ?? 0, assigned, detail.memberId ?? undefined)
+    // A partition this consumer lost counts its records' recovery failures afresh if it comes back. Under a new member
+    // id that is every partition.
     for (const id of [...w.recoveryFailures.keys()]) {
-      if (!assigned.has(id)) {
+      if (renewed || !assigned.has(id)) {
         w.recoveryFailures.delete(id)
       }
     }
     if (s !== undefined) {
       // A commit waiting for a slot is no longer this consumer's to make once its partition is revoked.
       for (const id of [...s.held.keys()]) {
-        if (!assigned.has(id)) {
+        if (renewed || !assigned.has(id)) {
           s.held.delete(id)
         }
       }
@@ -1896,25 +1905,30 @@ export class KafkaListenerContainer {
       blockingRetry(config.retry ?? { attempts: 1 })
 
     let recover = config.recoverer
-    let deadLetterTopic: ((source: string) => string) | undefined
+    let deadLetterTopic: RouteErrorHandling['deadLetterTopic']
     const builtIn = recover === undefined && deadLetter !== undefined && deadLetter !== false
     if (builtIn) {
       const options = typeof deadLetter === 'object' ? deadLetter : {}
       if (options.topic === undefined) {
         // The strategy's dead-letter topic, when it names one, is where the built-in recoverer publishes.
         // Resolved once per source, so the topic recovery publishes to is the one start validated and provisioned.
-        const resolved = new Map<string, string>()
-        deadLetterTopic = (source: string): string => {
-          let topic = resolved.get(source)
-          if (topic === undefined) {
-            topic = strategy.deadLetterTopic?.(source, groupId) ?? `${source}-${groupId}.DLT`
-            resolved.set(source, topic)
+        const resolved = new Map<string, { readonly topic: string; readonly declared: boolean }>()
+        deadLetterTopic = source => {
+          let entry = resolved.get(source)
+          if (entry === undefined) {
+            const declared = strategy.deadLetterTopic?.(source, groupId)
+            entry = { topic: declared ?? `${source}-${groupId}.DLT`, declared: declared !== undefined }
+            resolved.set(source, entry)
           }
-          return topic
+          return entry
         }
         const named = deadLetterTopic
         recover = (record, error, ctx) =>
-          deadLetterRecoverer(this.#template, { ...options, topic: () => named(ctx.sourceTopic) })(record, error, ctx)
+          deadLetterRecoverer(this.#template, { ...options, topic: () => named(ctx.sourceTopic).topic })(
+            record,
+            error,
+            ctx,
+          )
       } else {
         recover = deadLetterRecoverer(this.#template, options)
       }

@@ -59,6 +59,13 @@ class Orders {
   })
   onStandardSchema(): void {}
 
+  @KafkaListener({ topic: 'orders', schema: { value: $t.Object({ qty: $t.Integer() }), tombstones: true } })
+  onTombstones(): void {}
+
+  // @ts-expect-error — tombstones is a boolean
+  @KafkaListener({ topic: 'orders', schema: { value: $t.Object({ qty: $t.Integer() }), tombstones: 'yes' } })
+  onTombstonesNotABoolean(): void {}
+
   // @ts-expect-error — a schema needs value
   @KafkaListener({ topic: 'orders', schema: {} })
   onSchemaWithoutValue(): void {}

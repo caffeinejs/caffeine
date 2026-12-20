@@ -1,12 +1,12 @@
 import type { ConfigSnapshot } from '@caffeinejs/application/config'
 import type { ParameterPickOptions } from '@caffeinejs/application/framework'
-import type { AnySchema } from '@caffeinejs/application/schema'
 import type { Duration } from '@caffeinejs/std/duration'
 
 import type { KafkaDeserializers, KafkaMessage } from '../config.js'
 import { ErrKafkaListenerConfiguration } from '../errors.js'
 import type { DeadLetterOptions, RetryPolicy } from '../retry/error_handling.js'
 import type { RetryStrategy } from '../retry/retry.js'
+import type { KafkaListenerOptions } from './kafka_listener.js'
 
 /**
  * The frozen, read-only output of a {@link ListenerBuilder} — the shape the runtime container consumes when
@@ -72,7 +72,7 @@ export interface ListenerSpec {
    */
   batch?: boolean | number
   /** The value schema from `@KafkaListener` `schema`; checked before the listener runs. */
-  schema?: { value: AnySchema }
+  schema?: KafkaListenerOptions['schema']
 }
 
 /**
@@ -93,7 +93,7 @@ export class ListenerBuilder {
   #concurrency?: number
   #maxBuffered?: number
   #batch?: boolean | number
-  #schema?: { value: AnySchema }
+  #schema?: KafkaListenerOptions['schema']
 
   handler(handler: string | symbol): this {
     this.#handlerName = handler
@@ -157,7 +157,7 @@ export class ListenerBuilder {
     return this
   }
 
-  schema(schema: { value: AnySchema }): this {
+  schema(schema: NonNullable<KafkaListenerOptions['schema']>): this {
     this.#schema = schema
     return this
   }

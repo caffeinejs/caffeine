@@ -245,6 +245,56 @@ describe('Lanes', () => {
     expect(lanes.take()).toEqual([buffered])
   })
 
+  it('starts a partition fresh when a join gives the consumer a new member id, though the partition is still assigned', () => {
+    const lanes = new Lanes(1)
+    lanes.rejoin(1, new Set(['t:0']), 'm1')
+    const [o0, o1] = [record(0, 0, 1), record(0, 1, 1)]
+    lanes.push(o0, 'k')
+    lanes.take()
+    lanes.push(o1, 'k')
+    const signal = lanes.signalOf(o0)
+
+    const renewed = lanes.rejoin(3, new Set(['t:0']), 'm2')
+
+    expect(signal.aborted).toBe(true)
+    expect(lanes.settle(o0, true)).toBeUndefined()
+    expect(lanes.take()).toEqual([])
+    expect(lanes.waiting).toBe(0)
+    expect(lanes.owns(o0)).toBe(false)
+    lanes.push(record(0, 1, 1), 'k')
+    expect(lanes.waiting).toBe(0)
+    const fresh = record(0, 0, 3)
+    lanes.push(fresh, 'k')
+    expect(lanes.take()).toEqual([fresh])
+    expect(renewed).toBe(true)
+  })
+
+  it('keeps a partition across a join that names the same member id', () => {
+    const lanes = new Lanes(1)
+    lanes.rejoin(1, new Set(['t:0']), 'm1')
+    const [o0, o1] = [record(0, 0, 1), record(0, 1, 1)]
+    lanes.push(o0, 'k')
+    lanes.take()
+    lanes.push(o1, 'k')
+
+    expect(lanes.rejoin(2, new Set(['t:0']), 'm1')).toBe(false)
+    expect(lanes.settle(o0, true)).toBe(o0)
+    expect(lanes.take()).toEqual([o1])
+  })
+
+  it('keeps a partition across a join that names no member id, after one that did', () => {
+    const lanes = new Lanes(1)
+    lanes.rejoin(1, new Set(['t:0']), 'm1')
+    const [o0, o1] = [record(0, 0, 1), record(0, 1, 1)]
+    lanes.push(o0, 'k')
+    lanes.take()
+    lanes.push(o1, 'k')
+
+    expect(lanes.rejoin(2, new Set(['t:0']))).toBe(false)
+    expect(lanes.settle(o0, true)).toBe(o0)
+    expect(lanes.take()).toEqual([o1])
+  })
+
   it('ignores a record it does not hold', () => {
     const lanes = new Lanes(1)
     lanes.push(record(0, 0), 'k')

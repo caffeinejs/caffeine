@@ -58,6 +58,9 @@ export const KafkaConfigSchema = $t.Object({
       compression: $t.Optional($t.UnionEnum(['none', 'gzip', 'snappy', 'lz4', 'zstd'])),
       linger: $t.Optional($t.Duration()),
       maxBatchSize: $t.Optional($t.Bytes()),
+      retries: $t.Optional($t.Number()),
+      retryDelay: $t.Optional($t.Duration()),
+      sendTimeout: $t.Optional($t.Duration()),
     }),
   ),
   consumer: $t.Optional(

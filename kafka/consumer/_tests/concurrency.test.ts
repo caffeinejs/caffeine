@@ -673,6 +673,22 @@ describe('the pump', () => {
     expect(offsetsOf(broker, 'prj')).toEqual([])
   })
 
+  it('does not commit what it read before a join that gave it a new member id, though the partition is the same', async () => {
+    const { broker } = await start('rejoin')
+    const r0 = script.hold('r0')
+
+    broker.rejoin('rejoin-g', { generationId: 1, memberId: 'm1', assignments: [{ topic: 'prj', partitions: [0] }] })
+    broker.produce({ topic: 'prj', value: 'r0' })
+    await r0.started
+    broker.rejoin('rejoin-g', { generationId: 2, memberId: 'm2', assignments: [{ topic: 'prj', partitions: [0] }] })
+    r0.release()
+    await script.until(() => true, 1)
+    await flush()
+
+    expect(script.handled).toEqual(['r0'])
+    expect(offsetsOf(broker, 'prj')).toEqual([])
+  })
+
   it('does not run a record again once a join revoked its partition while it waited to retry', async () => {
     const { broker, errors } = await start('revoked-retry')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -843,6 +859,39 @@ describe('the pump', () => {
     await flush()
 
     // Its first failure since the partition came back: one, below the cap of two.
+    expect(offsetsOf(broker, 'prc')).toEqual([])
+    expect(errors).toHaveLength(3)
+  })
+
+  it('counts recovery failures afresh once a join gave the consumer a new member id, though the partition is the same', async () => {
+    const { broker, engine, errors, errored } = await start('recount', k =>
+      k.maxRecoveryFailures(2).recoverer(() => Promise.reject(new ErrBoom('down'))),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    script.fail('x', () => new ErrFatal('poison'))
+
+    // The first delivery's recovery fails once; the replay is held while two joins give the consumer a new member id.
+    broker.produce({ topic: 'prc', value: 'x' })
+    await errored
+    const replay = script.hold('x')
+    await vi.advanceTimersByTimeAsync(1000)
+    await replay.started
+    broker.rejoin('recount-g', { generationId: 2, memberId: 'm1', assignments: [{ topic: 'prc', partitions: [0] }] })
+    broker.rejoin('recount-g', { generationId: 3, memberId: 'm2', assignments: [{ topic: 'prc', partitions: [0] }] })
+    replay.release()
+    await script.until(value => value === 'x', 2)
+    await flush()
+
+    // A failed read replays x on a reopened stream.
+    const failed = Promise.withResolvers<void>()
+    engine.on('error', () => failed.resolve())
+    broker.failStream('recount-g', new ErrBoom('read failed'))
+    await failed.promise
+    await vi.advanceTimersByTimeAsync(2000)
+    await script.until(value => value === 'x', 3)
+    await flush()
+
+    // Its first failure under the new member id: one, below the cap of two.
     expect(offsetsOf(broker, 'prc')).toEqual([])
     expect(errors).toHaveLength(3)
   })
@@ -1468,6 +1517,40 @@ describe('the pump', () => {
     await flush()
 
     expect(offsetsOf(broker, 'phk', 1)).toEqual([0n])
+  })
+
+  it('makes no commit that waited for a slot when a join gave the consumer a new member id, though its partition is the same', async () => {
+    const { broker } = await start('held-kept', k => k, { holdCommits: true })
+    broker.rejoin('held-kept-g', {
+      generationId: 1,
+      memberId: 'm1',
+      assignments: [{ topic: 'phk', partitions: [0, 1] }],
+    })
+    const p1 = script.hold('p1')
+
+    broker.produce({ topic: 'phk', partition: 1, value: 'p1' })
+    await p1.started
+    for (let offset = 0; offset < 1024; offset++) {
+      broker.produce({ topic: 'phk', partition: 0, value: `a${offset}` })
+    }
+    await script.until(value => value.startsWith('a'), 1024)
+    await flush()
+    expect(broker.heldCommits).toBe(1024)
+    // p1 settles with every commit slot taken: its commit waits for a slot.
+    p1.release()
+    await script.until(value => value === 'p1', 1)
+    await flush()
+    broker.rejoin('held-kept-g', {
+      generationId: 2,
+      memberId: 'm2',
+      assignments: [{ topic: 'phk', partitions: [0, 1] }],
+    })
+    broker.releaseCommits()
+    await flush()
+    broker.releaseCommits()
+    await flush()
+
+    expect(offsetsOf(broker, 'phk', 1)).toEqual([])
   })
 
   it('starts no handler a custom strategy invokes after a join revoked the partition', async () => {

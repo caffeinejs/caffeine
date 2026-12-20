@@ -85,15 +85,19 @@ export interface RetryDelivery {
 }
 
 /**
- * The retry SPI the listener container delegates every dispatch to. A strategy declares the extra topics it needs
- * consumed + provisioned ({@link topics}, {@link deadLetterTopic}) and drives one delivery ({@link dispatch}).
+ * The retry SPI the listener container delegates every dispatch to. A strategy declares the retry topics it needs
+ * consumed and created ({@link topics}), names its dead-letter topic ({@link deadLetterTopic}) and drives one delivery
+ * ({@link dispatch}).
  * Ship-with builtins: {@link blockingRetry} (in-process, the default) and {@link retryTopics} (per-level
  * non-blocking, Uber reliable-reprocessing).
  */
 export interface RetryStrategy {
   /** Extra retry topics (delay tiers) a consumer group consumes + auto-creates for a source topic. Blocking returns `[]`. */
   topics(source: string, groupId: string): RetryTopic[]
-  /** The dead-letter topic of a consumer group for a source topic, if this strategy uses one (drives provisioning). */
+  /**
+   * The dead-letter topic of a consumer group for a source topic, if this strategy names one: where `deadLetter` then
+   * publishes, and what the engine creates for it.
+   */
   deadLetterTopic?(source: string, groupId: string): string | undefined
   /** Drives one record through the strategy. */
   dispatch(delivery: RetryDelivery): Promise<void>
@@ -186,7 +190,7 @@ export function blockingPolicy(strategy: RetryStrategy): RetryPolicy | undefined
  * Non-blocking per-level retry topics (the pattern Uber documented as reliable reprocessing). A failing record
  * is published to the group's next `${source}-${groupId}-retry-N` topic — each an isolated consumer with its own escalating delay
  * tier — and the source offset advances immediately, so live traffic never blocks. Exhausting the last tier (or
- * a non-retryable error) dead-letters the record.
+ * a non-retryable error) recovers the record, as blocking retry does.
  *
  * @throws ErrKafkaInvalidDuration when the backoff `delay` or `max` is not a duration from 0ms to 2147483647ms.
  * @throws ErrKafkaInvalidOption when `partitions` is not an integer from 1 to 2147483647.

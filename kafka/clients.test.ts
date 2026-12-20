@@ -337,38 +337,24 @@ describe('client options', () => {
     })
   })
 
-  it('gives a fetch request the time fetchMaxWait lets the broker hold it, and more', () => {
-    const options = consumerOptions(resolve({ consumer: { fetchMaxWait: 200 * Second } }), 'g')
+  it.each([
+    ['neither is set', {}, {}],
+    ['fetchMaxWait is set', { fetchMaxWait: 200 * Second }, { maxWaitTime: 200_000 }],
+    ['rebalanceTimeout is set', { rebalanceTimeout: 200 * Second }, { rebalanceTimeout: 200_000 }],
+    [
+      'both are set',
+      { fetchMaxWait: 200 * Second, rebalanceTimeout: 200 * Second },
+      { maxWaitTime: 200_000, rebalanceTimeout: 200_000 },
+    ],
+  ])(
+    'leaves the request timeout to the library, which adds the broker wait to a fetch and a join itself, when %s',
+    (_case, consumer, expected) => {
+      const options = consumerOptions(resolve({ consumer }), 'g')
 
-    expect(options).toMatchObject({ maxWaitTime: 200_000, requestTimeout: 230_000 })
-  })
-
-  it("still gives a group join the library's default rebalance time when only fetchMaxWait is set", () => {
-    const options = consumerOptions(resolve({ consumer: { fetchMaxWait: 5 * Second } }), 'g')
-
-    // The library's default rebalanceTimeout is 102 seconds, and a join may take that long.
-    expect(options).toMatchObject({ maxWaitTime: 5_000, requestTimeout: 132_000 })
-  })
-
-  it('gives a group join the time rebalanceTimeout lets the coordinator hold it, and more', () => {
-    const options = consumerOptions(
-      resolve({ consumer: { rebalanceTimeout: 120 * Second, fetchMaxWait: 5 * Second } }),
-      'g',
-    )
-
-    expect(options).toMatchObject({ rebalanceTimeout: 120_000, requestTimeout: 150_000 })
-  })
-
-  it('times a request out after the rebalance wait alone when fetchMaxWait is unset', () => {
-    const options = consumerOptions(resolve({ consumer: { rebalanceTimeout: 200 * Second } }), 'g')
-
-    expect(options).toMatchObject({ requestTimeout: 230_000 })
-    expect(Object.keys(options)).not.toContain('maxWaitTime')
-  })
-
-  it('leaves the request timeout to the library when neither fetchMaxWait nor rebalanceTimeout is set', () => {
-    expect(Object.keys(consumerOptions(config, 'g'))).not.toContain('requestTimeout')
-  })
+      expect(options).toMatchObject(expected)
+      expect(Object.keys(options)).not.toContain('requestTimeout')
+    },
+  )
 
   it('still hands the clients every secret: the password through a function, the key in a secure context', () => {
     const keyed = connectionOptions(
@@ -436,12 +422,22 @@ describe('client options', () => {
     })
   })
 
+  it('hands the producer its retries, and its retry delay and send timeout in whole milliseconds', () => {
+    const tuned = resolve({
+      producer: { retries: 7, retryDelay: 100.5 * Millisecond, sendTimeout: 2000.5 * Millisecond },
+    })
+
+    expect(producerOptions(tuned)).toMatchObject({ retries: 7, retryDelay: 101, sendTimeout: 2001 })
+  })
+
   it('leaves unset tuning to the library', () => {
     const producer = producerOptions(config)
     const consumer = consumerOptions(config, 'g')
 
     expect(Object.keys(producer)).not.toContain('linger')
     expect(Object.keys(producer)).not.toContain('batchMaxBytes')
+    expect(Object.keys(producer)).not.toContain('retryDelay')
+    expect(Object.keys(producer)).not.toContain('sendTimeout')
     for (const key of ['sessionTimeout', 'rebalanceTimeout', 'heartbeatInterval', 'maxWaitTime', 'minBytes']) {
       expect(Object.keys(consumer)).not.toContain(key)
     }
@@ -449,6 +445,25 @@ describe('client options', () => {
 
   it('gives the idempotent producer three retries, so a send in an outage rejects', () => {
     expect(producerOptions(config)).toMatchObject({ idempotent: true, retries: 3, compression: 'none' })
+  })
+
+  it('puts a keyed record on the partition the Java client picks', () => {
+    // The Java client's own test gives murmur2("21") as -973932308, and toPositive of it is this number. The library's
+    // default partitioner answers 3321034988.
+    const partition = producerOptions(config).partitioner!({ topic: 't' }, Buffer.from('21'), { metadata: undefined })
+
+    expect(partition).toBe(1_173_551_340)
+  })
+
+  it("spreads records without a key over a topic's partitions, each topic and each producer from its own start", () => {
+    const a = producerOptions(config).partitioner!
+    const b = producerOptions(config).partitioner!
+    const context = { metadata: undefined }
+
+    expect([a({ topic: 't' }, undefined, context), a({ topic: 't' }, undefined, context)]).toEqual([0, 1])
+    expect(a({ topic: 't' }, undefined, context)).toBe(2)
+    expect(a({ topic: 'u' }, undefined, context)).toBe(0)
+    expect(b({ topic: 't' }, undefined, context)).toBe(0)
   })
 
   it('writes header keys as text and values with the header codec', () => {

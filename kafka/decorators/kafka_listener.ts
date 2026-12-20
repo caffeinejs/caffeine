@@ -72,8 +72,12 @@ export interface KafkaListenerOptions {
    * bytes the broker sent). Without either it is logged, and committed as a recovered record is under the ack mode.
    * On a batch listener each record is checked alone, and a refused one is left out of the batch and recovered in its
    * place. `send()` does not check values.
+   *
+   * A record whose `value` is `undefined`, as the default deserializers read a tombstone of a compacted topic, is
+   * checked like any other: the schema refuses it unless it accepts `undefined`. With `tombstones: true` such a record
+   * skips the schema and reaches the listener with `value` `undefined`.
    */
-  schema?: { value: AnySchema }
+  schema?: { value: AnySchema; tombstones?: boolean }
 }
 
 /**
@@ -99,7 +103,7 @@ function read(options: KafkaListenerOptions) {
     concurrency: options.concurrency,
     maxBuffered: options.maxBuffered,
     batch: options.batch,
-    schema: schema === undefined ? undefined : { value: schema.value },
+    schema: schema === undefined ? undefined : { value: schema.value, tombstones: schema.tombstones },
   }
 }
 

@@ -6,7 +6,10 @@ import type { KafkaRuntime } from '../runtime.js'
 export interface DeclaredTopics {
   /** Retry topics (delay tiers) one listener's strategy declares, keyed by retry-topic name, with their source. */
   retryTopics: Map<string, { spec: RetryTopic; source: string }>
-  /** Dead-letter topics one listener's strategy targets, keyed by DLT name → its source topic (for provisioning). */
+  /**
+   * Dead-letter topics the built-in recoverer publishes to under one listener's strategy, keyed by DLT name → its
+   * source topic (for provisioning).
+   */
   deadLetterTopics: Map<string, string>
 }
 

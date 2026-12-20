@@ -416,7 +416,11 @@ export class FakeBroker {
    */
   rejoin(
     groupId: string,
-    detail: { generationId?: number; assignments?: Array<{ topic: string; partitions: number[] }> },
+    detail: {
+      generationId?: number
+      memberId?: string
+      assignments?: Array<{ topic: string; partitions: number[] }>
+    },
   ): void {
     for (const stream of this.streams) {
       if (detail.generationId !== undefined && stream.groupId === groupId && !stream.isClosed) {

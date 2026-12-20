@@ -8,6 +8,7 @@ import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaConfigurer } from '../../feature.js'
+import type { KafkaBuilder } from '../../kafka_builder.js'
 import { blockingRetry, retryTopics } from '../../retry/retry.js'
 
 @KafkaHandler()
@@ -111,6 +112,36 @@ class CustomPartitionsConsumer {
   onEvent(): void {}
 }
 
+// A strategy written by the application that names its dead-letter topic.
+@KafkaHandler()
+@Profile('own-dlt')
+class OwnDeadLetterConsumer {
+  @KafkaListener({ topic: 'own' })
+  @KafkaRetry({
+    topics: () => [],
+    deadLetterTopic: (source: string, groupId: string) => `${source}-${groupId}.dead`,
+    dispatch: async delivery => {
+      await delivery.invoke()
+    },
+  })
+  onEvent(): void {}
+}
+
+// A strategy written by the application that names no dead-letter topic.
+@KafkaHandler()
+@Profile('unnamed-dlt')
+class UnnamedDeadLetterConsumer {
+  @KafkaListener({ topic: 'unnamed' })
+  @KafkaRetry({
+    topics: () => [],
+    deadLetterTopic: () => undefined,
+    dispatch: async delivery => {
+      await delivery.invoke()
+    },
+  })
+  onEvent(): void {}
+}
+
 // Two listeners of one group on one topic: both derive the same retry and dead-letter topics.
 @KafkaHandler()
 @Profile('same-source')
@@ -133,7 +164,7 @@ describe('retry topic provisioning', () => {
     const broker = new FakeBroker()
     const app = createApplication({}).install(
       KafkaWithClients(broker.clients(), k =>
-        k.brokers('b').groupId('g').topicProvisioning({ partitions: 3, replicas: 1 }),
+        k.brokers('b').groupId('g').topicProvisioning({ partitions: 3, replicas: 1 }).deadLetter(),
       ),
     )
     const built = app
@@ -155,7 +186,9 @@ describe('retry topic provisioning', () => {
 
   it('inherits the source topic partition count when none is configured', async () => {
     const broker = new FakeBroker({ partitions: { prov: 6 } })
-    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
+    )
     const built = app
     await built.run()
 
@@ -170,7 +203,9 @@ describe('retry topic provisioning', () => {
   it('lets an instance-configured partition count override inheritance', async () => {
     const broker = new FakeBroker({ partitions: { prov: 6 } })
     const app = createApplication({}).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').topicProvisioning({ partitions: 2 })),
+      KafkaWithClients(broker.clients(), k =>
+        k.brokers('b').groupId('g').topicProvisioning({ partitions: 2 }).deadLetter(),
+      ),
     )
     const built = app
     await built.run()
@@ -255,7 +290,9 @@ describe('retry topic provisioning', () => {
         return undefined
       },
     })
-    const app = createApplication({}).install(KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')))
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
+    )
 
     await app.run()
 
@@ -316,10 +353,67 @@ describe('retry topic provisioning', () => {
     await app.close()
   })
 
+  it.each<[string, (k: KafkaBuilder) => KafkaBuilder]>([
+    ['without dead-lettering', k => k],
+    ['when deadLetter names its own topic', k => k.deadLetter({ topic: () => 'elsewhere' })],
+    ['under a recoverer of the application', k => k.recoverer(() => undefined)],
+  ])('creates no dead-letter topic %s', async (_case, configure) => {
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => configure(k.brokers('b').groupId('g'))),
+    )
+
+    await app.run()
+
+    // Only the retry topics of the two listeners: no dead-letter topic, under the default name or another.
+    const created = broker.createdTopics.map(spec => spec.topic)
+    expect(created.toSorted()).toEqual(['prov-g-retry-0', 'prov-g-retry-1', 'provx-g-retry-0'])
+    await app.close()
+  })
+
+  it('creates the dead-letter topic a strategy of the application names under deadLetter', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['own-dlt'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
+    )
+
+    await app.run()
+
+    const created = broker.createdTopics.map(spec => spec.topic)
+    expect(created.filter(topic => topic.startsWith('own-'))).toEqual(['own-g.dead'])
+    await app.close()
+  })
+
+  it('creates no topic for a strategy of the application that names a dead-letter topic without deadLetter', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['own-dlt'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+    )
+
+    await app.run()
+
+    const created = broker.createdTopics.map(spec => spec.topic)
+    expect(created.filter(topic => topic.startsWith('own-'))).toEqual([])
+    await app.close()
+  })
+
+  it('creates no dead-letter topic under deadLetter when the strategy names none', async () => {
+    const broker = new FakeBroker()
+    const app = createApplication({ profiles: ['unnamed-dlt'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
+    )
+
+    await app.run()
+
+    const created = broker.createdTopics.map(spec => spec.topic)
+    expect(created.filter(topic => topic.startsWith('unnamed-'))).toEqual([])
+    await app.close()
+  })
+
   it("creates a dead-letter topic named like a retry topic once, with the retry topic's partition count", async () => {
     const broker = new FakeBroker({ partitions: { dltr: 6 } })
     const app = createApplication({ profiles: ['dlt-is-retry'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
     )
 
     await app.run()
@@ -450,7 +544,7 @@ describe('topic names', () => {
   it('starts two listeners of one group on one topic, which share their retry and dead-letter topics', async () => {
     const broker = new FakeBroker()
     const app = createApplication({ profiles: ['same-source'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g')),
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('g').deadLetter()),
     )
 
     try {

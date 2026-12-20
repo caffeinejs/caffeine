@@ -135,7 +135,7 @@ scenario('b-twice', { topic: undefined, topics: ['b-twice', 'b-twice'], batch: 1
 scenario('b-retry', { batch: 10 }, { attempts: 2 })
 scenario('b-slow', { batch: 10 }, { attempts: 2, backoff: { type: 'fixed', delay: 10 * Second } })
 scenario('b-deser', { batch: 10, deserializers: asText })
-// Every value the `b-schema` schema was handed, in order.
+// Every value the `b-schema` and `b-tombstones` schemas were handed, in order.
 let checked: unknown[] = []
 
 scenario('b-schema', {
@@ -145,6 +145,16 @@ scenario('b-schema', {
       checked.push(v)
       return v === 'bad' ? { issues: [{ message: 'no' }] } : { value: String(v).toUpperCase() }
     }),
+  },
+})
+scenario('b-tombstones', {
+  batch: 10,
+  schema: {
+    value: standard(v => {
+      checked.push(v)
+      return typeof v === 'string' ? { value: v.toUpperCase() } : { issues: [{ message: 'no' }] }
+    }),
+    tombstones: true,
   },
 })
 scenario('b-auto', { batch: 10, autocommit: false })
@@ -678,6 +688,24 @@ describe('batch listeners', () => {
       expect(errors).toHaveLength(1)
       expect(errors[0]).toBeInstanceOf(ErrKafkaInvalidValue)
       expect(checked).toEqual(['a', 'b', 'bad', 'c', 'd'])
+    })
+  })
+
+  describe('a record without a value', () => {
+    it('hands it to the batch listener, unchecked, under tombstones', async () => {
+      const errors: unknown[] = []
+      const { broker, topic } = await boot('b-tombstones', {
+        configure: k => k.recoverer((_record, error) => void errors.push(error)),
+      })
+
+      for (const value of ['a', undefined, 'c']) {
+        broker.produce({ topic, value, partition: 0 })
+      }
+
+      await committedTo(broker, topic, 2n)
+      expect(script.calls.flatMap(call => call.messages.map(m => m.value))).toEqual(['A', undefined, 'C'])
+      expect(checked).toEqual(['a', 'c'])
+      expect(errors).toEqual([])
     })
   })
 

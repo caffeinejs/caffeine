@@ -42,7 +42,8 @@ const laneKey = (message: KafkaMessage): string => `${message.topic}:${message.p
  * earlier record of its partition settled, and never one at or below a commit it already named.
  *
  * After a group join it keeps the partitions still assigned, stops committing for the revoked ones, and drops records
- * fetched for a partition before this consumer last acquired it.
+ * fetched for a partition before this consumer last acquired it. A join under a new member id starts every partition
+ * afresh.
  */
 export class Lanes {
   readonly #concurrency: number
@@ -55,6 +56,8 @@ export class Lanes {
   // The generation each assigned partition was acquired in; records fetched before it are dropped.
   readonly #since = new Map<string, number>()
   #assigned?: ReadonlySet<string>
+  // The member id of the last join that named one.
+  #member?: string
 
   /**
    * `signal`, when given, aborts every partition's signal with it. `batchSize`, when given, is the batch size of every
@@ -263,9 +266,18 @@ export class Lanes {
     return 'commit'
   }
 
-  /** After a group join: records the assignment and the generation it was made in. */
-  rejoin(generation: number, assigned: ReadonlySet<string>): void {
-    const previous = this.#assigned
+  /**
+   * After a group join: records the assignment and the generation it was made in. `member` is the member id the join
+   * gave this consumer. One that differs from the join before means the group dropped the consumer in between, and
+   * another member may have owned any partition: every partition is then revoked and acquired again, those still
+   * assigned included.
+   *
+   * @returns Whether the join gave the consumer a new member id.
+   */
+  rejoin(generation: number, assigned: ReadonlySet<string>, member?: string): boolean {
+    const renewed = member !== undefined && this.#member !== undefined && member !== this.#member
+    this.#member = member ?? this.#member
+    const previous = renewed ? new Set<string>() : this.#assigned
     for (const id of assigned) {
       // Newly acquired: what was fetched for it before is another owner's. On the first join, a partition already
       // holding records was never lost.
@@ -276,7 +288,7 @@ export class Lanes {
     }
     const revoked: Lane[] = []
     for (const [id, lane] of this.#lanes) {
-      if (assigned.has(id)) {
+      if (!renewed && assigned.has(id)) {
         continue
       }
       for (const entry of lane.entries) {
@@ -297,6 +309,7 @@ export class Lanes {
     for (const lane of revoked) {
       lane.abort.abort()
     }
+    return renewed
   }
 
   // Removes the settled records at the head of the lane and names the latest of them that asked for a commit.

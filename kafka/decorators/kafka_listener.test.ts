@@ -92,6 +92,22 @@ describe('@KafkaListener', () => {
     expect(schemaOf('onB')).toBe(undefined)
   })
 
+  it('carries schema.tombstones in the spec, and leaves it unset otherwise', () => {
+    @KafkaHandler()
+    class TombstoneConsumer {
+      @KafkaListener({ topic: 'a', schema: { value: Order, tombstones: true } })
+      onA() {}
+
+      @KafkaListener({ topic: 'b', schema: { value: Order } })
+      onB() {}
+    }
+
+    const tombstonesOf = (name: string) =>
+      getHandlerListeners(TombstoneConsumer, {}).find(s => s.handlerName === name)?.schema?.tombstones
+    expect(tombstonesOf('onA')).toBe(true)
+    expect(tombstonesOf('onB')).toBe(undefined)
+  })
+
   it('keeps the options each class was given when the object is reused', () => {
     const options: KafkaListenerOptions = { topic: 'first', schema: { value: Order } }
     const topics = ['x']

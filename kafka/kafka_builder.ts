@@ -141,8 +141,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Producer settings: `acks`, idempotence, compression, linger and batch size. The producer is idempotent with acks
-   * `all` by default; `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
+   * Producer settings: `acks`, idempotence, compression, linger, batch size, retries, the retry delay and the send
+   * timeout. The producer is idempotent with acks `all` by default; `acks` `leader` or `none` needs `idempotent: false`.
+   * Replaces any `producer` the block sets.
    */
   producer(options: KafkaProducerConfig): this {
     this.#producer = options
@@ -262,15 +263,18 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then dead-letter. */
+  /**
+   * Non-blocking retry via per-level topics (`${topic}-${groupId}-retry-N`), then recovery: the dead-letter topic under
+   * `deadLetter`.
+   */
   retryTopics(policy: RetryPolicy, options?: RetryTopicOptions): this {
     this.#retryStrategy = retryTopics(policy, options)
     return this
   }
 
   /**
-   * Configures auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares
-   * (partitions/replicas, or opt-out).
+   * Configures auto-creation of the retry topics a non-blocking retry strategy declares, and of its dead-letter topic
+   * when `deadLetter` publishes to it (partitions/replicas, or opt-out).
    */
   topicProvisioning(options: TopicProvisioning): this {
     this.#topicProvisioning = options
@@ -312,7 +316,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Terminal recoverer invoked after retries are exhausted, and for a record refused before the listener ran
    * (`ErrKafkaDeserialization`, `ErrKafkaInvalidValue`, `ErrKafkaInvalidRetryAttempt`). Overrides the built-in
-   * dead-letter recoverer.
+   * dead-letter recoverer. No topic is created for it: one it publishes to must exist.
    *
    * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
    * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
