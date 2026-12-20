@@ -4,9 +4,12 @@ import { MAX_TIMER_DELAY, Minute, Second, type Duration } from '@caffeinejs/std/
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend, LockLease } from './backend.js'
+import { FaultyBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import { CaffeineDistLock, DistLock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
+import { RecordingLogger } from './log.testkit.js'
+import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
 import { DistributedLock } from './plugin.js'
 
 /** Records what reached the backend, so the caller's signal can be followed all the way down. */
@@ -74,7 +77,63 @@ describe('distributed lock', () => {
     const second = await lock.acquire('orders:rebuild', { wait: 2 * Second, retryDelay: 5 })
 
     expect(second.key).toBe('orders:rebuild')
-    expect(second.token).not.toBe(held.token)
+    expect(second.holderID).not.toBe(held.holderID)
+  })
+
+  it('hands the holder the fencing token the backend granted', async () => {
+    const backend = new FaultyBackend()
+    const lock = await newLock(backend)
+    backend.forgedFencingToken = 731
+
+    const held = await lock.tryAcquire('k')
+
+    expect(held!.fencingToken).toBe(731)
+  })
+
+  it('gives each holder of a key a greater fencing token than the last', async () => {
+    const lock = await newLock()
+
+    const first = await lock.acquire('orders:rebuild')
+    await first.release()
+    const second = await lock.acquire('orders:rebuild')
+
+    expect(second.fencingToken).toBeGreaterThan(first.fencingToken)
+  })
+
+  it.each([0, -1, 1.5, Number.NaN, 2 ** 53, '7'])(
+    'refuses a key granted with the fencing token %s, and hands the key back',
+    async forged => {
+      const backend = new FaultyBackend()
+      const lock = await newLock(backend)
+      backend.forgedFencingToken = forged
+
+      const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrLockFencingToken)
+      expect((error as ErrLockFencingToken).code).toBe('ERR_LOCK_FENCING_TOKEN')
+      expect((error as ErrLockFencingToken).cause).toBeUndefined()
+
+      backend.forgedFencingToken = undefined
+
+      expect(await lock.tryAcquire('k')).toBeDefined()
+    },
+  )
+
+  it('logs a failed hand-back of a refused key and keeps its error as the cause of the refusal', async () => {
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const lock = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.forgedFencingToken = 0
+    backend.failRelease = true
+
+    const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ErrLockFencingToken)
+    const warnings = log.at('warn')
+    expect(warnings.map(r => r.fields.operation)).toEqual(['release', 'acquire'])
+    expect((error as ErrLockFencingToken).cause).toBeInstanceOf(Error)
+    expect((error as ErrLockFencingToken).cause).toBe(warnings[0]!.fields.err)
+    expect(warnings[1]!.fields.err).toBe(error)
   })
 
   // Giving up has to be loud and has to say which key, or a caller cannot tell one stuck lock from another.

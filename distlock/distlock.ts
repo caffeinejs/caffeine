@@ -6,7 +6,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
-import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
   AcquireMode,
@@ -21,7 +21,20 @@ import { type DistLockOptions } from './options.js'
 /** A lease this process currently holds. */
 export interface Lock {
   readonly key: string
-  readonly token: string
+
+  /**
+   * A number that grows with every acquisition of this key. Send it with each write the lock protects, and have the
+   * store compare it and write in one step, refusing a number lower than the last one it accepted for the data this
+   * key protects. Once a newer holder's write has landed, that refuses the writes of a holder that paused past its
+   * lease; one that lands before is accepted.
+   */
+  readonly fencingToken: number
+
+  /**
+   * The secret this holder extends and releases the key with. Whoever has it can release the key. It is not the
+   * value to fence a write with: it does not grow.
+   */
+  readonly holderID: string
 
   /** Identifies this lease in every event it produces, from acquisition to release. */
   readonly leaseID: number
@@ -100,13 +113,20 @@ export interface DistLock {
    */
   readonly events: LockEvents
 
-  /** One attempt. `undefined` when the key is held by someone else. */
+  /**
+   * One attempt. `undefined` when the key is held by someone else.
+   *
+   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
+   *   integer.
+   */
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
    * Retries until the key is taken.
    *
    * @throws ErrLockNotAcquired when the `wait` budget runs out, and whatever `signal` aborted with when it aborts.
+   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
+   *   integer.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lock>
 
@@ -339,6 +359,19 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     let lease: LockLease | undefined
     try {
       lease = await this.backend.tryAcquire(key, ttl, signal)
+
+      if (lease !== undefined && !(Number.isSafeInteger(lease.fencingToken) && lease.fencingToken >= 1)) {
+        // Granted all the same: handed back, or the key stays taken for a whole lease with nobody holding it.
+        let released: ErrorOptions | undefined
+        try {
+          await this.backend.release(lease)
+        } catch (error) {
+          // The refusal is what the caller sees; why the key could not be handed back travels as its cause.
+          this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
+          released = { cause: error }
+        }
+        throw new ErrLockFencingToken(key, lease.fencingToken, released)
+      }
     } catch (error) {
       // A backend that gave up because the caller aborted did nothing wrong.
       if (signal?.aborted !== true) {
@@ -466,13 +499,17 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
       if (lock !== undefined) {
         ctx.leaseID = lock.leaseID
+        ctx.fencingToken = lock.fencingToken
         ctx.expiresAt = lock.expiresAt
       }
     }
 
     switch (outcome) {
       case 'acquired':
-        this.log.debug({ key, leaseID: lock?.leaseID, attempts, waitedMs: waited }, 'lock acquired')
+        this.log.debug(
+          { key, leaseID: lock?.leaseID, fencingToken: lock?.fencingToken, attempts, waitedMs: waited },
+          'lock acquired',
+        )
         return
       case 'timeout':
         this.log.warn({ key, attempts, waitedMs: waited }, 'lock acquisition timed out')

@@ -253,6 +253,27 @@ describe('distlock diagnostics channels', () => {
     expect(log.at('warn').map(r => r.msg)).toEqual(['lock lease lost'])
   })
 
+  it('carries the fencing token on the acquisition that took the key and on the loss of its lease', async () => {
+    const backend = new FaultyBackend()
+    const { lock, log } = await newApp(backend)
+    const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const held = await lock.acquire('a', { ttl: 60, renew: true })
+    await vi.advanceTimersByTimeAsync(20)
+
+    backend.stolen = true
+    await vi.advanceTimersByTimeAsync(20)
+
+    const [acquired] = ended<AcquireContext>(published, 'acquire')
+    const [lost] = messages<LostMessage>(published, 'lost')
+
+    expect(acquired!.fencingToken).toBe(held.fencingToken)
+    expect(lost!.fencingToken).toBe(held.fencingToken)
+    expect(log.at('debug').find(r => r.msg === 'lock acquired')!.fields.fencingToken).toBe(held.fencingToken)
+    expect(log.at('warn').find(r => r.msg === 'lock lease lost')!.fields.fencingToken).toBe(held.fencingToken)
+  })
+
   // A renewal is a background timer: a backend failure there must end the lease quietly for the holder, while
   // still reaching whoever watches the channels — once as the failure, once as the loss it caused.
   it('reports a renewal the backend failed as an error and as a lost lease, with one warning', async () => {

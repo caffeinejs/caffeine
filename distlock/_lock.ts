@@ -22,6 +22,7 @@ let nextLeaseID = 0
 export class HeldLock implements Lock {
   readonly key: string
   readonly leaseID: number
+  readonly fencingToken: number
   readonly acquiredAt: number
 
   // The `withLock` call holding this lock, set by the service once the key is taken, so the release publishes
@@ -44,6 +45,7 @@ export class HeldLock implements Lock {
   constructor(host: LockHost, lease: LockLease, ttl: Duration, renewing: Set<HeldLock> | undefined) {
     this.key = lease.key
     this.leaseID = ++nextLeaseID
+    this.fencingToken = lease.fencingToken
     this.acquiredAt = Date.now()
     this.#host = host
     this.#renewing = renewing
@@ -56,8 +58,8 @@ export class HeldLock implements Lock {
     }
   }
 
-  get token(): string {
-    return this.#lease.token
+  get holderID(): string {
+    return this.#lease.holderID
   }
 
   get expiresAt(): number {
@@ -242,7 +244,7 @@ export class HeldLock implements Lock {
     this.stopRenewal()
 
     // A backend failure was already logged as a warning; the loss it caused is the same incident.
-    const fields = { key: this.key, leaseID: this.leaseID, reason, renewal }
+    const fields = { key: this.key, leaseID: this.leaseID, fencingToken: this.fencingToken, reason, renewal }
     if (reason === 'taken') {
       this.#host.log.warn(fields, 'lock lease lost')
     } else {
@@ -263,7 +265,7 @@ export class HeldLock implements Lock {
     }
 
     try {
-      // Sent even when the lease looks lapsed by the local clock: the backend compares tokens, so it is the
+      // Sent even when the lease looks lapsed by the local clock: the backend compares holder ids, so it is the
       // one that decides, and a release that arrives late is a no-op rather than a key taken from its new
       // holder.
       await this.#host.backend.release(this.#lease)

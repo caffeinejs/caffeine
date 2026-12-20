@@ -97,7 +97,7 @@ describe.each(targets)('the HTTP cache under a $name outage', ({ name, url, up }
     })
   }
 
-  describe.skipIf(!up)(url, () => {
+  describe.skipIf(!up)('against a live server', () => {
     const { hostname, port } = new URL(url)
     const prefix = `caffeinejs:cache:chaos:${randomUUID()}:`
     let proxy: TCPProxy

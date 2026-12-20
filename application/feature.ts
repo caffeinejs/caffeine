@@ -21,6 +21,8 @@ export interface FeatureConfigureKit<C = unknown> {
   config: ConfigSnapshot<C>
   /** The loaded configuration: the current snapshot, change notification, and what explains a value. */
   store: ConfigStore<C>
+  /** The application name from `caffeine.name`; `''` when the configuration sets none. */
+  name: string
 }
 
 /**

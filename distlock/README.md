@@ -52,6 +52,42 @@ With either client:
   start. Until the server answers, a lock call fails at once.
 - Both backends use the same keys and scripts, so instances on Node.js and on Bun exclude each other.
 
+### Keys and fencing tokens
+
+Every lock has `fencingToken`, a number that grows with each acquisition of a key. Send it with each write the lock
+protects, and have the store compare it and write in one step, refusing a number lower than the last one it accepted
+for the data this key protects. Once a newer holder's write has landed, that refuses the writes of a holder that paused
+past its lease; one that lands before is accepted.
+
+A lock is kept at `<prefix>k:<key>`, and one counter for every key at `<prefix>f`. The prefix is `locks:` by default, so
+`locks:k:order:1` and `locks:f`. Both backends take it as an option:
+
+```ts
+const backend = new RedisLockBackend(client, { prefix: 'billing:locks:' })
+```
+
+`BunRedisLockBackend` takes the same option.
+
+What the server needs for the counter to hold:
+
+- Persistence. `appendonly yes` with `appendfsync always` is the only setting under which a crash loses no increment.
+  With `everysec`, or with RDB alone, a crash can bring the counter back lower, and it then hands out numbers already in
+  use. Without persistence it starts again at 1.
+- `maxmemory-policy noeviction`. Any other policy may drop a lock key, and an `allkeys-*` one the counter.
+- A failover to a replica that missed an increment repeats a number.
+
+On a Redis Cluster, give the prefix a hash tag, such as `{locks}:`. Without one an acquisition fails with `CROSSSLOT`
+whenever its lock and the counter hash to different slots, which is nearly always. With one, the counter and every lock
+are in one slot, so one shard serves all locks.
+
+Two backends whose prefixes begin one with the other, such as `locks:` and `locks:k:`, can collide: choose prefixes that
+do not.
+
+A new prefix starts its counter at 1, and a lock held under the old prefix does not exclude one taken under the new.
+Stop every instance that uses the old prefix and wait for their locks to be released, then copy the counter,
+`SET <new prefix>f <value of the old one>`, and start the instances on the new prefix. Never set a counter that is
+already in use to a lower value.
+
 ## License
 
 [MIT](LICENSE)
