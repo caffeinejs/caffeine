@@ -104,7 +104,8 @@ export interface RetryTopicOptions {
   /**
    * Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupId}-retry-${level}`.
    *
-   * Listeners of one group on one topic share the default names; give each its own names to keep their retries apart.
+   * Listeners of one group on one topic share the default names: a record one of them failed may be retried by
+   * another, with that listener's handler and retry policy. Give each its own names to keep their retries apart.
    */
   topicNamer?: (source: string, level: number, groupId: string) => string
   /**

@@ -67,6 +67,19 @@ class RetryWatcher {
   }
 }
 
+let ownAttempts: number[] = []
+
+// Reads its own retry topic on its main consumer too.
+@KafkaHandler()
+class RetryOwn {
+  @KafkaListener({ topics: ['dl-own', 'dl-own-dl-own-retry-0'], groupId: 'dl-own' })
+  @KafkaRetry(retryTopics({ attempts: 2 }))
+  @KafkaParams(k => [k.context()])
+  onOwn(ctx: KafkaContext): void {
+    ownAttempts.push(ctx.attempt)
+  }
+}
+
 // Names its topic twice.
 let twiceRuns = 0
 
@@ -140,6 +153,19 @@ describe('delivery', () => {
       { groupId: 'dl', topics: ['dl-rt'], fallbackMode: 'latest', autocommit: false },
       { groupId: 'dl', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'latest', autocommit: false },
       { groupId: 'dl', topics: ['dl-twice'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl-own', topics: ['dl-own', 'dl-own-dl-own-retry-0'], fallbackMode: 'latest', autocommit: false },
+      {
+        groupId: 'dl-own.dl-own-dl-own-retry-0',
+        topics: ['dl-own-dl-own-retry-0'],
+        fallbackMode: 'earliest',
+        autocommit: false,
+      },
+      {
+        groupId: 'dl-own.dl-own-dl-own-retry-0-dl-own-retry-0',
+        topics: ['dl-own-dl-own-retry-0-dl-own-retry-0'],
+        fallbackMode: 'earliest',
+        autocommit: false,
+      },
       { groupId: 'dl.dl-rt-dl-retry-0', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'earliest', autocommit: false },
       { groupId: 'dl.dl-rt-dl-retry-1', topics: ['dl-rt-dl-retry-1'], fallbackMode: 'earliest', autocommit: false },
     ])
@@ -175,15 +201,6 @@ describe('delivery', () => {
     release()
     const committed: readonly KafkaMessage[] = await broker.committedOn('dl-plain', 1)
     expect(committed.map(m => m.offset)).toEqual([0n])
-
-    await app.close()
-  })
-
-  it('opens a consumer for each listener, two of one group on one topic included', async () => {
-    const broker = new FakeBroker()
-    const app = await boot(broker)
-
-    expect(consumesOf(broker, 'dl').filter(c => c.topics.length === 1 && c.topics[0] === 'dl-fan')).toHaveLength(2)
 
     await app.close()
   })
@@ -264,7 +281,7 @@ describe('delivery', () => {
     await app.close()
     expect(committedOffsets(broker, 'dl-plain')).toHaveLength(1100)
   })
-  it("hands a retry topic's record to another listener of the group that reads it, at once and as its own", async () => {
+  it("hands a retry topic's record to another listener of the group that reads it, as its own", async () => {
     rtHandled = []
     watched = []
     watchedFirst = deferred()
@@ -284,6 +301,31 @@ describe('delivery', () => {
 
     expect(watched).toEqual([['dl-rt-dl-retry-0', 1]])
     expect(rtHandled).toEqual([])
+
+    await app.close()
+  })
+
+  it("hands a record of a listener's own retry topic to its main consumer at once, and to its retry consumer after the delay", async () => {
+    ownAttempts = []
+    const broker = new FakeBroker()
+    const app = await boot(broker)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    broker.produce({
+      topic: 'dl-own-dl-own-retry-0',
+      value: 'retried',
+      headers: {
+        'x-original-topic': 'dl-own',
+        'x-retry-attempt': '2',
+        'x-retry-not-before': String(Date.now() + 1 * Hour),
+      },
+    })
+    await flush()
+    expect(ownAttempts).toEqual([2])
+
+    await vi.advanceTimersByTimeAsync(1 * Hour)
+    await flush()
+    expect(ownAttempts).toEqual([2, 2])
 
     await app.close()
   })

@@ -124,8 +124,12 @@ interface Route {
   provider: Provider<HandlerObject>
   extract: (message: KafkaMessage, context: KafkaContext) => unknown[] | Promise<unknown[]>
   errorHandling: RouteErrorHandling
-  /** Set for a batch listener: how its arguments are picked from a batch, and its retry policy. */
-  batch?: { readonly extract: ReturnType<typeof compileBatchArgs>; readonly policy: RetryPolicy }
+  /** Set for a batch listener: its batch size, how its arguments are picked from a batch, and its retry policy. */
+  batch?: {
+    readonly size: number
+    readonly extract: ReturnType<typeof compileBatchArgs>
+    readonly policy: RetryPolicy
+  }
   /** The compiled `schema.value`, when the listener has one. */
   schema?: ReturnType<typeof compileValidator>['~standard']
 }
@@ -143,8 +147,6 @@ interface ListenerPlan extends DeclaredTopics {
   readonly concurrency: number
   readonly maxBuffered: number
   readonly route: Route
-  /** The batch size of a batch listener; unset for a record listener. */
-  readonly batchSize?: number
 }
 
 /** One start-to-stop lifetime of the container. */
@@ -655,7 +657,7 @@ export class KafkaListenerContainer {
     // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
     const abort = new AbortController()
     const signal = AbortSignal.any([w.run.abort.signal, abort.signal])
-    const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.batchSize : undefined)
+    const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.route.batch?.size : undefined)
     let session: Session | undefined
     consumer.on?.('join', payload => this.#rejoined(w, lanes, session, payload))
     this.#forwardEvents(consumer, w)
@@ -1047,7 +1049,7 @@ export class KafkaListenerContainer {
           errorHandling,
           ...(batch === undefined
             ? {}
-            : { batch: { extract: compileBatchArgs(spec.parameters), policy: batch.policy } }),
+            : { batch: { size: batch.size, extract: compileBatchArgs(spec.parameters), policy: batch.policy } }),
           ...(spec.schema === undefined ? {} : { schema: compileValidator(spec.schema.value)['~standard'] }),
         }
 
@@ -1060,7 +1062,6 @@ export class KafkaListenerContainer {
           autocommit: spec.autocommit,
           ...settings,
           route,
-          batchSize: batch?.size,
           retryTopics: new Map(),
           deadLetterTopics: new Map(),
         }
@@ -1159,7 +1160,7 @@ export class KafkaListenerContainer {
     const handler = String(spec.handlerName)
     throw new ErrKafkaInvalidOption(
       'autocommit',
-      spec.autocommit,
+      typeof spec.autocommit === 'number' ? `${spec.autocommit}ms` : spec.autocommit,
       `does not apply to listener "${handler}" under ackMode "${ackMode}"`,
       `Remove autocommit from @KafkaListener "${handler}"`,
       'Or set the ack mode to auto: .install(Kafka(k => k.ackMode("auto")))',

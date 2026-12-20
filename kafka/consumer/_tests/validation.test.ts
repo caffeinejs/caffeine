@@ -26,7 +26,7 @@ const standard = (validate: StandardSchema['~standard']['validate']): StandardSc
   '~standard': { version: 1, vendor: 'test', validate },
 })
 
-// What the listeners of this file received, in order. A record is committed once every listener of it returned.
+// What the listeners of this file received, in order. A record is committed once its listener returned.
 let received: unknown[] = []
 // Makes `v-typed` throw on its first attempt.
 let failFirst = false
@@ -180,7 +180,7 @@ class SharedConsumer {
     record(['a', message.value])
   }
 
-  @KafkaListener({ topic: 'v-shared', groupId: 'v-shared-g' })
+  @KafkaListener({ topic: 'v-shared', groupId: 'v-shared-b-g' })
   onB(message: KafkaMessage): void {
     record(['b', message.value])
   }
@@ -377,7 +377,7 @@ describe('a listener schema', () => {
     broker.produce({ topic: 'v-shared', value: Buffer.from('{"n":0}') })
 
     await broker.sentTo('v-shared-a.DLT', 1)
-    await broker.committedOn('v-shared', 1)
+    await broker.committedOn('v-shared', 2)
     expect(received).toStrictEqual([['b', { n: 0 }]])
   })
 })

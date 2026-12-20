@@ -172,7 +172,7 @@ export class ErrKafkaBatchRecord extends ErrKafka {
  * the throw site.
  */
 export class ErrKafkaInvalidOption extends ErrKafka {
-  constructor(option: string, value: number | boolean, rule: string, ...solutions: string[]) {
+  constructor(option: string, value: number | boolean | string, rule: string, ...solutions: string[]) {
     super(
       errMessage(`Cannot configure Kafka ${option}: ${value} ${rule}`)
         .solutions(...solutions)

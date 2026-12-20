@@ -212,6 +212,35 @@ describe('start and stop', () => {
     expect(engineOf(app).status()).toBe('stopped')
   })
 
+  it('rejects a failed start with the failure that came first, not that of a consumer listed before it', async () => {
+    const first = new ErrBoom('cannot open ss-b')
+    const later = new ErrBoom('cannot open ss-a')
+    const reached = deferred<void>()
+    const gate = deferred<void>()
+    const { broker, app } = await boot({
+      consumeGate: groupId => {
+        if (groupId !== 'ss-a') {
+          return undefined
+        }
+        reached.resolve()
+        return gate.promise
+      },
+      consumeError: groupId => (groupId === 'ss-b' ? first : groupId === 'ss-a' ? later : undefined),
+    })
+
+    const failed = app.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    await reached.promise
+    await flush()
+    gate.resolve()
+
+    expect(await failed).toBe(first)
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
+    expect(engineOf(app).status()).toBe('stopped')
+  })
+
   it('reports why the start failed, not that a consumer it had opened could not be closed', async () => {
     const boom = new ErrBoom('cannot open ss-b')
     const broker = new FakeBroker({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
