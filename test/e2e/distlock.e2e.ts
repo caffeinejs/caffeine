@@ -7,6 +7,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import {
   CaffeineDistLock,
   DEFAULT_DIST_LOCK_OPTIONS,
+  ErrLockLost,
   ErrLockNotAcquired,
   DistributedLock,
   DistLock,
@@ -15,7 +16,7 @@ import {
 } from '@caffeinejs/distlock'
 import { RedisLockBackend, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
 import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -294,10 +295,25 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         await next!.release()
       })
 
+      it('aborts the signal of a holder whose key the server no longer holds', async () => {
+        const k = key('signal')
+        const holder = await locks[0].acquire(k, { ttl: 300 * Millisecond })
+
+        await admin.del(stored(k))
+        if (!holder.signal.aborted) {
+          await new Promise(resolve => holder.signal.addEventListener('abort', resolve, { once: true }))
+        }
+
+        expect(holder.signal.reason).toBeInstanceOf(ErrLockLost)
+        expect((holder.signal.reason as ErrLockLost).reason).toBe('taken')
+
+        await holder.release()
+      })
+
       it('recovers a key whose holder died without releasing, once its lease lapses', async () => {
         const k = key('crash')
         const doomed = await connectedLockClient(url)
-        const dead = await newLock(doomed).tryAcquire(k, { ttl: 500 })
+        const dead = await newLock(doomed).tryAcquire(k, { ttl: 500 * Millisecond, renew: false })
 
         await doomed.close()
 

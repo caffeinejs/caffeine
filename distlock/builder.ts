@@ -73,8 +73,8 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
    * The logger the lock service writes its own records to, or `false` to write none.
    *
    * Left unset, it is the application logger's child named `distlock`. The records are one per lock operation:
-   * routine ones at `debug` (`trace` for an attempt that found the key held), and one `warn` per incident — a
-   * timed-out acquisition, a lease found taken, a backend failure, a lease that lapsed before its release.
+   * routine ones at `debug` (`trace` for an attempt that found the key held), and a `warn` for each timed-out
+   * acquisition, each backend failure, each key granted after its lease ran out and each lost lease.
    */
   logger(logger: Logger | false): this {
     this.#logger = logger

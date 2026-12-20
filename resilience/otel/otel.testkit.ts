@@ -7,9 +7,11 @@ import {
   type MetricData,
   type ResourceMetrics,
 } from '@opentelemetry/sdk-metrics'
+import { vi } from 'vitest'
 
 import { bulkhead, type Bulkhead } from '../bulkhead/bulkhead.js'
 import { circuitBreaker, type CircuitBreaker } from '../circuitbreaker/circuitbreaker.js'
+import { fakeTimersClock } from '../clock.testkit.js'
 import { run } from '../compose.js'
 import { fallback, type Fallback } from '../fallback/fallback.js'
 import { rateLimiter, type RateLimiter } from '../ratelimiter/ratelimiter.js'
@@ -107,7 +109,7 @@ export async function driveRetry(retries: Retry): Promise<void> {
 // One of each newer strategy, sized so `driveOthers` reaches every series each one reports.
 export function newOtherStrategies(): { limiter: TimeLimiter; pool: Bulkhead; quota: RateLimiter; stale: Fallback } {
   return {
-    limiter: timeLimiter({ name: 'inventory', timeoutDuration: 5 }),
+    limiter: timeLimiter({ name: 'inventory', timeoutDuration: 5, clock: fakeTimersClock }),
     pool: bulkhead({ name: 'inventory', maxConcurrentCalls: 1 }),
     quota: rateLimiter({ name: 'inventory', limitForPeriod: 1, limitRefreshPeriod: 3_600_000 }),
     stale: fallback(() => 'cached', { name: 'inventory' }),
@@ -120,8 +122,16 @@ export async function driveOthers({
   quota,
   stale,
 }: ReturnType<typeof newOtherStrategies>): Promise<void> {
-  await run(limiter.wrap(async () => 'ok'))
-  await run(limiter.wrap(async () => new Promise(resolve => setTimeout(resolve, 50)))).catch(() => undefined)
+  // On a driven clock: a busy machine pausing past the limit would time out the call meant to succeed.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+  try {
+    await run(limiter.wrap(async () => 'ok'))
+    const hung = run(limiter.wrap(async () => new Promise(() => undefined))).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(5)
+    await hung
+  } finally {
+    vi.useRealTimers()
+  }
 
   let release!: () => void
   const held = run(pool.wrap(async () => new Promise<void>(resolve => (release = resolve))))
