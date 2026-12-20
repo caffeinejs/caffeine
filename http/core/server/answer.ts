@@ -11,7 +11,7 @@ import type { VaryReply } from '../../vary.js'
 import { ErrCaffeineWebApplication } from '../error/common.js'
 import { withCharset } from '../error/encode.js'
 import { mediaTypeEssence } from '../error/serializer.js'
-import { isThenable, type SendPayload } from '../lifecycle/lifecycle.js'
+import { isThenable, type SendPayload, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { IRoute } from '../routing/route.js'
 import { checkRouteResponse } from '../routing/spec.js'
 import type { CompiledSerializer, SchemaCompiler } from '../validation/validation.js'
@@ -454,6 +454,66 @@ export function answer(ctx: Context, result: unknown, unwrapped = false, firstPa
   }
 
   ctx[kAnswer](result)
+}
+
+/**
+ * Hands `value` through the `onAfterHandler` entries in order, sync-first, and returns what they leave of it: a
+ * promise only when an entry answers with one. An entry answering with `undefined`, or with `ctx`, keeps the
+ * value. None runs once the request is answered, or its first pass is over.
+ *
+ * A throw or a rejection is left to the caller, once the value that entry was handed is let go: a stream or a
+ * source it holds would otherwise stay open. A request the entry answered keeps the value, which may be its answer,
+ * unless its first pass is over.
+ */
+export function runAfterHandler(
+  ctx: Context,
+  entries: readonly ValueEntry<Context>[],
+  value: unknown,
+  from = 0,
+): unknown {
+  let current = value
+
+  for (let i = from; i < entries.length; i++) {
+    if (ctx.sent || ctx.expired) {
+      break
+    }
+
+    let result: unknown
+    try {
+      result = entries[i](ctx, current)
+    } catch (err) {
+      letGo(ctx, current)
+      throw err
+    }
+
+    if (isThenable(result)) {
+      const before = current
+      return Promise.resolve(result).then(
+        settled => runAfterHandler(ctx, entries, valueAfter(ctx, before, settled), i + 1),
+        (err: unknown) => {
+          letGo(ctx, before)
+          throw err
+        },
+      )
+    }
+
+    current = valueAfter(ctx, current, result)
+  }
+
+  return current
+}
+
+// The context is what its chained methods return, never a value to answer with.
+function valueAfter(ctx: Context, current: unknown, result: unknown): unknown {
+  return result === undefined || result === ctx ? current : result
+}
+
+// An answered request may be answering with this very value, but for one whose first pass is over: the timeout's
+// answer stands there, and nobody reads this one.
+function letGo(ctx: Context, value: unknown): void {
+  if (ctx.expired || !ctx.sent) {
+    discardChunk(value)
+  }
 }
 
 /**

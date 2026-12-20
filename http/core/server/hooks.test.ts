@@ -42,6 +42,23 @@ describe('composeRouteHooks', () => {
     expect(trace).toEqual(['hook', 'plugin'])
   })
 
+  it("hands a route's onAfterHandler hook what the server's left", async () => {
+    const a = createWebApplication()
+      .onAfterHandler(() => ({ step: 1 }))
+      .mount(
+        new Router('/x')
+          .get('/')
+          .onAfterHandler((_ctx, value) => ({ ...(value as object), next: true }))
+          .handler(() => 'x'),
+      )
+    app = a
+    await a.bootstrap()
+
+    const res = await a.request('/x')
+
+    expect(await res.json()).toEqual({ step: 1, next: true })
+  })
+
   // A miss has no route: only the server's own hooks run, ahead of the not-found answer.
   it('runs the root hooks alone on a miss', async () => {
     const a = createWebApplication()
@@ -208,5 +225,36 @@ describe('compileLevel', () => {
 
     expect(status).toBe(404)
     expect(trace).toEqual(['m', 'p'])
+  })
+
+  // No route says how to read the body of a request none matched: it is left unread.
+  it("runs a server's onBeforeValidation hook on a request no route matches, its body unread", async () => {
+    const seen: unknown[] = []
+    app = createWebApplication()
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+      .onBeforeValidation((_ctx, body) => void seen.push(body))
+    await app.bootstrap()
+
+    const res = await app.request('/nowhere', {
+      method: 'POST',
+      body: '{"a":1}',
+      headers: { 'content-type': 'application/json' },
+    })
+
+    expect(res.status).toBe(404)
+    expect(seen).toEqual([undefined])
+  })
+
+  it('runs no onAfterHandler hook of a server on a request no route matches', async () => {
+    const hook = vi.fn()
+    app = createWebApplication()
+      .mount(new Router('/x').get('/').handler(() => 'x'))
+      .onAfterHandler(hook)
+    await app.bootstrap()
+
+    const res = await app.request('/nowhere')
+
+    expect(res.status).toBe(404)
+    expect(hook).toHaveBeenCalledTimes(0)
   })
 })

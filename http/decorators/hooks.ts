@@ -2,6 +2,8 @@ import { ErrInvalidDecorator } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type {
+  OnAfterHandlerHook,
+  OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,
   RequestHook,
@@ -65,11 +67,31 @@ export function OnRequest(...fns: RequestHook[]): ClassOrMethodDecorator {
   return hookDecorator('onRequest', fns)
 }
 
+/**
+ * Runs once the body is read, before the request is validated, and may replace the body with what it returns: see
+ * {@link OnBeforeValidationHook}. Forms as {@link OnRequest}.
+ */
+export function OnBeforeValidation(): MethodDecorator
+export function OnBeforeValidation(fn: OnBeforeValidationHook, ...fns: OnBeforeValidationHook[]): ClassOrMethodDecorator
+export function OnBeforeValidation(...fns: OnBeforeValidationHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onBeforeValidation', fns)
+}
+
 /** Runs right before the handler. Forms as {@link OnRequest}. */
 export function OnBeforeHandler(): MethodDecorator
 export function OnBeforeHandler(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
 export function OnBeforeHandler(...fns: RequestHook[]): ClassOrMethodDecorator {
   return hookDecorator('onBeforeHandler', fns)
+}
+
+/**
+ * Runs once the handler has returned, before its value is turned into the answer, and may replace that value
+ * with what it returns: see {@link OnAfterHandlerHook}. Forms as {@link OnRequest}.
+ */
+export function OnAfterHandler(): MethodDecorator
+export function OnAfterHandler(fn: OnAfterHandlerHook, ...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator
+export function OnAfterHandler(...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onAfterHandler', fns)
 }
 
 /**

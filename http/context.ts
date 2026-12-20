@@ -292,7 +292,8 @@ export interface IContext<
 
   /**
    * Sends `body` as the answer, shaped as a value the handler returns is: a `Blob`, bytes, a stream or a `Response` go
-   * out as what they hold. A `Responder` is not: return it from the handler, which unwraps it.
+   * out as what they hold. A `Responder` is not: return it from the handler, which unwraps it. An answer sent through
+   * the context, by this method, `redirect(...)` or an error helper, runs no `onAfterHandler` hook.
    *
    * It takes a value, never a promise: await it first, or return the promise from the handler, which waits for it.
    * The error helpers below take a value alike, and send it under their own status, a `Response`'s included.

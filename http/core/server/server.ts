@@ -48,6 +48,7 @@ import {
   kOnClientLeave,
   kUnlinkClient,
   NO_SERIALIZER,
+  runAfterHandler,
   type SerializerLookup,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
@@ -55,7 +56,7 @@ import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type 
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
 import { compileLevel, composeRouteHooks, type StoreHooks } from './hooks.js'
-import { compileRouteInput, readBody, validate, type RouteInput } from './input.js'
+import { compileRouteInput, readBody, runBeforeValidation, validate, type RouteInput } from './input.js'
 import { engineCompilers } from './parameters.js'
 import type { ContextPlatform, ResponseHead, ResponseTrailers, SendHooks, ServerPlatform } from './platform.js'
 import { isTimeout, MAX_TIMEOUT, type ResolvedServerSettings } from './settings.js'
@@ -973,10 +974,11 @@ class Pipeline<N, R> {
       return false
     }
 
-    // The body is read and the request validated before `onBeforeHandler`, which sees what validation produced.
+    // The body is read before `onBeforeValidation`, which may replace it, and the request validated before
+    // `onBeforeHandler`, which sees what validation produced.
     const input = this.#store.input
     if (input === undefined) {
-      return this.#beforeHandler()
+      return this.#beforeValidation(input)
     }
 
     // Asked here, so a request with no body to read makes no callback.
@@ -984,12 +986,28 @@ class Pipeline<N, R> {
       BODY_METHODS.has(this.#ctx.req.method) &&
       readBody(this.#ctx, input, err => {
         if (err === undefined) {
-          this.#resume(() => this.#validate(input), undefined)
+          this.#resume(() => this.#beforeValidation(input), undefined)
         } else {
           this.#workFailed(err)
         }
       })
-    return waits || this.#validate(input)
+    return waits || this.#beforeValidation(input)
+  }
+
+  #beforeValidation(input: RouteInput | undefined): boolean {
+    const ran = runBeforeValidation(this.#ctx, this.#store.hooks.onBeforeValidation)
+    return isThenable(ran)
+      ? this.#wait(ran, () => this.#afterBeforeValidation(input))
+      : this.#afterBeforeValidation(input)
+  }
+
+  // A request with no route has nothing to validate.
+  #afterBeforeValidation(input: RouteInput | undefined): boolean {
+    if (this.#ctx.sent || this.#ctx.expired) {
+      return false
+    }
+
+    return input === undefined ? this.#beforeHandler() : this.#validate(input)
   }
 
   #validate(input: RouteInput): boolean {
@@ -1030,11 +1048,16 @@ class Pipeline<N, R> {
     }
 
     const result = store.handle(ctx, ctx)
-    return isThenable(result) ? this.#wait(result, value => this.#answer(value)) : this.#answer(result)
+    return isThenable(result) ? this.#wait(result, value => this.#afterHandler(value)) : this.#afterHandler(result)
   }
 
-  // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers' answer
-  // stands, whoever is writing it.
+  // What the `onAfterHandler` hooks leave of the handler's value is answered.
+  #afterHandler(result: unknown): boolean {
+    return this.#answer(runAfterHandler(this.#ctx, this.#store.hooks.onAfterHandler, result))
+  }
+
+  // What the handler or an `onAfterHandler` hook settles with once the first pass is over is dropped: the timeout's or
+  // the error handlers' answer stands, whoever is writing it.
   #answer(result: unknown): boolean {
     const answered = answer(this.#ctx, result, false, true)
     return isThenable(answered) ? this.#wait(answered, () => false) : false

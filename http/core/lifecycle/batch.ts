@@ -11,7 +11,9 @@ export class HookBatch {
 
   readonly request: { [K in RequestHookName]: RequestHooks[K][] } = {
     onRequest: [],
+    onBeforeValidation: [],
     onBeforeHandler: [],
+    onAfterHandler: [],
     onSend: [],
     onResponse: [],
     onError: [],

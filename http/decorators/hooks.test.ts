@@ -8,8 +8,17 @@ import { adapter, type NodeAdapter } from '../platform/adapter.testkit.js'
 import { Keys } from '../symbols.js'
 import { Args } from './args.js'
 import { Controller } from './controller.js'
-import { OnBeforeHandler, OnRequest, OnRequestAborted, OnRequestEnd, OnResponse, OnSend } from './hooks.js'
-import { Get } from './verbs.js'
+import {
+  OnAfterHandler,
+  OnBeforeHandler,
+  OnBeforeValidation,
+  OnRequest,
+  OnRequestAborted,
+  OnRequestEnd,
+  OnResponse,
+  OnSend,
+} from './hooks.js'
+import { Get, Post } from './verbs.js'
 
 type App = WebApplication<never, never, unknown, NodeAdapter>
 let app: App | undefined
@@ -112,6 +121,88 @@ describe('hook decorators', () => {
     const res = await (await serve(Points)).request('/points')
 
     expect(res.headers.get('x-order')).toBe('request, before, handler')
+  })
+
+  it('replaces the body with what a class-level @OnBeforeValidation hook returns', async () => {
+    @OnBeforeValidation((_ctx, body) => ({ wrapped: body }))
+    @Controller('/wrap-class')
+    class WrapClass {
+      @Post('/')
+      @Args([$p.body()])
+      post(body: object) {
+        return body
+      }
+    }
+
+    const res = await (
+      await serve(WrapClass)
+    ).request('/wrap-class', {
+      method: 'POST',
+      body: '{"a":1}',
+      headers: { 'content-type': 'application/json' },
+    })
+
+    expect(await res.json()).toEqual({ wrapped: { a: 1 } })
+  })
+
+  it('runs a controller method decorated @OnBeforeValidation() as the hook', async () => {
+    @Controller('/wrap-method')
+    class WrapMethod {
+      @Post('/')
+      @Args([$p.body()])
+      post(body: object) {
+        return body
+      }
+
+      @OnBeforeValidation()
+      wrap(_ctx: IContext, body: unknown) {
+        return { wrapped: body }
+      }
+    }
+
+    const res = await (
+      await serve(WrapMethod)
+    ).request('/wrap-method', {
+      method: 'POST',
+      body: '{"a":1}',
+      headers: { 'content-type': 'application/json' },
+    })
+
+    expect(await res.json()).toEqual({ wrapped: { a: 1 } })
+  })
+
+  it('answers with what a class-level @OnAfterHandler hook returns', async () => {
+    @OnAfterHandler((_ctx, value) => ({ wrapped: value }))
+    @Controller('/after-class')
+    class AfterClass {
+      @Get('/')
+      get() {
+        return { a: 1 }
+      }
+    }
+
+    const res = await (await serve(AfterClass)).request('/after-class')
+
+    expect(await res.json()).toEqual({ wrapped: { a: 1 } })
+  })
+
+  it('runs a controller method decorated @OnAfterHandler() as the hook', async () => {
+    @Controller('/after-method')
+    class AfterMethod {
+      @Get('/')
+      get() {
+        return { a: 1 }
+      }
+
+      @OnAfterHandler()
+      wrap(_ctx: IContext, value: unknown) {
+        return { wrapped: value }
+      }
+    }
+
+    const res = await (await serve(AfterMethod)).request('/after-method')
+
+    expect(await res.json()).toEqual({ wrapped: { a: 1 } })
   })
 
   // `@OnRequest()` on a class names no hook to run: refused where it is written, for a caller the types did not stop.

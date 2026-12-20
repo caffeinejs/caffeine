@@ -12,6 +12,8 @@ import { z } from 'zod'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 import { decompression } from '../compress/decompression.js'
+import { multipart } from '../multipart/multipart.js'
+import { encode, field } from '../multipart/multipart.testkit.js'
 import { Router } from '../routing/programmatic/programmatic.js'
 import type { ServerSettings } from './settings.js'
 
@@ -580,5 +582,146 @@ describe('a body that names no Content-Type', () => {
     )
 
     expect(answer.status).toBe('415')
+  })
+})
+
+describe('onBeforeValidation', () => {
+  it('validates the body a hook returns, and hands it to the handler', async () => {
+    const router = new Router('/v')
+      .post('/')
+      .schema({ body: $t.Object({ name: $t.String() }) })
+      .onBeforeValidation((_ctx, body) => (body as { data: unknown }).data)
+      .handler(ctx => ctx.req.body())
+    const served = await serve(router)
+
+    const res = await json(served, '/v', { data: { name: 'Rex' } })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ name: 'Rex' })
+  })
+
+  it('answers 422 when the body a hook returns fails the schema', async () => {
+    const handler = vi.fn()
+    const router = new Router('/v')
+      .post('/')
+      .schema({ body: $t.Object({ name: $t.String() }) })
+      .onBeforeValidation(() => ({}))
+      .handler(handler)
+    const served = await serve(router)
+
+    const res = await json(served, '/v', { name: 'Rex' })
+
+    expect(res.status).toBe(422)
+    expect(handler).toHaveBeenCalledTimes(0)
+  })
+
+  it('keeps the body when a hook returns nothing', async () => {
+    const router = new Router('/v')
+      .post('/')
+      .onBeforeValidation(() => undefined)
+      .handler(ctx => ctx.req.body())
+    const served = await serve(router)
+
+    expect(await (await json(served, '/v', { a: 1 })).json()).toEqual({ a: 1 })
+  })
+
+  it.each([
+    ['sync', () => ({ step: 1 })],
+    ['async', async () => ({ step: 1 })],
+  ])('hands each hook the body the one before it returned, a %s first hook', async (_name, first) => {
+    const router = new Router('/v')
+      .post('/')
+      .onBeforeValidation(first)
+      .onBeforeValidation((ctx, body) => ({ ...(body as object), same: ctx.req.body() === body }))
+      .handler(ctx => ctx.req.body())
+    const served = await serve(router)
+
+    expect(await (await json(served, '/v', { a: 1 })).json()).toEqual({ step: 1, same: true })
+  })
+
+  it('takes null as a body', async () => {
+    const router = new Router('/v')
+      .post('/')
+      .onBeforeValidation(() => null)
+      .handler(ctx => ({ body: ctx.req.body() }))
+    const served = await serve(router)
+
+    expect(await (await json(served, '/v', { a: 1 })).json()).toEqual({ body: null })
+  })
+
+  it('keeps the body when a hook returns the context', async () => {
+    const router = new Router('/v')
+      .post('/')
+      .onBeforeValidation(ctx => ctx.header('x-seen', '1'))
+      .handler(ctx => ctx.req.body())
+    const served = await serve(router)
+
+    const res = await json(served, '/v', { a: 1 })
+
+    expect(await res.json()).toEqual({ a: 1 })
+    expect(res.headers.get('x-seen')).toBe('1')
+  })
+
+  it('hands a hook undefined for a request with no body', async () => {
+    const seen: unknown[] = []
+    const router = new Router('/v')
+      .get('/')
+      .onBeforeValidation((_ctx, body) => void seen.push(body))
+      .handler(() => 'ok')
+    const served = await serve(router)
+
+    await served.fetch(new Request('http://localhost/v'))
+
+    expect(seen).toEqual([undefined])
+  })
+
+  it('hands a hook the bytes of a route that reads its body raw', async () => {
+    const seen: number[][] = []
+    const router = new Router('/v')
+      .post('/')
+      .body('buffer')
+      .onBeforeValidation((_ctx, body) => void seen.push(Array.from(body as Uint8Array)))
+      .handler(() => 'ok')
+    const served = await serve(router)
+
+    await post(served, '/v', 'abc', { 'content-type': 'text/plain' })
+
+    expect(seen).toEqual([[97, 98, 99]])
+  })
+
+  it('leaves a form multipart() left unread without a body, whatever a hook returns', async () => {
+    const seen: unknown[] = []
+    const router = new Router('/v')
+      .use(multipart())
+      .post('/')
+      .onBeforeValidation((_ctx, body) => {
+        seen.push(body)
+        return {}
+      })
+      .handler(ctx => ({ unread: ctx.req.body() === undefined }))
+    const served = await serve(router)
+    const boundary = 'XyZ-boundary'
+
+    const res = await post(served, '/v', encode([field('a', '1')], boundary), {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    })
+
+    expect(await res.json()).toEqual({ unread: true })
+    expect(seen).toEqual([undefined])
+  })
+
+  it('runs no later hook once a hook answered', async () => {
+    const second = vi.fn()
+    const router = new Router('/v')
+      .post('/')
+      .onBeforeValidation(ctx => void ctx.status(403).body('refused'))
+      .onBeforeValidation(second)
+      .handler(() => 'ok')
+    const served = await serve(router)
+
+    const res = await json(served, '/v', { a: 1 })
+
+    expect(res.status).toBe(403)
+    expect(second).toHaveBeenCalledTimes(0)
   })
 })
