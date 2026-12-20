@@ -2,7 +2,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { MAX_TIMER_DELAY, Minute, Second } from '@caffeinejs/std/duration'
+import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend } from './backend.js'
@@ -94,20 +94,6 @@ function ended<T>(published: Published[], channel: Published['channel']): T[] {
 
 function messages<T>(published: Published[], channel: 'contended' | 'lost'): T[] {
   return published.filter(p => p.channel === channel).map(p => p.payload as unknown as T)
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-async function until(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error('condition not met in time')
-    }
-    await sleep(5)
-  }
 }
 
 describe('distlock diagnostics channels', () => {
@@ -207,13 +193,30 @@ describe('distlock diagnostics channels', () => {
   // The failure a lock exists to prevent: work still running after the key was free for someone else to take.
   it('flags a critical section that outran its lease, and warns about it once', async () => {
     const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const published = record(lock)
 
-    await lock.withLock('a', () => sleep(40), { ttl: 20 })
+    await lock.withLock('a', () => vi.advanceTimersByTimeAsync(40), { ttl: 20 * Millisecond, renew: false })
 
     expect(ended<WithLockContext>(published, 'withLock')[0]!.lapsed).toBe(true)
     expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(true)
-    expect(log.at('warn').map(r => r.msg)).toEqual(['lock released after its lease lapsed'])
+    expect(log.at('warn').map(r => r.fields.reason)).toEqual(['lapsed'])
+    const lost = messages<LostMessage>(published, 'lost')
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({ reason: 'lapsed', renewal: false })
+  })
+
+  it('announces a lease that ran out by the clock as lost', async () => {
+    const { lock } = await newApp()
+    const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    const held = await lock.acquire('a', { ttl: 60 * Millisecond, renew: false })
+    await vi.advanceTimersByTimeAsync(60)
+
+    const lost = messages<LostMessage>(published, 'lost')
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({ leaseID: held.leaseID, reason: 'lapsed', renewal: false })
   })
 
   it('does not flag a critical section that finished inside its lease', async () => {
@@ -274,26 +277,48 @@ describe('distlock diagnostics channels', () => {
     expect(log.at('warn').find(r => r.msg === 'lock lease lost')!.fields.fencingToken).toBe(held.fencingToken)
   })
 
-  // A renewal is a background timer: a backend failure there must end the lease quietly for the holder, while
-  // still reaching whoever watches the channels — once as the failure, once as the loss it caused.
-  it('reports a renewal the backend failed as an error and as a lost lease, with one warning', async () => {
+  // A renewal is a background timer: a backend failure there reaches whoever watches the channels as the failure it
+  // is, and costs the lease only when none lands before the deadline.
+  it('reports a renewal the backend failed as an error, and no loss while the lease has time', async () => {
     const backend = new FaultyBackend()
     const { lock, log } = await newApp(backend)
     const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     backend.failExtend = true
-    const held = await lock.acquire('a', { ttl: 60, renew: true })
-    await until(() => messages(published, 'lost').length > 0)
+    const held = await lock.acquire('a', { ttl: 60 * Millisecond })
+    await vi.advanceTimersByTimeAsync(20)
 
-    // The failure first, then the loss it caused: a listener on both hears them in the order they happened.
+    const extended = ended<ExtendContext>(published, 'extend')
+    expect(extended).toHaveLength(1)
+    expect(extended[0]).toMatchObject({ renewal: true, outcome: 'error' })
+    expect(messages(published, 'lost')).toEqual([])
+    expect(held.lost).toBe(false)
+    expect(log.at('warn').map(r => r.fields.operation)).toEqual(['extend'])
+  })
+
+  it('announces a lease no renewal reached in time as lapsed, after the failures that caused it', async () => {
+    const backend = new FaultyBackend()
+    const { lock, log } = await newApp(backend)
+    const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    backend.failExtend = true
+    const held = await lock.acquire('a', { ttl: 60 * Millisecond })
+    await vi.advanceTimersByTimeAsync(60)
+
+    // The failures first, then the loss they led to: a listener on both hears them in the order they happened.
     const order = published
       .filter(p => p.channel === 'extend' || p.channel === 'lost')
       .map(p => `${p.channel}:${p.sub}`)
-    expect(order).toEqual(['extend:start', 'extend:end', 'extend:error', 'extend:asyncEnd', 'lost:message'])
-    expect(ended<ExtendContext>(published, 'extend')[0]!.outcome).toBe('error')
-    expect(messages<LostMessage>(published, 'lost')[0]).toMatchObject({ leaseID: held.leaseID, reason: 'error' })
-    expect(held.lost).toBe(true)
-    expect(log.at('warn').map(r => r.msg)).toEqual(['lock backend failed'])
+    const failure = ['extend:start', 'extend:end', 'extend:error', 'extend:asyncEnd']
+    expect(order).toEqual([...failure, ...failure, 'lost:message'])
+    expect(messages<LostMessage>(published, 'lost')[0]).toMatchObject({
+      leaseID: held.leaseID,
+      reason: 'lapsed',
+      renewal: false,
+    })
+    expect(log.at('warn').map(r => r.fields.operation ?? r.fields.reason)).toEqual(['extend', 'extend', 'lapsed'])
   })
 
   // `once` leaves the key standing on success, so a release event there would describe something that did not
@@ -327,8 +352,8 @@ describe('distlock diagnostics channels', () => {
     expect(messages<LostMessage>(published, 'lost')[0]).toMatchObject({ reason: 'taken', renewal: false })
   })
 
-  // A backend that could not be reached has said nothing about the key. A renewal has nobody to ask, so it
-  // gives the lease up; an explicit extend has a caller, who decides — the lease is theirs until they do.
+  // A backend that could not be reached has said nothing about the key, so neither an explicit extend nor a renewal
+  // gives the lease up for it: the caller of an extend decides, and a renewal is tried again.
   it('lets an explicit extend the backend failed through without giving the lease up', async () => {
     const backend = new FaultyBackend()
     const { lock, log } = await newApp(backend)
@@ -346,31 +371,86 @@ describe('distlock diagnostics channels', () => {
     expect(log.at('warn').map(r => r.msg)).toEqual(['lock backend failed'])
   })
 
-  // `once` leaves the key standing, so a window that lapsed under its action is the one place nothing else
-  // reports the overrun: no release happens to notice it.
+  // `once` leaves the key standing, so no release notices a window that lapsed under its action: the timer on the
+  // lease's deadline announces it.
   it('flags a once action that outran its window, and warns about it once', async () => {
     const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const published = record(lock)
 
-    await lock.once('job', () => sleep(40), { ttl: 20 })
+    await lock.once('job', () => vi.advanceTimersByTimeAsync(40), { ttl: 20 * Millisecond })
 
     expect(ended<OnceContext>(published, 'once')[0]).toMatchObject({ outcome: 'executed', lapsed: true })
     expect(ended(published, 'release')).toEqual([])
-    expect(messages(published, 'lost')).toEqual([])
-    expect(log.at('warn').map(r => r.msg)).toEqual(['lock once outlived its lease'])
+    const lost = messages<LostMessage>(published, 'lost')
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({ reason: 'lapsed' })
+    expect(log.at('warn').map(r => r.fields.reason)).toEqual(['lapsed'])
   })
 
   it('flags a failed once action that outran its window when the key is left standing', async () => {
     const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const published = record(lock)
 
     await lock
-      .once('job', () => sleep(40).then(() => Promise.reject(new Error('boom'))), { ttl: 20, releaseOnError: false })
+      .once('job', () => vi.advanceTimersByTimeAsync(40).then(() => Promise.reject(new Error('boom'))), {
+        ttl: 20 * Millisecond,
+        releaseOnError: false,
+      })
       .catch(() => undefined)
 
     expect(ended<OnceContext>(published, 'once')[0]).toMatchObject({ outcome: 'failed', lapsed: true })
     expect(ended(published, 'release')).toEqual([])
-    expect(log.at('warn').map(r => r.msg)).toEqual(['lock once outlived its lease'])
+    expect(log.at('warn').map(r => r.fields.reason)).toEqual(['lapsed'])
+  })
+
+  it('does not announce a once window that closes after its action ended', async () => {
+    const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    await lock.once('job', () => 'ran', { ttl: 20 * Millisecond })
+    await vi.advanceTimersByTimeAsync(40)
+
+    expect(messages(published, 'lost')).toEqual([])
+    expect(log.at('warn')).toEqual([])
+  })
+
+  it('warns at the release when the lease ran out with the event loop blocked', async () => {
+    const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    await lock.withLock(
+      'a',
+      () => {
+        vi.setSystemTime(Date.now() + 40)
+      },
+      { ttl: 20 * Millisecond, renew: false },
+    )
+
+    expect(ended<ReleaseContext>(published, 'release')[0]!.lapsed).toBe(true)
+    expect(messages(published, 'lost')).toEqual([])
+    expect(log.at('warn')).toHaveLength(1)
+  })
+
+  it('warns when a once action blocked the event loop past its window', async () => {
+    const { lock, log } = await newApp()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const published = record(lock)
+
+    await lock.once(
+      'job',
+      () => {
+        vi.setSystemTime(Date.now() + 40)
+      },
+      { ttl: 20 * Millisecond },
+    )
+
+    expect(ended<OnceContext>(published, 'once')[0]).toMatchObject({ outcome: 'executed', lapsed: true })
+    expect(messages(published, 'lost')).toEqual([])
+    expect(log.at('warn')).toHaveLength(1)
   })
 })
 

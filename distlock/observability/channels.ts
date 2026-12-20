@@ -34,6 +34,12 @@ export type AcquireOutcome = 'acquired' | 'held' | 'timeout' | 'aborted' | 'erro
 /** How an extension ended. `lost` means the backend no longer holds the key under this lease's holder id. */
 export type ExtendOutcome = 'extended' | 'lost' | 'error'
 
+/**
+ * How a holder found out its lease was gone. `taken`: the backend refused to extend it, so the key is under another
+ * holder or free. `lapsed`: the lease ran out with no renewal confirmed.
+ */
+export type LostReason = 'taken' | 'lapsed'
+
 /** How a `once` call ended. `failed` is any rejection: the action threw, or the acquisition itself did. */
 export type OnceOutcome = 'executed' | 'skipped' | 'failed'
 
@@ -117,14 +123,12 @@ export interface ContendedMessage extends LockEventBase {
   readonly attempt: number
 }
 
-/**
- * A lease this process believed it held and no longer does. `taken`: the backend holds the key under another
- * holder id, or not at all. `error`: a renewal could not reach the backend.
- */
+/** A lease this process believed it held and no longer does. `reason` says how it found out. */
 export interface LostMessage extends LockEventBase {
   readonly leaseID: number
   readonly fencingToken: number
-  readonly reason: 'taken' | 'error'
+  readonly reason: LostReason
+  /** `true` when a background renewal found the key taken; `false` for an explicit `Lock.extend` and for a lease that ran out. */
   readonly renewal: boolean
 }
 

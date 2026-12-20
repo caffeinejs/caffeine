@@ -4,7 +4,8 @@ import { MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { extendChannel, publishLost, releaseChannel, traced, type Writable } from './_channels.js'
 import type { DistLockBackend, LockLease } from './backend.js'
 import type { DistLock, Lock } from './distlock.js'
-import type { ExtendContext, ReleaseContext, WithLockContext } from './observability/channels.js'
+import { ErrLockLost } from './errors.js'
+import type { ExtendContext, LostReason, ReleaseContext, WithLockContext } from './observability/channels.js'
 import type { DistLockOptions } from './options.js'
 
 // What a lock needs from the service that handed it out. Declared here, over a type-only import, so the two
@@ -24,21 +25,25 @@ export class HeldLock implements Lock {
   readonly leaseID: number
   readonly fencingToken: number
   readonly acquiredAt: number
+  readonly signal: AbortSignal
 
   // The `withLock` call holding this lock, set by the service once the key is taken, so the release publishes
   // where it ran.
   within: WithLockContext | undefined
 
   readonly #host: LockHost
-  // The locks the service renews, when this one renews: it joins on construction and leaves once renewal stops, so
-  // the service's `onDestroy` reaches every renewal still running and nothing else.
+  // The locks the service waits on at disposal: this one is in it while it renews or has a renewal on the wire.
   readonly #renewing: Set<HeldLock> | undefined
+  readonly #controller = new AbortController()
 
   #ttl: Duration
   #lease: LockLease
-  #released = false
-  #taken = false
-  #stopped = false
+  // The hold is over by this side's choice: released, or left standing by `once`.
+  #ended = false
+  // Set once, when the loss is announced.
+  #lost = false
+  #renews: boolean
+  // One timer does both jobs: the next renewal while the lock renews, the lease's deadline otherwise.
   #timer: ReturnType<typeof setTimeout> | undefined
   #renewal: Promise<void> | undefined
 
@@ -47,15 +52,15 @@ export class HeldLock implements Lock {
     this.leaseID = ++nextLeaseID
     this.fencingToken = lease.fencingToken
     this.acquiredAt = Date.now()
+    this.signal = this.#controller.signal
     this.#host = host
     this.#renewing = renewing
     this.#lease = lease
     this.#ttl = ttl
+    this.#renews = renewing !== undefined
 
-    if (renewing !== undefined) {
-      renewing.add(this)
-      this.#schedule()
-    }
+    renewing?.add(this)
+    this.#arm()
   }
 
   get holderID(): string {
@@ -67,36 +72,42 @@ export class HeldLock implements Lock {
   }
 
   get lost(): boolean {
-    return this.#released || this.#taken || Date.now() >= this.#lease.expiresAt
+    return this.#ended || this.#lost || Date.now() >= this.#lease.expiresAt
   }
 
-  // Whether the lease is gone for a reason nobody has reported yet: it lapsed by the clock, with no renewal
-  // noticing. A lease a renewal found taken was already reported as lost.
+  // Whether the lease is gone for a reason nobody has reported yet: it lapsed by the clock and the timer has not
+  // run, which takes an event loop blocked past the deadline.
   get lapsedUnreported(): boolean {
-    return !this.#taken && Date.now() >= this.#lease.expiresAt
+    return !this.#lost && Date.now() >= this.#lease.expiresAt
   }
 
   async extend(ttl?: Duration): Promise<boolean> {
-    if (this.#released || this.#taken) {
+    if (this.#ended || this.#lost) {
       return false
     }
 
     const span = ttl ?? this.#ttl
 
-    return traced(
+    const extended = await traced(
       extendChannel,
       () => this.#extendContext(span, false),
       ctx => this.#extendLease(span, false, ctx),
     )
+
+    // The deadline moved, and so did the pace of renewal when `ttl` changed.
+    if (extended) {
+      this.#arm()
+    }
+
+    return extended
   }
 
   async release(): Promise<void> {
-    if (this.#released) {
+    if (this.#ended) {
       return
     }
 
-    this.#released = true
-    this.stopRenewal()
+    this.#end()
 
     // A renewal already on the wire has to land first, or its write outlives the release and the key stays
     // taken for another lease. Reading the lease afterwards is what makes that safe: it is the one the
@@ -119,17 +130,17 @@ export class HeldLock implements Lock {
     return this.release()
   }
 
-  // Stops renewing without touching the key. What shutdown calls, and what `once` calls when it leaves the
-  // window standing.
+  // Ends the hold and leaves the key standing: what `once` does with its window.
+  leave(): void {
+    this.#end()
+  }
+
+  // Stops renewing without touching the key: what shutdown calls. The timer stays on the deadline, so a holder still
+  // at work is told when the lease runs out.
   stopRenewal(): void {
-    this.#stopped = true
-
-    if (this.#timer !== undefined) {
-      clearTimeout(this.#timer)
-      this.#timer = undefined
-    }
-
-    this.#renewing?.delete(this)
+    this.#renews = false
+    this.#detach()
+    this.#arm()
   }
 
   // Resolves once no renewal is in flight. A renewal that already reached the backend cannot be called back,
@@ -138,49 +149,93 @@ export class HeldLock implements Lock {
     return this.#renewal ?? Promise.resolve()
   }
 
-  #schedule(): void {
-    // Whoever stopped renewal did so while this one was in flight, and it is the last.
-    if (this.#stopped) {
+  #end(): void {
+    this.#ended = true
+    this.#stop()
+    this.#controller.abort()
+  }
+
+  #stop(): void {
+    this.#renews = false
+
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer)
+      this.#timer = undefined
+    }
+
+    this.#detach()
+  }
+
+  // Out of the set the service waits on at disposal, unless a renewal is still on the wire: that one is waited for.
+  #detach(): void {
+    if (this.#renewal === undefined) {
+      this.#renewing?.delete(this)
+    }
+  }
+
+  #arm(): void {
+    if (this.#timer !== undefined) {
+      clearTimeout(this.#timer)
+      this.#timer = undefined
+    }
+
+    if (this.#ended || this.#lost) {
       return
     }
 
-    // A third of what is left: two renewals may fail before the lease actually lapses.
-    const delay = Math.min(MAX_TIMER_DELAY, Math.max(1, Math.floor((this.#lease.expiresAt - Date.now()) / 3)))
+    const remaining = this.#lease.expiresAt - Date.now()
+    let delay = remaining
 
-    this.#timer = setTimeout(() => {
-      this.#renewal = this.#renew().finally(() => {
-        this.#renewal = undefined
-      })
-    }, delay)
+    if (this.#renews) {
+      // A third of the lease between renewals, so two may fail before it lapses. With one on the wire the timer only
+      // watches: the next beat, or the deadline when that comes first.
+      const every = Math.max(1, Math.floor(this.#ttl / 3))
+      delay = this.#renewal === undefined ? Math.min(every, remaining - every) : Math.min(every, remaining)
+    }
+
+    // Clamped to what a timer can wait. A tick that comes before the deadline announces nothing and arms the timer again.
+    this.#timer = setTimeout(() => this.#tick(), Math.min(MAX_TIMER_DELAY, Math.max(1, delay)))
     // Never the last thing keeping a process alive.
     this.#timer.unref?.()
   }
 
-  async #renew(): Promise<void> {
+  #tick(): void {
     this.#timer = undefined
 
-    if (this.#released || this.#taken) {
+    if (Date.now() >= this.#lease.expiresAt) {
+      this.#lose('lapsed', false)
       return
     }
 
+    // One renewal at a time: a slow backend skips beats rather than piling them up.
+    if (this.#renews && this.#renewal === undefined) {
+      this.#renewal = this.#renew().then(renewed => {
+        this.#renewal = undefined
+
+        if (!this.#renews) {
+          this.#detach()
+        }
+
+        // A confirmed renewal moved the deadline.
+        if (renewed) {
+          this.#arm()
+        }
+      })
+    }
+
+    this.#arm()
+  }
+
+  // Resolves whether the lease was renewed, and never rejects. A renewal the backend failed leaves the lease as it
+  // was: the timer already armed tries again, or announces the lapse at the deadline.
+  #renew(): Promise<boolean> {
     const ttl = this.#ttl
 
-    // A renewal that cannot reach the backend is a lost lease, not a crash in whatever the holder is doing.
-    // Marked lost here, once the extend channel has settled, so the loss is published after the failure that
-    // caused it.
-    const renewed = await traced(
+    return traced(
       extendChannel,
       () => this.#extendContext(ttl, true),
       ctx => this.#extendLease(ttl, true, ctx),
-    ).catch(() => {
-      this.#lose('error', true)
-      return false
-    })
-
-    // The only path that arms another timer, and it declines once renewal has been stopped.
-    if (renewed) {
-      this.#schedule()
-    }
+    ).catch(() => false)
   }
 
   #extendContext(ttl: Duration, renewal: boolean): Writable<ExtendContext> {
@@ -188,8 +243,7 @@ export class HeldLock implements Lock {
   }
 
   // Every state change an extension makes happens here, before the promise settles, so a subscriber reading the
-  // lock at `asyncEnd` sees it as it now is. The one exception is the loss a failed renewal causes: `#renew`
-  // marks that after the channel has settled, so the loss is published after the failure.
+  // lock at `asyncEnd` sees it as it now is.
   async #extendLease(ttl: Duration, renewal: boolean, ctx: Writable<ExtendContext> | undefined): Promise<boolean> {
     let next: LockLease | undefined
     try {
@@ -204,8 +258,8 @@ export class HeldLock implements Lock {
         ctx.outcome = 'error'
       }
 
-      // The lease is left as it was. An explicit extend lets its caller decide; a renewal marks it lost once
-      // this has settled.
+      // The lease is left as it was. An explicit extend lets its caller decide; a renewal is tried again at the next
+      // beat.
       throw error
     }
 
@@ -236,27 +290,30 @@ export class HeldLock implements Lock {
 
     this.#host.log.debug({ key: this.key, leaseID: this.leaseID, ttlMs: ttl, renewal }, 'lock extended')
 
-    return true
+    // Not when the loss was announced while this call was on the wire: the holder was told to stop, and a late
+    // answer does not take that back. The lease above is kept, so a release sends the one the backend now holds.
+    return !this.#lost
   }
 
-  #lose(reason: 'taken' | 'error', renewal: boolean): void {
-    this.#taken = true
-    this.stopRenewal()
-
-    // A backend failure was already logged as a warning; the loss it caused is the same incident.
-    const fields = { key: this.key, leaseID: this.leaseID, fencingToken: this.fencingToken, reason, renewal }
-    if (reason === 'taken') {
-      this.#host.log.warn(fields, 'lock lease lost')
-    } else {
-      this.#host.log.debug(fields, 'lock lease lost')
+  #lose(reason: LostReason, renewal: boolean): void {
+    // The first report stands: an answer that comes after it has nothing to add.
+    if (this.#lost) {
+      return
     }
 
+    this.#lost = true
+    this.#stop()
+    // Before anything is published, so a listener that releases the lock cannot put its own reason on the signal.
+    this.#controller.abort(new ErrLockLost(this.key, this.fencingToken, reason))
+
+    const fields = { key: this.key, leaseID: this.leaseID, fencingToken: this.fencingToken, reason, renewal }
+    this.#host.log.warn(fields, 'lock lease lost')
     publishLost(() => ({ service: this.#host, ...fields }))
   }
 
   async #releaseLease(ctx: Writable<ReleaseContext> | undefined): Promise<void> {
     const held = Date.now() - this.acquiredAt
-    const lapsed = this.#taken || Date.now() >= this.#lease.expiresAt
+    const lapsed = this.#lost || Date.now() >= this.#lease.expiresAt
     const unreported = this.lapsedUnreported
 
     if (ctx !== undefined) {

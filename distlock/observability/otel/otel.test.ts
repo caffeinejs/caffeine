@@ -2,7 +2,7 @@ import { tracingChannel } from 'node:diagnostics_channel'
 
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Minute } from '@caffeinejs/std/duration'
+import { Millisecond, Minute } from '@caffeinejs/std/duration'
 import {
   context,
   diag,
@@ -276,22 +276,36 @@ describe('instrumentDistLock metrics', () => {
   })
 
   it('counts lost leases and backend failures', async () => {
-    const otel = instrument()
     const backend = new FaultyBackend()
     const lock = await newLock(backend)
-    // Frozen as above, so the lease cannot lapse by the clock: `held.lost` turns true only once the failed renewal
-    // marks it.
-    vi.useFakeTimers({ toFake: ['Date'] })
+    const otel = instrument({ service: lock })
 
-    const held = await lock.acquire('a', { ttl: 60, renew: true })
+    const held = await lock.acquire('a', { ttl: 1 * Minute })
     backend.failExtend = true
-    await until(() => held.lost)
+    await held.extend().catch(() => undefined)
+    backend.failExtend = false
+    backend.stolen = true
+    await held.extend()
 
     expect(await otel.points('distlock.lease.lost')).toEqual([
-      expect.objectContaining({ attributes: { 'distlock.reason': 'error', 'distlock.renewal': true }, value: 1 }),
+      expect.objectContaining({ attributes: { 'distlock.reason': 'taken', 'distlock.renewal': false }, value: 1 }),
     ])
     expect(await otel.points('distlock.backend.errors')).toEqual([
       expect.objectContaining({ attributes: { 'distlock.operation': 'extend' }, value: 1 }),
+    ])
+  })
+
+  it('counts a lease that ran out as lapsed', async () => {
+    const lock = await newLock()
+    const otel = instrument({ service: lock })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    await lock.acquire('a', { ttl: 20 * Millisecond, renew: false })
+    await vi.advanceTimersByTimeAsync(20)
+    vi.useRealTimers()
+
+    expect(await otel.points('distlock.lease.lost')).toEqual([
+      expect.objectContaining({ attributes: { 'distlock.reason': 'lapsed', 'distlock.renewal': false }, value: 1 }),
     ])
   })
 })

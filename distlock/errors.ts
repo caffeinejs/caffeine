@@ -1,6 +1,8 @@
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import type { LostReason } from './observability/channels.js'
+
 /** Base error for the distributed lock integration. */
 export class ErrDistLock extends Error {
   readonly code: string
@@ -57,5 +59,33 @@ export class ErrLockFencingToken extends ErrDistLock {
       options,
     )
     this.name = 'ErrLockFencingToken'
+  }
+}
+
+/** What `Lock.signal` aborts with when the lease is lost, so work that takes the signal stops with this error. */
+export class ErrLockLost extends ErrDistLock {
+  readonly key: string
+  readonly fencingToken: number
+  readonly reason: LostReason
+
+  constructor(key: string, fencingToken: number, reason: LostReason) {
+    super(
+      errMessage(
+        reason === 'taken'
+          ? `Cannot keep lock ${JSON.stringify(key)}: the backend no longer holds it for this holder, and another holder may have it`
+          : `Cannot keep lock ${JSON.stringify(key)}: its lease ran out before a renewal was confirmed, and another holder may take it`,
+      )
+        .solutions(
+          'Raise the lease, such as { ttl: 2 * Minute }, so it outlasts a pause of the process or an outage of the backend',
+          'Have the store that takes the writes refuse, in the same step as the write, a lock.fencingToken lower than the last one it accepted',
+        )
+        .reference('@caffeinejs/distlock', ErrLockLost)
+        .build(),
+      'ERR_LOCK_LOST',
+    )
+    this.name = 'ErrLockLost'
+    this.key = key
+    this.fencingToken = fencingToken
+    this.reason = reason
   }
 }
