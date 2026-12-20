@@ -8,6 +8,7 @@ describe('@caffeinejs/bullmq', () => {
   it('exports exactly its public runtime surface', () => {
     expect(Object.keys(api).sort()).toEqual([
       '$flowProducer',
+      '$job',
       '$queue',
       '$queueEvents',
       '$worker',
@@ -17,6 +18,8 @@ describe('@caffeinejs/bullmq', () => {
       'ErrBullMQInvalidJobData',
       'ErrBullMQUnknownJob',
       'JobHandler',
+      'JobScope',
+      'JobScoped',
       'OnJobError',
       'OnQueueEvent',
       'OnWorkerEvent',

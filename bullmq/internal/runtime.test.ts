@@ -6,6 +6,7 @@ import type { BullMQClasses, QueueSettings, WorkerSettings } from '../config.js'
 import { job, queue, type QueueRef } from '../contract.js'
 import { OnQueueEvent, QueueEventsHandler, type QueueEventsHandlerOptions } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
+import type { BullMQJobScope } from '../job_scope.js'
 import { RecordingLogger } from '../log.testkit.js'
 import type { ClassSource } from './instance.js'
 import { InstancePlan, type InstanceSettings, type WorkerRegistration } from './plan.js'
@@ -19,13 +20,19 @@ const connection = { host: 'redis.example.com' }
 interface Given extends Partial<InstanceSettings> {
   bull?: FakeBullMQ
   listeners?: ClassSource[]
+  scope?: Pick<BullMQJobScope, 'run'>
 }
 
-function setup({ bull = fakeBullMQ(), listeners = [], ...given }: Given = {}) {
+function setup({
+  bull = fakeBullMQ(),
+  listeners = [],
+  scope = { run: (_job, _log, work) => work() },
+  ...given
+}: Given = {}) {
   const log = new RecordingLogger()
   const settings = instanceSettings({ classes: bull.classes, queues: new Map([[Emails, {}]]), ...given })
   const plan = new InstancePlan(settings, connection, undefined, [], listeners)
-  const runtime = new BullMQRuntime(settings, plan, log)
+  const runtime = new BullMQRuntime(settings, plan, log, scope)
 
   return { runtime, plan, log, ...bull }
 }
@@ -483,6 +490,52 @@ describe('start and stop', () => {
     await runtime.stop()
 
     expect(log.at('warn')).toHaveLength(1)
+  })
+})
+
+describe('job scope', () => {
+  it('runs each job inside the job scope, around the wrappers the builder was given', async () => {
+    const order: string[] = []
+    const scope: Pick<BullMQJobScope, 'run'> = {
+      run: async (_job, _log, work) => {
+        order.push('open')
+        try {
+          return await work()
+        } finally {
+          order.push('close')
+        }
+      },
+    }
+    const { runtime, workers } = setup({
+      scope,
+      around: [
+        next => async (job, token, signal) => {
+          order.push('around')
+          return next(job, token, signal)
+        },
+      ],
+      registrations: [
+        {
+          ...worker(Emails),
+          work: {
+            kind: 'functions',
+            handlers: new Map([
+              [
+                'welcome',
+                async () => {
+                  order.push('handler')
+                },
+              ],
+            ]),
+          },
+        },
+      ],
+    })
+    await runtime.start()
+
+    await workers[0]!.deliver({ name: 'welcome' })
+
+    expect(order).toEqual(['open', 'around', 'handler', 'close'])
   })
 })
 

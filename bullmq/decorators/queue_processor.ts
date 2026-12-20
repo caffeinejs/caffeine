@@ -32,8 +32,12 @@ export type QueueProcessorConfigurer<C = unknown> = (
  * The class is a singleton unless `@Lifetime` says otherwise. With `@Lifetime(Scopes.TRANSIENT)` each job gets an
  * instance of its own, whose `onDestroy` runs once the job ends; a failing `onDestroy` is logged and never changes
  * the job's outcome. Its `@OnJobError` methods run on that instance, but each `@OnWorkerEvent` call builds and destroys
- * an instance of its own, so keep a class with event methods a singleton. Start-up refuses every other scope: the
- * request scope belongs to HTTP requests, and a refresh would destroy a processor under a running job.
+ * an instance of its own, so keep a class with event methods a singleton. With `@JobScoped()` each job gets one
+ * instance, shared with every job-scoped component the job resolves and destroyed with them when the job ends. A
+ * job-scoped processor cannot declare `@OnWorkerEvent` methods, which start-up refuses. An event method cannot rely on
+ * a job: some events fire inside the job that causes them, others after it has ended or with no job at all, so a
+ * job-scoped component an event method's instance injects may throw `ErrOutOfScope`. Start-up refuses every other
+ * scope: a request-scoped processor has no request, and a refresh would destroy a processor under a running job.
  *
  * @example
  * ```ts

@@ -1,21 +1,23 @@
 import { CaffeineIoC, Scopes } from '@caffeinejs/di'
 import { describe, expect, it } from 'vitest'
 
+import { OnWorkerEvent } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
+import { JobScope } from '../job_scope.js'
 import { RecordingLogger } from '../log.testkit.js'
-import { kProcessor } from '../symbols.js'
+import { kProcessor, kQueueEvents } from '../symbols.js'
 import { type ClassSource, classSources, withInstance } from './instance.js'
 
 class Consumer {
   constructor(readonly sources: readonly ClassSource[]) {}
 }
 
-// A container with the classes `bind` binds with the processor label, and a singleton built with their sources.
-async function consumerOf(bind: (container: CaffeineIoC) => void): Promise<Consumer> {
+// A container with the classes `bind` binds with `label`, and a singleton built with their sources.
+async function consumerOf(bind: (container: CaffeineIoC) => void, label: symbol = kProcessor): Promise<Consumer> {
   const container = new CaffeineIoC()
   bind(container)
   container.bind(Consumer, t =>
-    t.toFunction(() => new Consumer(classSources(container, kProcessor)), []).lifetime(Scopes.SINGLETON),
+    t.toFunction(() => new Consumer(classSources(container, label)), []).lifetime(Scopes.SINGLETON),
   )
   await container.init()
 
@@ -134,5 +136,51 @@ describe('classSources', () => {
     await expect(
       consumerOf(container => container.bind(Processor, t => t.toSelf().lifetime(scope).labels(kProcessor))),
     ).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+  })
+
+  it('takes a job-scoped processor and leaves its instance to the scope', async () => {
+    class Processor {}
+
+    // With a destroy hook: the scope runs it when the job ends, so the source must not offer it too.
+    const consumer = await consumerOf(container =>
+      container.bind(Processor, t =>
+        t
+          .toSelf()
+          .lifetime(JobScope)
+          .labels(kProcessor)
+          .preDestroy(() => undefined),
+      ),
+    )
+
+    expect(consumer.sources).toHaveLength(1)
+    expect(consumer.sources[0]!.type).toBe(Processor)
+    expect(consumer.sources[0]!.destroy).toBe(undefined)
+  })
+
+  it('refuses a job-scoped queue events class', async () => {
+    class Handler {}
+
+    await expect(
+      consumerOf(
+        container => container.bind(Handler, t => t.toSelf().lifetime(JobScope).labels(kQueueEvents)),
+        kQueueEvents,
+      ),
+    ).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+  })
+
+  it('refuses a job-scoped processor that listens to worker events', async () => {
+    class Processor {
+      @OnWorkerEvent('completed')
+      completed(): void {}
+    }
+
+    await expect(
+      consumerOf(container => container.bind(Processor, t => t.toSelf().lifetime(JobScope).labels(kProcessor))),
+    ).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+
+    const consumer = await consumerOf(container =>
+      container.bind(Processor, t => t.toSelf().lifetime(Scopes.SINGLETON).labels(kProcessor)),
+    )
+    expect(consumer.sources.map(({ type }) => type)).toEqual([Processor])
   })
 })

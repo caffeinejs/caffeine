@@ -1,4 +1,5 @@
 export * from './job_handler.js'
+export * from './job_scoped.js'
 export * from './on_job_error.js'
 export * from './on_queue_event.js'
 export * from './on_worker_event.js'

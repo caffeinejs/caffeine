@@ -59,8 +59,9 @@ export class WorkerHost {
    * Takes no new job and waits for the running ones, up to `drainTimeout`, or less when `timeLeft` leaves less: the
    * wait ends 2 seconds before the time is up. Past it, aborts them, which puts them back in their queue, and waits up
    * to 2 seconds longer, past `timeLeft` too when that leaves less: what the container closes next may still be needed to
-   * put them back. It never waits for a handler that ignores its signal: BullMQ recovers that job as stalled once the
-   * process ends.
+   * put them back. It never waits for a handler that ignores its signal, and cannot close the worker under it: the
+   * worker's connections stay open until that handler returns, so the process does not end by itself before then. When
+   * something else ends the process, BullMQ recovers that job as stalled.
    *
    * `timeLeft` is what the application has left to close, `Infinity` when it has no limit. Only the first call counts.
    */
