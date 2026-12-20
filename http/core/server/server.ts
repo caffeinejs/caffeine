@@ -354,38 +354,53 @@ export class HTTPServer {
   }
 
   /**
-   * Until what is in flight has drained, refuses a request that arrives with a 503 through the error handlers, or serves
-   * it when `return503OnClosing` is `false`; from then on, `onClose` included, answers it with a plain 503. Resolves once
-   * every request in flight has been answered, its answer has left and its request scope is torn down, registered work
-   * has settled, and every `onClose` has run. A streamed body `request()` handed over is its caller's, and is not waited
-   * for. Every `onClose` runs; the first that failed rejects.
+   * Until every `onBeforeClose` has ended and what is in flight has drained, refuses a request that arrives with a 503
+   * through the error handlers, or serves it when `return503OnClosing` is `false`; from then on, `onClose` included,
+   * answers it with a plain 503. Resolves once every `onBeforeClose` has ended, every request in flight has been
+   * answered, its answer has left and its request scope is torn down, registered work has settled, and every `onClose`
+   * has run. A streamed body `request()` handed over is its caller's, and is not waited for. Every hook runs; the first
+   * that failed rejects.
    */
   close(): Promise<void> {
-    // A second call waits for what the first started, `onClose` included.
+    // A second call waits for what the first started, both hook points included.
     if (this.#closedOnce !== undefined) {
       return this.#closedOnce
     }
-    this.#closedOnce = this.#drain.drained.then(() => this.#runOnClose())
+    // Held before the drain begins: until every `onBeforeClose` has ended, a request is answered as
+    // `return503OnClosing` says. `undefined` once a forced close has closed the drain.
+    const held = this.#drain.holdWork()
+    // Set before the drain begins, since a listener on the closing signal may call close() again; the hooks start
+    // once it has begun.
+    this.#closedOnce = Promise.resolve().then(() => this.#closeInOrder(held))
     this.#drain.close()
     return this.#closedOnce
   }
 
-  async #runOnClose(): Promise<void> {
+  async #closeInOrder(held: (() => void) | undefined): Promise<void> {
     const failures: unknown[] = []
+    await this.#runCloseHooks('onBeforeClose', failures)
+    held?.()
+    await this.#drain.drained
+    await this.#runCloseHooks('onClose', failures)
+    if (failures.length > 0) {
+      throw failures[0]
+    }
+  }
 
+  /**
+   * Runs every hook at `point`, in the order `ready` runs its hooks, each one even when one before it failed, and adds
+   * what failed to `failures`.
+   */
+  async #runCloseHooks(point: 'onBeforeClose' | 'onClose', failures: unknown[]): Promise<void> {
     for (const batch of this.#batches) {
-      for (const onClose of batch.onClose) {
+      for (const hook of batch[point]) {
         try {
-          await onClose(batch.kit)
+          await hook(batch.kit)
         } catch (err) {
-          this.#shared.logger.error({ err }, 'onClose hook failed')
+          this.#shared.logger.error({ err }, `${point} hook failed`)
           failures.push(err)
         }
       }
-    }
-
-    if (failures.length > 0) {
-      throw failures[0]
     }
   }
 
