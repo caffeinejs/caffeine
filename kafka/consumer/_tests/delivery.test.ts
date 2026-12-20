@@ -9,35 +9,14 @@ import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaParams } from '../../decorators/kafka_params.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
 import type { KafkaBuilder } from '../../kafka_builder.js'
-import { type RetryStrategy, retryTopics } from '../../retry/retry.js'
-import { kafkaListenerContainer } from '../../symbols.js'
-import type { KafkaListenerContainer } from '../consumer.js'
+import { retryTopics } from '../../retry/retry.js'
 import type { KafkaContext } from '../context.js'
-
-class ErrBoom extends Error {
-  override name = 'ErrBoom'
-}
-
-const boom = new ErrBoom('route failed')
 
 // --- handlers (module scope: every app in this file runs all of them; each test resets what it uses) ---------
 
 let plainHandled: unknown[] = []
 let plainStarted = deferred<void>()
 let plainHeld: Promise<void> = Promise.resolve()
-
-let fanA = deferred<void>()
-let fanB = deferred<void>()
-let bRan = deferred<void>()
-
-// A strategy that rejects without recovering: the record fails beyond recovery on this route.
-const rejecting: RetryStrategy = {
-  topics: () => [],
-  dispatch: () => {
-    bRan.resolve()
-    return Promise.reject(boom)
-  },
-}
 
 @KafkaHandler()
 class Plain {
@@ -53,46 +32,13 @@ class Plain {
 @KafkaHandler()
 class FanA {
   @KafkaListener({ topic: 'dl-fan' })
-  onFan(): void {
-    fanA.resolve()
-  }
+  onFan(): void {}
 }
 
 @KafkaHandler()
 class FanB {
   @KafkaListener({ topic: 'dl-fan' })
-  onFan(): void {
-    fanB.resolve()
-  }
-}
-
-@KafkaHandler()
-class FailA {
-  @KafkaListener({ topic: 'dl-fan-fail' })
-  onFail(): void {}
-}
-
-@KafkaHandler()
-class FailB {
-  @KafkaListener({ topic: 'dl-fan-fail' })
-  @KafkaRetry(rejecting)
-  onFail(): void {}
-}
-
-@KafkaHandler()
-class AckA {
-  @KafkaListener({ topic: 'dl-fan-ack' })
-  @KafkaParams(k => [k.context()])
-  async onAck(ctx: KafkaContext): Promise<void> {
-    await ctx.ack()
-  }
-}
-
-@KafkaHandler()
-class AckB {
-  @KafkaListener({ topic: 'dl-fan-ack' })
-  @KafkaRetry(rejecting)
-  onAck(): void {}
+  onFan(): void {}
 }
 
 let rtHandled: unknown[] = []
@@ -107,50 +53,17 @@ class RetryTier {
   }
 }
 
-// Subscribes the main consumer to a retry topic the group declares, so a record there reaches the main consumer too.
+let watched: unknown[] = []
+let watchedFirst = deferred<void>()
+
+// Another listener of the group, reading a retry topic of `RetryTier`.
 @KafkaHandler()
 class RetryWatcher {
   @KafkaListener({ topic: 'dl-rt-dl-retry-0' })
-  onRetry(): void {}
-}
-
-// The second of three listeners on `dl-fan-once` fails beyond recovery the first time only.
-let onceFails = 0
-let onceA = 0
-let onceC = 0
-const rejectOnce: RetryStrategy = {
-  topics: () => [],
-  dispatch: async delivery => {
-    if (onceFails > 0) {
-      onceFails--
-      throw boom
-    }
-    delivery.reset(1)
-    await delivery.invoke()
-    await delivery.commitSuccess()
-  },
-}
-
-@KafkaHandler()
-class OnceA {
-  @KafkaListener({ topic: 'dl-fan-once' })
-  onOnce(): void {
-    onceA++
-  }
-}
-
-@KafkaHandler()
-class OnceB {
-  @KafkaListener({ topic: 'dl-fan-once' })
-  @KafkaRetry(rejectOnce)
-  onOnce(): void {}
-}
-
-@KafkaHandler()
-class OnceC {
-  @KafkaListener({ topic: 'dl-fan-once' })
-  onOnce(): void {
-    onceC++
+  @KafkaParams(k => [k.context()])
+  onRetry(ctx: KafkaContext): void {
+    watched.push([ctx.topic, ctx.attempt])
+    watchedFirst.resolve()
   }
 }
 
@@ -202,7 +115,14 @@ describe('delivery', () => {
     const broker = new FakeBroker()
     const app = await boot(broker)
 
-    expect(consumesOf(broker, 'dl').map(c => c.fallbackMode)).toEqual(['earliest'])
+    expect(consumesOf(broker, 'dl').map(c => c.fallbackMode)).toEqual([
+      'earliest',
+      'earliest',
+      'earliest',
+      'earliest',
+      'earliest',
+      'earliest',
+    ])
 
     await app.close()
   })
@@ -211,34 +131,17 @@ describe('delivery', () => {
     const broker = new FakeBroker()
     const app = await boot(broker, k => k.fallbackMode('latest'))
 
-    expect(broker.consumes).toEqual([
-      {
-        groupId: 'dl',
-        topics: [
-          'dl-plain',
-          'dl-fan',
-          'dl-fan-fail',
-          'dl-fan-ack',
-          'dl-rt',
-          'dl-rt-dl-retry-0',
-          'dl-fan-once',
-          'dl-twice',
-        ],
-        fallbackMode: 'latest',
-        autocommit: false,
-      },
-      {
-        groupId: 'dl.dl-rt-dl-retry-0',
-        topics: ['dl-rt-dl-retry-0'],
-        fallbackMode: 'earliest',
-        autocommit: false,
-      },
-      {
-        groupId: 'dl.dl-rt-dl-retry-1',
-        topics: ['dl-rt-dl-retry-1'],
-        fallbackMode: 'earliest',
-        autocommit: false,
-      },
+    // Sorted by group and topics: the consumers open together, in no promised order.
+    const key = (c: { groupId: string; topics: readonly string[] }): string => `${c.groupId} ${c.topics.join()}`
+    expect([...broker.consumes].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))).toEqual([
+      { groupId: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl', topics: ['dl-fan'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl', topics: ['dl-plain'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl', topics: ['dl-rt'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl', topics: ['dl-twice'], fallbackMode: 'latest', autocommit: false },
+      { groupId: 'dl.dl-rt-dl-retry-0', topics: ['dl-rt-dl-retry-0'], fallbackMode: 'earliest', autocommit: false },
+      { groupId: 'dl.dl-rt-dl-retry-1', topics: ['dl-rt-dl-retry-1'], fallbackMode: 'earliest', autocommit: false },
     ])
 
     await app.close()
@@ -267,7 +170,7 @@ describe('delivery', () => {
     await plainStarted.promise
 
     expect(broker.committed).toEqual([])
-    expect(consumesOf(broker, 'dl').map(c => c.autocommit)).toEqual([false])
+    expect(consumesOf(broker, 'dl').map(c => c.autocommit)).toEqual([false, false, false, false, false, false])
 
     release()
     const committed: readonly KafkaMessage[] = await broker.committedOn('dl-plain', 1)
@@ -276,54 +179,31 @@ describe('delivery', () => {
     await app.close()
   })
 
-  it('commits a record once after every listener on its topic handled it', async () => {
-    fanA = deferred()
-    fanB = deferred()
+  it('opens a consumer for each listener, two of one group on one topic included', async () => {
     const broker = new FakeBroker()
-    const app = await boot(broker, k => k.ackMode('record'))
+    const app = await boot(broker)
 
-    broker.produce({ topic: 'dl-fan', value: 1 })
-    await Promise.all([fanA.promise, fanB.promise])
-    await broker.committedOn('dl-fan', 1)
+    expect(consumesOf(broker, 'dl').filter(c => c.topics.length === 1 && c.topics[0] === 'dl-fan')).toHaveLength(2)
+
     await app.close()
-
-    expect(committedOffsets(broker, 'dl-fan')).toEqual([0n])
   })
 
-  it('runs a listener that names a topic twice once for each record', async () => {
+  it('calls a listener once for a record of a topic it names twice', async () => {
     twiceRuns = 0
     const broker = new FakeBroker()
     const app = await boot(broker)
+
+    expect(
+      consumesOf(broker, 'dl')
+        .filter(c => c.topics.includes('dl-twice'))
+        .map(c => c.topics),
+    ).toEqual([['dl-twice']])
 
     broker.produce({ topic: 'dl-twice', value: 1 })
     await broker.committedOn('dl-twice', 1)
     await app.close()
 
     expect(twiceRuns).toBe(1)
-  })
-
-  it('leaves a record uncommitted when a later listener fails beyond recovery', async () => {
-    bRan = deferred()
-    const broker = new FakeBroker()
-    const app = await boot(broker, k => k.ackMode('record'))
-
-    broker.produce({ topic: 'dl-fan-fail', value: 1 })
-    await bRan.promise
-    await app.close()
-
-    expect(committedOffsets(broker, 'dl-fan-fail')).toEqual([])
-  })
-
-  it('does not commit on ctx.ack() before every listener settled', async () => {
-    bRan = deferred()
-    const broker = new FakeBroker()
-    const app = await boot(broker, k => k.ackMode('record'))
-
-    broker.produce({ topic: 'dl-fan-ack', value: 1 })
-    await bRan.promise
-    await app.close()
-
-    expect(committedOffsets(broker, 'dl-fan-ack')).toEqual([])
   })
 
   it('leaves commits to the library under ackMode auto', async () => {
@@ -338,37 +218,15 @@ describe('delivery', () => {
     await app.close()
 
     expect(committedOffsets(broker, 'dl-plain')).toEqual([])
-    expect(consumesOf(broker, 'dl').map(c => c.autocommit)).toEqual([undefined])
+    expect(consumesOf(broker, 'dl').map(c => c.autocommit)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ])
   })
-  it('redelivers a record a later listener failed and commits it once every listener handled it', async () => {
-    onceFails = 1
-    onceA = 0
-    onceC = 0
-    const broker = new FakeBroker()
-    const app = await boot(broker, k => k.ackMode('record'))
-    const engine = app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default'))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const failed = deferred<unknown>()
-    engine.on('error', payload => failed.resolve(payload.error))
-
-    broker.produce({ topic: 'dl-fan-once', value: 1 })
-
-    expect(await failed.promise).toBe(boom)
-    // The failing route ended the record: the route after it never ran, and nothing was committed.
-    expect([onceA, onceC]).toEqual([1, 0])
-    expect(committedOffsets(broker, 'dl-fan-once')).toEqual([])
-
-    await vi.advanceTimersByTimeAsync(1000)
-    await broker.consumesOf('dl', 2)
-    await flush()
-
-    expect([onceA, onceC]).toEqual([2, 1])
-    expect(committedOffsets(broker, 'dl-fan-once')).toEqual([0n])
-
-    vi.useRealTimers()
-    await app.close()
-  })
-
   it('ignores a retry not-before header on a source topic, so a producer cannot stall its consumer', async () => {
     rtHandled = []
     const broker = new FakeBroker()
@@ -406,9 +264,10 @@ describe('delivery', () => {
     await app.close()
     expect(committedOffsets(broker, 'dl-plain')).toHaveLength(1100)
   })
-  it("does not let a retry topic's delay stall the main consumer that also subscribes to it", async () => {
-    const release = resetPlain()
-    release()
+  it("hands a retry topic's record to another listener of the group that reads it, at once and as its own", async () => {
+    rtHandled = []
+    watched = []
+    watchedFirst = deferred()
     const broker = new FakeBroker()
     const app = await boot(broker)
 
@@ -421,10 +280,10 @@ describe('delivery', () => {
         'x-retry-not-before': String(Date.now() + 1 * Hour),
       },
     })
-    broker.produce({ topic: 'dl-plain', value: 'next' })
-    await flush()
+    await watchedFirst.promise
 
-    expect(plainHandled).toEqual(['next'])
+    expect(watched).toEqual([['dl-rt-dl-retry-0', 1]])
+    expect(rtHandled).toEqual([])
 
     await app.close()
   })

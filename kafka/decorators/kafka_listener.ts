@@ -12,30 +12,35 @@ export interface KafkaListenerOptions {
   topic?: string
   /** Multiple topics to subscribe to. */
   topics?: readonly string[]
-  /** Consumer group id; falls back to the instance's `groupId` when omitted. */
+  /**
+   * Consumer group id; falls back to the instance's `groupId` when omitted.
+   *
+   * Each listener reads with a consumer of its own. Listeners of one group split the partitions of a topic they share:
+   * each record reaches one of them, and one left without a partition receives nothing. Give a listener its own group
+   * to have it receive every record. They also share that topic's retry topics, so a record one of them failed may be
+   * retried by another.
+   */
   groupId?: string
   /**
-   * The `@platformatic/kafka` autocommit of this listener's group, used only under `ackMode: 'auto'`. Unset or `true`
-   * commits each fetched batch as it arrives, before its records are handled. A `Duration` of at least
+   * The `@platformatic/kafka` autocommit of this listener's consumer, used only under `ackMode: 'auto'`. Unset or
+   * `true` commits each fetched batch as it arrives, before its records are handled. A `Duration` of at least
    * `100 * Millisecond` commits on that interval, whatever has been handled. `false` turns autocommit off: then only
-   * `ctx.ack()` commits. Every listener of a group must set the same value; otherwise, or when it is set under
-   * another ack mode, start fails with `ErrKafkaGroupConflict`.
+   * `ctx.ack()` commits. When it is set under another ack mode, start fails with `ErrKafkaInvalidOption`.
    */
   autocommit?: boolean | Duration
-  /** Per-listener deserializers; runs this listener on its own consumer (overrides the instance default). */
+  /** This listener's deserializers, over the instance's. */
   deserializers?: KafkaDeserializers
   /**
    * Records of one partition handled at once. Default 1: each partition in offset order, partitions in parallel. Above
    * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
    * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
    * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
-   * no longer holds back later records of its key. Every listener of a group must resolve to the same value.
+   * no longer holds back later records of its key.
    */
   concurrency?: number
   /**
    * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
    * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
-   * Every listener of a group must resolve to the same value.
    */
   maxBuffered?: number
   /**
@@ -50,9 +55,7 @@ export interface KafkaListenerOptions {
    * would be recovered is logged and skipped.
    *
    * Start fails with `ErrKafkaInvalidOption` when it is not a positive integer, exceeds `maxBuffered`, or meets
-   * `concurrency` above 1 or a retry strategy other than blocking retry; with `ErrKafkaGroupConflict` when another
-   * listener of its group, on the same Kafka instance, reads the same topic, or when the topic is one of the group's own
-   * retry topics.
+   * `concurrency` above 1 or a retry strategy other than blocking retry.
    */
   batch?: boolean | number
   /**
@@ -62,8 +65,7 @@ export interface KafkaListenerOptions {
    * The listener, its `KafkaContext` and its pickers receive the schema's output in a copy of the record that is the
    * listener's own: a `$t` schema fills its defaults and converts types, as on an HTTP route. The output is never written
    * back to the record. A schema that changes its input changes the record's value, though: a `$t` schema does, even
-   * when it refuses the value, so a later listener of the topic in the group, a recoverer and `onFailure` see it
-   * changed.
+   * when it refuses the value, so a recoverer and `onFailure` see it changed.
    *
    * A value the schema refuses, or a schema that throws, never reaches the listener and is never retried:
    * `ErrKafkaInvalidValue` goes to recovery at attempt 0 (the recoverer, or the listener's dead-letter topic with the

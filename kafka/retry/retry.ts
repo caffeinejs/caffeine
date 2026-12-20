@@ -72,12 +72,12 @@ export interface RetryDelivery {
   recover(error: unknown): Promise<void>
   /**
    * Marks the record for commit after a successful handler run, honouring the ack mode (`record` marks it; `auto` and
-   * `manual` do not). The container commits once, after every listener on the record has settled.
+   * `manual` do not). The container commits once the record has settled.
    */
   commitSuccess(): Promise<void>
   /**
    * Marks the record for commit after forwarding or recovery, honouring the ack mode (`auto` leaves it to autocommit).
-   * The container commits once, after every listener on the record has settled.
+   * The container commits once the record has settled.
    */
   commitAdvance(): Promise<void>
   /** Internal: reports that the listener threw `error` and the record is tried again. */
@@ -101,9 +101,18 @@ export interface RetryStrategy {
 
 /** Tuning for the topic-forwarding strategies ({@link retryTopics}). */
 export interface RetryTopicOptions {
-  /** Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupId}-retry-${level}`. */
+  /**
+   * Names a retry topic for a source topic, 0-based level and consumer group. Default `${source}-${groupId}-retry-${level}`.
+   *
+   * Listeners of one group on one topic share the default names; give each its own names to keep their retries apart.
+   */
   topicNamer?: (source: string, level: number, groupId: string) => string
-  /** Names the dead-letter topic for a source topic and consumer group. Default `${source}-${groupId}.DLT`. */
+  /**
+   * Names the dead-letter topic for a source topic and consumer group. Default `${source}-${groupId}.DLT`.
+   *
+   * Listeners of one group on one topic share the default name; give each its own name to keep their dead-lettered
+   * records apart. Their retry topics stay shared unless `topicNamer` names them apart too.
+   */
   deadLetterNamer?: (source: string, groupId: string) => string
   /** Partition count for auto-created retry topics. */
   partitions?: number

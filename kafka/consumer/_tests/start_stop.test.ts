@@ -24,7 +24,7 @@ class ErrBoom extends Error {
 }
 
 // --- handlers (module scope: every app in this file runs all of them; each test resets what it uses) ---------
-// Workers open in the order ss-a, ss-b, ss-b.ss-rt-ss-b-retry-0, ss-pick.
+// Workers open together, in the order ss-a, ss-b, ss-b, ss-b.ss-rt-ss-b-retry-0, ss-pick.
 
 let ssHandled: unknown[] = []
 let ssStarted = deferred<void>()
@@ -168,13 +168,47 @@ describe('start and stop', () => {
     app = undefined
   })
 
-  it('closes the consumers it already opened when a later one fails to open', async () => {
+  it('closes every consumer when one fails to open', async () => {
     const boom = new ErrBoom('cannot open ss-b')
     const { broker, app } = await boot({ consumeError: groupId => (groupId === 'ss-b' ? boom : undefined) })
 
     await expect(app.run()).rejects.toBe(boom)
 
-    expect([...broker.closed].sort()).toEqual(['ss-a', 'ss-b'])
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
+    expect(engineOf(app).status()).toBe('stopped')
+  })
+
+  it('rejects a failed start only once every consumer still opening has settled', async () => {
+    const boom = new ErrBoom('cannot open ss-b')
+    const reached = deferred<void>()
+    const gate = deferred<void>()
+    const { broker, app } = await boot({
+      consumeGate: groupId => {
+        if (groupId !== 'ss-a') {
+          return undefined
+        }
+        reached.resolve()
+        return gate.promise
+      },
+      consumeError: groupId => (groupId === 'ss-b' ? boom : undefined),
+    })
+
+    let settled = false
+    const failed = app.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    void failed.finally(() => {
+      settled = true
+    })
+    await reached.promise
+    await flush()
+
+    // ss-b failed and the start stopped, but ss-a is still opening.
+    expect(settled).toBe(false)
+    gate.resolve()
+    expect(await failed).toBe(boom)
+    expect(broker.streams.every(stream => stream.isClosed)).toBe(true)
     expect(engineOf(app).status()).toBe('stopped')
   })
 
@@ -267,7 +301,7 @@ describe('start and stop', () => {
               ...consumer,
               consume: async options => {
                 const stream = await consumer.consume(options)
-                if (stopped) {
+                if (stopped && groupId === 'ss-a') {
                   stream.close = () => {
                     closes++
                     return Promise.reject(new ErrBoom('cannot close the late stream'))
@@ -540,16 +574,13 @@ describe('start and stop', () => {
     expect(engine.status()).toBe('stopped')
   })
 
-  it.each([
-    ['the next group', () => true],
-    ['the retry topics of its group', (groupId: string) => groupId === 'ss-b'],
-  ])('opens no consumer of %s once a stop arrives while a group opens', async (_what, holds) => {
+  it('opens every consumer at once, and a stop while one opens closes them all', async () => {
     let restarting = false
     const reached = deferred<void>()
     const gate = deferred<void>()
     const { broker, app } = await boot({
       consumeGate: groupId => {
-        if (!restarting || !holds(groupId)) {
+        if (!restarting || groupId !== 'ss-a') {
           return undefined
         }
         reached.resolve()
@@ -559,17 +590,25 @@ describe('start and stop', () => {
     await app.run()
     const engine = engineOf(app)
     await engine.stop()
+    const opened = broker.consumes.length
 
     restarting = true
     const starting = engine.start()
     await reached.promise
-    const asked = broker.consumes.length
+
+    expect(
+      broker.consumes
+        .slice(opened)
+        .map(c => c.groupId)
+        .sort(),
+    ).toEqual(['ss-a', 'ss-b', 'ss-b', 'ss-b.ss-rt-ss-b-retry-0', 'ss-pick'])
+
     const stopping = engine.stop()
     gate.resolve()
     await Promise.all([starting, stopping])
 
-    expect(broker.consumes).toHaveLength(asked)
     expect(broker.streams.every(stream => stream.isClosed)).toBe(true)
+    expect([...broker.closed].sort()).toEqual(broker.consumes.map(c => c.groupId).sort())
     expect(engine.status()).toBe('stopped')
   })
 

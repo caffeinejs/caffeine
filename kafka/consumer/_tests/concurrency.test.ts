@@ -50,36 +50,6 @@ class BadBufferedFraction {
   onBad(): void {}
 }
 
-@KafkaHandler()
-@Profile('conflict-concurrency')
-class ConflictConcurrency {
-  @KafkaListener({ topic: 'cc-conflict-a', groupId: 'cg', concurrency: 2 })
-  onA(): void {}
-
-  @KafkaListener({ topic: 'cc-conflict-b', groupId: 'cg', concurrency: 4 })
-  onB(): void {}
-}
-
-@KafkaHandler()
-@Profile('conflict-buffered')
-class ConflictBuffered {
-  @KafkaListener({ topic: 'cc-buffered-a', groupId: 'cg', maxBuffered: 100 })
-  onA(): void {}
-
-  @KafkaListener({ topic: 'cc-buffered-b', groupId: 'cg', maxBuffered: 200 })
-  onB(): void {}
-}
-
-@KafkaHandler()
-@Profile('agree')
-class Agree {
-  @KafkaListener({ topic: 'cc-agree-a', groupId: 'cg', concurrency: 3 })
-  onA(): void {}
-
-  @KafkaListener({ topic: 'cc-agree-b', groupId: 'cg' })
-  onB(): void {}
-}
-
 async function startError(profile: string): Promise<Error & { code?: string }> {
   const broker = new FakeBroker()
   const app = createApplication({ profiles: [profile] }).install(
@@ -108,33 +78,6 @@ describe('listener concurrency and maxBuffered', () => {
 
     expect(error.code).toBe('ERR_KAFKA_INVALID_OPTION')
     expect(firstLine(error)).toBe(`Cannot configure Kafka ${option}: ${value} is not a positive integer`)
-  })
-
-  it.each([
-    ['conflict-concurrency', 'concurrency', 4, 2],
-    ['conflict-buffered', 'maxBuffered', 200, 100],
-  ] as const)('refuses to start when listeners of one group disagree on %s', async (profile, option, second, first) => {
-    const error = await startError(profile)
-
-    expect(error.code).toBe('ERR_KAFKA_GROUP_CONFLICT')
-    expect(firstLine(error)).toBe(
-      `Cannot start Kafka listener "onB": its ${option} ${second} differs from ${first} on listener "onA" in group "cg"`,
-    )
-  })
-
-  it('starts when a listener leaves concurrency unset and the instance resolves it to the same value', async () => {
-    const broker = new FakeBroker()
-    const app = createApplication({ profiles: ['agree'] }).install(
-      KafkaWithClients(broker.clients(), k => k.brokers('b').concurrency(3)),
-    )
-
-    try {
-      await app.run()
-
-      expect(app.container.get<KafkaListenerContainer>(kafkaListenerContainer('default')).status()).toBe('running')
-    } finally {
-      await app.close()
-    }
   })
 })
 
@@ -340,33 +283,33 @@ class TwoClosing {
 }
 
 @KafkaHandler()
-@Profile('two-recoveries')
-class TwoRecoveries {
-  @KafkaListener({ topic: 'ptr', groupId: 'two-recoveries-g' })
+@Profile('own-concurrency')
+class OwnConcurrency {
+  @KafkaListener({ topic: 'cc-own-a', groupId: 'cg', concurrency: 2 })
   @KafkaParams(k => [k.context()])
-  onFirst(ctx: KafkaContext): Promise<void> {
+  onA(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 
-  @KafkaListener({ topic: 'ptr', groupId: 'two-recoveries-g' })
+  @KafkaListener({ topic: 'cc-own-b', groupId: 'cg' })
   @KafkaParams(k => [k.context()])
-  onSecond(ctx: KafkaContext): Promise<void> {
+  onB(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 }
 
 @KafkaHandler()
-@Profile('revoked-between')
-class RevokedBetween {
-  @KafkaListener({ topic: 'prb', groupId: 'revoked-between-g' })
+@Profile('own-buffered')
+class OwnBuffered {
+  @KafkaListener({ topic: 'cc-buf-a', groupId: 'cg', maxBuffered: 1 })
   @KafkaParams(k => [k.context()])
-  onFirst(ctx: KafkaContext): Promise<void> {
+  onA(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 
-  @KafkaListener({ topic: 'prb', groupId: 'revoked-between-g' })
+  @KafkaListener({ topic: 'cc-buf-b', groupId: 'cg', maxBuffered: 3 })
   @KafkaParams(k => [k.context()])
-  onSecond(ctx: KafkaContext): Promise<void> {
+  onB(ctx: KafkaContext): Promise<void> {
     return script.handle(ctx)
   }
 }
@@ -517,6 +460,33 @@ describe('the pump', () => {
     expect(script.handled.filter(value => value.startsWith('k1'))).toEqual(['k1-0', 'k1-1'])
   })
 
+  it('runs each listener of a group at its own concurrency', async () => {
+    const { broker } = await start('own-concurrency')
+    const a1 = script.hold('a1')
+    const a2 = script.hold('a2')
+    const b1 = script.hold('b1')
+    const b2 = script.hold('b2')
+    let b2Started = false
+    void b2.started.then(() => {
+      b2Started = true
+    })
+
+    broker.produce({ topic: 'cc-own-a', partition: 0, key: 'k1', value: 'a1' })
+    broker.produce({ topic: 'cc-own-a', partition: 0, key: 'k2', value: 'a2' })
+    broker.produce({ topic: 'cc-own-b', partition: 0, key: 'k1', value: 'b1' })
+    broker.produce({ topic: 'cc-own-b', partition: 0, key: 'k2', value: 'b2' })
+    await Promise.all([a1.started, a2.started, b1.started])
+    await flush()
+
+    // Both of A's records started; B's second waits for its first.
+    expect(b2Started).toBe(false)
+    b1.release()
+    await b2.started
+    a1.release()
+    a2.release()
+    b2.release()
+  })
+
   it('stops reading once maxBuffered records wait for a start', async () => {
     const { broker } = await start('buffered', k => k.maxBuffered(2))
     const r0 = script.hold('r0')
@@ -534,6 +504,30 @@ describe('the pump', () => {
     r0.release()
     await script.until(() => true, 5)
     expect(script.handled).toEqual(['r0', 'r1', 'r2', 'r3', 'r4'])
+  })
+
+  it('bounds each listener of a group by its own maxBuffered', async () => {
+    const { broker } = await start('own-buffered')
+    const a0 = script.hold('a0')
+    const b0 = script.hold('b0')
+
+    broker.produce({ topic: 'cc-buf-a', value: 'a0' })
+    broker.produce({ topic: 'cc-buf-b', value: 'b0' })
+    await Promise.all([a0.started, b0.started])
+    for (const index of [1, 2, 3, 4]) {
+      broker.produce({ topic: 'cc-buf-a', value: `a${index}` })
+      broker.produce({ topic: 'cc-buf-b', value: `b${index}` })
+    }
+    await broker.deliveredTo('cc-buf-a', 2)
+    await broker.deliveredTo('cc-buf-b', 4)
+    await flush()
+
+    // Each runs its first record and holds as many more as its own bound allows.
+    expect(broker.delivered.filter(m => m.topic === 'cc-buf-a').map(m => m.value)).toEqual(['a0', 'a1'])
+    expect(broker.delivered.filter(m => m.topic === 'cc-buf-b').map(m => m.value)).toEqual(['b0', 'b1', 'b2', 'b3'])
+    a0.release()
+    b0.release()
+    await script.until(() => true, 10)
   })
 
   it('counts records settled behind a running one against maxBuffered', async () => {
@@ -1216,20 +1210,6 @@ describe('the pump', () => {
     expect(broker.lateCommits).toEqual([])
   })
 
-  it('caps recovery failures per delivery of a record, whichever of its listeners fails', async () => {
-    const { broker, errored } = await start('two-recoveries', k =>
-      k.maxRecoveryFailures(2).recoverer(() => Promise.reject(new ErrBoom('down'))),
-    )
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    script.fail('x', () => new ErrFatal('poison'))
-
-    broker.produce({ topic: 'ptr', value: 'x' })
-    await errored
-    await vi.advanceTimersByTimeAsync(1000)
-
-    expect((await broker.committedOn('ptr', 1)).map(m => m.offset)).toEqual([0n])
-  })
-
   it('issues no commit for a partition a join revokes before the commit is made', async () => {
     const { broker } = await start('late-revoke', k => k.ackMode('manual'))
     script.leaveUnacked('r0')
@@ -1488,22 +1468,6 @@ describe('the pump', () => {
     await flush()
 
     expect(offsetsOf(broker, 'phk', 1)).toEqual([0n])
-  })
-
-  it('runs no later listener of a record whose partition a join revoked while an earlier listener ran', async () => {
-    const { broker } = await start('revoked-between')
-    const x = script.hold('x')
-
-    broker.produce({ topic: 'prb', value: 'x' })
-    await x.started
-    broker.rejoin('revoked-between-g', { generationId: 2, assignments: [{ topic: 'prb', partitions: [1] }] })
-    x.release()
-    await script.until(value => value === 'x', 1)
-    await flush()
-    await flush()
-
-    expect(script.handled).toEqual(['x'])
-    expect(offsetsOf(broker, 'prb')).toEqual([])
   })
 
   it('starts no handler a custom strategy invokes after a join revoked the partition', async () => {

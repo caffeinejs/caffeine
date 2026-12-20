@@ -371,18 +371,6 @@ describe('a listener schema', () => {
     expect(received).toStrictEqual([{ qty: 3, note: 'none' }])
   })
 
-  it('never writes a schema output back to the record another listener reads', async () => {
-    const broker = await boot('v-shared')
-
-    broker.produce({ topic: 'v-shared', value: Buffer.from('{"n":1}') })
-
-    await broker.committedOn('v-shared', 1)
-    expect(received).toStrictEqual([
-      ['a', { n: 2 }],
-      ['b', { n: 1 }],
-    ])
-  })
-
   it('recovers a refused value for its own listener only', async () => {
     const broker = await boot('v-shared')
 

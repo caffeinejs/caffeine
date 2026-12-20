@@ -224,7 +224,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Commit strategy: `record` (default) commits each record once every listener on it settled, `manual` commits on
+   * Commit strategy: `record` (default) commits each record once its listener settled, `manual` commits on
    * `ctx.ack()`, and `auto` hands offsets to `@platformatic/kafka` autocommit.
    */
   ackMode(mode: KafkaAckMode): this {
@@ -333,7 +333,7 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * order, and a record without a key waits for every earlier record of its partition and holds back later ones. Under
    * `record` and `manual` ack modes a record is committed only once every earlier record of its partition settled;
    * under `auto` the library commits. A record that leaves for a retry topic no longer holds back later records of its
-   * key. Every listener of a group must resolve to the same value.
+   * key.
    */
   concurrency(concurrency: number): this {
     this.#concurrency = concurrency
@@ -343,7 +343,6 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
    * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
-   * Every listener of a group must resolve to the same value.
    */
   maxBuffered(maxBuffered: number): this {
     this.#maxBuffered = maxBuffered

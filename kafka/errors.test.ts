@@ -6,7 +6,6 @@ import {
   ErrKafkaAuthentication,
   ErrKafkaBatchRecord,
   ErrKafkaDeserialization,
-  ErrKafkaGroupConflict,
   ErrKafkaIdempotentAcks,
   ErrKafkaInvalidDuration,
   ErrKafkaInvalidOption,
@@ -138,7 +137,6 @@ describe('ErrKafkaListenerConfiguration', () => {
 
 describe('errors of the concurrency and retry structure', () => {
   it.each([
-    ['ErrKafkaGroupConflict', 'ERR_KAFKA_GROUP_CONFLICT', () => new ErrKafkaGroupConflict('conflict')],
     [
       'ErrKafkaInvalidDuration',
       'ERR_KAFKA_INVALID_DURATION',

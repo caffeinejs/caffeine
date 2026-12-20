@@ -2,16 +2,16 @@ import { checkPartitions, type TopicSpec } from '../config.js'
 import type { RetryTopic } from '../retry/retry.js'
 import type { KafkaRuntime } from '../runtime.js'
 
-/** The retry and dead-letter topics one consumer group's strategies declare, each with its source topic. */
+/** The retry and dead-letter topics one listener's strategy declares, each with its source topic. */
 export interface DeclaredTopics {
-  /** Retry topics (delay tiers) this group's strategies declare, keyed by retry-topic name, with their source. */
+  /** Retry topics (delay tiers) one listener's strategy declares, keyed by retry-topic name, with their source. */
   retryTopics: Map<string, { spec: RetryTopic; source: string }>
-  /** Dead-letter topics this group's strategies target, keyed by DLT name → its source topic (for provisioning). */
+  /** Dead-letter topics one listener's strategy targets, keyed by DLT name → its source topic (for provisioning). */
   deadLetterTopics: Map<string, string>
 }
 
 /**
- * Asks the admin client to create the retry and dead-letter topics the groups declare, unless provisioning is
+ * Asks the admin client to create the retry and dead-letter topics the listeners declare, unless provisioning is
  * turned off or the client factory has no admin client.
  *
  * A topic's partition count comes from the strategy, then the instance's `topicProvisioning.partitions`, then the
@@ -20,13 +20,13 @@ export interface DeclaredTopics {
  *
  * @throws ErrKafkaInvalidOption when a strategy's retry topic asks for a partition count no topic can have.
  */
-export async function provisionTopics(runtime: KafkaRuntime, groups: Iterable<DeclaredTopics>): Promise<void> {
+export async function provisionTopics(runtime: KafkaRuntime, declared: Iterable<DeclaredTopics>): Promise<void> {
   const provisioning = runtime.config.topicProvisioning
   if (!provisioning.autoCreate) {
     return
   }
 
-  const wanted = wantedTopics(groups)
+  const wanted = wantedTopics(declared)
   if (wanted.size === 0) {
     return
   }
@@ -53,10 +53,10 @@ export async function provisionTopics(runtime: KafkaRuntime, groups: Iterable<De
 }
 
 // Each topic to create with its source (for inheritance) and any strategy-explicit partition override.
-function wantedTopics(groups: Iterable<DeclaredTopics>): Map<string, { source: string; explicit?: number }> {
+function wantedTopics(declared: Iterable<DeclaredTopics>): Map<string, { source: string; explicit?: number }> {
   const wanted = new Map<string, { source: string; explicit?: number }>()
-  for (const group of groups) {
-    for (const { spec, source } of group.retryTopics.values()) {
+  for (const topics of declared) {
+    for (const { spec, source } of topics.retryTopics.values()) {
       // A strategy the application wrote may ask for any count: the wire carries a 32-bit integer.
       checkPartitions(
         `partitions of retry topic "${spec.topic}"`,
@@ -65,7 +65,7 @@ function wantedTopics(groups: Iterable<DeclaredTopics>): Map<string, { source: s
       )
       wanted.set(spec.topic, { source, explicit: spec.partitions })
     }
-    for (const [dltTopic, source] of group.deadLetterTopics) {
+    for (const [dltTopic, source] of topics.deadLetterTopics) {
       if (!wanted.has(dltTopic)) {
         wanted.set(dltTopic, { source })
       }

@@ -64,7 +64,7 @@ export type KafkaHeaderValue = string | Buffer
 
 /**
  * Commit strategy: when a consumer commits a record. Not to be confused with {@link KafkaProducerAcks}, how many
- * replicas acknowledge a write. `record` (default) commits each record once every listener on it has succeeded or been
+ * replicas acknowledge a write. `record` (default) commits each record once its listener has succeeded or it has been
  * recovered. `manual` commits when the handler calls `ctx.ack()`. `auto` hands offsets to `@platformatic/kafka`
  * autocommit (see `@KafkaListener` `autocommit`), which commits fetched records before they are handled.
  */
@@ -214,13 +214,12 @@ export interface KafkaConfig {
    * 1, records with the same key stay in order, and a record without a key waits for every earlier record of its
    * partition and holds back later ones. Under `record` and `manual` ack modes a record is committed only once every
    * earlier record of its partition settled; under `auto` the library commits. A record that leaves for a retry topic
-   * no longer holds back later records of its key. Every listener of a group must resolve to the same value.
+   * no longer holds back later records of its key.
    */
   concurrency?: number
   /**
    * Records a consumer holds ahead of its commits: read and not started, or finished while an earlier record of their
    * partition still runs. Past it the consumer stops reading, which holds back every partition it reads. Default 1024.
-   * Every listener of a group must resolve to the same value.
    */
   maxBuffered?: number
   /** What a failure's error keeps in this instance's log lines, as {@link KafkaErrorDetail} says. Default `message`. */

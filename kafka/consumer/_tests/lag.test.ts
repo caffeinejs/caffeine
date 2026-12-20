@@ -40,7 +40,7 @@ class LagRetried {
   on(): void {}
 }
 
-// Two listeners of one group and topic with different deserializers: two consumers in one group.
+// Two listeners of one group and topic: two consumers in one group.
 @KafkaHandler()
 @Profile('lg-split')
 class LagSplitPlain {
@@ -51,7 +51,7 @@ class LagSplitPlain {
 @KafkaHandler()
 @Profile('lg-split')
 class LagSplitRaw {
-  @KafkaListener({ topic: 'lg-s', groupId: 'lg-sg', deserializers: { value: ((data: unknown) => data) as never } })
+  @KafkaListener({ topic: 'lg-s', groupId: 'lg-sg' })
   on(): void {}
 }
 

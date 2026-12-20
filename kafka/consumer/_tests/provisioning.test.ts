@@ -460,6 +460,7 @@ describe('topic names', () => {
         'ss-src-ss-g-retry-0',
         'ss-src-ss-g.DLT',
       ])
+      expect(broker.consumes.filter(c => c.groupId === 'ss-g.ss-src-ss-g-retry-0')).toHaveLength(2)
     } finally {
       await app.close()
     }

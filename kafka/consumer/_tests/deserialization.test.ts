@@ -407,7 +407,7 @@ describe('per-listener deserializers', () => {
     const built = app
     await built.run()
 
-    // one consumer per (groupId, deserializers): instance-default JSON + the avro override
+    // one consumer per listener: instance-default JSON + the avro override
     expect(broker.streams).toHaveLength(2)
 
     const template = built.container.get<KafkaTemplate>(KafkaTemplate)
