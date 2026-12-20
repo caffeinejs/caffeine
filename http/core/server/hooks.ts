@@ -6,11 +6,11 @@ import type { HookBatch } from '../lifecycle/batch.js'
 import {
   callbackEntry,
   REQUEST_HOOK_NAMES,
-  type BeforeValidationEntry,
   type ErrorEntry,
   type HookEntry,
   type RequestHookName,
   type SendEntry,
+  type ValueEntry,
 } from '../lifecycle/lifecycle.js'
 import type { AuthoredHooks } from '../lifecycle/route_definition.js'
 import type { CompiledHooks, IRouteGroup } from '../routing/route.js'
@@ -19,8 +19,9 @@ import type { Context } from './context.js'
 /** One flat array per request point: what a route runs. */
 export interface StoreHooks {
   readonly onRequest: readonly HookEntry<Context>[]
-  readonly onBeforeValidation: readonly BeforeValidationEntry<Context>[]
+  readonly onBeforeValidation: readonly ValueEntry<Context>[]
   readonly onBeforeHandler: readonly HookEntry<Context>[]
+  readonly onAfterHandler: readonly ValueEntry<Context>[]
   readonly onSend: readonly SendEntry<Context>[]
   readonly onResponse: readonly HookEntry<Context>[]
   readonly onError: readonly ErrorEntry<Context>[]
@@ -147,6 +148,7 @@ function empty(): Mutable {
     onRequest: [],
     onBeforeValidation: [],
     onBeforeHandler: [],
+    onAfterHandler: [],
     onSend: [],
     onResponse: [],
     onError: [],

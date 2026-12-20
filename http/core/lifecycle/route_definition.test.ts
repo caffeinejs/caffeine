@@ -54,6 +54,16 @@ describe('openDefinition', () => {
     expect(open.added.onBeforeValidation).toBe(undefined)
   })
 
+  it("records an onAfterHandler hook given position 'last' apart from the default ones", () => {
+    const open = openDefinition(route, group, ['POST'], '/pets')
+    const last = (): void => undefined
+
+    open.definition.onAfterHandler(last, { position: 'last' })
+
+    expect(open.placed.last.onAfterHandler).toEqual([last])
+    expect(open.added.onAfterHandler).toBe(undefined)
+  })
+
   // Ahead of every other hook, a request-side hook would run before the gates and guards that refuse the request.
   it("refuses position 'first' outside onSend", () => {
     const open = openDefinition(route, group, ['POST'], '/pets')
@@ -63,14 +73,15 @@ describe('openDefinition', () => {
     )
   })
 
-  // Every request hook but `onBeforeValidation`, `onSend` and `onError` has one function type: a method wired to
-  // another point would still compile.
+  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // method wired to another point would still compile.
   it('adds each hook at the point its method names', () => {
     const open = openDefinition(route, group, ['GET'], '/pets')
     const hooks = {
       onRequest: () => undefined,
       onBeforeValidation: () => undefined,
       onBeforeHandler: () => undefined,
+      onAfterHandler: () => undefined,
       onSend: () => undefined,
       onResponse: () => undefined,
       onError: () => undefined,
@@ -82,6 +93,7 @@ describe('openDefinition', () => {
       .onRequest(hooks.onRequest)
       .onBeforeValidation(hooks.onBeforeValidation)
       .onBeforeHandler(hooks.onBeforeHandler)
+      .onAfterHandler(hooks.onAfterHandler)
       .onSend(hooks.onSend)
       .onResponse(hooks.onResponse)
       .onError(hooks.onError)
@@ -92,6 +104,7 @@ describe('openDefinition', () => {
       onRequest: [hooks.onRequest],
       onBeforeValidation: [hooks.onBeforeValidation],
       onBeforeHandler: [hooks.onBeforeHandler],
+      onAfterHandler: [hooks.onAfterHandler],
       onSend: [hooks.onSend],
       onResponse: [hooks.onResponse],
       onError: [hooks.onError],

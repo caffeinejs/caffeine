@@ -5,7 +5,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
-import { andThen, asError, isThenable, type BeforeValidationEntry } from '../lifecycle/lifecycle.js'
+import { andThen, asError, isThenable, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
@@ -208,7 +208,7 @@ function readBytes(req: ContextRequest, done: (err?: Error) => void, store: (byt
  */
 export function runBeforeValidation(
   ctx: Context,
-  entries: readonly BeforeValidationEntry<Context>[],
+  entries: readonly ValueEntry<Context>[],
   from = 0,
 ): void | PromiseLike<void> {
   for (let i = from; i < entries.length; i++) {

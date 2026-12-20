@@ -43,6 +43,7 @@ export interface RouteDefinition<R = unknown> extends RequestHookMethods {
   onRequest(fn: RequestHooks['onRequest'], options?: RouteHookOptions): this
   onBeforeValidation(fn: RequestHooks['onBeforeValidation'], options?: RouteHookOptions): this
   onBeforeHandler(fn: RequestHooks['onBeforeHandler'], options?: RouteHookOptions): this
+  onAfterHandler(fn: RequestHooks['onAfterHandler'], options?: RouteHookOptions): this
   onSend(fn: RequestHooks['onSend'], options?: RouteHookOptions): this
   onResponse(fn: RequestHooks['onResponse'], options?: RouteHookOptions): this
   onError(fn: RequestHooks['onError'], options?: RouteHookOptions): this
@@ -143,6 +144,10 @@ export function openDefinition<R>(
     },
     onBeforeHandler(fn, options) {
       add('onBeforeHandler', fn, options)
+      return this
+    },
+    onAfterHandler(fn, options) {
+      add('onAfterHandler', fn, options)
       return this
     },
     onSend(fn, options) {

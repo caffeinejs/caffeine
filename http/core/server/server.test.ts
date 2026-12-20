@@ -2887,6 +2887,163 @@ describe('HTTPServer hooks', () => {
   })
 })
 
+describe('onAfterHandler', () => {
+  it('runs onAfterHandler after the handler and before onSend', async () => {
+    const trace: string[] = []
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onSend(() => void trace.push('onSend'))
+        .onAfterHandler(() => void trace.push('onAfterHandler'))
+        .onBeforeHandler(() => void trace.push('onBeforeHandler'))
+        .handler(() => void trace.push('handler')),
+    )
+
+    await fetchOn(served, '/s')
+
+    expect(trace).toEqual(['onBeforeHandler', 'handler', 'onAfterHandler', 'onSend'])
+  })
+
+  it.each<[string, () => ActionResult]>([
+    [
+      'throws',
+      () => {
+        throw new Error('boom')
+      },
+    ],
+    [
+      'rejects',
+      async () => {
+        throw new Error('boom')
+      },
+    ],
+  ])('runs no onAfterHandler hook when the handler %s', async (_name, handler) => {
+    const hook = vi.fn()
+    const served = await serve(new Router('/s').get('/').onAfterHandler(hook).handler(handler))
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(500)
+    expect(hook).toHaveBeenCalledTimes(0)
+  })
+
+  const err = new Error('boom')
+
+  it.each<[string, () => unknown]>([
+    [
+      'throws',
+      () => {
+        throw err
+      },
+    ],
+    [
+      'rejects with',
+      async () => {
+        throw err
+      },
+    ],
+  ])('hands what an onAfterHandler hook %s to onError and the error handlers', async (_name, fail) => {
+    const onError = vi.fn()
+    const handled = vi.fn()
+    @Catch(Error)
+    class Handling implements ErrorHandler<Error> {
+      handle(ctx: IContext, failure: unknown): object {
+        handled(failure)
+        ctx.status(418)
+        return {}
+      }
+    }
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .onAfterHandler(fail)
+        .onError(onError)
+        .handler(() => 'handler'),
+      a => a.errorHandling(e => e.globalHandlers(Handling)),
+    )
+
+    const res = await fetchOn(served, '/s')
+
+    expect(res.status).toBe(418)
+    expect(onError.mock.calls[0]![1]).toBe(err)
+    expect(handled.mock.calls[0]![0]).toBe(err)
+  })
+
+  it('runs no later onAfterHandler hook after the timeout while a catch handler still answers it, and releases what the first settles with', async () => {
+    const catching = latch()
+    const catchHeld = latch()
+    const started = latch()
+    const held = latch()
+    const cancel = vi.fn()
+    const second = vi.fn()
+    @Catch(ErrHTTPServiceUnavailable)
+    class SlowTimeoutHandler implements ErrorHandler<ErrHTTPServiceUnavailable> {
+      async handle(ctx: IContext): Promise<unknown> {
+        catching.release()
+        await catchHeld.promise
+        return ctx.status(503).body({ caught: true })
+      }
+    }
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .onAfterHandler(() => {
+          started.release()
+          return held.promise.then(() => new ReadableStream<Uint8Array>({ cancel }))
+        })
+        .onAfterHandler(second)
+        .handler(() => 'handler'),
+      a => a.errorHandling(e => e.globalHandlers(SlowTimeoutHandler)),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await started.promise
+    await vi.advanceTimersByTimeAsync(50)
+    await catching.promise
+    held.release()
+    await vi.advanceTimersByTimeAsync(0)
+    catchHeld.release()
+    const res = await pending
+
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ caught: true })
+    expect(second).toHaveBeenCalledTimes(0)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases the stream an onAfterHandler hook rejects over after the timeout answered', async () => {
+    const started = latch()
+    const held = latch()
+    const cancel = vi.fn()
+    const served = await serve(
+      new Router('/s')
+        .get('/')
+        .timeout(50 * Millisecond)
+        .onAfterHandler(() => {
+          started.release()
+          return held.promise.then(() => {
+            throw new Error('boom')
+          })
+        })
+        .handler(() => new ReadableStream<Uint8Array>({ cancel })),
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = fetchOn(served, '/s')
+    await started.promise
+    await vi.advanceTimersByTimeAsync(50)
+    const res = await pending
+    held.release()
+    vi.useRealTimers()
+    await tick()
+
+    expect(res.status).toBe(503)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+})
+
 /** A route's caching options are data for a plugin: with none over the route to read them, it is served as declared. */
 describe('a route that declares caching', () => {
   // Declaring caching is the route's setting for a plugin; with none to read it, the route answers as it would anyway.

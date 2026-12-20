@@ -48,6 +48,7 @@ import {
   kOnClientLeave,
   kUnlinkClient,
   NO_SERIALIZER,
+  runAfterHandler,
   type SerializerLookup,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
@@ -1047,11 +1048,16 @@ class Pipeline<N, R> {
     }
 
     const result = store.handle(ctx, ctx)
-    return isThenable(result) ? this.#wait(result, value => this.#answer(value)) : this.#answer(result)
+    return isThenable(result) ? this.#wait(result, value => this.#afterHandler(value)) : this.#afterHandler(result)
   }
 
-  // What the handler settles with once the first pass is over is dropped: the timeout's or the error handlers' answer
-  // stands, whoever is writing it.
+  // What the `onAfterHandler` hooks leave of the handler's value is answered.
+  #afterHandler(result: unknown): boolean {
+    return this.#answer(runAfterHandler(this.#ctx, this.#store.hooks.onAfterHandler, result))
+  }
+
+  // What the handler or an `onAfterHandler` hook settles with once the first pass is over is dropped: the timeout's or
+  // the error handlers' answer stands, whoever is writing it.
   #answer(result: unknown): boolean {
     const answered = answer(this.#ctx, result, false, true)
     return isThenable(answered) ? this.#wait(answered, () => false) : false

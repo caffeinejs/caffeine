@@ -50,14 +50,15 @@ describe('PluginSlot', () => {
     expect(batches.map(batch => batch.request.onBeforeHandler)).toEqual([[hook]])
   })
 
-  // Every request hook but `onBeforeValidation`, `onSend` and `onError` has one function type: a method wired to
-  // another point would still compile.
+  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // method wired to another point would still compile.
   it('adds each hook at the point its method names', async () => {
     const slot = new PluginSlot()
     const hooks = {
       onRequest: () => undefined,
       onBeforeValidation: () => undefined,
       onBeforeHandler: () => undefined,
+      onAfterHandler: () => undefined,
       onSend: () => undefined,
       onResponse: () => undefined,
       onError: () => undefined,
@@ -77,6 +78,7 @@ describe('PluginSlot', () => {
             .onRequest(hooks.onRequest)
             .onBeforeValidation(hooks.onBeforeValidation)
             .onBeforeHandler(hooks.onBeforeHandler)
+            .onAfterHandler(hooks.onAfterHandler)
             .onSend(hooks.onSend)
             .onResponse(hooks.onResponse)
             .onError(hooks.onError)
@@ -105,6 +107,7 @@ describe('PluginSlot', () => {
         onRequest: [hooks.onRequest],
         onBeforeValidation: [hooks.onBeforeValidation],
         onBeforeHandler: [hooks.onBeforeHandler],
+        onAfterHandler: [hooks.onAfterHandler],
         onSend: [hooks.onSend],
         onResponse: [hooks.onResponse],
         onError: [hooks.onError],

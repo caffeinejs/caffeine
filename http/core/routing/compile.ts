@@ -304,8 +304,8 @@ function compileHooks<R>(
   const compiled: Record<string, unknown[]> = {}
   let any = false
 
-  // An authored hook takes the context and, at `onBeforeValidation`, `onSend` and `onError`, one more argument: never
-  // the request.
+  // An authored hook takes the context and, at `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError`, one more
+  // argument: never the request.
   const authored = (fns: readonly unknown[] | undefined): unknown[] =>
     (fns ?? []).map(
       fn => (_req: R, ctx: unknown, arg: unknown) => (fn as (ctx: unknown, arg: unknown) => unknown)(ctx, arg),

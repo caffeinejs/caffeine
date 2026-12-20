@@ -2,6 +2,7 @@ import { ErrInvalidDecorator } from '@caffeinejs/di'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type {
+  OnAfterHandlerHook,
   OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,
@@ -81,6 +82,16 @@ export function OnBeforeHandler(): MethodDecorator
 export function OnBeforeHandler(fn: RequestHook, ...fns: RequestHook[]): ClassOrMethodDecorator
 export function OnBeforeHandler(...fns: RequestHook[]): ClassOrMethodDecorator {
   return hookDecorator('onBeforeHandler', fns)
+}
+
+/**
+ * Runs once the handler has returned, before its value is turned into the answer, and may replace that value
+ * with what it returns: see {@link OnAfterHandlerHook}. Forms as {@link OnRequest}.
+ */
+export function OnAfterHandler(): MethodDecorator
+export function OnAfterHandler(fn: OnAfterHandlerHook, ...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator
+export function OnAfterHandler(...fns: OnAfterHandlerHook[]): ClassOrMethodDecorator {
+  return hookDecorator('onAfterHandler', fns)
 }
 
 /**
