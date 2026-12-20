@@ -1,9 +1,10 @@
 import { token } from '@caffeinejs/di'
-import { createPostgresBackend, withBackend } from 'bullmq'
+import { createPostgresBackend, type Telemetry, withBackend } from 'bullmq'
 import { Redis } from 'ioredis'
 
 import { job, queue } from './contract.js'
 import { BullMQ } from './feature.js'
+import { otel } from './otel/index.js'
 
 /** What the builder refuses. Only the types check it, so `npm run test:typecheck` is the test. */
 
@@ -54,6 +55,18 @@ BullMQ<AppConfig>((b, { config }) => {
 
   // @ts-expect-error — it would be read as a container key.
   b.connection('redis://localhost')
+
+  // Telemetry
+
+  b.telemetry(otel())
+  b.telemetry({} as Telemetry)
+  b.telemetry(token<Telemetry>(Symbol('telemetry')))
+
+  // @ts-expect-error — a key of something that is not a telemetry.
+  b.telemetry(token<Redis>(Symbol('redis')))
+
+  // @ts-expect-error — it would be read as a container key.
+  b.telemetry('telemetry')
 
   b.backend(withBackend(createPostgresBackend))
 

@@ -1,4 +1,3 @@
-import type { FeatureConfigureKit } from '@caffeinejs/application'
 import type { Duration } from '@caffeinejs/std/duration'
 import type {
   BackendClasses,
@@ -57,20 +56,8 @@ export type QueueSettings = Omit<QueueOptions, 'connection' | 'prefix' | 'teleme
 /** A `QueueEvents`'s own options: BullMQ's `QueueEventsOptions` without what the instance decides. */
 export type QueueEventsSettings = Omit<QueueEventsOptions, 'connection' | 'prefix' | 'autorun'>
 
-/** Fills in a `QueueEvents`'s options from the application's configuration, once it has resolved. */
-export type QueueEventsConfigurer<C = unknown> = (
-  options: QueueEventsSettings,
-  kit: Pick<FeatureConfigureKit<C>, 'config'>,
-) => void | undefined
-
 /** A worker's own options: BullMQ's `WorkerOptions` without what the instance decides. */
 export type WorkerSettings = Omit<WorkerOptions, 'connection' | 'prefix' | 'telemetry'>
-
-/** Fills in a worker's options from the application's configuration, once it has resolved. */
-export type WorkerConfigurer<C = unknown> = (
-  options: WorkerSettings,
-  kit: Pick<FeatureConfigureKit<C>, 'config'>,
-) => void | undefined
 
 /** A BullMQ processor: what runs one job, whatever its name. */
 export type JobProcessor = (job: Job, token?: string, signal?: AbortSignal) => Promise<unknown>

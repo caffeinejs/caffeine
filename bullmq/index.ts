@@ -7,10 +7,8 @@ export type {
   ConnectionFlags,
   JobProcessor,
   JobWrapper,
-  QueueEventsConfigurer,
   QueueEventsSettings,
   QueueSettings,
-  WorkerConfigurer,
   WorkerSettings,
 } from './config.js'
 export * from './contract.js'

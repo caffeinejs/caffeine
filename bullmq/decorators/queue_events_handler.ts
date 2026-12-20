@@ -1,20 +1,25 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
 import { type Ctor, type Injection, type InjectionsFor, Injectable, Label, reflect } from '@caffeinejs/di'
 
-import type { QueueEventsConfigurer, QueueEventsSettings } from '../config.js'
+import type { QueueEventsSettings } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { kQueueEvents } from '../symbols.js'
 
 /** Options for {@link QueueEventsHandler}. */
-export interface QueueEventsHandlerOptions<C = unknown> {
-  /**
-   * The options of the class's own `QueueEvents`, BullMQ's own, over the queue's `queueEvents`: an object, or a function
-   * that writes them from the application configuration.
-   *
-   * The function runs once per application, at start-up, on an empty object. The decorator does not know which
-   * application it runs in, so name the configuration's type on the second parameter.
-   */
-  queueEvents?: QueueEventsSettings | QueueEventsConfigurer<C>
+export interface QueueEventsHandlerOptions {
+  /** The options of the class's own `QueueEvents`, BullMQ's own, over the queue's `queueEvents`. */
+  queueEvents?: QueueEventsSettings
 }
+
+/**
+ * Writes a queue events handler's options from the application configuration. It runs at start-up, once per
+ * application whose BullMQ instance registers the queue, on an empty object. Name the configuration's type on the
+ * second parameter: the decorator does not know which application it runs in.
+ */
+export type QueueEventsHandlerConfigurer<C = unknown> = (
+  options: QueueEventsHandlerOptions,
+  kit: Pick<FeatureConfigureKit<C>, 'config'>,
+) => void | undefined
 
 /**
  * Marks a class whose `@OnQueueEvent` methods listen to a queue's global events, whichever process ran the job.
@@ -38,17 +43,17 @@ export interface QueueEventsHandlerOptions<C = unknown> {
  */
 export function QueueEventsHandler<C = unknown>(
   queue: QueueRef,
-  options?: QueueEventsHandlerOptions<C>,
+  options?: QueueEventsHandlerOptions | QueueEventsHandlerConfigurer<C>,
 ): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
 export function QueueEventsHandler<A extends unknown[], C = unknown>(
   queue: QueueRef,
   dependencies: [...InjectionsFor<A>],
-  options?: QueueEventsHandlerOptions<C>,
+  options?: QueueEventsHandlerOptions | QueueEventsHandlerConfigurer<C>,
 ): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void
 export function QueueEventsHandler(
   queue: QueueRef,
-  dependenciesOrOptions: Injection[] | QueueEventsHandlerOptions<any> = [],
-  options: QueueEventsHandlerOptions<any> = {},
+  dependenciesOrOptions: Injection[] | QueueEventsHandlerOptions | QueueEventsHandlerConfigurer<any> = [],
+  options: QueueEventsHandlerOptions | QueueEventsHandlerConfigurer<any> = {},
 ) {
   const [dependencies, own] = Array.isArray(dependenciesOrOptions)
     ? [dependenciesOrOptions, options]
@@ -60,6 +65,6 @@ export function QueueEventsHandler(
     injectable(dependencies)(target, context)
     Label(kQueueEvents)(target, context)
 
-    reflect.annotate(context, kQueueEvents, { queue, ...own })
+    reflect.annotate(context, kQueueEvents, { queue, options: typeof own === 'function' ? own : { ...own } })
   }
 }

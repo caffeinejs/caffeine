@@ -2,18 +2,23 @@ import { down, HealthIndicator, type HealthReport, up } from '@caffeinejs/applic
 
 import type { BullMQRuntime, InstanceSettings } from './internal/index.js'
 
+type Opened = Pick<BullMQRuntime, 'startedWorkers' | 'queues' | 'flowProducers'>
+
 /**
- * Reports to the readiness probe whether the workers of one instance run and reach their store. A paused worker is
- * up, and so is an instance that started none.
+ * Reports to the readiness probe whether the workers of one instance run, and whether its workers, queues and flow
+ * producer reach their store. A paused worker is up. A queue or flow producer nobody injected yet is not checked, so
+ * an instance that opened nothing is up. Queue events are never checked: a blocking read holds their connection.
  */
 export class BullMQHealthIndicator extends HealthIndicator {
-  readonly #runtime: Pick<BullMQRuntime, 'startedWorkers'>
+  readonly #runtime: Opened
   readonly #settings: Pick<InstanceSettings, 'label'>
+  readonly #flowProducer: boolean
 
-  constructor(runtime: Pick<BullMQRuntime, 'startedWorkers'>, settings: Pick<InstanceSettings, 'label'>) {
+  constructor(runtime: Opened, settings: Pick<InstanceSettings, 'label'>, { flowProducer }: { flowProducer: boolean }) {
     super()
     this.#runtime = runtime
     this.#settings = settings
+    this.#flowProducer = flowProducer
   }
 
   get name(): string {
@@ -22,6 +27,8 @@ export class BullMQHealthIndicator extends HealthIndicator {
 
   async check(): Promise<HealthReport> {
     const workers = this.#runtime.startedWorkers()
+    const queues = this.#runtime.queues()
+    const flowProducers = this.#flowProducer ? this.#runtime.flowProducers() : []
 
     const stopped = workers.filter(worker => !worker.isRunning() && !worker.isPaused()).map(({ name }) => name)
     if (stopped.length > 0) {
@@ -30,8 +37,10 @@ export class BullMQHealthIndicator extends HealthIndicator {
 
     // Any read that reaches the store would do. This one is cheap, and every backend has it. One that fails is the
     // verdict: the health registry reports an indicator that rejects as down.
-    await Promise.all(workers.map(worker => worker.getBackend().hasQueueMetaField('paused')))
+    await Promise.all(
+      [...workers, ...queues, ...flowProducers].map(opened => opened.getBackend().hasQueueMetaField('paused')),
+    )
 
-    return up({ workers: workers.length })
+    return up({ workers: workers.length, queues: queues.length, flowProducers: flowProducers.length })
   }
 }
