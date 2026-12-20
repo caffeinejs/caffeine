@@ -336,7 +336,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     for (const queue of this.#queues.keys()) {
       container.bind($queue(queue), t =>
         t
-          .toFunction(runtime => runtime.createQueue(queue) as never, [this.#runtime])
+          .toFunction(runtime => runtime.createQueue(queue), [this.#runtime])
           .lifetime(Scopes.SINGLETON)
           .lazy()
           .preDestroy(bound => bound.close()),

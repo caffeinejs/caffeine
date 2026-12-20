@@ -317,7 +317,7 @@ export class EmailEvents {
   set `lastEventId` in the class's `queueEvents`, as above.
 - `queueEvents` on `b.queue(...)` sets the options of every `QueueEvents` of the queue, the one `$queueEvents(...)` gives
   included. A class's own options win.
-- `queueEvents` on the decorator may also be a function that writes the options from the configuration.
+- To read a class's options from the configuration, pass a function instead of the object, as for `@QueueProcessor`.
 - An error in an event method is logged.
 
 ## Wait for a job
@@ -420,8 +420,9 @@ the application's `shutdownTimeout` leaves less than `drainTimeout`, the abort c
 limit, and 2 seconds of the time left are kept to put the jobs back. Event listeners close once the workers have.
 
 - A job put back this way uses none of its `attempts`. It does count toward BullMQ's `maxStartedAttempts`.
-- Pass the `signal` to what a long handler awaits. BullMQ recovers the job of a handler that ignores it as stalled, once, unless
-  `maxStalledCount` allows more.
+- Pass the `signal` to what a long handler awaits. A handler that ignores it keeps its worker's connections open, so the
+  process stays up until the handler returns. When the process is killed first, BullMQ recovers the job as stalled,
+  once, unless `maxStalledCount` allows more.
 - A job can run twice, after a crash for example. Make handlers safe to repeat.
 
 ## Traces and metrics

@@ -1,5 +1,5 @@
 import type { Logger } from '@caffeinejs/application/logger'
-import { compileValidator, type SchemaIssue } from '@caffeinejs/application/schema'
+import { compileValidator, toSchemaIssue } from '@caffeinejs/application/schema'
 import type { Ctor } from '@caffeinejs/di'
 import { DelayedError, type Job, RateLimitError, UnrecoverableError, WaitingChildrenError, WaitingError } from 'bullmq'
 
@@ -106,15 +106,6 @@ function createCheck(queue: QueueRef): (job: Job) => Promise<void> {
     }
     job.data = result.value
   }
-}
-
-type StandardIssue = {
-  readonly message: string
-  readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
-}
-
-function toSchemaIssue({ message, path = [] }: StandardIssue): SchemaIssue {
-  return { path: path.map(segment => String(typeof segment === 'object' ? segment.key : segment)).join('.'), message }
 }
 
 function isControlFlow(error: unknown): boolean {
