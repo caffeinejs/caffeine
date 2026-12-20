@@ -143,8 +143,8 @@ interface ListenerPlan extends DeclaredTopics {
   readonly concurrency: number
   readonly maxBuffered: number
   readonly route: Route
-  /** The batch size of each topic of a batch listener; empty for a record listener. */
-  readonly batches: ReadonlyMap<string, number>
+  /** The batch size of a batch listener; unset for a record listener. */
+  readonly batchSize?: number
 }
 
 /** One start-to-stop lifetime of the container. */
@@ -627,7 +627,7 @@ export class KafkaListenerContainer {
     autocommit: boolean | Duration | undefined,
     deserializers: KafkaDeserializers,
     fallbackMode: KafkaFallbackMode,
-  ): Worker {
+  ): void {
     const worker: Worker = {
       run,
       plan,
@@ -644,7 +644,6 @@ export class KafkaListenerContainer {
       down: false,
     }
     run.workers.push(worker)
-    return worker
   }
 
   // Opens the worker's consumer and stream. A first open (from `start()`) also starts the worker's supervisor; a
@@ -656,7 +655,7 @@ export class KafkaListenerContainer {
     // before the engine's listeners, so a listener of a join already sees the partitions it revoked as revoked.
     const abort = new AbortController()
     const signal = AbortSignal.any([w.run.abort.signal, abort.signal])
-    const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.batches : undefined)
+    const lanes = new Lanes(w.plan.concurrency, signal, this.#isMain(w) ? w.plan.batchSize : undefined)
     let session: Session | undefined
     consumer.on?.('join', payload => this.#rejoined(w, lanes, session, payload))
     this.#forwardEvents(consumer, w)
@@ -1061,7 +1060,7 @@ export class KafkaListenerContainer {
           autocommit: spec.autocommit,
           ...settings,
           route,
-          batches: new Map(batch === undefined ? [] : topics.map(topic => [topic, batch.size])),
+          batchSize: batch?.size,
           retryTopics: new Map(),
           deadLetterTopics: new Map(),
         }
