@@ -123,7 +123,10 @@ export function buildClassifier(config: ClassifierConfig): ErrorClassifier {
 
 /** Context handed to a recoverer when retries are exhausted (or the error is not retryable). */
 export interface RecoverContext {
-  /** The 1-based attempt that failed; 0 when the record's attempt header was invalid and the listener never ran. */
+  /**
+   * The 1-based attempt that failed; 0 when the listener never ran: an invalid attempt header, a key or value that
+   * could not be deserialized, or a value its schema refused.
+   */
   attempt: number
   /** The topic the record was first consumed from: the source on a retry topic. */
   sourceTopic: string
@@ -131,7 +134,12 @@ export interface RecoverContext {
   instance: string
 }
 
-/** Terminal handler invoked after all retries fail. Publishes to a dead-letter topic, logs, stores, etc. */
+/**
+ * Terminal handler invoked after all retries fail. Publishes to a dead-letter topic, logs, stores, etc.
+ *
+ * For `ErrKafkaDeserialization`, `record.value` holds bytes and the key may be `undefined`: see that error. After a
+ * schema that changes its input, as a `$t` schema does, `record.value` is as the schema left it.
+ */
 export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: RecoverContext) => void | Promise<void>
 
 /** Options for the built-in dead-letter recoverer. */

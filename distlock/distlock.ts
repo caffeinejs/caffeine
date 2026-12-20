@@ -6,7 +6,7 @@ import { errMessage } from '@caffeinejs/std/err'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
-import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockNotAcquired } from './errors.js'
 import type {
   AcquireContext,
   AcquireMode,
@@ -21,7 +21,20 @@ import { type DistLockOptions } from './options.js'
 /** A lease this process currently holds. */
 export interface Lock {
   readonly key: string
-  readonly token: string
+
+  /**
+   * A number that grows with every acquisition of this key. Send it with each write the lock protects, and have the
+   * store compare it and write in one step, refusing a number lower than the last one it accepted for the data this
+   * key protects. Once a newer holder's write has landed, that refuses the writes of a holder that paused past its
+   * lease; one that lands before is accepted.
+   */
+  readonly fencingToken: number
+
+  /**
+   * The secret this holder extends and releases the key with. Whoever has it can release the key. It is not the
+   * value to fence a write with: it does not grow.
+   */
+  readonly holderID: string
 
   /** Identifies this lease in every event it produces, from acquisition to release. */
   readonly leaseID: number
@@ -29,18 +42,34 @@ export interface Lock {
   /** Epoch milliseconds the lease is good until, as the backend reported it. */
   readonly expiresAt: number
 
-  /** Whether the lease is gone — its validity has passed, it was released, or a renewal found it taken. */
+  /**
+   * Aborts when this lock stops protecting the work: with an `ErrLockLost` when the lease is lost, and with the
+   * platform's `AbortError` when the lock is released. Pass it to the calls the critical section makes.
+   *
+   * A timer notices a lease that runs out, so code that blocks the event loop past the deadline is told once it
+   * yields.
+   */
+  readonly signal: AbortSignal
+
+  /**
+   * Whether this lock no longer protects the work: the lease ran out, the backend refused to extend it, the lock was
+   * released, or the `once` action it was handed to ended.
+   */
   get lost(): boolean
 
   /**
    * Extends the lease by `ttl`, or by the lock service's default when omitted.
    *
-   * `false` means the lease was already lost, so whatever the critical section is doing is no longer
+   * `false` means the lock was already `lost`, so whatever the critical section is doing is no longer
    * protected.
    */
   extend(ttl?: Duration): Promise<boolean>
 
-  /** Releases the key, unless the lease was already lost. Releasing twice is harmless. */
+  /**
+   * Releases the key while this holder still has it. After a lost lease the backend decides: a key another holder
+   * took is left alone. Does nothing once the `once` action this lock was handed to has ended. Releasing twice is
+   * harmless.
+   */
   release(): Promise<void>
 
   [Symbol.asyncDispose](): Promise<void>
@@ -48,7 +77,10 @@ export interface Lock {
 
 /** How a single acquisition behaves. Each member falls back to the value the feature was configured with. */
 export interface AcquireOptions {
-  /** How long the lease is good for. */
+  /**
+   * How long the lease is good for without a renewal: how soon another replica can take the key after this process
+   * stops renewing it.
+   */
   ttl?: Duration
 
   /** How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt. */
@@ -57,7 +89,12 @@ export interface AcquireOptions {
   /** How long to pause between attempts, before jitter. */
   retryDelay?: Duration
 
-  /** Renews the lease in the background for as long as the lock is held. Off by default. */
+  /**
+   * Renews the lease in the background for as long as the lock is held, every third of `ttl`. On by default, so a
+   * lock that is never released keeps its key for as long as the process lives.
+   *
+   * `false` lets the lease run out `ttl` after it was acquired or last extended, whatever the holder is doing.
+   */
   renew?: boolean
 
   signal?: AbortSignal
@@ -73,7 +110,7 @@ export interface OnceOptions {
 
   /**
    * Renews the lease while the action runs, so work outliving `ttl` does not reopen the window underneath
-   * itself. The window then ends one `ttl` after the last renewal rather than after the acquisition.
+   * itself. The window then ends one `ttl` after the last renewal rather than after the acquisition. Off by default.
    */
   renew?: boolean
 
@@ -100,13 +137,21 @@ export interface DistLock {
    */
   readonly events: LockEvents
 
-  /** One attempt. `undefined` when the key is held by someone else. */
+  /**
+   * One attempt. `undefined` when the key is held by someone else, or when the backend granted it only after its
+   * lease had run out: the service then tries to hand the key back.
+   *
+   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
+   *   integer.
+   */
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
    * Retries until the key is taken.
    *
    * @throws ErrLockNotAcquired when the `wait` budget runs out, and whatever `signal` aborted with when it aborts.
+   * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
+   *   integer.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lock>
 
@@ -119,8 +164,12 @@ export interface DistLock {
    *
    * The key is **not** released when the action succeeds: what is left of the lease is the window, which is
    * what keeps a later caller out as well as a concurrent one.
+   *
+   * The action receives the lock it runs under. An action that calls `lock.release()` gives the window up. When the
+   * action ends, so does its hold on the lock: `lock.signal` aborts, and `lock.release()` and `lock.extend()` do
+   * nothing from then on, so a window still standing stays.
    */
-  once<T>(key: string, fn: () => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>>
+  once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>>
 }
 
 /**
@@ -151,6 +200,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly log: Logger
 
   readonly #renewing = new Set<HeldLock>()
+  #disposed = false
   #events: LockEvents | undefined
 
   constructor(backend: DistLockBackend, options: DistLockOptions, log: Logger) {
@@ -172,9 +222,12 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
    * about those renewals.
    *
    * Held keys are left alone: `withLock` releases on its own path, and a `once` window has to outlive the
-   * process that opened it or the next replica up would redo the work.
+   * process that opened it or the next replica up would redo the work. A lock still held is told when its lease
+   * then runs out: its signal aborts at the deadline. A lock acquired from here on is never renewed.
    */
   async onDestroy(): Promise<void> {
+    this.#disposed = true
+
     const locks = [...this.#renewing]
     this.#renewing.clear()
 
@@ -193,7 +246,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     return traced(
       acquireChannel,
       () => this.#acquireContext(key, 'try', ttl, 0),
-      ctx => this.#tryAcquire(key, ttl, options.renew === true, options.signal, ctx),
+      ctx => this.#tryAcquire(key, ttl, options.renew !== false, options.signal, ctx),
     )
   }
 
@@ -209,7 +262,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     )
   }
 
-  async once<T>(key: string, fn: () => T | Promise<T>, options: OnceOptions = {}): Promise<OnceResult<T>> {
+  async once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options: OnceOptions = {}): Promise<OnceResult<T>> {
     const ttl = options.ttl ?? this.options.ttl
 
     return traced(
@@ -264,7 +317,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       return undefined
     }
 
-    const lock = new HeldLock(this, lease, ttl, renew ? this.#renewing : undefined)
+    const lock = new HeldLock(this, lease, ttl, this.#renewalsOf(renew))
     this.#settleAcquire(ctx, key, 'acquired', 1, started, lock)
 
     return lock
@@ -295,7 +348,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       throw new ErrLockNotAcquired(key, wait)
     }
 
-    const lock = new HeldLock(this, lease, ttl, options.renew === true ? this.#renewing : undefined)
+    const lock = new HeldLock(this, lease, ttl, this.#renewalsOf(options.renew !== false))
     this.#settleAcquire(ctx, key, 'acquired', tally.attempts, started, lock)
 
     return lock
@@ -329,6 +382,12 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     }
   }
 
+  // The set a new lock joins to renew, or none. After disposal nothing here starts a renewal: it would write to a
+  // backend the application may have closed.
+  #renewalsOf(renew: boolean): Set<HeldLock> | undefined {
+    return renew && !this.#disposed ? this.#renewing : undefined
+  }
+
   // The one place the backend is asked for a key.
   async #attempt(
     key: string,
@@ -339,6 +398,19 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     let lease: LockLease | undefined
     try {
       lease = await this.backend.tryAcquire(key, ttl, signal)
+
+      if (lease !== undefined && !(Number.isSafeInteger(lease.fencingToken) && lease.fencingToken >= 1)) {
+        // Granted all the same: handed back, or the key stays taken for a whole lease with nobody holding it.
+        let released: ErrorOptions | undefined
+        try {
+          await this.backend.release(lease)
+        } catch (error) {
+          // The refusal is what the caller sees; why the key could not be handed back travels as its cause.
+          this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
+          released = { cause: error }
+        }
+        throw new ErrLockFencingToken(key, lease.fencingToken, released)
+      }
     } catch (error) {
       // A backend that gave up because the caller aborted did nothing wrong.
       if (signal?.aborted !== true) {
@@ -346,6 +418,20 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       }
 
       throw error
+    }
+
+    if (lease !== undefined && Date.now() >= lease.expiresAt) {
+      // Granted after its lease ran out here: another holder may already have the key, so the caller must not start
+      // on it. Handed back, and counted as an attempt that found the key held.
+      this.log.warn({ key, ttlMs: ttl, operation: 'acquire' }, 'lock granted after its lease ran out')
+
+      try {
+        await this.backend.release(lease)
+      } catch (error) {
+        this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
+      }
+
+      lease = undefined
     }
 
     if (lease === undefined) {
@@ -387,7 +473,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
   async #once<T>(
     key: string,
-    fn: () => T | Promise<T>,
+    fn: (lock: Lock) => T | Promise<T>,
     ttl: Duration,
     options: OnceOptions,
     ctx: Writable<OnceContext> | undefined,
@@ -411,7 +497,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
     let result: T
     try {
-      result = await fn()
+      result = await fn(lock)
     } catch (error) {
       const lapsed = lock.lost
       const keep = options.releaseOnError === false
@@ -419,7 +505,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       const warn = keep && lock.lapsedUnreported
 
       if (keep) {
-        lock.stopRenewal()
+        lock.leave()
       } else {
         await lock.release().catch(() => undefined)
       }
@@ -433,7 +519,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
     // Deliberately not released: what is left of the lease is the window, and it is what keeps the next
     // caller out as much as the concurrent one.
-    lock.stopRenewal()
+    lock.leave()
     this.#settleOnce(ctx, key, 'executed', lock, lapsed, warn)
 
     return { executed: true, result }
@@ -466,13 +552,17 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
 
       if (lock !== undefined) {
         ctx.leaseID = lock.leaseID
+        ctx.fencingToken = lock.fencingToken
         ctx.expiresAt = lock.expiresAt
       }
     }
 
     switch (outcome) {
       case 'acquired':
-        this.log.debug({ key, leaseID: lock?.leaseID, attempts, waitedMs: waited }, 'lock acquired')
+        this.log.debug(
+          { key, leaseID: lock?.leaseID, fencingToken: lock?.fencingToken, attempts, waitedMs: waited },
+          'lock acquired',
+        )
         return
       case 'timeout':
         this.log.warn({ key, attempts, waitedMs: waited }, 'lock acquisition timed out')

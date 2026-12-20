@@ -165,7 +165,7 @@ describe.each(targets)('HTTP cache store over $name', ({ name, url, up, connect 
     })
   }
 
-  describe.skipIf(!up)(url, () => {
+  describe.skipIf(!up)('against a live server', () => {
     let client: Connection
     const sent: { command: string; key: unknown }[] = []
 

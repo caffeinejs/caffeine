@@ -61,6 +61,11 @@ expectTypeOf<Parameters<NonNullable<kafka.KafkaDeserializers['value']>>[1]>().to
 // A consumed header is bytes, or `undefined` when it was sent with a null value.
 expectTypeOf<kafka.KafkaMessage['headers']>().toEqualTypeOf<Map<string, Buffer | undefined>>()
 
+// A consumed key is `undefined` when the record had none or its key could not be deserialized.
+expectTypeOf<kafka.KafkaMessage['key']>().toEqualTypeOf<string | undefined>()
+expectTypeOf<ReturnType<kafka.KafkaMessage['toJSON']>['key']>().toEqualTypeOf<string | undefined>()
+expectTypeOf<kafka.KafkaContext['key']>().toEqualTypeOf<string | undefined>()
+
 // Header encoding is the package's: a custom serializer cannot replace it and break the retry headers.
 // @ts-expect-error — `headerValue` is not a member of the key and value serializers.
 const headerSerializer: kafka.KafkaSerializers = { headerValue: stringSerializer }
@@ -88,9 +93,7 @@ expectTypeOf(kafka.KAFKA_CHANNELS).toEqualTypeOf<{
   readonly lag: 'caffeinejs:kafka:lag'
 }>()
 expectTypeOf<kafka.KafkaFailure['stage']>().toEqualTypeOf<kafka.KafkaFailureStage>()
-expectTypeOf<kafka.KafkaFailureStage>().toEqualTypeOf<
-  'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer' | 'deserialization'
->()
+expectTypeOf<kafka.KafkaFailureStage>().toEqualTypeOf<'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer'>()
 expectTypeOf<kafka.KafkaErrorDetail>().toEqualTypeOf<'minimal' | 'message' | 'debug'>()
 expectTypeOf<kafka.KafkaHandleContext>().toExtend<kafka.KafkaRecordEvent>()
 expectTypeOf<kafka.KafkaFailure>().toExtend<kafka.KafkaRecordEvent>()
@@ -99,6 +102,7 @@ expectTypeOf<kafka.KafkaDeliveryRunner>().toEqualTypeOf<<T>(fn: () => T) => T>()
 expectTypeOf<keyof kafka.KafkaSendRecord>().toEqualTypeOf<'topic' | 'message' | 'setHeader'>()
 expectTypeOf<kafka.KafkaSendContext['records']>().toEqualTypeOf<readonly kafka.KafkaSendRecord[]>()
 expectTypeOf<keyof kafka.KafkaPartitionLag>().toEqualTypeOf<'topic' | 'partition' | 'lag'>()
+expectTypeOf<kafka.KafkaSendResult>().toEqualTypeOf<{ topic: string; partition: number; offset: bigint }>()
 expectTypeOf<kafka.KafkaLagMessage['partitions']>().toEqualTypeOf<readonly kafka.KafkaPartitionLag[]>()
 
 // @ts-expect-error — the channels are the package's own.

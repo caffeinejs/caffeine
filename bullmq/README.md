@@ -16,7 +16,7 @@ npm install -E @caffeinejs/bullmq bullmq ioredis
 | ------------------ | ------------------------- |
 | Redis or Valkey    | `ioredis`                 |
 | PostgreSQL         | `pg` instead of `ioredis` |
-| Traces and metrics | `bullmq-otel`             |
+| Traces and metrics | `@opentelemetry/api`      |
 
 Install every `@caffeinejs/*` package at the same exact version: [Versioning](https://github.com/caffeinejs/caffeine/blob/main/docs/versioning.md).
 
@@ -101,15 +101,13 @@ Constructor dependencies come second and options last. Leave out what the class 
 
 A start-up error tells you about a job without a handler, and about a second processor of the same queue.
 
-To read worker options from the configuration, pass a function and name the configuration's type:
+To read the options from the configuration, pass a function instead of the object and name the configuration's type:
 
 ```ts
 import type { FeatureConfigureKit } from '@caffeinejs/application'
 
-@QueueProcessor(Emails, {
-  worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
-    options.concurrency = config.emails.concurrency
-  },
+@QueueProcessor(Emails, (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+  options.worker = { concurrency: config.emails.concurrency }
 })
 ```
 
@@ -155,6 +153,8 @@ export class InvoiceProcessor {
 - Commit in the handler, not in `onDestroy`. An `onDestroy` that fails is logged, and the job keeps its outcome.
 - The processor owns its connection. A transient service it injects gets another one, which nobody closes: pass yours to its
   methods instead.
+- Each `@OnWorkerEvent` call builds and destroys an instance of its own, and so opens a connection of its own; it never
+  sees the job's instance. `@OnJobError` runs on the job's instance. Keep a processor with event methods a singleton.
 - A processor has no other scope: a request-scoped or a refreshable one fails start-up. A request-scoped service throws
   `ErrOutOfScope` inside a handler, because a job has no HTTP request.
 
@@ -296,8 +296,10 @@ export class AlbumPublisher {
 }
 ```
 
-A [flow](https://docs.bullmq.io/guide/flows) takes neither the queue's `defaultJobOptions` nor its instance. Set `opts` on each
-node, and use the producer of the instance that serves the queues.
+A [flow](https://docs.bullmq.io/guide/flows) node of a queue the producer's instance registers gets that queue's job
+options, as `queue.add` does. A node's `opts` win key by key, and the `queuesOptions` given to `add` win over the
+queue's. A producer uses the options of the queues its own instance registers, matched by name, so use the producer of
+the instance that serves the queues.
 
 ## Configure from the environment
 
@@ -319,7 +321,10 @@ A builder method wins over the block. There is no default server: without a `url
 - **Separate environments** on one Redis server with `prefix`. PostgreSQL ignores it: use one `schema` per environment.
 - **Start no worker** in a process that only adds jobs with `b.workers(false)`.
 - **Use a second server** with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one instance.
-- **Report to readiness** with `b.health()`.
+- **Report to readiness** with `b.health()`. It checks that each worker runs or is paused, and that the workers, and
+  the queues and flow producer the instance has opened, reach their store. One nobody has injected yet is not checked,
+  nor are queue events: a blocking read holds their connection. The flow producer's check reads `<prefix>::meta`, a
+  key outside every queue: when the store's access rules deny it, use `b.health({ flowProducer: false })`.
 
 ### PostgreSQL
 
@@ -345,6 +350,17 @@ limit, and 2 seconds of the time left are kept to put the jobs back. Event liste
 - Pass the `signal` to what a long handler awaits. BullMQ recovers the job of a handler that ignores it as stalled, once, unless
   `maxStalledCount` allows more.
 - A job can run twice, after a crash for example. Make handlers safe to repeat.
+
+## Traces and metrics
+
+```ts
+import { otel } from '@caffeinejs/bullmq/otel'
+
+BullMQ(b => b.connection({ host: 'localhost' }).telemetry(otel()).queue(Emails))
+```
+
+Spans and metrics go to the SDK registered with the OpenTelemetry API, or to the `tracerProvider` and `meterProvider` passed
+to `otel(...)`. `.telemetry(key)` takes a BullMQ `Telemetry` bound in the container instead.
 
 ## Before production
 

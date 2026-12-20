@@ -1,22 +1,27 @@
+import type { FeatureConfigureKit } from '@caffeinejs/application'
 import { type Ctor, type Injection, type InjectionsFor, Injectable, Label, reflect } from '@caffeinejs/di'
 
-import type { WorkerConfigurer, WorkerSettings } from '../config.js'
+import type { WorkerSettings } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { kProcessor } from '../symbols.js'
 
 /** Options for {@link QueueProcessor}. */
-export interface QueueProcessorOptions<C = unknown> {
-  /**
-   * The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`: an object, or a function that
-   * writes them from the application configuration.
-   *
-   * The function runs once per application, at start-up, on an empty object. The decorator does not know which
-   * application it runs in, so name the configuration's type on the second parameter.
-   */
-  worker?: WorkerSettings | WorkerConfigurer<C>
+export interface QueueProcessorOptions {
+  /** The worker's options, BullMQ's own, over the instance's `defaultWorkerOptions`. */
+  worker?: WorkerSettings
   /** Errors that fail a job for good, whatever attempts it has left. Added to the instance's `notRetryable`. */
   notRetryable?: Ctor<Error>[]
 }
+
+/**
+ * Writes a processor's options from the application configuration. It runs at start-up, once per application whose
+ * BullMQ instance registers the queue, on an empty object. Name the configuration's type on the second parameter: the
+ * decorator does not know which application it runs in.
+ */
+export type QueueProcessorConfigurer<C = unknown> = (
+  options: QueueProcessorOptions,
+  kit: Pick<FeatureConfigureKit<C>, 'config'>,
+) => void | undefined
 
 /**
  * Marks a class as what runs a queue's jobs: one worker, which calls the class's `@JobHandler` method for each job.
@@ -26,15 +31,14 @@ export interface QueueProcessorOptions<C = unknown> {
  *
  * The class is a singleton unless `@Lifetime` says otherwise. With `@Lifetime(Scopes.TRANSIENT)` each job gets an
  * instance of its own, whose `onDestroy` runs once the job ends; a failing `onDestroy` is logged and never changes
- * the job's outcome. Start-up refuses every other scope: the request scope belongs to HTTP requests, and a refresh would
- * destroy a processor under a running job.
+ * the job's outcome. Its `@OnJobError` methods run on that instance, but each `@OnWorkerEvent` call builds and destroys
+ * an instance of its own, so keep a class with event methods a singleton. Start-up refuses every other scope: the
+ * request scope belongs to HTTP requests, and a refresh would destroy a processor under a running job.
  *
  * @example
  * ```ts
- * @QueueProcessor(Emails, [Mailer], {
- *   worker: (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
- *     options.concurrency = config.emails.concurrency
- *   },
+ * @QueueProcessor(Emails, [Mailer], (options, { config }: Pick<FeatureConfigureKit<AppConfig>, 'config'>) => {
+ *   options.worker = { concurrency: config.emails.concurrency }
  * })
  * class EmailProcessor {
  *   constructor(private readonly mailer: Mailer) {}
@@ -48,17 +52,17 @@ export interface QueueProcessorOptions<C = unknown> {
  */
 export function QueueProcessor<C = unknown>(
   queue: QueueRef,
-  options?: QueueProcessorOptions<C>,
+  options?: QueueProcessorOptions | QueueProcessorConfigurer<C>,
 ): (target: Ctor<unknown, []>, context: ClassDecoratorContext) => void
 export function QueueProcessor<A extends unknown[], C = unknown>(
   queue: QueueRef,
   dependencies: [...InjectionsFor<A>],
-  options?: QueueProcessorOptions<C>,
+  options?: QueueProcessorOptions | QueueProcessorConfigurer<C>,
 ): (target: Ctor<unknown, NoInfer<A>>, context: ClassDecoratorContext) => void
 export function QueueProcessor(
   queue: QueueRef,
-  dependenciesOrOptions: Injection[] | QueueProcessorOptions<any> = [],
-  options: QueueProcessorOptions<any> = {},
+  dependenciesOrOptions: Injection[] | QueueProcessorOptions | QueueProcessorConfigurer<any> = [],
+  options: QueueProcessorOptions | QueueProcessorConfigurer<any> = {},
 ) {
   const [dependencies, own] = Array.isArray(dependenciesOrOptions)
     ? [dependenciesOrOptions, options]
@@ -70,6 +74,6 @@ export function QueueProcessor(
     injectable(dependencies)(target, context)
     Label(kProcessor)(target, context)
 
-    reflect.annotate(context, kProcessor, { queue, ...own })
+    reflect.annotate(context, kProcessor, { queue, options: typeof own === 'function' ? own : { ...own } })
   }
 }

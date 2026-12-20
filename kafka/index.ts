@@ -1,8 +1,6 @@
 export type {
   ConsumerClient,
   ConsumerStream,
-  DeserializationErrorHandler,
-  DeserializationErrorRecord,
   KafkaAckMode,
   KafkaCompression,
   KafkaConfig,
@@ -16,6 +14,7 @@ export type {
   KafkaOutboundMessage,
   KafkaProducerAcks,
   KafkaProducerConfig,
+  KafkaSendResult,
   KafkaSerializers,
   ProducerClient,
   TopicProvisioning,

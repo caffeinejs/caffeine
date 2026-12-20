@@ -59,7 +59,7 @@ const eventually = (assertion: () => Promise<void>) => vi.waitFor(assertion, { t
 describe.each(targets)('a storefront on Bun, cached in $name', ({ name, url, up }) => {
   const ready = required(name, up) && required('bun', HAS_BUN)
 
-  describe.skipIf(!ready)(url, { timeout: 60_000 }, () => {
+  describe.skipIf(!ready)('against a live server', { timeout: 60_000 }, () => {
     const { hostname, port } = new URL(url)
     const prefix = `caffeinejs:cache:storefront:${randomUUID()}:`
     let relay: TCPProxy

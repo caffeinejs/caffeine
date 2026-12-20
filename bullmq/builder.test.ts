@@ -292,6 +292,60 @@ describe('settings', () => {
     await app.close()
   })
 
+  it('takes the telemetry from the container when given its key, for every object that takes it', async () => {
+    const telemetry = {} as Telemetry
+    const kOwn = token<Telemetry>(Symbol('telemetry'))
+    const { app, queues, workers, flowProducers } = await boot((b, { container }) => {
+      container.bind(kOwn, t => t.toValue(telemetry))
+      b.connection(connection)
+        .telemetry(kOwn)
+        .queue(Emails)
+        .worker(Emails, { welcome: () => {} })
+    })
+    const { container } = app
+    container.get($queue(Emails))
+    container.get($worker(Emails))
+    container.get($flowProducer())
+
+    expect(queues[0]!.opts.telemetry).toBe(telemetry)
+    expect(workers[0]!.opts.telemetry).toBe(telemetry)
+    expect(flowProducers[0]!.opts.telemetry).toBe(telemetry)
+    await app.close()
+  })
+
+  it('takes the telemetry from the container when given a class it is bound under', async () => {
+    class AppTelemetry implements Telemetry {
+      tracer = {} as Telemetry['tracer']
+      contextManager = {} as Telemetry['contextManager']
+    }
+    const { app, queues } = await boot((b, { container }) => {
+      container.bind(AppTelemetry, t => t.toSelf().lifetime(Scopes.SINGLETON))
+      b.connection(connection).telemetry(AppTelemetry).queue(Emails)
+    })
+    const bound = app.container.get(AppTelemetry)
+    app.container.get($queue(Emails))
+
+    expect(queues[0]!.opts.telemetry).toBe(bound)
+    await app.close()
+  })
+
+  it("fails start-up with the container's own error when nothing is bound to the telemetry key", async () => {
+    const error = await refusal(b => b.connection(connection).telemetry(token<Telemetry>(Symbol('missing'))))
+
+    expect(error).toMatchObject({ code: 'ERR_UNRESOLVABLE_DEPENDENCIES', errors: [expect.any(ErrNoResolutionForKey)] })
+  })
+
+  it('refuses a transient telemetry, which the instance would keep for good', async () => {
+    const kOwn = token<Telemetry>(Symbol('telemetry'))
+    const error = await refusal((b, { container }) => {
+      container.bind(kOwn, t => t.toFunction(() => ({}) as Telemetry).lifetime(Scopes.TRANSIENT))
+      b.connection(connection).telemetry(kOwn)
+    })
+
+    expect(error).toBeInstanceOf(ErrScopeMismatch)
+    expect((error as ErrScopeMismatch).code).toBe('ERR_SCOPE_MISMATCH')
+  })
+
   it('run no handler the contract does not name, such as one left behind when its job was removed', async () => {
     const retired: string[] = []
     const handlers = { welcome: () => undefined, farewell: () => void retired.push('farewell') }

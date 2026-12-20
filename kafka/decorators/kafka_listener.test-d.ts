@@ -1,3 +1,4 @@
+import { $t } from '@caffeinejs/application/schema'
 import { expectTypeOf } from 'vitest'
 
 import { KafkaListener } from '../index.js'
@@ -48,6 +49,23 @@ class Orders {
     o.topic = config.topics.orders
   })
   onUnnamed(): void {}
+
+  @KafkaListener({ topic: 'orders', schema: { value: $t.Object({ qty: $t.Integer() }) } })
+  onSchema(): void {}
+
+  @KafkaListener({
+    topic: 'orders',
+    schema: { value: { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) } } },
+  })
+  onStandardSchema(): void {}
+
+  // @ts-expect-error — a schema needs value
+  @KafkaListener({ topic: 'orders', schema: {} })
+  onSchemaWithoutValue(): void {}
+
+  // @ts-expect-error — not a schema
+  @KafkaListener({ topic: 'orders', schema: { value: 'orders' } })
+  onNotASchema(): void {}
 
   // The callback is handed the configuration alone: not the container, nor the store.
   @KafkaListener<AppConfig>((_options, kit) => {

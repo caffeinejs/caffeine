@@ -1,6 +1,8 @@
 export type {
   HookFn,
   HookName,
+  OnAfterHandlerHook,
+  OnBeforeValidationHook,
   OnErrorHook,
   OnSendHook,
   RequestHook,

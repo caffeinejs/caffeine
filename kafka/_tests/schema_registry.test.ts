@@ -9,12 +9,12 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../broker.testkit.js'
-import type { DeserializationErrorRecord, KafkaMessage } from '../config.js'
+import type { KafkaMessage } from '../config.js'
 import { KafkaListenerContainer } from '../consumer/consumer.js'
 import { KafkaHandler } from '../decorators/kafka_handler.js'
 import { KafkaListener } from '../decorators/kafka_listener.js'
 import { KafkaParams } from '../decorators/kafka_params.js'
-import { ErrKafkaSchemaFetch, ErrKafkaSchemaFormat } from '../errors.js'
+import { ErrKafkaDeserialization, ErrKafkaSchemaFetch, ErrKafkaSchemaFormat } from '../errors.js'
 import type { KafkaBuilder } from '../kafka_builder.js'
 import type { KafkaFailure } from '../observability/observability.js'
 import { encodeJSON, startRegistry, type StubRegistry } from '../schema_registry.testkit.js'
@@ -201,13 +201,13 @@ describe('a schema registry through the engine', () => {
     expect(stub.requests).toEqual(['/schemas/ids/1', '/schemas/ids/2'])
   })
 
-  it('gives an unknown schema and a value that is not in the wire format to onDeserializationError with their bytes, commits them, and goes on', async ({
+  it('gives an unknown schema and a value that is not in the wire format to the recoverer with their bytes, commits them, and goes on', async ({
     onTestFinished,
   }) => {
     const stub = await registryWith(onTestFinished)
-    const rejected: Array<{ error: unknown; record: DeserializationErrorRecord }> = []
+    const rejected: Array<{ record: KafkaMessage; error: unknown }> = []
     const { broker } = await boot('sr-orders', stub, k =>
-      k.onDeserializationError((error, record) => void rejected.push({ error, record })),
+      k.recoverer((record, error) => void rejected.push({ record, error })),
     )
     const unknown = encodeJSON(UNKNOWN, { id: 'x', amount: 1 })
     const plain = Buffer.from(JSON.stringify({ id: 'y', amount: 2 }))
@@ -218,15 +218,21 @@ describe('a schema registry through the engine', () => {
     await broker.committedOn('sr-orders', 3)
 
     expect(rejected).toHaveLength(2)
-    expect(rejected[0]!.error).toBeInstanceOf(UserError)
-    expect(rejected[0]!.error).toMatchObject({ missingSchema: UNKNOWN })
-    expect(rejected[0]!.record).toMatchObject({ payloadType: 'value', rawValue: unknown, offset: 0n })
-    expect(rejected[1]!.error).toBeInstanceOf(ErrKafkaSchemaFormat)
-    expect(rejected[1]!.record).toMatchObject({ payloadType: 'value', rawValue: plain, offset: 1n })
+    expect(rejected[0]!.error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect(rejected[0]!.error).toMatchObject({ part: 'value' })
+    expect((rejected[0]!.error as ErrKafkaDeserialization).cause).toBeInstanceOf(UserError)
+    expect((rejected[0]!.error as ErrKafkaDeserialization).cause).toMatchObject({ missingSchema: UNKNOWN })
+    expect(rejected[0]!.record.value).toEqual(unknown)
+    expect(rejected[0]!.record.offset).toBe(0n)
+    expect(rejected[1]!.error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect(rejected[1]!.error).toMatchObject({ part: 'value' })
+    expect((rejected[1]!.error as ErrKafkaDeserialization).cause).toBeInstanceOf(ErrKafkaSchemaFormat)
+    expect(rejected[1]!.record.value).toEqual(plain)
+    expect(rejected[1]!.record.offset).toBe(1n)
     expect(handled.map(message => message.value)).toEqual([{ id: 'o-1', amount: 5 }])
   })
 
-  it('reports an unknown schema once to onFailure when no onDeserializationError is set, commits it, and goes on', async ({
+  it('reports an unknown schema once to onFailure as recover when nothing recovers it, commits it, and goes on', async ({
     onTestFinished,
   }) => {
     const stub = await registryWith(onTestFinished)
@@ -238,8 +244,9 @@ describe('a schema registry through the engine', () => {
     await broker.committedOn('sr-orders', 2)
 
     expect(failures).toHaveLength(1)
-    expect(failures[0]).toMatchObject({ stage: 'deserialization', offset: 0n })
-    expect(failures[0]!.error).toMatchObject({ missingSchema: UNKNOWN })
+    expect(failures[0]).toMatchObject({ stage: 'recover', attempt: 0, offset: 0n })
+    expect(failures[0]!.error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect((failures[0]!.error as ErrKafkaDeserialization).cause).toMatchObject({ missingSchema: UNKNOWN })
     expect(handled.map(message => message.value)).toEqual([{ id: 'o-1', amount: 5 }])
   })
 
@@ -269,13 +276,11 @@ describe('a schema registry through the engine', () => {
     expect(handled.map(message => message.value)).toEqual([{ id: 'o-1', amount: 5 }])
   })
 
-  it('commits nothing and never calls onDeserializationError when the registry answers 401', async ({
-    onTestFinished,
-  }) => {
+  it('commits nothing and never calls the recoverer when the registry answers 401', async ({ onTestFinished }) => {
     const stub = await registryWith(onTestFinished)
     stub.answer = () => ({ status: 401, body: '{"error_code":40101}' })
     let rejected = 0
-    const { broker, container } = await boot('sr-orders', stub, k => k.onDeserializationError(() => void rejected++))
+    const { broker, container } = await boot('sr-orders', stub, k => k.recoverer(() => void rejected++))
     await fakeTimers(stub)
     const errored = deferred<unknown>()
     container.on('error', payload => errored.resolve(payload.error))

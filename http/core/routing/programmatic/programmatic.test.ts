@@ -107,9 +107,9 @@ describe('Router on… methods', () => {
     expect(router.trace).toEqual(['onRequest'])
   })
 
-  // Every request hook but `onSend` and `onError` has one function type: a method wired to another point would still
-  // compile. Each hook pushes its method's name, and they are added in reverse, so a wrong point changes the trace. The
-  // second request ends aborted: its caller cancels the body.
+  // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
+  // method wired to another point would still compile. Each hook pushes its method's name, and they are added in
+  // reverse, so a wrong point changes the trace. The second request ends aborted: its caller cancels the body.
   it('runs each hook at the point its method names', async () => {
     const trace: string[] = []
     let ended = Promise.withResolvers<void>()
@@ -123,7 +123,9 @@ describe('Router on… methods', () => {
       .onResponse(() => void trace.push('onResponse'))
       .onSend(() => void trace.push('onSend'))
       .onError(() => void trace.push('onError'))
+      .onAfterHandler(() => void trace.push('onAfterHandler'))
       .onBeforeHandler(() => void trace.push('onBeforeHandler'))
+      .onBeforeValidation(() => void trace.push('onBeforeValidation'))
       .onRequest(() => void trace.push('onRequest'))
       .get('/fail', (): ReadableStream<Uint8Array> => {
         if (++calls === 1) {
@@ -144,13 +146,16 @@ describe('Router on… methods', () => {
 
     expect(trace).toEqual([
       'onRequest',
+      'onBeforeValidation',
       'onBeforeHandler',
       'onError',
       'onSend',
       'onResponse',
       'onRequestEnd',
       'onRequest',
+      'onBeforeValidation',
       'onBeforeHandler',
+      'onAfterHandler',
       'onSend',
       'onRequestAborted',
       'onRequestEnd',

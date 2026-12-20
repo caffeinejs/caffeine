@@ -1,8 +1,18 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
-import type { FlowProducer, Queue, QueueEvents, Worker } from 'bullmq'
+import type {
+  DefaultJobOptions,
+  FlowJob,
+  FlowJobNode,
+  FlowOpts,
+  FlowProducer,
+  Queue,
+  QueueEvents,
+  Worker,
+} from 'bullmq'
 
+import type { BullMQClasses } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { settledWithin, subscribe, type Subscription } from './events.js'
@@ -23,6 +33,8 @@ export class BullMQRuntime {
   readonly #log: Logger
   readonly #hosts = new Map<QueueRef, WorkerHost>()
   readonly #listeners: Listener[] = []
+  readonly #queues: Queue[] = []
+  readonly #flowProducers: FlowProducer[] = []
 
   constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger) {
     this.#settings = settings
@@ -38,10 +50,21 @@ export class BullMQRuntime {
     return [...this.#hosts.values()].filter(({ started }) => started).map(({ worker }) => worker)
   }
 
+  /** Every queue this instance created, so far. */
+  queues(): readonly Queue[] {
+    return [...this.#queues]
+  }
+
+  /** Every flow producer this instance created, so far. */
+  flowProducers(): readonly FlowProducer[] {
+    return [...this.#flowProducers]
+  }
+
   /** A new queue each time. The container keeps it, and closes it. */
   createQueue(ref: QueueRef): Queue {
     const queue = new this.#settings.classes.Queue(ref.name, this.#plan.queueOptions(ref)) as Queue
     queue.on('error', err => this.#log.error({ err, queue: ref.name }, 'A BullMQ queue reported an error'))
+    this.#queues.push(queue)
 
     return queue
   }
@@ -55,10 +78,20 @@ export class BullMQRuntime {
     return events
   }
 
-  /** A new flow producer each time. The container keeps it, and closes it. */
+  /**
+   * A new flow producer each time, which gives each node of a queue of this instance the queue's job options. The
+   * container keeps it, and closes it.
+   */
   createFlowProducer(): FlowProducer {
-    const producer = new this.#settings.classes.FlowProducer(this.#plan.flowProducerOptions()) as FlowProducer
+    const defaults = new Map(
+      [...this.#plan.queues.keys()]
+        .map(ref => [ref.name, this.#plan.queueOptions(ref).defaultJobOptions!] as const)
+        .filter(([, options]) => Object.keys(options).length > 0),
+    )
+    const Producer = withJobDefaults(this.#settings.classes.FlowProducer, defaults)
+    const producer = new Producer(this.#plan.flowProducerOptions()) as FlowProducer
     producer.on('error', err => this.#log.error({ err }, 'The BullMQ flow producer reported an error'))
+    this.#flowProducers.push(producer)
 
     return producer
   }
@@ -169,4 +202,38 @@ export class BullMQRuntime {
       log.warn({ queue: queue.name, drainTimeoutMs: drainTimeout }, 'Cannot close the BullMQ queue events in time')
     }
   }
+}
+
+// BullMQ puts a queue's options under each node's own; `addBulk` takes none, so the nodes carry them instead.
+function withJobDefaults(Base: BullMQClasses['FlowProducer'], defaults: ReadonlyMap<string, DefaultJobOptions>) {
+  return class extends Base {
+    override add(flow: FlowJob, opts?: FlowOpts) {
+      const queuesOptions = opts?.queuesOptions
+      if (queuesOptions === undefined) {
+        return super.add(fillNode(flow, defaults), opts)
+      }
+
+      const merged = new Map(defaults)
+      for (const [name, given] of Object.entries(queuesOptions)) {
+        const own = defaults.get(name)
+        if (own !== undefined) {
+          merged.set(name, { ...own, ...given.defaultJobOptions })
+        }
+      }
+      return super.add(fillNode(flow, merged), opts)
+    }
+
+    override addBulk(flows: FlowJob[]) {
+      return super.addBulk(flows.map(flow => fillNode(flow, defaults)))
+    }
+  }
+}
+
+function fillNode<T extends FlowJob | FlowJobNode>(node: T, defaults: ReadonlyMap<string, DefaultJobOptions>): T {
+  const own = defaults.get(node.queueName)
+  return {
+    ...node,
+    ...(own !== undefined && { opts: { ...own, ...node.opts } }),
+    ...(node.children !== undefined && { children: node.children.map(child => fillNode(child, defaults)) }),
+  } as T
 }

@@ -282,12 +282,32 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   }
 
   /**
+   * Adds a hook to the application's own server that runs once the body is read, before the request is validated,
+   * and may replace the body with what it returns.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onBeforeValidation(fn: HookFn<'onBeforeValidation', C>): this {
+    return this.#hook('onBeforeValidation', fn)
+  }
+
+  /**
    * Adds a hook to the application's own server that runs right before the handler, once the request is validated.
    *
    * @throws ErrApplicationStarted when {@link bootstrap} has already started.
    */
   onBeforeHandler(fn: HookFn<'onBeforeHandler', C>): this {
     return this.#hook('onBeforeHandler', fn)
+  }
+
+  /**
+   * Adds a hook to the application's own server that runs once the handler has returned, before its value is
+   * turned into the answer, and may replace that value with what it returns.
+   *
+   * @throws ErrApplicationStarted when {@link bootstrap} has already started.
+   */
+  onAfterHandler(fn: HookFn<'onAfterHandler', C>): this {
+    return this.#hook('onAfterHandler', fn)
   }
 
   /**

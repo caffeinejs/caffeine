@@ -4,7 +4,7 @@ import type { KafkaMessage } from '../config.js'
 import { ErrKafkaBatchRecord } from '../errors.js'
 import type { RetryPolicy } from '../retry/error_handling.js'
 import { type BatchDelivery, deliverBatch, splitBatch } from './batch.js'
-import { kDeserError } from './deser.js'
+import { extractDeserError, kDeserError } from './deser.js'
 
 class ErrBoom extends Error {}
 
@@ -339,20 +339,28 @@ describe('splitBatch', () => {
   it('keeps a batch without a bad record whole', () => {
     const records = [record(0), record(1), record(2)]
 
-    expect(splitBatch(records).map(offsetsOf)).toEqual([[0, 1, 2]])
+    expect(splitBatch(records, record => extractDeserError(record) !== undefined).map(offsetsOf)).toEqual([[0, 1, 2]])
   })
 
   it('returns no part for no records', () => {
-    expect(splitBatch([])).toEqual([])
+    expect(splitBatch([], record => extractDeserError(record) !== undefined)).toEqual([])
   })
 
   it('cuts a bad record at either end of the batch', () => {
-    expect(splitBatch([bad(0), record(1), record(2)]).map(offsetsOf)).toEqual([[0], [1, 2]])
-    expect(splitBatch([record(0), record(1), bad(2)]).map(offsetsOf)).toEqual([[0, 1], [2]])
+    expect(
+      splitBatch([bad(0), record(1), record(2)], record => extractDeserError(record) !== undefined).map(offsetsOf),
+    ).toEqual([[0], [1, 2]])
+    expect(
+      splitBatch([record(0), record(1), bad(2)], record => extractDeserError(record) !== undefined).map(offsetsOf),
+    ).toEqual([[0, 1], [2]])
   })
 
   it('puts each of two bad records in a row alone in its part', () => {
-    expect(splitBatch([record(0), bad(1), bad(2), record(3)]).map(offsetsOf)).toEqual([[0], [1], [2], [3]])
+    expect(
+      splitBatch([record(0), bad(1), bad(2), record(3)], record => extractDeserError(record) !== undefined).map(
+        offsetsOf,
+      ),
+    ).toEqual([[0], [1], [2], [3]])
   })
 
   it('treats a record whose key failed as bad too', () => {
@@ -361,6 +369,19 @@ describe('splitBatch', () => {
       key: { [kDeserError]: { error: new Error('bad key'), payloadType: 'key' } },
     } as unknown as KafkaMessage
 
-    expect(splitBatch([record(0), keyed, record(2)]).map(offsetsOf)).toEqual([[0], [1], [2]])
+    expect(
+      splitBatch([record(0), keyed, record(2)], record => extractDeserError(record) !== undefined).map(offsetsOf),
+    ).toEqual([[0], [1], [2]])
+  })
+
+  it('cuts around every record the predicate names', () => {
+    const records = [record(0), record(1), record(2), record(3)]
+
+    expect(splitBatch(records, record => record.offset === 1n || record.offset === 2n).map(offsetsOf)).toEqual([
+      [0],
+      [1],
+      [2],
+      [3],
+    ])
   })
 })

@@ -3,12 +3,15 @@ import { Profile } from '@caffeinejs/di'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred, FakeBroker, KafkaWithClients } from '../../broker.testkit.js'
-import type { DeserializationErrorRecord, KafkaMessage } from '../../config.js'
+import type { KafkaMessage } from '../../config.js'
+import { KafkaDeadLetter } from '../../decorators/kafka_dead_letter.js'
 import { KafkaHandler } from '../../decorators/kafka_handler.js'
 import { KafkaListener } from '../../decorators/kafka_listener.js'
 import { KafkaRetry } from '../../decorators/kafka_retry.js'
+import { ErrKafkaDeserialization } from '../../errors.js'
 import type { KafkaConfigurer } from '../../feature.js'
 import type { KafkaFailure } from '../../observability/observability.js'
+import type { RecoverContext } from '../../retry/error_handling.js'
 import { blockingRetry, retryTopics, type RetryStrategy } from '../../retry/retry.js'
 import { kafkaListenerContainer } from '../../symbols.js'
 import { KafkaTemplate } from '../../template.js'
@@ -20,6 +23,12 @@ class ErrDecode extends Error {
 
 // A value deserializer that always throws.
 function throwingDeserializer(): never {
+  throw new ErrDecode('cannot decode')
+}
+
+// Overwrites the bytes it was given, then throws: recovery must still get the bytes the broker sent.
+function scribblingDeserializer(data?: Buffer): never {
+  data?.fill(0x21)
   throw new ErrDecode('cannot decode')
 }
 
@@ -46,10 +55,25 @@ class BadPartConsumer {
   }
 }
 
+// One class, two listeners on one topic whose value cannot be deserialized, each with its own dead-letter topic.
+const bothFail = { value: throwingDeserializer as never }
+
+@KafkaHandler()
+@Profile('deser-two')
+class TwoListenersConsumer {
+  @KafkaListener({ topic: 'd2-topic', groupId: 'd2-group', deserializers: bothFail })
+  @KafkaDeadLetter({ topic: () => 'd2-a.DLT' })
+  onA(): void {}
+
+  @KafkaListener({ topic: 'd2-topic', groupId: 'd2-group', deserializers: bothFail })
+  @KafkaDeadLetter({ topic: () => 'd2-b.DLT' })
+  onB(): void {}
+}
+
 describe('deserialization-error path', () => {
-  it('routes a deserialization failure to onDeserializationError, not the listener', async () => {
+  it('recovers a record whose value cannot be deserialized at attempt 0, with its bytes, without running the listener', async () => {
     delivered = undefined
-    const received = deferred<{ error: unknown; record: DeserializationErrorRecord }>()
+    const received = deferred<{ error: unknown; record: KafkaMessage; ctx: RecoverContext }>()
 
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-error'] }).install(
@@ -57,7 +81,7 @@ describe('deserialization-error path', () => {
         k
           .brokers('b')
           .groupId('de-group')
-          .onDeserializationError((error, record) => received.resolve({ error, record })),
+          .recoverer((record, error, ctx) => received.resolve({ record, error, ctx })),
       ),
     )
     const built = app
@@ -65,23 +89,27 @@ describe('deserialization-error path', () => {
 
     await built.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
 
-    const { error, record } = await received.promise
-    expect(error).toBeInstanceOf(ErrDecode)
+    const { error, record, ctx } = await received.promise
+    expect(error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect(error).toMatchObject({ part: 'value' })
+    expect((error as ErrKafkaDeserialization).cause).toBeInstanceOf(ErrDecode)
     expect(record.topic).toBe('de-topic')
+    expect(record.value).toStrictEqual(Buffer.from('not-decodable'))
+    expect(ctx.attempt).toBe(0)
     expect(delivered).toBeUndefined() // listener never ran
 
     await built.close()
   })
 
-  it('hands the deserialization-error handler header bytes', async () => {
-    const received = deferred<DeserializationErrorRecord>()
+  it('hands the recoverer the header bytes of a record that cannot be deserialized', async () => {
+    const received = deferred<KafkaMessage>()
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-error'] }).install(
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
           .groupId('de-group')
-          .onDeserializationError((_error, record) => received.resolve(record)),
+          .recoverer(record => received.resolve(record)),
       ),
     )
     await app.run()
@@ -91,22 +119,22 @@ describe('deserialization-error path', () => {
       await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable', { headers: { h: bytes } })
 
       const record = await received.promise
-      expect(record.headers?.get('h')).toEqual(bytes)
+      expect(record.headers.get('h')).toEqual(bytes)
     } finally {
       await app.close()
     }
   })
 
-  it.each(['key', 'value'] as const)('hands the handler both parts of the record when the %s is bad', async part => {
+  it.each(['key', 'value'] as const)('hands the recoverer the bytes the broker sent when the %s is bad', async part => {
     partDelivered = 0
-    const received = deferred<DeserializationErrorRecord>()
+    const received = deferred<{ record: KafkaMessage; error: ErrKafkaDeserialization }>()
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-part'] }).install(
       KafkaWithClients(broker.clients(), k =>
         k
           .brokers('b')
-          .deserializers({ key: String as never, value: String as never, [part]: throwingDeserializer as never })
-          .onDeserializationError((_error, record) => received.resolve(record)),
+          .deserializers({ key: String as never, value: String as never, [part]: scribblingDeserializer as never })
+          .recoverer((record, error) => received.resolve({ record, error: error as ErrKafkaDeserialization })),
       ),
     )
     await app.run()
@@ -114,13 +142,90 @@ describe('deserialization-error path', () => {
     try {
       broker.produce({ topic: 'dp-topic', key: 'K', value: Buffer.from('V') })
 
-      expect(await received.promise).toMatchObject({
-        payloadType: part,
-        rawKey: Buffer.from('K'),
-        rawValue: Buffer.from('V'),
-      })
+      const { record, error } = await received.promise
+      expect(error).toBeInstanceOf(ErrKafkaDeserialization)
+      expect(error.part).toBe(part)
+      expect(record.value).toStrictEqual(Buffer.from('V'))
+      if (part === 'value') {
+        expect(record.key).toBe('K')
+        expect(error.key).toBe(undefined)
+      } else {
+        expect(record.key).toBe(undefined)
+        expect(error.key).toStrictEqual(Buffer.from('K'))
+      }
       await broker.committedOn('dp-topic', 1)
       expect(partDelivered).toBe(0)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('does not retry a record that cannot be deserialized, whatever the retry policy and classifier', async () => {
+    let recovered = 0
+    const failures: KafkaFailure[] = []
+    const done = deferred<void>()
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-error'] }).install(
+      KafkaWithClients(broker.clients(), k =>
+        k
+          .brokers('b')
+          .groupId('de-group')
+          .retry({ attempts: 3 })
+          .classifier(() => true)
+          .onFailure(failure => void failures.push(failure))
+          .recoverer(() => {
+            recovered++
+            done.resolve()
+          }),
+      ),
+    )
+    await app.run()
+
+    try {
+      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
+      await done.promise
+      await broker.committedOn('de-topic', 1)
+
+      expect(recovered).toBe(1)
+      expect(failures.map(failure => [failure.stage, failure.attempt])).toStrictEqual([['recover', 0]])
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('sends a record that cannot be deserialized to the dead-letter topic with the bytes the broker sent', async () => {
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-error'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupId('de-group').deadLetter()),
+    )
+    await app.run()
+
+    try {
+      await app.container.get<KafkaTemplate>(KafkaTemplate).send('de-topic', 'not-decodable')
+
+      const [sent] = await broker.sentTo('de-topic-de-group.DLT', 1)
+      expect(sent!.value).toStrictEqual(Buffer.from('not-decodable'))
+      expect(sent).toMatchObject({ headers: { 'x-exception-class': 'ErrKafkaDeserialization' } })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('recovers it once for each listener the record reaches', async () => {
+    const broker = new FakeBroker({ applyDeserializers: true })
+    const app = createApplication({ profiles: ['deser-two'] }).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b')),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'd2-topic', value: Buffer.from('not-decodable') })
+
+      expect(await broker.sentTo('d2-a.DLT', 1)).toHaveLength(1)
+      expect(await broker.sentTo('d2-b.DLT', 1)).toHaveLength(1)
+      await broker.committedOn('d2-topic', 1)
+      expect(broker.sent.filter(m => m.topic === 'd2-a.DLT')).toHaveLength(1)
+      expect(broker.sent.filter(m => m.topic === 'd2-b.DLT')).toHaveLength(1)
     } finally {
       await app.close()
     }
@@ -154,14 +259,14 @@ describe('failed deserialization-error handling', () => {
     running = undefined
   })
 
-  it('leaves the record uncommitted when onDeserializationError rejects, and handles it after the reopen', async () => {
+  it('leaves the record uncommitted when the recoverer rejects, and handles it after the reopen', async () => {
     rejectedDelivered = 0
     const boom = new ErrBoom('sink down')
     let calls = 0
     const broker = new FakeBroker({ applyDeserializers: true })
     const app = createApplication({ profiles: ['deser-rejects'] }).install(
       KafkaWithClients(broker.clients(), k =>
-        k.brokers('b').onDeserializationError(() => {
+        k.brokers('b').recoverer(() => {
           calls++
           if (calls === 1) {
             throw boom
@@ -190,7 +295,7 @@ describe('failed deserialization-error handling', () => {
   })
 })
 
-describe('deserialization failure without onDeserializationError', () => {
+describe('deserialization failure without a recoverer', () => {
   let running: { close(): Promise<void> } | undefined
 
   afterEach(async () => {
@@ -212,11 +317,14 @@ describe('deserialization failure without onDeserializationError', () => {
     await app.run()
     running = app
 
-    broker.produce({ topic: 'dr-topic', value: 'not-decodable' })
+    // Bytes, as a broker hands them: the fake one passes a string on as it is.
+    broker.produce({ topic: 'dr-topic', value: Buffer.from('not-decodable') })
     await broker.committedOn('dr-topic', 1)
 
     expect(observed).toHaveLength(1)
-    expect(observed[0]!.error).toBeInstanceOf(ErrDecode)
+    expect(observed[0]!.error).toBeInstanceOf(ErrKafkaDeserialization)
+    expect((observed[0]!.error as ErrKafkaDeserialization).cause).toBeInstanceOf(ErrDecode)
+    expect(observed[0]!.record.value).toStrictEqual(Buffer.from('not-decodable'))
     expect(observed[0]!.record.topic).toBe('dr-topic')
     expect({ ...observed[0]!, error: undefined }).toStrictEqual({
       instance: 'default',
@@ -224,7 +332,7 @@ describe('deserialization failure without onDeserializationError', () => {
       topic: 'dr-topic',
       partition: 0,
       offset: 0n,
-      stage: 'deserialization',
+      stage: 'recover',
       attempt: 0,
       error: undefined,
       capped: false,

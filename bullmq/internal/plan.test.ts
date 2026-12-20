@@ -20,13 +20,14 @@ const connection = { host: 'redis.example.com' }
 interface Given extends Partial<InstanceSettings> {
   processors?: Function[]
   listeners?: Function[]
+  telemetry?: Telemetry
 }
 
 // The classes stand for what the container would hand over: the plan reads their decorators, never builds them.
-function planOf({ processors = [], listeners = [], ...settings }: Given = {}): InstancePlan {
+function planOf({ processors = [], listeners = [], telemetry, ...settings }: Given = {}): InstancePlan {
   const sources = (types: Function[]) => types.map(type => ({ type, provider: { get: () => ({}) } }))
 
-  return new InstancePlan(instanceSettings(settings), connection, sources(processors), sources(listeners))
+  return new InstancePlan(instanceSettings(settings), connection, telemetry, sources(processors), sources(listeners))
 }
 
 function queuesOf(...refs: QueueRef[]): Map<QueueRef, QueueSettings> {
@@ -150,11 +151,9 @@ describe('the worker of each queue', () => {
     const config = { emails: { concurrency: 7 } }
     let seen: unknown
 
-    @QueueProcessor(Emails, {
-      worker: (options, kit) => {
-        seen = kit.config
-        options.concurrency = (kit.config as typeof config).emails.concurrency
-      },
+    @QueueProcessor(Emails, (options, kit) => {
+      seen = kit.config
+      options.worker = { concurrency: (kit.config as typeof config).emails.concurrency }
     })
     class EmailProcessor {
       @JobHandler(Emails.jobs.welcome)
@@ -172,7 +171,7 @@ describe('the worker of each queue', () => {
     const Media = queue('media', { resize: job() })
     let runs = 0
 
-    @QueueProcessor(Emails, { worker: () => void runs++ })
+    @QueueProcessor(Emails, () => void runs++)
     class EmailProcessor {
       @JobHandler(Emails.jobs.welcome)
       welcome(): void {}
@@ -189,10 +188,8 @@ describe('the worker of each queue', () => {
     const Emails = queue('emails', { welcome: job() })
     const failure = new TypeError('no such key')
 
-    @QueueProcessor(Emails, {
-      worker: () => {
-        throw failure
-      },
+    @QueueProcessor(Emails, () => {
+      throw failure
     })
     class EmailProcessor {
       @JobHandler(Emails.jobs.welcome)
@@ -203,6 +200,23 @@ describe('the worker of each queue', () => {
 
     expect(error).toBeInstanceOf(ErrBullMQConfiguration)
     expect((error as Error).cause).toBe(failure)
+  })
+
+  it('takes the errors that are not retried from the function too', () => {
+    const Emails = queue('emails', { welcome: job() })
+    class ErrBounced extends Error {}
+
+    @QueueProcessor(Emails, options => {
+      options.notRetryable = [ErrBounced]
+    })
+    class EmailProcessor {
+      @JobHandler(Emails.jobs.welcome)
+      welcome(): void {}
+    }
+
+    expect(
+      planOf({ queues: queuesOf(Emails), processors: [EmailProcessor] }).queues.get(Emails)!.worker!.notRetryable,
+    ).toEqual([ErrBounced])
   })
 
   it('refuses a second processor of a queue, which would take the jobs of the first', () => {
@@ -350,11 +364,9 @@ describe('the listeners of each queue', () => {
     const config = { replay: '17' }
     let seen: unknown
 
-    @QueueEventsHandler(Emails, {
-      queueEvents: (options, kit) => {
-        seen = kit.config
-        options.lastEventId = (kit.config as typeof config).replay
-      },
+    @QueueEventsHandler(Emails, (options, kit) => {
+      seen = kit.config
+      options.queueEvents = { lastEventId: (kit.config as typeof config).replay }
     })
     class Audit {}
 
@@ -369,7 +381,7 @@ describe('the listeners of each queue', () => {
     const Media = queue('media', { resize: job() })
     let runs = 0
 
-    @QueueEventsHandler(Emails, { queueEvents: () => void runs++ })
+    @QueueEventsHandler(Emails, () => void runs++)
     class Audit {}
 
     planOf({ queues: queuesOf(Media), listeners: [Audit] })
@@ -383,10 +395,8 @@ describe('the listeners of each queue', () => {
     const Emails = queue('emails', { welcome: job() })
     const failure = new TypeError('no such key')
 
-    @QueueEventsHandler(Emails, {
-      queueEvents: () => {
-        throw failure
-      },
+    @QueueEventsHandler(Emails, () => {
+      throw failure
     })
     class Audit {}
 

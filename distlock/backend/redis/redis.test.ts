@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RedisLockBackend, type RedisLockClient } from './index.js'
 
 // Answers as a server would, and records what it was sent.
-function stubClient({ set = 'OK', eval: evaluated = 1 }: { set?: string | null; eval?: number } = {}) {
+function stubClient({ eval: evaluated = 1 }: { eval?: number } = {}) {
   return {
-    set: vi.fn<RedisLockClient['set']>(() => Promise.resolve(set)),
     eval: vi.fn<RedisLockClient['eval']>(() => Promise.resolve(evaluated)),
   }
 }
@@ -23,20 +22,20 @@ describe('RedisLockBackend', () => {
   })
 
   // `PX` takes whole milliseconds. Rounded up, the key never expires before the lease says it does.
-  it('writes the key only when absent, for the ttl in whole milliseconds rounded up', async () => {
-    const client = stubClient()
+  it('takes the key only when absent and draws its fencing token in the same call, for the ttl in whole milliseconds rounded up', async () => {
+    const client = stubClient({ eval: 7 })
     const start = Date.now()
 
     const lease = await new RedisLockBackend(client).tryAcquire('k', TTL)
 
-    const [key, token, options] = client.set.mock.calls[0]
-    expect(key).toBe('k')
-    expect(options).toEqual({ expiration: { type: 'PX', value: 1001 }, condition: 'NX' })
-    expect(lease).toEqual({ key: 'k', token, expiresAt: start + 1001 })
+    expect(client.eval).toHaveBeenCalledTimes(1)
+    const holderID = (client.eval.mock.calls[0][1] as { arguments: string[] }).arguments[0]
+    expect(client.eval.mock.calls[0][1]).toEqual({ keys: ['locks:k:k', 'locks:f'], arguments: [holderID, '1001'] })
+    expect(lease).toEqual({ key: 'k', holderID, fencingToken: 7, expiresAt: start + 1001 })
   })
 
   it('hands out no lease when the key is held', async () => {
-    const client = stubClient({ set: null })
+    const client = stubClient({ eval: 0 })
 
     expect(await new RedisLockBackend(client).tryAcquire('k', TTL)).toBeUndefined()
   })
@@ -45,23 +44,40 @@ describe('RedisLockBackend', () => {
     const client = stubClient()
 
     await expect(new RedisLockBackend(client).tryAcquire('k', TTL, AbortSignal.abort())).rejects.toThrow()
-    expect(client.set).not.toHaveBeenCalled()
+    expect(client.eval).not.toHaveBeenCalled()
   })
 
   it('extends a lease it still holds, for the ttl in whole milliseconds rounded up', async () => {
     const client = stubClient()
     const start = Date.now()
-    const lease = { key: 'k', token: 't', expiresAt: start }
+    const lease = { key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start }
 
     const extended = await new RedisLockBackend(client).extend(lease, TTL)
 
-    expect(client.eval.mock.calls[0][1]).toEqual({ keys: ['k'], arguments: ['t', '1001'] })
-    expect(extended).toEqual({ key: 'k', token: 't', expiresAt: start + 1001 })
+    expect(client.eval.mock.calls[0][1]).toEqual({ keys: ['locks:k:k'], arguments: ['h', '1001'] })
+    expect(extended).toEqual({ key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start + 1001 })
   })
 
   it('extends nothing once another holder has the key', async () => {
     const client = stubClient({ eval: 0 })
+    const lease = { key: 'k', holderID: 'h', fencingToken: 3, expiresAt: 0 }
 
-    expect(await new RedisLockBackend(client).extend({ key: 'k', token: 't', expiresAt: 0 }, TTL)).toBeUndefined()
+    expect(await new RedisLockBackend(client).extend(lease, TTL)).toBeUndefined()
+  })
+
+  it('puts the prefix in front of the lock and of the counter, as given', async () => {
+    const client = stubClient()
+    client.eval.mockResolvedValueOnce(5)
+    const backend = new RedisLockBackend(client, { prefix: '{app}:' })
+
+    const lease = (await backend.tryAcquire('k', 5 * Second))!
+    const extended = (await backend.extend(lease, 5 * Second))!
+    await backend.release(extended)
+
+    expect(client.eval.mock.calls.map(call => (call[1] as { keys: string[] }).keys)).toEqual([
+      ['{app}:k:k', '{app}:f'],
+      ['{app}:k:k'],
+      ['{app}:k:k'],
+    ])
   })
 })

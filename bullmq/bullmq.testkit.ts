@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 
 import { Second } from '@caffeinejs/std/duration'
-import type { Job } from 'bullmq'
+import type { FlowJob, FlowOpts, Job } from 'bullmq'
 
 import type { BullMQClasses, JobProcessor } from './config.js'
 import type { InstanceSettings } from './internal/index.js'
@@ -16,6 +16,8 @@ class FakeObject extends EventEmitter {
   /** How many times `close()` was called. */
   closes = 0
   closed = false
+  /** The answer of the object's backend to a store read. */
+  backendAnswer: () => Promise<boolean> = async () => false
 
   readonly #closeGate: Promise<void> | undefined
 
@@ -26,6 +28,10 @@ class FakeObject extends EventEmitter {
   ) {
     super()
     this.#closeGate = closeGate
+  }
+
+  getBackend(): { hasQueueMetaField(field: string): Promise<boolean> } {
+    return { hasQueueMetaField: () => this.backendAnswer() }
   }
 
   async close(): Promise<void> {
@@ -43,7 +49,18 @@ class FakeObject extends EventEmitter {
 
 export class FakeQueue extends FakeObject {}
 
-export class FakeFlowProducer extends FakeObject {}
+export class FakeFlowProducer extends FakeObject {
+  /** What the producer was asked to add, in order. */
+  readonly calls: { method: 'add' | 'addBulk'; flows: FlowJob[]; opts?: FlowOpts }[] = []
+
+  async add(flow: FlowJob, opts?: FlowOpts): Promise<void> {
+    this.calls.push({ method: 'add', flows: [flow], opts })
+  }
+
+  async addBulk(flows: FlowJob[]): Promise<void> {
+    this.calls.push({ method: 'addBulk', flows })
+  }
+}
 
 // Runs until it closes, as BullMQ's own do.
 class FakeRunner extends FakeObject {
@@ -69,8 +86,6 @@ export class FakeQueueEvents extends FakeRunner {}
 
 export class FakeWorker extends FakeRunner {
   paused = false
-  /** The answer of the worker's backend to a health check. */
-  backendAnswer: () => Promise<boolean> = async () => false
   readonly cancelled: (string | undefined)[] = []
 
   readonly #jobs = new Map<Promise<unknown>, AbortController>()
@@ -86,10 +101,6 @@ export class FakeWorker extends FakeRunner {
 
   isPaused(): boolean {
     return this.paused
-  }
-
-  getBackend(): { hasQueueMetaField(field: string): Promise<boolean> } {
-    return { hasQueueMetaField: () => this.backendAnswer() }
   }
 
   cancelAllJobs(reason?: string): void {
@@ -149,8 +160,11 @@ export function fakeBullMQ({ closeGate }: { closeGate?: Promise<void> } = {}): F
     QueueEvents: function (name: string, opts: object) {
       return keep(queueEvents, new FakeQueueEvents(name, opts, closeGate))
     },
-    FlowProducer: function (opts: object) {
-      return keep(flowProducers, new FakeFlowProducer('flow', opts, closeGate))
+    FlowProducer: class extends FakeFlowProducer {
+      constructor(opts: object) {
+        super('flow', opts, closeGate)
+        flowProducers.push(this)
+      }
     },
   }
 

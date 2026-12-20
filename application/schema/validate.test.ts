@@ -4,7 +4,14 @@ import { z } from 'zod'
 
 import { isStandardSchema, isTypeBoxSchema, schemaVendor, type AnySchema, type InferSchema } from './schema.js'
 import { $t } from './t.js'
-import { compileEncoder, compileValidator, hasFormat, registerFormat, validateSchema } from './validate.js'
+import {
+  compileEncoder,
+  compileValidator,
+  hasFormat,
+  registerFormat,
+  toSchemaIssue,
+  validateSchema,
+} from './validate.js'
 
 describe('schema detection', () => {
   it('tells the two dialects apart', () => {
@@ -543,5 +550,15 @@ describe('compileEncoder', () => {
     compileEncoder($t.Object({ ttl: $t.Duration() }))?.(value)
 
     expect(value).toEqual({ ttl: 5000 })
+  })
+})
+
+describe('toSchemaIssue', () => {
+  it('turns a Standard Schema issue into a dotted path and its message', () => {
+    expect(toSchemaIssue({ message: 'm', path: ['items', { key: 0 }, 'qty'] })).toStrictEqual({
+      path: 'items.0.qty',
+      message: 'm',
+    })
+    expect(toSchemaIssue({ message: 'm' })).toStrictEqual({ path: '', message: 'm' })
   })
 })

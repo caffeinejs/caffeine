@@ -14,7 +14,7 @@ import { IContext } from '../../context.js'
 import { Catch } from '../../decorators/index.js'
 import { ErrResponseBodyConsumed } from '../../index.js'
 import { adapter } from '../../platform/adapter.testkit.js'
-import { Responder } from '../../response.js'
+import { type ActionResult, Responder } from '../../response.js'
 import { ErrConfiguration } from '../error/common.js'
 import type { ErrorHandler } from '../error/handler.js'
 import { ErrHTTPServiceUnavailable, ErrHTTPUnprocessableContent } from '../error/http.js'
@@ -650,19 +650,278 @@ describe('compileSerializers', () => {
   })
 })
 
-describe("writing an answer with the route's response schema", () => {
-  // A fetch application of its own per route, closed once the test has read its answer.
-  async function answerOf(router: Router<any, any, any, any, any>): Promise<Response> {
-    const served = createWebApplication().mount(router)
-    await served.bootstrap()
-    try {
-      const res = await served.fetch(new Request('http://localhost/r'))
-      return new Response(await res.text(), { status: res.status })
-    } finally {
-      await served.close()
+// A fetch application of its own per route, closed once the test has read its answer.
+async function answerOf(router: Router<any, any, any, any, any>): Promise<Response> {
+  const served = createWebApplication().mount(router)
+  await served.bootstrap()
+  try {
+    const res = await served.fetch(new Request('http://localhost/r'))
+    return new Response(await res.text(), { status: res.status, headers: res.headers })
+  } finally {
+    await served.close()
+  }
+}
+
+describe('runAfterHandler', () => {
+  class Plain extends Responder {
+    respond(): string {
+      return 'plain'
     }
   }
 
+  it("answers with the value a hook returns in place of the handler's", async () => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler((_ctx, value) => ({ data: value }))
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ data: { a: 1 } })
+  })
+
+  it("keeps the handler's value when a hook returns nothing", async () => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(() => undefined)
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.json()).toEqual({ a: 1 })
+  })
+
+  it("keeps the handler's value when a hook returns the context", async () => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(ctx => ctx.header('x-seen', '1'))
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.json()).toEqual({ a: 1 })
+    expect(res.headers.get('x-seen')).toBe('1')
+  })
+
+  it('takes null as a value', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(() => null)
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.text()).toBe('null')
+  })
+
+  it.each<[string, () => unknown]>([
+    ['a synchronous', () => ({ step: 1 })],
+    ['an asynchronous', async () => ({ step: 1 })],
+  ])('hands each hook the value the one before it left, after %s hook', async (_name, first) => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(first)
+      .onAfterHandler((_ctx, value) => ({ ...(value as object), next: true }))
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.json()).toEqual({ step: 1, next: true })
+  })
+
+  it.each<[string, (ctx: IContext) => unknown]>([
+    ['nothing', async () => undefined],
+    ['the context', async ctx => ctx.header('x-seen', '1')],
+  ])('keeps the value a hook left when an asynchronous hook after it resolves with %s', async (_name, second) => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(() => ({ step: 1 }))
+      .onAfterHandler(second)
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.json()).toEqual({ step: 1 })
+  })
+
+  const responder = new Plain()
+  const settled = { a: 1 }
+  const bytes = new Uint8Array([104, 105])
+  const response = new Response('r')
+  const stream = new ReadableStream<Uint8Array>({ start: controller => controller.close() })
+  const generator = (function* () {
+    yield 'a'
+  })()
+
+  it.each<[string, () => ActionResult, unknown]>([
+    ['the string', () => 'ok', 'ok'],
+    ['the undefined', () => undefined, undefined],
+    ['the Responder', () => responder, responder],
+    ['the bytes', () => bytes, bytes],
+    ['the Response', () => response, response],
+    ['the stream', () => stream, stream],
+    ['the generator', () => generator, generator],
+    ['what the promise settled with, which', async () => settled, settled],
+  ])('hands a hook %s the handler returned', async (_name, handler, expected) => {
+    const seen: unknown[] = []
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler((_ctx, value) => void seen.push(value))
+      .handler(handler)
+
+    await answerOf(router)
+
+    expect(seen.length).toBe(1)
+    expect(seen[0]).toBe(expected)
+  })
+
+  it('unwraps a Responder a hook returns', async () => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(() => new Plain())
+      .handler(() => 'handler')
+
+    const res = await answerOf(router)
+
+    expect(await res.text()).toBe('plain')
+  })
+
+  it("writes the value a hook returns with the route's response schema", async () => {
+    const router = new Router('/r')
+      .get('/')
+      .schema({ response: { 200: $t.Object({ a: $t.Number() }) } })
+      .onAfterHandler(() => ({ a: 2, secret: 'x' }))
+      .handler(() => ({ a: 1 }))
+
+    const res = await answerOf(router)
+
+    expect(await res.text()).toBe('{"a":2}')
+  })
+
+  it('runs no hook for a request its handler answered through ctx.body', async () => {
+    const hook = vi.fn()
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(hook)
+      .handler(ctx => void ctx.body('direct'))
+
+    const res = await answerOf(router)
+
+    expect(await res.text()).toBe('direct')
+    expect(hook).toHaveBeenCalledTimes(0)
+  })
+
+  it.each<[string, (ctx: IContext) => unknown]>([
+    ['a synchronous', ctx => void ctx.status(202).body('hook')],
+    [
+      'an asynchronous',
+      async ctx => {
+        await Promise.resolve()
+        ctx.status(202).body('hook')
+      },
+    ],
+  ])('runs no later hook once %s hook answered', async (_name, first) => {
+    const second = vi.fn()
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(first)
+      .onAfterHandler(second)
+      .handler(() => 'handler')
+
+    const res = await answerOf(router)
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(res.status).toBe(202)
+    expect(await res.text()).toBe('hook')
+    expect(second).toHaveBeenCalledTimes(0)
+  })
+
+  it.each<[string, () => unknown]>([
+    [
+      'throws',
+      () => {
+        throw new Error('boom')
+      },
+    ],
+    [
+      'rejects',
+      async () => {
+        throw new Error('boom')
+      },
+    ],
+  ])('releases the stream a hook %s over', async (_name, hook) => {
+    const cancel = vi.fn()
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(hook)
+      .handler(() => new ReadableStream<Uint8Array>({ cancel }))
+
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(500)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  // The stream to let go is the one the failing hook was handed, not the one the handler returned.
+  it.each<[string, () => unknown]>([
+    [
+      'throws',
+      () => {
+        throw new Error('boom')
+      },
+    ],
+    [
+      'rejects',
+      async () => {
+        throw new Error('boom')
+      },
+    ],
+  ])('releases the stream the hook before left when a hook %s over it', async (_name, hook) => {
+    const cancelReturned = vi.fn()
+    const cancelLeft = vi.fn()
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(() => new ReadableStream<Uint8Array>({ cancel: cancelLeft }))
+      .onAfterHandler(hook)
+      .handler(() => new ReadableStream<Uint8Array>({ cancel: cancelReturned }))
+
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(500)
+    expect(cancelLeft).toHaveBeenCalledTimes(1)
+    expect(cancelReturned).toHaveBeenCalledTimes(0)
+  })
+
+  it.each<[string, (ctx: IContext, value: unknown) => unknown]>([
+    [
+      'threw',
+      (ctx, value) => {
+        ctx.body(value)
+        throw new Error('boom')
+      },
+    ],
+    [
+      'rejected',
+      async (ctx, value) => {
+        ctx.body(value)
+        throw new Error('boom')
+      },
+    ],
+  ])('keeps the answer a hook sent through the context before it %s', async (_name, hook) => {
+    const router = new Router('/r')
+      .get('/')
+      .onAfterHandler(hook)
+      .handler(() => Readable.from(['kept']))
+
+    const res = await answerOf(router)
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('kept')
+  })
+})
+
+describe("writing an answer with the route's response schema", () => {
   async function statusAndText(router: Router<any, any, any, any, any>): Promise<{ status: number; text: string }> {
     const served = createWebApplication().mount(router)
     await served.bootstrap()

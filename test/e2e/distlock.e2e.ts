@@ -7,6 +7,7 @@ import { CaffeineIoC } from '@caffeinejs/di'
 import {
   CaffeineDistLock,
   DEFAULT_DIST_LOCK_OPTIONS,
+  ErrLockLost,
   ErrLockNotAcquired,
   DistributedLock,
   DistLock,
@@ -15,7 +16,7 @@ import {
 } from '@caffeinejs/distlock'
 import { RedisLockBackend, type RedisLockClient } from '@caffeinejs/distlock/backend/redis'
 import { BunRedisLockBackend } from '@caffeinejs/distlock/backend/redisbun'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
@@ -43,6 +44,9 @@ const ROUNDS = 20
 
 // Keys are unique per run, so a rerun never meets a key a previous one left behind, and nothing is flushed.
 const RUN = randomUUID()
+
+// Where the backend stores a lock under its default prefix.
+const stored = (k: string) => `locks:k:${k}`
 
 async function connected(url: string): Promise<Client> {
   const client = newClient(url)
@@ -74,7 +78,7 @@ function newLock(client: LockClient): CaffeineDistLock {
 describe.each(targets)('distlock over $name', ({ name, url, up }) => {
   const key = (k: string) => `caffeine:distlock:e2e:${RUN}:${name}:${k}`
 
-  describe.skipIf(!up)(url, () => {
+  describe.skipIf(!up)('against a live server', () => {
     let admin: Client
     const clients: LockClient[] = []
     const locks: CaffeineDistLock[] = []
@@ -111,7 +115,9 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         const k = key('expires-at')
 
         const lease = await backend.tryAcquire(k, 5_000)
-        const serverExpiry = Date.now() + (await admin.pTTL(k))
+        // The clock is read after the reply: read before, the round trip would make the expiry look earlier.
+        const ttl = await admin.pTTL(stored(k))
+        const serverExpiry = Date.now() + ttl
 
         // pTTL truncates to whole milliseconds, hence the slack.
         expect(lease!.expiresAt).toBeLessThanOrEqual(serverExpiry + 2)
@@ -127,7 +133,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
 
         await backend.release(stale!)
 
-        expect(await admin.get(k)).toBe(current!.token)
+        expect(await admin.get(stored(k))).toBe(current!.holderID)
       })
 
       it('leaves a newer holder alone when a stale lease extends', async () => {
@@ -139,8 +145,8 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         const current = await backend.tryAcquire(k, 5_000)
 
         expect(await backend.extend(stale!, 20_000)).toBeUndefined()
-        expect(await admin.get(k)).toBe(current!.token)
-        expect(await admin.pTTL(k)).toBeLessThanOrEqual(5_000)
+        expect(await admin.get(stored(k))).toBe(current!.holderID)
+        expect(await admin.pTTL(stored(k))).toBeLessThanOrEqual(5_000)
       })
 
       it('does not bring a released key back when extending it', async () => {
@@ -151,7 +157,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         await backend.release(lease!)
 
         expect(await backend.extend(lease!, 5_000)).toBeUndefined()
-        expect(await admin.exists(k)).toBe(0)
+        expect(await admin.exists(stored(k))).toBe(0)
       })
 
       it('sets the remaining validity rather than adding to it', async () => {
@@ -161,10 +167,10 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         const lease = await backend.tryAcquire(k, 10_000)
 
         expect(await backend.extend(lease!, 500)).toBeDefined()
-        expect(await admin.pTTL(k)).toBeLessThanOrEqual(500)
+        expect(await admin.pTTL(stored(k))).toBeLessThanOrEqual(500)
 
         expect(await backend.extend(lease!, 20_000)).toBeDefined()
-        expect(await admin.pTTL(k)).toBeGreaterThan(10_000)
+        expect(await admin.pTTL(stored(k))).toBeGreaterThan(10_000)
       })
 
       it('runs behind the feature when bound under a key', async () => {
@@ -178,11 +184,11 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
           const k = key('feature')
           const lock = await app.container.get(DistLock).tryAcquire(k)
 
-          expect(await admin.get(k)).toBe(lock!.token)
+          expect(await admin.get(stored(k))).toBe(lock!.holderID)
 
           await lock!.release()
 
-          expect(await admin.exists(k)).toBe(0)
+          expect(await admin.exists(stored(k))).toBe(0)
         } finally {
           await app.close()
         }
@@ -231,7 +237,7 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         const winners = leases.filter(lease => lease !== undefined)
 
         expect(winners).toHaveLength(1)
-        expect(await admin.get(k)).toBe(winners[0].token)
+        expect(await admin.get(stored(k))).toBe(winners[0].holderID)
 
         await winners[0].release()
       })
@@ -289,10 +295,25 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         await next!.release()
       })
 
+      it('aborts the signal of a holder whose key the server no longer holds', async () => {
+        const k = key('signal')
+        const holder = await locks[0].acquire(k, { ttl: 300 * Millisecond })
+
+        await admin.del(stored(k))
+        if (!holder.signal.aborted) {
+          await new Promise(resolve => holder.signal.addEventListener('abort', resolve, { once: true }))
+        }
+
+        expect(holder.signal.reason).toBeInstanceOf(ErrLockLost)
+        expect((holder.signal.reason as ErrLockLost).reason).toBe('taken')
+
+        await holder.release()
+      })
+
       it('recovers a key whose holder died without releasing, once its lease lapses', async () => {
         const k = key('crash')
         const doomed = await connectedLockClient(url)
-        const dead = await newLock(doomed).tryAcquire(k, { ttl: 500 })
+        const dead = await newLock(doomed).tryAcquire(k, { ttl: 500 * Millisecond, renew: false })
 
         await doomed.close()
 

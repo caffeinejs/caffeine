@@ -19,11 +19,23 @@ import {
   QueueEventsHandler,
   QueueProcessor,
 } from '@caffeinejs/bullmq'
+import { otel } from '@caffeinejs/bullmq/otel'
 import { Profile, token } from '@caffeinejs/di'
 import { createWebApplication, Router } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { createPostgresBackend, DelayedError, type Job, Queue, UnrecoverableError, withBackend } from 'bullmq'
+import { propagation, SpanKind } from '@opentelemetry/api'
+import { W3CTraceContextPropagator } from '@opentelemetry/core'
+import { type ReadableSpan, type SpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import {
+  createPostgresBackend,
+  DelayedError,
+  type Job,
+  Queue,
+  TelemetryAttributes,
+  UnrecoverableError,
+  withBackend,
+} from 'bullmq'
 import { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -357,6 +369,28 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     expect(order[2]).toBe('publish')
   })
 
+  it('stores a flow job with the options of its queue, from add and from addBulk', async () => {
+    const app = await start(b =>
+      b
+        .defaultJobOptions({ removeOnFail: 7 })
+        .queue(Albums, { defaultJobOptions: { attempts: 3 } })
+        .workers(false),
+    )
+    const producer = app.container.get($flowProducer())
+
+    const added = await producer.add(
+      flow(Albums.jobs.publish, { albumID: '1' }, { children: [flow(Albums.jobs.cover, { albumID: '1a' })] }),
+    )
+    const [bulk] = await producer.addBulk([flow(Albums.jobs.publish, { albumID: '2' })])
+
+    const albums = plainQueue('albums')
+    const ids = [added.job.id!, added.children![0]!.job.id!, bulk!.job.id!]
+    for (const id of ids) {
+      const stored = await albums.getJob(id)
+      expect(stored!.opts).toMatchObject({ attempts: 3, removeOnFail: 7 })
+    }
+  })
+
   it('runs a sandboxed file in a process of its own', async () => {
     const file = fileURLToPath(new URL('./_testdata/bullmq_media.cjs', import.meta.url))
     const app = await start(b => b.queue(Media).worker(Media, file))
@@ -410,6 +444,45 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     await app.close()
 
     await expect(client.ping()).resolves.toBe('PONG')
+  })
+
+  it('carries the trace from the code that adds a job to the worker that runs it', async () => {
+    const jobID = randomUUID()
+    const ended: ReadableSpan[] = []
+    const consumed = Promise.withResolvers<void>()
+    const latch: SpanProcessor = {
+      onStart: () => undefined,
+      onEnd: span => {
+        ended.push(span)
+        if (span.kind === SpanKind.CONSUMER && span.attributes[TelemetryAttributes.JobId] === jobID) {
+          consumed.resolve()
+        }
+      },
+      forceFlush: async () => undefined,
+      shutdown: async () => undefined,
+    }
+    const tracerProvider = new TracerProvider({ spanProcessors: [latch] })
+    propagation.setGlobalPropagator(new W3CTraceContextPropagator())
+    onTestFinished(async () => {
+      await tracerProvider.shutdown()
+      propagation.disable()
+    })
+    const app = await start(b =>
+      b
+        .telemetry(otel({ tracerProvider }))
+        .queue(Emails)
+        .worker(Emails, { welcome: async () => 'sent' }),
+    )
+
+    await app.container.get($queue(Emails)).add('welcome', { userID: '1' }, { jobId: jobID })
+    await consumed.promise
+
+    const ofJob = (kind: SpanKind) =>
+      ended.find(span => span.kind === kind && span.attributes[TelemetryAttributes.JobId] === jobID)!
+    const producer = ofJob(SpanKind.PRODUCER)
+    const consumer = ofJob(SpanKind.CONSUMER)
+    expect(consumer.spanContext().traceId).toBe(producer.spanContext().traceId)
+    expect(consumer.parentSpanContext?.spanId).toBe(producer.spanContext().spanId)
   })
 })
 

@@ -31,7 +31,9 @@ import {
   OnJobError,
   OnQueueEvent,
   OnWorkerEvent,
+  type QueueEventsHandlerConfigurer,
   type QueueEventsHandlerOptions,
+  type QueueProcessorConfigurer,
   type QueueProcessorOptions,
 } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
@@ -87,7 +89,6 @@ export interface InstanceSettings {
   readonly config: ConfigSnapshot<unknown>
   readonly flags: ConnectionFlags
   readonly prefix?: string
-  readonly telemetry?: Telemetry
   readonly classes: BullMQClasses
   readonly defaultJobOptions: DefaultJobOptions
   readonly defaultWorkerOptions: WorkerSettings
@@ -109,15 +110,18 @@ export class InstancePlan {
   readonly queues: ReadonlyMap<QueueRef, QueuePlan>
   readonly #settings: InstanceSettings
   readonly #connection: BullMQConnection
+  readonly #telemetry: Telemetry | undefined
 
   constructor(
     settings: InstanceSettings,
     connection: BullMQConnection,
+    telemetry: Telemetry | undefined,
     processors: readonly ClassSource[],
     listeners: readonly ClassSource[],
   ) {
     this.#settings = settings
     this.#connection = connection
+    this.#telemetry = telemetry
 
     const workers = planWorkers(settings, processors)
     const events = planListeners(settings, listeners)
@@ -156,13 +160,13 @@ export class InstancePlan {
 
   // The connection's flags come first, so a queue or a worker may set its own. What the instance decides comes last.
   #baseOptions<T extends object>(own: T | undefined) {
-    const { flags, prefix, telemetry } = this.#settings
+    const { flags, prefix } = this.#settings
 
     return {
       ...definedOnly(flags),
       ...definedOnly(own),
       connection: this.#connection as QueueOptions['connection'],
-      ...definedOnly({ prefix, telemetry }),
+      ...definedOnly({ prefix, telemetry: this.#telemetry }),
     }
   }
 }
@@ -187,9 +191,12 @@ function planWorkers(
   }
 
   for (const source of processors) {
-    const options = reflect.get<QueueProcessorOptions & { queue: QueueRef }>(source.type, kProcessor)!
-    if (settings.queues.has(options.queue)) {
-      add(planClass(source, options, settings))
+    const { queue, options } = reflect.get<{
+      queue: QueueRef
+      options: QueueProcessorOptions | QueueProcessorConfigurer
+    }>(source.type, kProcessor)!
+    if (settings.queues.has(queue)) {
+      add(planClass(source, queue, optionsOf(source.type, options, settings.config, '@QueueProcessor'), settings))
     }
   }
 
@@ -217,15 +224,15 @@ function planListeners(
   const plans = new Map<QueueRef, QueueEventsPlan[]>()
 
   for (const target of listeners) {
-    const { queue, queueEvents } = reflect.get<QueueEventsHandlerOptions & { queue: QueueRef }>(
-      target.type,
-      kQueueEvents,
-    )!
+    const { queue, options } = reflect.get<{
+      queue: QueueRef
+      options: QueueEventsHandlerOptions | QueueEventsHandlerConfigurer
+    }>(target.type, kQueueEvents)!
     if (settings.queues.has(queue)) {
       const plan = {
         queue,
         target,
-        settings: settingsOf(target.type, queueEvents, settings.config, 'queueEvents'),
+        settings: optionsOf(target.type, options, settings.config, '@QueueEventsHandler').queueEvents ?? {},
         events: reflect.members(target.type, OnQueueEvent),
       }
       plans.set(queue, [...(plans.get(queue) ?? []), plan])
@@ -237,18 +244,18 @@ function planListeners(
 
 function planClass(
   source: ClassSource,
-  options: QueueProcessorOptions & { queue: QueueRef },
+  queue: QueueRef,
+  options: QueueProcessorOptions,
   settings: InstanceSettings,
 ): WorkerPlan {
   const { type } = source
-  const { queue } = options
   const handlers = handlersOf(type, queue)
   assertEveryJobHandled(queue, type.name, handlers, 'Add a method with @JobHandler for it')
 
   return {
     queue,
     owner: type.name,
-    settings: mergeWorkerSettings(settings, queue, settingsOf(type, options.worker, settings.config, 'worker')),
+    settings: mergeWorkerSettings(settings, queue, options.worker ?? {}),
     notRetryable: options.notRetryable ?? [],
     work: {
       kind: 'class',
@@ -324,24 +331,23 @@ function errorsOf(type: Function): ReadonlyMap<Function, Method> {
   return errors
 }
 
-// The options a decorator gives one BullMQ object: as they are, or written by a function of the configuration.
-function settingsOf<T extends object>(
+// The options a class decorator gives: as they are, or written by a function of the configuration.
+function optionsOf<T extends object>(
   type: Function,
-  own: T | ((options: T, kit: Pick<FeatureConfigureKit<unknown>, 'config'>) => void) | undefined,
+  own: T | ((options: T, kit: Pick<FeatureConfigureKit<unknown>, 'config'>) => void),
   config: ConfigSnapshot<unknown>,
-  key: 'worker' | 'queueEvents',
+  decorator: '@QueueProcessor' | '@QueueEventsHandler',
 ): T {
   if (typeof own !== 'function') {
-    return own ?? ({} as T)
+    return own
   }
 
-  const settings = {} as T
+  const options = {} as T
   try {
-    own(settings, { config })
+    own(options, { config })
   } catch (cause) {
-    const what = key === 'worker' ? 'worker' : 'queue events'
     throw new ErrBullMQConfiguration(
-      errMessage(`Cannot configure the ${what} of "${type.name}": its "${key}" function threw`)
+      errMessage(`Cannot configure "${type.name}": its ${decorator} function threw`)
         .solutions('Read the cause, and check the configuration keys the function uses')
         .reference('@caffeinejs/bullmq', ErrBullMQConfiguration)
         .build(),
@@ -349,7 +355,7 @@ function settingsOf<T extends object>(
     )
   }
 
-  return settings
+  return options
 }
 
 function assertEveryJobHandled(

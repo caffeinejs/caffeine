@@ -68,8 +68,8 @@ export interface IRequest<
   get protocol(): string
 
   /**
-   * The parsed request body, as the server's body parser produced it, typed by the route's `body`
-   * schema when it declares one.
+   * The request body: what the server's body parser produced, or what an `onBeforeValidation` hook replaced it with.
+   * Once the request is validated it is what the route's `body` schema produced, which also types it.
    *
    * A handler that takes its arguments through pickers reaches the body with `$p.body()` instead; this is the
    * accessor for one that receives only the context.

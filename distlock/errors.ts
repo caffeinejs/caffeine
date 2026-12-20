@@ -1,12 +1,14 @@
 import type { Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import type { LostReason } from './observability/channels.js'
+
 /** Base error for the distributed lock integration. */
 export class ErrDistLock extends Error {
   readonly code: string
 
-  constructor(message: string, code: string) {
-    super(message)
+  constructor(message: string, code: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'ErrDistLock'
     this.code = code
   }
@@ -34,5 +36,56 @@ export class ErrLockNotAcquired extends ErrDistLock {
       'ERR_LOCK_NOT_ACQUIRED',
     )
     this.name = 'ErrLockNotAcquired'
+  }
+}
+
+/**
+ * Thrown when a backend grants a key with a fencing token that is not a positive safe integer. The service tries to
+ * hand the key back first; when that fails, its error is the `cause`.
+ */
+export class ErrLockFencingToken extends ErrDistLock {
+  constructor(key: string, fencingToken: unknown, options?: ErrorOptions) {
+    super(
+      errMessage(
+        `Cannot acquire lock "${key}": the backend granted it with a fencing token of type "${typeof fencingToken}" that is not a positive safe integer`,
+      )
+        .solutions(
+          'Return a whole number of at least 1 as fencingToken from tryAcquire of the backend, greater on each acquisition of a key',
+          'Convert a counter that a database driver returns as text or as a bigint with Number()',
+        )
+        .reference('@caffeinejs/distlock', ErrLockFencingToken)
+        .build(),
+      'ERR_LOCK_FENCING_TOKEN',
+      options,
+    )
+    this.name = 'ErrLockFencingToken'
+  }
+}
+
+/** What `Lock.signal` aborts with when the lease is lost, so work that takes the signal stops with this error. */
+export class ErrLockLost extends ErrDistLock {
+  readonly key: string
+  readonly fencingToken: number
+  readonly reason: LostReason
+
+  constructor(key: string, fencingToken: number, reason: LostReason) {
+    super(
+      errMessage(
+        reason === 'taken'
+          ? `Cannot keep lock ${JSON.stringify(key)}: the backend no longer holds it for this holder, and another holder may have it`
+          : `Cannot keep lock ${JSON.stringify(key)}: its lease ran out before a renewal was confirmed, and another holder may take it`,
+      )
+        .solutions(
+          'Raise the lease, such as { ttl: 2 * Minute }, so it outlasts a pause of the process or an outage of the backend',
+          'Have the store that takes the writes refuse, in the same step as the write, a lock.fencingToken lower than the last one it accepted',
+        )
+        .reference('@caffeinejs/distlock', ErrLockLost)
+        .build(),
+      'ERR_LOCK_LOST',
+    )
+    this.name = 'ErrLockLost'
+    this.key = key
+    this.fencingToken = fencingToken
+    this.reason = reason
   }
 }

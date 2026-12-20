@@ -5,7 +5,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
-import { andThen, asError, isThenable } from '../lifecycle/lifecycle.js'
+import { andThen, asError, isThenable, type ValueEntry } from '../lifecycle/lifecycle.js'
 import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
@@ -196,6 +196,45 @@ function readBytes(req: ContextRequest, done: (err?: Error) => void, store: (byt
     done()
   })
   return true
+}
+
+/**
+ * Runs the `onBeforeValidation` entries in order, each handed the body as the one before it left it, and stores
+ * what an entry answers with as the body: a promise only when an entry answers with one. `undefined` and the
+ * context keep the body, and so does any answer over a form left unread for `multipartBody(ctx)`. None runs once
+ * the request is answered, or its first pass is over, and what one settles with after that pass is dropped.
+ *
+ * A throw or a rejection is left to the caller.
+ */
+export function runBeforeValidation(
+  ctx: Context,
+  entries: readonly ValueEntry<Context>[],
+  from = 0,
+): void | PromiseLike<void> {
+  for (let i = from; i < entries.length; i++) {
+    if (ctx.sent || ctx.expired) {
+      return
+    }
+
+    const result = entries[i](ctx, ctx.req.body())
+
+    if (isThenable(result)) {
+      return andThen(result, settled => {
+        replaceBody(ctx, settled)
+        return runBeforeValidation(ctx, entries, i + 1)
+      })
+    }
+
+    replaceBody(ctx, result)
+  }
+}
+
+// The context is what its chained methods return, never a body. A form left unread has no body to replace, and
+// a request whose first pass is over takes no late one.
+function replaceBody(ctx: Context, value: unknown): void {
+  if (value !== undefined && value !== ctx && !ctx.expired && ctx.req[kMultipartBody] === undefined) {
+    ctx.req.setSlot('body', value)
+  }
 }
 
 /**

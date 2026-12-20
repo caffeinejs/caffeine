@@ -373,7 +373,23 @@ function valueOrDefault(program: Program, node: Node): string {
     return 'const d = v'
   }
 
-  return `const c = ${defaultCopy(program, node.default)}\nconst d = v === undefined ? c : IsObject(v) && IsObject(c) ? Object.assign(c, v) : v`
+  return `const c = ${defaultCopy(program, node.default)}\nconst d = v === undefined ? c : IsObject(v) && IsObject(c) ? ${program.ext(assignOwn)}(c, v) : v`
+}
+
+// `Object.assign(target, source)`, except that an own `__proto__` key of `source` stays a key of `target`: assigned, it
+// would set `target`'s prototype.
+function assignOwn(target: Record<PropertyKey, unknown>, source: Record<PropertyKey, unknown>): object {
+  for (const key of Reflect.ownKeys(source)) {
+    if (!Object.prototype.propertyIsEnumerable.call(source, key)) {
+      continue
+    }
+    if (key === '__proto__') {
+      Object.defineProperty(target, key, { value: source[key], writable: true, enumerable: true, configurable: true })
+    } else {
+      target[key] = source[key]
+    }
+  }
+  return target
 }
 
 // The expression for a fresh copy of a `default`: a function's result, a clone of an object, or the value itself.

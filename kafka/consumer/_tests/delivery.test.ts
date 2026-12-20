@@ -154,6 +154,17 @@ class OnceC {
   }
 }
 
+// Names its topic twice.
+let twiceRuns = 0
+
+@KafkaHandler()
+class Twice {
+  @KafkaListener({ topics: ['dl-twice', 'dl-twice'] })
+  onTwice(): void {
+    twiceRuns++
+  }
+}
+
 // Runs every pending microtask chain; `setImmediate` is never faked in this file.
 function flush(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
@@ -203,7 +214,16 @@ describe('delivery', () => {
     expect(broker.consumes).toEqual([
       {
         groupId: 'dl',
-        topics: ['dl-plain', 'dl-fan', 'dl-fan-fail', 'dl-fan-ack', 'dl-rt', 'dl-rt-dl-retry-0', 'dl-fan-once'],
+        topics: [
+          'dl-plain',
+          'dl-fan',
+          'dl-fan-fail',
+          'dl-fan-ack',
+          'dl-rt',
+          'dl-rt-dl-retry-0',
+          'dl-fan-once',
+          'dl-twice',
+        ],
         fallbackMode: 'latest',
         autocommit: false,
       },
@@ -268,6 +288,18 @@ describe('delivery', () => {
     await app.close()
 
     expect(committedOffsets(broker, 'dl-fan')).toEqual([0n])
+  })
+
+  it('runs a listener that names a topic twice once for each record', async () => {
+    twiceRuns = 0
+    const broker = new FakeBroker()
+    const app = await boot(broker)
+
+    broker.produce({ topic: 'dl-twice', value: 1 })
+    await broker.committedOn('dl-twice', 1)
+    await app.close()
+
+    expect(twiceRuns).toBe(1)
   })
 
   it('leaves a record uncommitted when a later listener fails beyond recovery', async () => {

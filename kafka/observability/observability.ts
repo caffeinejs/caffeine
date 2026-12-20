@@ -107,18 +107,18 @@ export interface KafkaSendContext {
  * Where in the pipeline a failure happened.
  *
  * - `retry`: the listener threw and the record is tried again, in place or through a retry topic.
- * - `recover`: the listener threw or nacked its last attempt, or the attempt header was invalid, and the record goes to
- *   recovery.
+ * - `recover`: the listener threw or nacked its last attempt, or the record was refused before the listener ran: its
+ *   attempt header was invalid, its key or value could not be deserialized, or its value did not match the listener's
+ *   schema; the record goes to recovery.
  * - `forward`: the retry-topic publish rejected.
  * - `dead-letter`: the built-in dead-letter publish rejected.
- * - `recoverer`: a custom recoverer or `onDeserializationError` rejected.
- * - `deserialization`: the key or value could not be deserialized.
+ * - `recoverer`: a custom recoverer rejected.
  */
-export type KafkaFailureStage = 'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer' | 'deserialization'
+export type KafkaFailureStage = 'retry' | 'recover' | 'forward' | 'dead-letter' | 'recoverer'
 
 export interface KafkaFailure extends KafkaRecordEvent {
   readonly stage: KafkaFailureStage
-  /** The strategy's 1-based attempt; 0 for a failure before any attempt (invalid attempt header, deserialization). */
+  /** The strategy's 1-based attempt; 0 for a record refused before the listener ran. */
   readonly attempt: number
   readonly error: unknown
   /** True when `maxRecoveryFailures` was reached: the engine commits the record as recovered. */
