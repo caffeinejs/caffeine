@@ -79,7 +79,10 @@ export type KafkaAckMode = 'auto' | 'record' | 'manual'
  */
 export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
 
-/** Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. */
+/**
+ * Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. Blocking retry
+ * declares none: its dead-letter topic is never created.
+ */
 export interface TopicProvisioning {
   /** Create declared retry/DLT topics via the `Admin` client at startup. Default `true`. */
   autoCreate?: boolean
@@ -198,7 +201,8 @@ export interface KafkaConfig {
   topicProvisioning?: TopicProvisioning
   /**
    * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`). `true` enables the built-in dead-letter
-   * recoverer; its options are set with the builder's `deadLetter(...)`.
+   * recoverer; its options are set with the builder's `deadLetter(...)`. The topic must exist, as the builder's
+   * `deadLetter(...)` says.
    */
   deadLetter?: boolean
   /**
@@ -335,10 +339,10 @@ export interface ConsumerClient {
   }): Promise<ConsumerStream>
   close(force?: boolean): Promise<void>
   /**
-   * Subscribes to a normalized lifecycle event, or to `heartbeat`, a heartbeat the group accepted. Optional — fakes may
-   * omit it.
+   * Subscribes to a normalized lifecycle event, to `heartbeat`, a heartbeat the group accepted, or to `lost`, a group
+   * membership the client gave up on, whose payload is `{ groupId, error }`. Optional — fakes may omit it.
    */
-  on?(event: KafkaConsumerEvent | 'heartbeat', listener: (payload: KafkaConsumerEventPayload) => void): void
+  on?(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener: (payload: KafkaConsumerEventPayload) => void): void
   /** Reports the lag of the given topics every `interval`, as `lag` events, until the consumer closes. Optional — fakes may omit it. */
   startLagMonitoring?(topics: string[], interval: Duration): void
 }

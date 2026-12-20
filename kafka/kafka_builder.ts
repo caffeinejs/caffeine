@@ -268,7 +268,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
     return this
   }
 
-  /** Configures auto-creation of the retry/dead-letter topics (partitions/replicas, or opt-out). */
+  /**
+   * Configures auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares
+   * (partitions/replicas, or opt-out).
+   */
   topicProvisioning(options: TopicProvisioning): this {
     this.#topicProvisioning = options
     return this
@@ -277,6 +280,11 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Enables dead-letter recovery (default `${topic}-${groupId}.DLT`) once retries are exhausted, or when a record is
    * refused before the listener ran.
+   *
+   * The topic must exist. It is created at start only when the retry strategy declares it, as `retryTopics` does;
+   * blocking retry declares none, naming a topic with `topic` does not have it created, and the producer never has the
+   * broker create one. While the topic is missing the publish fails, and what follows is what {@link recoverer} says of
+   * a recoverer that rejects.
    */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options

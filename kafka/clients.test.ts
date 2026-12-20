@@ -1,7 +1,7 @@
 import { Console } from 'node:console'
 import { generateKeyPairSync } from 'node:crypto'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { once } from 'node:events'
+import { type EventEmitter, once } from 'node:events'
 import { PassThrough, type Readable } from 'node:stream'
 import { createSecureContext } from 'node:tls'
 import { inspect } from 'node:util'
@@ -129,6 +129,43 @@ describe('defaultKafkaClients consumer', () => {
     const detail = { groupId: 'clients-test', memberId: 'm1', generationId: 2 }
     ;(registered[0]![1] as (payload: unknown) => void)(detail)
     expect(seen).toStrictEqual([{ groupId: 'clients-test', detail }])
+    return client.close(true)
+  })
+
+  it('reports a lost group membership from the group-lost event and from the consumer error event', () => {
+    // The library's own consumer, as it announces every client it creates.
+    const created: Array<{ type: string; instance: unknown }> = []
+    const collect = (event: unknown): void => {
+      created.push(event as (typeof created)[number])
+    }
+    subscribe(instancesChannel.name, collect)
+    let client: ReturnType<typeof defaultKafkaClients.createConsumer>
+    try {
+      client = defaultKafkaClients.createConsumer(config, 'clients-test', 'default')
+    } finally {
+      unsubscribe(instancesChannel.name, collect)
+    }
+    const consumers = created.filter(event => event.type === 'consumer')
+    expect(consumers).toHaveLength(1)
+    const consumer = consumers[0]!.instance as EventEmitter
+    const seen: Array<{ groupId: string; error?: unknown }> = []
+    client.on?.('lost', payload => seen.push(payload))
+    const lost = new Error('join failed')
+    const raised = new Error('heartbeat rejoin failed')
+
+    consumer.emit('consumer:group:lost', {
+      groupId: 'clients-test',
+      memberId: null,
+      generationId: 3,
+      error: lost,
+      operation: 'joinGroup',
+    })
+    consumer.emit('error', raised)
+
+    expect(seen).toHaveLength(2)
+    expect(seen.map(payload => payload.groupId)).toEqual(['clients-test', 'clients-test'])
+    expect(seen[0]!.error).toBe(lost)
+    expect(seen[1]!.error).toBe(raised)
     return client.close(true)
   })
 

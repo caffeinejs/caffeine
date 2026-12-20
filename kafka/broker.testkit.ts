@@ -89,7 +89,7 @@ interface StreamHooks {
 
 interface LiveConsumer {
   readonly groupId: string
-  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat', (payload: { groupId: string }) => void]>
+  readonly listeners: Array<[KafkaConsumerEvent | 'heartbeat' | 'lost', (payload: { groupId: string }) => void]>
 }
 
 class FakeStream implements ConsumerStream {
@@ -391,6 +391,20 @@ export class FakeBroker {
       for (const [registered, listener] of consumer.listeners) {
         if (registered === 'lag') {
           listener({ groupId, detail: lag } as { groupId: string })
+        }
+      }
+    }
+  }
+
+  /** Fires `lost` with `{ groupId, error }` to the live consumers of `groupId` only: their group membership is gone. */
+  loseGroup(groupId: string, error: unknown): void {
+    for (const consumer of this.#liveConsumers) {
+      if (consumer.groupId !== groupId) {
+        continue
+      }
+      for (const [registered, listener] of consumer.listeners) {
+        if (registered === 'lost') {
+          listener({ groupId, error } as { groupId: string })
         }
       }
     }

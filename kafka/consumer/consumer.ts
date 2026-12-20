@@ -74,10 +74,10 @@ import { compileArgs, compileBatchArgs } from './pick_compiler.js'
 import { type DeclaredTopics, provisionTopics } from './provisioning.js'
 
 /**
- * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. `failed`: a consumer's loop failed and it is
- * reopening after a backoff. `disconnected`: a consumer lost a broker and showed no sign of working again within the
- * disconnect grace. `rebalancing`: a consumer's group is rebalancing. `failed` wins over `disconnected`, which wins
- * over `rebalancing`.
+ * Lifecycle state of a {@link KafkaListenerContainer}, for health checks. `failed`: a consumer's loop failed, or it
+ * lost its group membership, and it is reopening after a backoff. `disconnected`: a consumer lost a broker and showed
+ * no sign of working again within the disconnect grace. `rebalancing`: a consumer's group is rebalancing. `failed` wins
+ * over `disconnected`, which wins over `rebalancing`.
  */
 export type KafkaContainerStatus =
   | 'idle'
@@ -383,8 +383,8 @@ export class KafkaListenerContainer {
   /**
    * Subscribes to a consumer lifecycle event across every consumer this engine owns.
    *
-   * `error` is the container's own event: a consume loop failed. The payload is `{ groupId, error }`, and the consumer
-   * reopens after a backoff. A listener that throws is ignored.
+   * `error` is the container's own event: a consume loop failed, or a consumer lost its group membership. The payload
+   * is `{ groupId, error }`, and the consumer reopens after a backoff. A listener that throws is ignored.
    */
   on(event: ContainerEvent, listener: EventListener): this {
     let set = this.#listeners.get(event)
@@ -756,7 +756,8 @@ export class KafkaListenerContainer {
   }
 
   // Bridges a consumer's lifecycle events to this engine's listeners, and to its worker's state: only the events of the
-  // worker's current consumer, while its run goes on, change the state. `heartbeat` only changes it.
+  // worker's current consumer, while its run goes on, change the state. `heartbeat` only changes it. `lost` fails the
+  // worker's session.
   #forwardEvents(consumer: ConsumerClient, w: Worker): void {
     if (consumer.on === undefined) {
       return
@@ -774,6 +775,14 @@ export class KafkaListenerContainer {
     consumer.on('heartbeat', () => {
       if (current()) {
         this.#working(w)
+      }
+    })
+    // The library gave up on the consumer's group membership: it would go on reading partitions it no longer owns,
+    // and send no commit. Only the consumer of the worker's session fails it; a failed session is not failed twice.
+    consumer.on('lost', payload => {
+      const s = w.session
+      if (s?.consumer === consumer) {
+        this.#fail(w, s, payload.error)
       }
     })
   }
@@ -1096,7 +1105,8 @@ export class KafkaListenerContainer {
               plan.deadLetterTopics.set(dlt, topic)
             }
           }
-          // The built-in dead-letter topic is checked, not provisioned: one `deadLetter({ topic })` may serve many groups.
+          // The built-in dead-letter topic is checked here and provisioned only when the strategy declares it: under
+          // blocking retry it must exist.
           const recovererTopic = errorHandling.deadLetterTopic?.(topic)
           if (recovererTopic !== undefined) {
             checkTopicName(recovererTopic, groupId)

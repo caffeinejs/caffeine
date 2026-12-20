@@ -19,6 +19,8 @@ export type KafkaDeadLetterConfigurer<C = unknown> = (
  * Enables dead-letter recovery for this listener, overriding the instance default. With no options the failed
  * record is republished to `${topic}-${groupId}.DLT`.
  *
+ * The topic must exist, as the builder's `deadLetter(...)` says.
+ *
  * ```ts
  * @KafkaListener({ topic: 'orders' })
  * @KafkaDeadLetter()

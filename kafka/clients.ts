@@ -252,7 +252,14 @@ export const defaultKafkaClients: KafkaClients = {
       close(force?: boolean): Promise<void> {
         return consumer.close(force)
       },
-      on(event: KafkaConsumerEvent | 'heartbeat', listener): void {
+      on(event: KafkaConsumerEvent | 'heartbeat' | 'lost', listener): void {
+        if (event === 'lost') {
+          // The library reports a membership it gave up on as `consumer:group:lost`, and as `error` too when a
+          // heartbeat started the rejoin. An `error` nobody listens for is thrown.
+          consumer.on('consumer:group:lost', ({ error }) => listener({ groupId, error }))
+          consumer.on('error', error => listener({ groupId, error }))
+          return
+        }
         ;(consumer as unknown as Emitter).on(EVENT_MAP[event], payload => listener({ groupId, detail: payload }))
       },
       startLagMonitoring(topics: string[], interval: Duration): void {
