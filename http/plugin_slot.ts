@@ -4,22 +4,15 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
-import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import { HookAdder, kAddBodyParser, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
-import type { BodyMode } from './core/routing/spec.js'
-import type {
-  BodyOf,
-  BodyParserOp,
-  BodyParserArgs,
-  BodyParserSource,
-  BodyParserType,
-} from './core/server/body_parser.js'
+import type { BodyParserMethods, BodyParserOp } from './core/server/body_parser.js'
 import { configurationError } from './core/server/error.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | 'bodyParser' | 'removeBodyParser' | 'removeAllBodyParsers' | HookName
+type Operation = 'mount' | 'use' | keyof BodyParserMethods | HookName
 
 /** How many `context.server.use(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
@@ -213,32 +206,6 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
-  bodyParser<M extends BodyMode = 'buffer'>(
-    type: BodyParserType,
-    parser: BodyParserSource<BodyOf<M>>,
-    ...[options]: BodyParserArgs<M>
-  ): this {
-    return this.#parser('bodyParser', { kind: 'add', type, parser, body: options?.body ?? 'buffer' })
-  }
-
-  removeBodyParser(type: BodyParserType): this {
-    return this.#parser('removeBodyParser', { kind: 'remove', type })
-  }
-
-  removeAllBodyParsers(): this {
-    return this.#parser('removeAllBodyParsers', { kind: 'removeAll' })
-  }
-
-  #parser(operation: Operation, op: BodyParserOp): this {
-    // Set only while an entry of an open slot runs.
-    if (this.#running === undefined) {
-      throw slotClosed(operation)
-    }
-
-    this.#running.parser(op)
-    return this
-  }
-
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     // Set only while an entry of an open slot runs.
     if (this.#running === undefined) {
@@ -246,6 +213,16 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     }
 
     this.#running.hook(name, fn as HookFn<HookName>)
+  }
+
+  // Public so that an entry's own server hands its calls on.
+  override [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void {
+    // Set only while an entry of an open slot runs.
+    if (this.#running === undefined) {
+      throw slotClosed(name)
+    }
+
+    this.#running.parser(op)
   }
 }
 
@@ -312,31 +289,14 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
-  bodyParser<M extends BodyMode = 'buffer'>(
-    type: BodyParserType,
-    parser: BodyParserSource<BodyOf<M>>,
-    ...options: BodyParserArgs<M>
-  ): this {
-    assertOpen(this.#open, 'bodyParser')
-    this.#slot.bodyParser<M>(type, parser, ...options)
-    return this
-  }
-
-  removeBodyParser(type: BodyParserType): this {
-    assertOpen(this.#open, 'removeBodyParser')
-    this.#slot.removeBodyParser(type)
-    return this
-  }
-
-  removeAllBodyParsers(): this {
-    assertOpen(this.#open, 'removeAllBodyParsers')
-    this.#slot.removeAllBodyParsers()
-    return this
-  }
-
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     assertOpen(this.#open, name)
     this.#slot[name](fn as never)
+  }
+
+  protected override [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void {
+    assertOpen(this.#open, name)
+    this.#slot[kAddBodyParser](name, op)
   }
 }
 

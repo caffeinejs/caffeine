@@ -3,6 +3,15 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
+import type { BodyMode } from '../routing/spec.js'
+import type {
+  BodyOf,
+  BodyParserArgs,
+  BodyParserMethods,
+  BodyParserOp,
+  BodyParserSource,
+  BodyParserType,
+} from '../server/body_parser.js'
 import type { RouteDefinition } from './route_definition.js'
 
 /** What goes out as a body: text, bytes, a stream, or none. */
@@ -194,6 +203,7 @@ export interface ServerHookMethods<C = unknown> {
 }
 
 export const kAddHook = Symbol('@caffeinejs/http:addHook')
+export const kAddBodyParser = Symbol('@caffeinejs/http:addBodyParser')
 
 export abstract class RequestHookAdder<
   V = Record<never, never>,
@@ -250,7 +260,7 @@ export abstract class RequestHookAdder<
 
 export abstract class HookAdder<C = unknown>
   extends RequestHookAdder<Record<never, never>, C>
-  implements ServerHookMethods<C>
+  implements ServerHookMethods<C>, BodyParserMethods
 {
   onContext(fn: ServerHooks<C>['onContext']): this {
     this[kAddHook]('onContext', fn)
@@ -277,7 +287,47 @@ export abstract class HookAdder<C = unknown>
     return this
   }
 
+  /**
+   * Adds a parser for request bodies of `type` to this server: see {@link BodyParserMethods.bodyParser}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...[options]: BodyParserArgs<M>
+  ): this {
+    this[kAddBodyParser]('bodyParser', { kind: 'add', type, parser, body: options?.body ?? 'buffer' })
+    return this
+  }
+
+  /**
+   * Removes the parser this server has for each `type`: see {@link BodyParserMethods.removeBodyParser}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  removeBodyParser(type: BodyParserType): this {
+    this[kAddBodyParser]('removeBodyParser', { kind: 'remove', type })
+    return this
+  }
+
+  /**
+   * Removes every parser of this server: see {@link BodyParserMethods.removeAllBodyParsers}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  removeAllBodyParsers(): this {
+    this[kAddBodyParser]('removeAllBodyParsers', { kind: 'removeAll' })
+    return this
+  }
+
   protected abstract override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void
+
+  /** Adds `op`, the call the method `name` made. */
+  protected abstract [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void
 }
 
 /** The request points, in the order a request meets them. */

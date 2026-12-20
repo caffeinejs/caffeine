@@ -118,6 +118,21 @@ export type BodyParserOp =
   | { readonly kind: 'remove'; readonly type: BodyParserType }
   | { readonly kind: 'removeAll' }
 
+/** Makes the call `op` recorded on `server`. */
+export function applyBodyParserOp(server: BodyParserMethods, op: BodyParserOp): void {
+  switch (op.kind) {
+    case 'add':
+      server.bodyParser<BodyMode>(op.type, op.parser, { body: op.body })
+      break
+    case 'remove':
+      server.removeBodyParser(op.type)
+      break
+    case 'removeAll':
+      server.removeAllBodyParsers()
+      break
+  }
+}
+
 /** One parser as a request runs it. */
 export interface BodyParserEntry {
   readonly body: BodyMode
