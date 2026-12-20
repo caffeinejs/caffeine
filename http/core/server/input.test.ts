@@ -2,14 +2,16 @@ import { once } from 'node:events'
 import { connect } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
+import { newNoopLogger } from '@caffeinejs/application/logger'
 import { $t } from '@caffeinejs/application/schema'
 import { Byte } from '@caffeinejs/std/bytes'
-import { Second } from '@caffeinejs/std/duration'
+import { Millisecond, Second } from '@caffeinejs/std/duration'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { createWebApplication, type WebApplication } from '../../application.js'
+import type { IContext } from '../../context.js'
 import { adapter } from '../../platform/adapter.testkit.js'
 import { decompression } from '../compress/decompression.js'
 import { multipart } from '../multipart/multipart.js'
@@ -75,6 +77,20 @@ function streamed(served: FetchApp, path: string, stream: ReadableStream<Uint8Ar
   return served.fetch(
     new Request(`http://localhost${path}`, { method: 'POST', body: stream, headers, duplex: 'half' } as RequestInit),
   )
+}
+
+/** A logger that resolves `late` once the server logs a request that settled after its timeout: no `err` among the fields. */
+function lateLogger() {
+  const late = Promise.withResolvers<void>()
+  const logger = {
+    ...newNoopLogger(),
+    error: (fields: unknown) => {
+      if (typeof fields === 'object' && fields !== null && !('err' in fields)) {
+        late.resolve()
+      }
+    },
+  }
+  return { late, logger }
 }
 
 describe('reading the body', () => {
@@ -293,6 +309,149 @@ describe("@Body('buffer') and @Body('stream')", () => {
     const res = await post(served, '/raw', 'abc', { 'content-type': 'application/octet-stream' })
 
     expect(res.status).toBe(200)
+  })
+})
+
+describe('body parsers and how a route reads its body', () => {
+  const xml = { 'content-type': 'application/xml' }
+  const echo = () => new Router('/x').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+  async function serveWith(
+    router: AnyRouter,
+    configure: (a: FetchApp) => FetchApp,
+    settings: ServerSettings = {},
+  ): Promise<FetchApp> {
+    const served = (app = configure(createWebApplication().server(() => settings)).mount(router))
+    await served.bootstrap()
+    return served
+  }
+
+  it('hands a parser the whole body, held to the limit', async () => {
+    const parser = vi.fn((_ctx: IContext, _body: Uint8Array) => 'parsed')
+    const served = await serveWith(echo(), a => a.bodyParser('application/xml', parser), { bodyLimit: 4 * Byte })
+
+    const over = await post(served, '/x', '12345', xml)
+
+    expect(over.status).toBe(413)
+    expect(parser).toHaveBeenCalledTimes(0)
+
+    const within = await post(served, '/x', '1234', xml)
+
+    expect(within.status).toBe(200)
+    expect(parser).toHaveBeenCalledTimes(1)
+    const body = parser.mock.calls[0][1]
+    expect(body).toBeInstanceOf(Uint8Array)
+    expect(body.byteLength).toBe(4)
+  })
+
+  it("hands a { body: 'stream' } parser the body as a stream", async () => {
+    const router = new Router('/x').post('/').handler(async ctx => ({
+      stream: ctx.req.body() instanceof ReadableStream,
+      text: await new Response(ctx.req.body() as ReadableStream<Uint8Array>).text(),
+    }))
+    const served = await serveWith(router, a =>
+      a.bodyParser('application/xml', (_ctx, body) => body, { body: 'stream' }),
+    )
+
+    const res = await streamed(served, '/x', counted(3).stream, xml)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ stream: true, text: '\0\0\0' })
+  })
+
+  it("holds a stream parser's read to the limit", async () => {
+    const served = await serveWith(
+      echo(),
+      a => a.bodyParser('application/xml', async (_ctx, body) => new Response(body).text(), { body: 'stream' }),
+      { bodyLimit: 4 * Byte },
+    )
+
+    const res = await streamed(served, '/x', counted(8).stream, xml)
+
+    expect(res.status).toBe(413)
+  })
+
+  it('hands a parser the decoded bytes of a coded body', async () => {
+    const served = await serveWith(echo(), a =>
+      a.use(decompression()).bodyParser('application/xml', (_ctx, body) => new TextDecoder().decode(body)),
+    )
+
+    const res = await post(served, '/x', gzipSync('<a/>'), { ...xml, 'content-encoding': 'gzip' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ body: '<a/>' })
+  })
+
+  it('runs no parser on a route that reads its body raw', async () => {
+    const parser = vi.fn()
+    const router = new Router('/x')
+      .post('/')
+      .body('buffer')
+      .handler(ctx => Array.from(ctx.req.body() as Uint8Array))
+    const served = await serveWith(router, a => a.bodyParser('*', parser))
+
+    const res = await post(served, '/x', 'abc', xml)
+
+    expect(await res.json()).toEqual([97, 98, 99])
+    expect(parser).toHaveBeenCalledTimes(0)
+  })
+
+  it('leaves a form multipart() covers unread, whatever parser is added', async () => {
+    const parser = vi.fn()
+    const served = await serveWith(echo(), a => a.use(multipart()).bodyParser('*', parser))
+    const boundary = 'XyZ-boundary'
+
+    const res = await post(served, '/x', encode([field('a', '1')], boundary), {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    })
+
+    expect(await res.json()).toEqual({ body: null })
+    expect(parser).toHaveBeenCalledTimes(0)
+  })
+
+  it('hands "*" a body with no Content-Type and no declared length, unless it has no bytes', async () => {
+    const parser = vi.fn((_ctx: IContext, _body: Uint8Array) => 'any')
+    const served = await serveWith(echo(), a => a.bodyParser('*', parser))
+
+    const full = await streamed(served, '/x', counted(3).stream, {})
+
+    expect(parser).toHaveBeenCalledTimes(1)
+    expect(await full.json()).toEqual({ body: 'any' })
+
+    const empty = await streamed(served, '/x', counted(0).stream, {})
+
+    expect(parser).toHaveBeenCalledTimes(1)
+    expect(await empty.json()).toEqual({ body: null })
+  })
+
+  // The body's bytes come only once the parser has started: a body read before it is called never arrives.
+  it('hands a "*" stream parser a body with no Content-Type unread', async () => {
+    const opened = Promise.withResolvers<void>()
+    const parser = vi.fn(async (_ctx: IContext, body: ReadableStream<Uint8Array>) => {
+      opened.resolve()
+      return new Response(body).text()
+    })
+    const served = await serveWith(echo(), a => a.bodyParser('*', parser, { body: 'stream' }))
+    const held = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          await opened.promise
+          controller.enqueue(new TextEncoder().encode('abc'))
+          controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    )
+
+    const full = await streamed(served, '/x', held, {})
+
+    expect(parser).toHaveBeenCalledTimes(1)
+    expect(await full.json()).toEqual({ body: 'abc' })
+
+    const empty = await streamed(served, '/x', counted(0).stream, {})
+
+    expect(parser).toHaveBeenCalledTimes(2)
+    expect(await empty.json()).toEqual({ body: '' })
   })
 })
 
@@ -521,15 +680,124 @@ describe('validating the request', () => {
     expect(res.status).toBe(503)
     expect((await problem(res)).code).toBe('ERR_HTTP_SERVICE_UNAVAILABLE')
   })
+
+  it('answers 503 when a parser has not settled within the handler timeout, and runs no handler once it does', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const { late, logger } = lateLogger()
+    const handler = vi.fn(() => 'ok')
+    app = createWebApplication()
+      .server(() => ({ handlerTimeout: 50 * Millisecond }))
+      .logger(b => b.use(logger))
+      .bodyParser('application/xml', () => {
+        started.resolve()
+        return held.promise.then(() => 'late')
+      })
+      .mount(new Router('/x').post('/').handler(handler))
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = post(app, '/x', '<a/>', { 'content-type': 'application/xml' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(50)
+    const res = await pending
+    held.resolve()
+    await late.promise
+    vi.useRealTimers()
+
+    expect(res.status).toBe(503)
+    expect(handler).toHaveBeenCalledTimes(0)
+  })
+
+  // The request is expired but not yet answered, as in the validator test above: an onError hook holds it.
+  it('runs no parser on a body that arrives after the handler timeout', async () => {
+    const release = Promise.withResolvers<void>()
+    const erring = Promise.withResolvers<void>()
+    const errorHeld = Promise.withResolvers<void>()
+    const { late, logger } = lateLogger()
+    const parser = vi.fn(() => 'parsed')
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await release.promise
+        controller.enqueue(new TextEncoder().encode('<a/>'))
+        controller.close()
+      },
+    })
+    app = createWebApplication()
+      .server(() => ({ handlerTimeout: 50 * Millisecond }))
+      .logger(b => b.use(logger))
+      .bodyParser('application/xml', parser)
+      .onError(async () => {
+        erring.resolve()
+        await errorHeld.promise
+      })
+      .mount(new Router('/x').post('/').handler(() => 'ok'))
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = streamed(app, '/x', body, { 'content-type': 'application/xml' })
+    await vi.advanceTimersByTimeAsync(50)
+    await erring.promise
+    release.resolve()
+    await late.promise
+    errorHeld.resolve()
+    const res = await pending
+    vi.useRealTimers()
+
+    expect(res.status).toBe(503)
+    expect(parser).toHaveBeenCalledTimes(0)
+  })
+
+  it('keeps the body a parser settles with after the handler timeout off the request', async () => {
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const erring = Promise.withResolvers<void>()
+    const errorHeld = Promise.withResolvers<void>()
+    const { late, logger } = lateLogger()
+    const seen: unknown[] = []
+    app = createWebApplication()
+      .server(() => ({ handlerTimeout: 50 * Millisecond }))
+      .logger(b => b.use(logger))
+      .bodyParser('application/xml', () => {
+        started.resolve()
+        return held.promise.then(() => 'late')
+      })
+      .onError(async ctx => {
+        erring.resolve()
+        await errorHeld.promise
+        seen.push(ctx.req.body())
+      })
+      .mount(new Router('/x').post('/').handler(() => 'ok'))
+    await app.bootstrap()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    const pending = post(app, '/x', '<a/>', { 'content-type': 'application/xml' })
+    await started.promise
+    await vi.advanceTimersByTimeAsync(50)
+    await erring.promise
+    held.resolve()
+    await late.promise
+    errorHeld.resolve()
+    const res = await pending
+    vi.useRealTimers()
+
+    expect(res.status).toBe(503)
+    expect(seen).toEqual([undefined])
+  })
 })
 
 describe('a body that names no Content-Type', () => {
   /** A chunked POST to `/b` on a listening app, its head written by hand to a socket: `answered` resolves with the status code. */
-  async function openPost(router: AnyRouter, headers: string) {
-    listening = createWebApplication({ adapter: adapter() })
-      .use(decompression())
-      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
-      .mount(router)
+  async function openPost(
+    router: AnyRouter,
+    headers: string,
+    configure: (a: WebApplication<any, any, any, any>) => WebApplication<any, any, any, any> = a => a,
+  ) {
+    listening = configure(
+      createWebApplication({ adapter: adapter() })
+        .use(decompression())
+        .server(() => ({ listen: { host: '127.0.0.1', port: 0 } })),
+    ).mount(router)
     await listening.run()
 
     const socket = connect(Number(listening.address!.port), '127.0.0.1')
@@ -551,9 +819,13 @@ describe('a body that names no Content-Type', () => {
   }
 
   /** The status code and the body of the answer to a chunked POST whose chunks are `chunks`, written by hand to a socket. */
-  async function answerTo(chunks: string | Buffer, headers = ''): Promise<{ status: string; body: string }> {
+  async function answerTo(
+    chunks: string | Buffer,
+    headers = '',
+    configure: (a: WebApplication<any, any, any, any>) => WebApplication<any, any, any, any> = a => a,
+  ): Promise<{ status: string; body: string }> {
     const echo = new Router('/b').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
-    const post = await openPost(echo, headers)
+    const post = await openPost(echo, headers, configure)
     post.socket.write(chunks)
     await post.closed
     const [head, body = ''] = post.answer().split('\r\n\r\n')
@@ -571,6 +843,16 @@ describe('a body that names no Content-Type', () => {
     const answer = await answerTo('4\r\nabcd\r\n0\r\n\r\n')
 
     expect(answer.status).toBe('415')
+  })
+
+  it('hands a chunked body that names no Content-Type to "*", even one that ends at once', async () => {
+    const parser = vi.fn((_ctx: IContext, _body: Uint8Array) => 'any')
+
+    const answer = await answerTo('0\r\n\r\n', '', a => a.bodyParser('*', parser))
+
+    expect(answer.status).toBe('200')
+    expect(parser).toHaveBeenCalledTimes(1)
+    expect(parser.mock.calls[0][1].byteLength).toBe(0)
   })
 
   // A coded body carries bytes whatever it decodes to: the check measures what was sent, not what it decodes to.

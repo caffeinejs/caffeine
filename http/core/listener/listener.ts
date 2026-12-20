@@ -9,6 +9,14 @@ import { ErrConfiguration } from '../error/common.js'
 import { hookPlugin } from '../lifecycle/batch.js'
 import { HookAdder, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
 import type { AnyRouter } from '../routing/programmatic/programmatic.js'
+import type { BodyMode } from '../routing/spec.js'
+import type {
+  BodyOf,
+  BodyParserMethods,
+  BodyParserArgs,
+  BodyParserSource,
+  BodyParserType,
+} from '../server/body_parser.js'
 import type { ServerSettings } from '../server/settings.js'
 
 /**
@@ -31,7 +39,10 @@ import type { ServerSettings } from '../server/settings.js'
  * `on…` methods add to its own: nothing the application adds there reaches this server. They throw `ErrPipelineSealed`
  * once this server is built.
  */
-export class ListenerBuilder<C = unknown, S extends object = ServerSettings> extends HookAdder<C> {
+export class ListenerBuilder<C = unknown, S extends object = ServerSettings>
+  extends HookAdder<C>
+  implements BodyParserMethods
+{
   readonly #definition: ServerDefinition<C>
 
   constructor(definition: ServerDefinition<C>) {
@@ -84,6 +95,43 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
   use(plugin: HTTPPlugin<C> | NamedToken<HTTPPlugin<C>>): this {
     this.#definition.uses.add(plugin)
     return this
+  }
+
+  /**
+   * Adds a parser for request bodies of `type` to this server: see {@link BodyParserMethods.bodyParser}.
+   *
+   * @throws ErrPipelineSealed once this server is built.
+   */
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...options: BodyParserArgs<M>
+  ): this {
+    return this.use(({ server }) => {
+      server.bodyParser<M>(type, parser, ...options)
+    })
+  }
+
+  /**
+   * Removes the parser this server has for each `type`: see {@link BodyParserMethods.removeBodyParser}.
+   *
+   * @throws ErrPipelineSealed once this server is built.
+   */
+  removeBodyParser(type: BodyParserType): this {
+    return this.use(({ server }) => {
+      server.removeBodyParser(type)
+    })
+  }
+
+  /**
+   * Removes every parser of this server: see {@link BodyParserMethods.removeAllBodyParsers}.
+   *
+   * @throws ErrPipelineSealed once this server is built.
+   */
+  removeAllBodyParsers(): this {
+    return this.use(({ server }) => {
+      server.removeAllBodyParsers()
+    })
   }
 
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void {

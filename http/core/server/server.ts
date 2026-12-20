@@ -52,6 +52,7 @@ import {
   type SerializerLookup,
 } from './answer.js'
 import { BODY_METHODS } from './body.js'
+import { BodyParserTable, compileBodyParser } from './body_parser.js'
 import { Context, decodedPath, kAppendCookies, pathEnd, type ServerShared, type WorkKeeper } from './context.js'
 import { Drain, type Drainable } from './drain.js'
 import { answerError, configurationError, defaultProblem, sendProblem } from './error.js'
@@ -138,6 +139,8 @@ export class HTTPServer {
   readonly #storage: ContextStorage | undefined
   readonly #input: HTTPServerInput
   readonly #root: StoreHooks
+  /** The server's own parsers: what a route outside every scope reads its body with. */
+  readonly #parsers: BodyParserTable
   // How many entries at the head of `#root.onSend` are the server's own: a hook placed first runs after them.
   readonly #leading: number
   /** Each scope's level, by mount chain. */
@@ -191,6 +194,7 @@ export class HTTPServer {
     for (const batch of [...input.levels.root, ...input.levels.scoped]) {
       this.#batches.add(batch)
     }
+    this.#parsers = this.#parsersOf(BodyParserTable.builtIn(), input.levels.root)
     this.#notFound = {
       route: undefined,
       group: undefined,
@@ -527,18 +531,17 @@ export class HTTPServer {
     // The same object for every request on this route.
     const target: GuardTarget = { clazz: group.target as Ctor<unknown> | undefined, handler: route.name }
     const name = `${methods.join('|')} ${url}`
+    const scopes = group.scopes ?? []
+    const levels = scopes.map((_scope, at) => this.#level(scopes, at))
     const statics = {
       handle: route.dispatch(engineCompilers) as (req: Context, res: Context) => unknown,
       headers: [...route.header],
       contentType: route.contentType || undefined,
       status: typeof route.statusCode === 'number' && route.statusCode > 0 ? route.statusCode : undefined,
       timeout: route.timeout ?? settings.handlerTimeout,
-      input: compileRouteInput(route, name, settings),
+      input: compileRouteInput(route, name, settings, levels.at(-1)?.parsers ?? this.#parsers),
       serializerFor: compileSerializers(route, name, settings.schemaCompiler),
     }
-
-    const scopes = group.scopes ?? []
-    const levels = scopes.map((_scope, at) => this.#level(scopes, at))
 
     const batches = [this.#input.levels.root, ...levels.map(level => level.batches)]
 
@@ -580,17 +583,46 @@ export class HTTPServer {
       scopes,
       () => {
         const batches = this.#input.levels.of(scopes, at)
-        return { hooks: compileLevel(batches), batches }
+        const above = at === 0 ? this.#parsers : this.#level(scopes, at - 1).parsers
+        return { hooks: compileLevel(batches), batches, parsers: this.#parsersOf(above, batches) }
       },
       at,
     )
   }
+
+  // `parent` with these batches' parser calls applied over a copy, in the order written; `parent` itself when
+  // they made none.
+  #parsersOf(parent: BodyParserTable, batches: readonly HookBatch[]): BodyParserTable {
+    if (batches.every(batch => batch.parsers.length === 0)) {
+      return parent
+    }
+
+    const table = parent.copy()
+    for (const batch of batches) {
+      for (const op of batch.parsers) {
+        table.apply(
+          op,
+          source => compileBodyParser(this.#container, source),
+          pattern =>
+            this.#shared.logger.warn(
+              { pattern: String(pattern) },
+              'A body parser RegExp that neither starts with "^" nor holds ";?" can match a media type through a parameter',
+            ),
+        )
+      }
+    }
+    return table
+  }
 }
 
-/** One scope's level at one path: its compiled hooks, and the batches its `onRoute` and server hooks come from. */
+/**
+ * One scope's level at one path: its compiled hooks, the batches its `onRoute` and server hooks come from, and its
+ * parsers, laid over its parent's.
+ */
 interface ScopeLevel {
   readonly hooks: StoreHooks
   readonly batches: readonly HookBatch[]
+  readonly parsers: BodyParserTable
 }
 
 // A failure that escapes the pipeline. One past respond was logged there, and a forced close's is no failure of the

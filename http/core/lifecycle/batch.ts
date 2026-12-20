@@ -1,9 +1,10 @@
 import type { HTTPPlugin, HTTPSetupContext } from '../../plugin.js'
+import type { BodyParserOp } from '../server/body_parser.js'
 import { type HookFn, type HookName, type RequestHookName, type RequestHooks, type ServerHooks } from './lifecycle.js'
 
 /**
- * The hooks one entry of a place added in a row: a plugin, or one `app.onRequest(...)` or other `on…` call. Kept
- * where they were added among the place's entries, which is the order they run in.
+ * What one entry of a place added in a row: the hooks of a plugin, or of one `app.onRequest(...)` or other `on…` call,
+ * and its body parser calls. Kept where they were added among the place's entries, which is the order they run in.
  */
 export class HookBatch {
   /** The context the entry ran with: what its server hooks are handed. */
@@ -26,6 +27,9 @@ export class HookBatch {
   readonly onReady: ServerHooks['onReady'][] = []
   readonly onListen: ServerHooks['onListen'][] = []
   readonly onClose: ServerHooks['onClose'][] = []
+
+  /** The body parser calls the entry made, in the order written. */
+  readonly parsers: BodyParserOp[] = []
 
   constructor(kit: HTTPSetupContext) {
     this.kit = kit

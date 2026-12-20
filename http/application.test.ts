@@ -194,6 +194,21 @@ describe('WebApplication on… methods', () => {
     }
   })
 
+  it.each<[string, (a: WebApplication<any, any, any>) => unknown]>([
+    ['bodyParser', a => a.bodyParser('a/b', () => undefined)],
+    ['removeBodyParser', a => a.removeBodyParser('a/b')],
+    ['removeAllBodyParsers', a => a.removeAllBodyParsers()],
+  ])('refuses %s once bootstrap has started', async (_name, call) => {
+    const fetchApp = createWebApplication()
+    await fetchApp.bootstrap()
+
+    try {
+      expect(() => call(fetchApp)).toThrow(ErrApplicationStarted)
+    } finally {
+      await fetchApp.close()
+    }
+  })
+
   // Every request hook but `onBeforeValidation`, `onAfterHandler`, `onSend` and `onError` has one function type: a
   // method wired to another point would still compile. Each hook pushes its method's name, and they are added in
   // reverse, so a wrong point changes the trace. The second request ends aborted: its caller cancels the body.

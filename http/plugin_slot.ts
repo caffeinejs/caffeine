@@ -7,11 +7,19 @@ import { HookBatch } from './core/lifecycle/batch.js'
 import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
+import type { BodyMode } from './core/routing/spec.js'
+import type {
+  BodyOf,
+  BodyParserOp,
+  BodyParserArgs,
+  BodyParserSource,
+  BodyParserType,
+} from './core/server/body_parser.js'
 import { configurationError } from './core/server/error.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | HookName
+type Operation = 'mount' | 'use' | 'bodyParser' | 'removeBodyParser' | 'removeAllBodyParsers' | HookName
 
 /** How many `context.server.use(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
@@ -205,6 +213,32 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...[options]: BodyParserArgs<M>
+  ): this {
+    return this.#parser('bodyParser', { kind: 'add', type, parser, body: options?.body ?? 'buffer' })
+  }
+
+  removeBodyParser(type: BodyParserType): this {
+    return this.#parser('removeBodyParser', { kind: 'remove', type })
+  }
+
+  removeAllBodyParsers(): this {
+    return this.#parser('removeAllBodyParsers', { kind: 'removeAll' })
+  }
+
+  #parser(operation: Operation, op: BodyParserOp): this {
+    // Set only while an entry of an open slot runs.
+    if (this.#running === undefined) {
+      throw slotClosed(operation)
+    }
+
+    this.#running.parser(op)
+    return this
+  }
+
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     // Set only while an entry of an open slot runs.
     if (this.#running === undefined) {
@@ -278,6 +312,28 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     return this
   }
 
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...options: BodyParserArgs<M>
+  ): this {
+    assertOpen(this.#open, 'bodyParser')
+    this.#slot.bodyParser<M>(type, parser, ...options)
+    return this
+  }
+
+  removeBodyParser(type: BodyParserType): this {
+    assertOpen(this.#open, 'removeBodyParser')
+    this.#slot.removeBodyParser(type)
+    return this
+  }
+
+  removeAllBodyParsers(): this {
+    assertOpen(this.#open, 'removeAllBodyParsers')
+    this.#slot.removeAllBodyParsers()
+    return this
+  }
+
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, any>): void {
     assertOpen(this.#open, name)
     this.#slot[name](fn as never)
@@ -310,17 +366,26 @@ class EntryRun {
 
   /** Adds to the current batch, starting one when there is none. */
   hook<K extends HookName>(name: K, fn: HookFn<K>): void {
-    if (this.#batch === undefined) {
-      this.#batch = new HookBatch(this.#context)
-      this.segments.push(this.#batch)
-    }
+    this.#current().add(name, fn)
+  }
 
-    this.#batch.add(name, fn)
+  /** Adds a body parser call to the current batch, starting one when there is none. */
+  parser(op: BodyParserOp): void {
+    this.#current().parsers.push(op)
   }
 
   /** Records a nested `use` and ends the current batch, so a later hook starts a new one after it. */
   use(target: PluginTarget): void {
     this.segments.push(target)
     this.#batch = undefined
+  }
+
+  // The current batch, started and placed among the segments when there is none.
+  #current(): HookBatch {
+    if (this.#batch === undefined) {
+      this.#batch = new HookBatch(this.#context)
+      this.segments.push(this.#batch)
+    }
+    return this.#batch
   }
 }
