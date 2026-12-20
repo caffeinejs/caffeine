@@ -147,6 +147,39 @@ describe('deadLetterRecoverer', () => {
     expect(headers['x-original-offset']?.toString()).toBe('7')
   })
 
+  it('stamps the timestamp of a source-topic record, over one its producer stamped', async () => {
+    const broker = new FakeBroker()
+    const template = templateOn(broker)
+    const recover = deadLetterRecoverer(template)
+    const record: KafkaMessage = {
+      ...withoutBytes(),
+      timestamp: 1_700_000_000_000n,
+      headers: new Map([['x-original-timestamp', Buffer.from('1')]]),
+    }
+
+    await recover(record, new ErrBad('boom'), { attempt: 1, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+
+    const headers = broker.sent[0]!.headers as Record<string, unknown>
+    expect(headers['x-original-timestamp']?.toString()).toBe('1700000000000')
+  })
+
+  it('keeps the original timestamp a retry-topic record carries, not the time it was forwarded', async () => {
+    const broker = new FakeBroker()
+    const template = templateOn(broker)
+    const recover = deadLetterRecoverer(template)
+    const record: KafkaMessage = {
+      ...withoutBytes(),
+      topic: 'orders-g-retry-0',
+      timestamp: 1_700_000_005_000n,
+      headers: new Map([['x-original-timestamp', Buffer.from('1700000000000')]]),
+    }
+
+    await recover(record, new ErrBad('boom'), { attempt: 2, sourceTopic: 'orders', groupId: 'g', instance: 'default' })
+
+    const headers = broker.sent[0]!.headers as Record<string, unknown>
+    expect(headers['x-original-timestamp']?.toString()).toBe('1700000000000')
+  })
+
   it('sends the raw key and value bytes of a record that carries them', async () => {
     const broker = new FakeBroker()
     const template = templateOn(broker)

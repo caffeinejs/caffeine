@@ -2037,8 +2037,8 @@ export class KafkaListenerContainer {
         reportUnreported()
         const headers = new Map<string, KafkaHeaderValue | undefined>(message.headers)
         headers.set(RetryHeaders.ORIGINAL_TOPIC, sourceTopic)
-        // The first forward records where the record was consumed, over whatever its producer stamped; a forward from a
-        // retry topic keeps what the first one recorded.
+        // The first forward records where the record was consumed and its timestamp, over whatever its producer
+        // stamped; a forward from a retry topic keeps what the first one recorded.
         const fromSource = message.topic === sourceTopic
         if (
           fromSource ||
@@ -2046,6 +2046,7 @@ export class KafkaListenerContainer {
         ) {
           headers.set('x-original-partition', String(message.partition))
           headers.set('x-original-offset', String(message.offset))
+          headers.set('x-original-timestamp', String(message.timestamp))
         }
         for (const [name, value] of Object.entries(extra ?? {})) {
           headers.set(name, value)

@@ -95,6 +95,10 @@ export class KafkaContext<Value = unknown> {
     return this.#message.headers
   }
 
+  /**
+   * The timestamp of the record as read. On a retry topic that is when the record was forwarded: the forward keeps the
+   * timestamp of the record first consumed in the `x-original-timestamp` header, in epoch milliseconds.
+   */
   get timestamp(): bigint {
     return this.#message.timestamp
   }

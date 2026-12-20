@@ -217,7 +217,7 @@ class FakeStream implements ConsumerStream {
       topic: out.topic,
       partition,
       offset,
-      timestamp: 0n,
+      timestamp: out.timestamp ?? 0n,
       headers,
       headerEntries: Array.from(headers.entries()),
       leaderEpoch: 0,
