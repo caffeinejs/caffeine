@@ -19,6 +19,7 @@ export default defineConfig({
     name: 'bullmq',
     pool: 'threads',
     include: ['**/*.test.ts'],
+    exclude: ['node_modules/**', 'dist/**', '_tests/memory/**'],
     environment: 'node',
     passWithNoTests: true,
     testTimeout: 30000,

@@ -1,7 +1,18 @@
 import { createApplication } from '@caffeinejs/application'
-import { Injectable, Lifetime, type OnBootstrap, type OnDestroy, Profile, Scopes } from '@caffeinejs/di'
+import {
+  $i,
+  ErrOutOfScope,
+  Injectable,
+  Keys,
+  Lifetime,
+  type OnBootstrap,
+  type OnDestroy,
+  Profile,
+  type Provider,
+  Scopes,
+} from '@caffeinejs/di'
 import type { Job } from 'bullmq'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { deferred, fakeBullMQ } from '../bullmq.testkit.js'
 import { job, queue, type TypedQueue } from '../contract.js'
@@ -15,6 +26,7 @@ import {
 } from '../decorators/index.js'
 import { ErrBullMQConfiguration } from '../errors.js'
 import { BullMQ, type BullMQConfigurer } from '../feature.js'
+import { $job, JobScope } from '../job_scope.js'
 import { $queue, $worker } from '../tokens.js'
 
 // An application holds every class the file decorates: each test names its own by profile.
@@ -201,7 +213,308 @@ class LateProcessor {
   }
 }
 
-void [PlainProcessor, Audit, ReadyProcessor, RequestProcessor]
+// The job scope: one instance per job of what is bound in it.
+
+const Scoped = queue('scoped', { work: job() })
+
+@Injectable()
+@Lifetime(JobScope)
+@Profile('scoped')
+class ScopedUnit implements OnDestroy {
+  static readonly trace: string[] = []
+  static #count = 0
+
+  readonly id = ++ScopedUnit.#count
+
+  onDestroy(): void {
+    ScopedUnit.trace.push(`destroy ${this.id}`)
+  }
+}
+
+@Injectable([ScopedUnit, $job()])
+@Lifetime(JobScope)
+@Profile('scoped')
+class ScopedAudit {
+  constructor(
+    readonly unit: ScopedUnit,
+    readonly job: Job,
+  ) {}
+}
+
+@QueueProcessor(Scoped, [ScopedUnit, ScopedAudit])
+@Lifetime(JobScope)
+@Profile('scoped')
+class ScopedProcessor {
+  constructor(
+    private readonly unit: ScopedUnit,
+    private readonly audit: ScopedAudit,
+  ) {}
+
+  @JobHandler(Scoped.jobs.work)
+  work(): void {
+    ScopedUnit.trace.push(`work ${this.unit.id} ${this.audit.unit.id} ${this.audit.job.id}`)
+  }
+}
+
+const First = queue('first', { work: job() })
+const Second = queue('second', { work: job() })
+const seen: string[] = []
+
+@QueueProcessor(First, [$job()])
+@Lifetime(JobScope)
+@Profile('two')
+class FirstProcessor {
+  constructor(private readonly job: Job) {}
+
+  @JobHandler(First.jobs.work)
+  work(): void {
+    seen.push(`first ${this.job.id}`)
+  }
+}
+
+@QueueProcessor(Second, [$job()])
+@Lifetime(JobScope)
+@Profile('two')
+class SecondProcessor {
+  constructor(private readonly job: Job) {}
+
+  @JobHandler(Second.jobs.work)
+  work(): void {
+    seen.push(`second ${this.job.id}`)
+  }
+}
+
+@QueueProcessor(Plain)
+@Lifetime(JobScope)
+@Profile('scoped-events')
+class ScopedEventsProcessor {
+  @JobHandler(Plain.jobs.work)
+  work(): void {}
+
+  @OnWorkerEvent('completed')
+  onCompleted(): void {}
+}
+
+// Jobs delivered at once, to a singleton processor that takes what is per job through providers.
+
+interface ApartResult {
+  job: string | undefined
+  same: boolean
+  unit: number
+  live: boolean
+}
+
+const Apart = queue('apart', { work: job<unknown, ApartResult>() })
+
+@Injectable()
+@Lifetime(JobScope)
+@Profile('apart')
+class ApartUnit implements OnDestroy {
+  static readonly ended: number[] = []
+  static #count = 0
+
+  readonly id = ++ApartUnit.#count
+  destroyed = false
+
+  onDestroy(): void {
+    this.destroyed = true
+    ApartUnit.ended.push(this.id)
+  }
+}
+
+@Injectable([$i.provide(ApartUnit), $i.provide($job())])
+@Profile('apart')
+class ApartLedger {
+  constructor(
+    private readonly units: Provider<ApartUnit>,
+    private readonly jobs: Provider<Job>,
+  ) {}
+
+  unit(): ApartUnit {
+    return this.units.get()
+  }
+
+  job(): Job {
+    return this.jobs.get()
+  }
+}
+
+@QueueProcessor(Apart, [ApartLedger])
+@Profile('apart')
+class ApartProcessor {
+  static readonly gates: Record<string, { entered: PromiseWithResolvers<void>; held: PromiseWithResolvers<void> }> = {}
+
+  constructor(private readonly ledger: ApartLedger) {}
+
+  @JobHandler(Apart.jobs.work)
+  async work(job: Job): Promise<ApartResult> {
+    const gate = ApartProcessor.gates[job.id!]!
+    const before = this.ledger.unit()
+    gate.entered.resolve()
+    await gate.held.promise
+
+    return {
+      job: this.ledger.job().id,
+      same: this.ledger.unit() === before,
+      unit: before.id,
+      live: !before.destroyed,
+    }
+  }
+}
+
+// An attempt of a job is a job of its own to the scope.
+
+const Retried = queue('retried', { work: job() })
+
+@Injectable()
+@Lifetime(JobScope)
+@Profile('retry')
+class RetryUnit implements OnDestroy {
+  static readonly trace: string[] = []
+  static #count = 0
+
+  readonly id = ++RetryUnit.#count
+
+  onDestroy(): void {
+    RetryUnit.trace.push(`destroy ${this.id}`)
+  }
+}
+
+@QueueProcessor(Retried, [RetryUnit])
+@Lifetime(JobScope)
+@Profile('retry')
+class RetryProcessor {
+  static readonly error = new Error('first attempt')
+  static #calls = 0
+
+  constructor(private readonly unit: RetryUnit) {}
+
+  @JobHandler(Retried.jobs.work)
+  async work(): Promise<void> {
+    RetryUnit.trace.push(`work ${this.unit.id}`)
+
+    if (++RetryProcessor.#calls === 1) {
+      throw RetryProcessor.error
+    }
+  }
+}
+
+class ErrBoom extends Error {}
+
+const Failing = queue('failing', { work: job() })
+
+@Injectable()
+@Lifetime(JobScope)
+@Profile('scoped-error')
+class FailingUnit implements OnDestroy {
+  static readonly trace: string[] = []
+  static #count = 0
+
+  readonly id = ++FailingUnit.#count
+
+  onDestroy(): void {
+    FailingUnit.trace.push(`destroy ${this.id}`)
+  }
+}
+
+@QueueProcessor(Failing, [FailingUnit])
+@Lifetime(JobScope)
+@Profile('scoped-error')
+class FailingProcessor {
+  constructor(private readonly unit: FailingUnit) {}
+
+  @JobHandler(Failing.jobs.work)
+  async work(): Promise<void> {
+    FailingUnit.trace.push(`work ${this.unit.id}`)
+    throw new ErrBoom()
+  }
+
+  @OnJobError(ErrBoom)
+  onBoom(): void {
+    FailingUnit.trace.push(`error ${this.unit.id}`)
+  }
+}
+
+// A job's frame starts from the root: a request scope open around the delivery is not in it.
+
+const Probed = queue('probed', { work: job<unknown, unknown>() })
+
+@Injectable()
+@Lifetime(Scopes.REQUEST)
+@Profile('no-request')
+class RequestInfo {}
+
+@QueueProcessor(Probed, [$i.provide(RequestInfo)])
+@Profile('no-request')
+class ProbeProcessor {
+  constructor(private readonly info: Provider<RequestInfo>) {}
+
+  @JobHandler(Probed.jobs.work)
+  async work(): Promise<unknown> {
+    try {
+      this.info.get()
+
+      return 'seen'
+    } catch (err) {
+      return err
+    }
+  }
+}
+
+// The close-order test for the job scope: a job's cleanup held past the start of the close.
+
+const Leased = queue('leased', { work: job() })
+const closed: string[] = []
+
+@Injectable()
+@Profile('scoped-late')
+class LeasePool implements OnDestroy {
+  onDestroy(): void {
+    closed.push('pool')
+  }
+}
+
+@Injectable([LeasePool])
+@Lifetime(JobScope)
+@Profile('scoped-late')
+class Lease implements OnDestroy {
+  static readonly destroying = deferred()
+  static readonly released = deferred()
+
+  constructor(readonly pool: LeasePool) {}
+
+  async onDestroy(): Promise<void> {
+    Lease.destroying.resolve()
+    await Lease.released.promise
+    closed.push('lease')
+  }
+}
+
+@QueueProcessor(Leased, [Lease])
+@Lifetime(JobScope)
+@Profile('scoped-late')
+class LeasedProcessor {
+  constructor(readonly lease: Lease) {}
+
+  @JobHandler(Leased.jobs.work)
+  work(): void {}
+}
+
+void [
+  PlainProcessor,
+  Audit,
+  ReadyProcessor,
+  RequestProcessor,
+  ScopedProcessor,
+  FirstProcessor,
+  SecondProcessor,
+  ScopedEventsProcessor,
+  ApartProcessor,
+  RetryProcessor,
+  FailingProcessor,
+  ProbeProcessor,
+  LeasedProcessor,
+]
 
 describe('start', () => {
   it('takes in no work until the application runs', async () => {
@@ -247,6 +560,12 @@ describe('start', () => {
 
   it('fails for a request-scoped processor, which no job could create', async () => {
     const { app } = application('request', b => b.queue(Plain))
+
+    await expect(app.run()).rejects.toBeInstanceOf(ErrBullMQConfiguration)
+  })
+
+  it('fails for a job-scoped processor that listens to worker events', async () => {
+    const { app } = application('scoped-events', b => b.queue(Plain))
 
     await expect(app.run()).rejects.toBeInstanceOf(ErrBullMQConfiguration)
   })
@@ -299,6 +618,90 @@ describe('jobs', () => {
 
     expect(audit.completed).toEqual(['7'])
   })
+
+  it('share one job-scoped instance with everything the job resolves, destroyed once the job has ended', async () => {
+    const { app, workers } = application('scoped', b => b.queue(Scoped))
+    await app.run()
+
+    await workers[0]!.deliver({ id: 'a', name: 'work' })
+    await workers[0]!.deliver({ id: 'b', name: 'work' })
+    await app.close()
+
+    expect(ScopedUnit.trace).toEqual(['work 1 1 a', 'destroy 1', 'work 2 2 b', 'destroy 2'])
+  })
+
+  it('run in the job scope under every BullMQ instance of the application', async () => {
+    const a = fakeBullMQ()
+    const b = fakeBullMQ()
+    const app = createApplication({ profiles: ['two'] })
+      .install(BullMQ(x => x.backend(a.classes).connection({ host: 'redis' }).queue(First)))
+      .install(BullMQ('second', x => x.backend(b.classes).connection({ host: 'redis' }).queue(Second)))
+    await app.run()
+
+    await a.workers[0]!.deliver({ id: '1', name: 'work' })
+    await b.workers[0]!.deliver({ id: '2', name: 'work' })
+    await app.close()
+
+    expect(seen).toEqual(['first 1', 'second 2'])
+  })
+
+  it('delivered at once stay apart, under a singleton processor that takes them through providers', async () => {
+    const { app, workers } = application('apart', b => b.queue(Apart))
+    await app.run()
+    const gates = {
+      a: { entered: deferred(), held: deferred() },
+      b: { entered: deferred(), held: deferred() },
+    }
+    Object.assign(ApartProcessor.gates, gates)
+
+    const a = workers[0]!.deliver({ id: 'a', name: 'work' })
+    const b = workers[0]!.deliver({ id: 'b', name: 'work' })
+    await Promise.all([gates.a.entered.promise, gates.b.entered.promise])
+
+    gates.b.held.resolve()
+    const outB = await b
+    gates.a.held.resolve()
+    const outA = await a
+    await app.close()
+
+    expect(outB).toEqual({ job: 'b', same: true, unit: 2, live: true })
+    expect(outA).toEqual({ job: 'a', same: true, unit: 1, live: true })
+    expect(ApartUnit.ended).toEqual([2, 1])
+  })
+
+  it('get a scope of their own for each attempt', async () => {
+    const { app, workers } = application('retry', b => b.queue(Retried))
+    await app.run()
+    // BullMQ builds a new job for a retry; one object for both attempts is the stronger case.
+    const retried = { id: '1', name: 'work' }
+
+    await expect(workers[0]!.deliver(retried)).rejects.toBe(RetryProcessor.error)
+    await expect(workers[0]!.deliver(retried)).resolves.toBe(undefined)
+    await app.close()
+
+    expect(RetryUnit.trace).toEqual(['work 1', 'destroy 1', 'work 2', 'destroy 2'])
+  })
+
+  it('run their error method on the instances the handler used, destroyed after it', async () => {
+    const { app, workers } = application('scoped-error', b => b.queue(Failing))
+    await app.run()
+
+    await Promise.allSettled([workers[0]!.deliver({ id: '1', name: 'work' })])
+    await app.close()
+
+    expect(FailingUnit.trace).toEqual(['work 1', 'error 1', 'destroy 1'])
+  })
+
+  it('do not see a request scope they were delivered under', async () => {
+    const { app, workers } = application('no-request', b => b.queue(Probed))
+    await app.run()
+    const requests = app.container.get(Keys.kRequestScopeManager)
+
+    const result = await requests.run(() => workers[0]!.deliver({ id: '1', name: 'work' }))
+    await app.close()
+
+    expect(result).toBeInstanceOf(ErrOutOfScope)
+  })
 })
 
 describe('close', () => {
@@ -314,5 +717,21 @@ describe('close', () => {
 
     expect(LateProcessor.atTheEnd).toEqual({ client: true, queue: true })
     expect(queues[0]!.closed).toBe(true)
+  })
+
+  it("waits for a job's cleanup before it destroys the singletons the job used", async () => {
+    const { app, workers } = application('scoped-late', b => b.queue(Leased))
+    await app.run()
+    const running = workers[0]!.deliver({ id: '1', name: 'work' })
+    await Lease.destroying.promise
+
+    const closing = app.close()
+    await vi.waitFor(() => expect(workers[0]!.closes).toBe(1))
+    expect(closed).toEqual([])
+
+    Lease.released.resolve()
+    await Promise.all([running, closing])
+
+    expect(closed).toEqual(['lease', 'pool'])
   })
 })

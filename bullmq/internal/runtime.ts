@@ -12,9 +12,10 @@ import type {
   Worker,
 } from 'bullmq'
 
-import type { BullMQClasses } from '../config.js'
+import type { BullMQClasses, JobWrapper } from '../config.js'
 import type { QueueRef } from '../contract.js'
 import { ErrBullMQConfiguration } from '../errors.js'
+import type { BullMQJobScope } from '../job_scope.js'
 import { settledWithin, subscribe, type Subscription } from './events.js'
 import type { InstancePlan, InstanceSettings, QueueEventsPlan } from './plan.js'
 import { WorkerHost } from './worker_host.js'
@@ -31,15 +32,17 @@ export class BullMQRuntime {
   readonly #settings: InstanceSettings
   readonly #plan: InstancePlan
   readonly #log: Logger
+  readonly #scoped: JobWrapper
   readonly #hosts = new Map<QueueRef, WorkerHost>()
   readonly #listeners: Listener[] = []
   readonly #queues: Queue[] = []
   readonly #flowProducers: FlowProducer[] = []
 
-  constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger) {
+  constructor(settings: InstanceSettings, plan: InstancePlan, log: Logger, scope: Pick<BullMQJobScope, 'run'>) {
     this.#settings = settings
     this.#plan = plan
     this.#log = log
+    this.#scoped = next => (job, token, signal) => scope.run(job, log, () => next(job, token, signal))
   }
 
   registers(queue: QueueRef): boolean {
@@ -163,7 +166,8 @@ export class BullMQRuntime {
       host = new WorkerHost({
         plan,
         create: processor => new classes.Worker(queue.name, processor, this.#plan.workerOptions(queue)) as Worker,
-        around,
+        // Outermost, so the wrappers the builder was given run inside the job's scope.
+        around: [this.#scoped, ...around],
         notRetryable,
         drainTimeout,
         log: this.#log,

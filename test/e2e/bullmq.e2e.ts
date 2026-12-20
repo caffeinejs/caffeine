@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { type Application, createApplication } from '@caffeinejs/application'
 import {
   $flowProducer,
+  $job,
   $queue,
   $queueEvents,
   $worker,
@@ -13,6 +14,7 @@ import {
   flow,
   job,
   JobHandler,
+  JobScoped,
   OnJobError,
   OnQueueEvent,
   queue,
@@ -20,7 +22,17 @@ import {
   QueueProcessor,
 } from '@caffeinejs/bullmq'
 import { otel } from '@caffeinejs/bullmq/otel'
-import { Profile, token } from '@caffeinejs/di'
+import {
+  $i,
+  ErrOutOfScope,
+  Injectable,
+  Lifetime,
+  type OnDestroy,
+  Profile,
+  type Provider,
+  Scopes,
+  token,
+} from '@caffeinejs/di'
 import { createWebApplication, Router } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
@@ -37,6 +49,7 @@ import {
   withBackend,
 } from 'bullmq'
 import { Redis } from 'ioredis'
+import type { Pool, PoolClient } from 'pg'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import * as postgres from './internal/postgres/index.js'
@@ -83,6 +96,14 @@ function plainQueue(name: string): Queue {
   onTestFinished(() => plain.close())
 
   return plain
+}
+
+/** Waits until a queue holds exactly these counts: every test has a queue of its own, so they are exact. */
+async function settled(counted: Queue, counts: { completed: number; failed: number }): Promise<void> {
+  await vi.waitFor(async () => expect(await counted.getJobCounts('completed', 'failed')).toEqual(counts), {
+    timeout: 25_000,
+    interval: 100,
+  })
 }
 
 class ErrThrottled extends Error {}
@@ -135,7 +156,280 @@ class ReplayedEvents {
     ReplayedEvents.completed.push(jobId)
   }
 }
-void [ThrottledProcessor, HeardEvents, ReplayedEvents]
+interface ChargeResult {
+  job: string | undefined
+  tenant: string
+  ledger: boolean
+  audited: boolean
+  live: boolean
+}
+
+const Tenants = queue('tenants', { charge: job<{ tenant: string }, ChargeResult>() })
+
+@Injectable([$job()])
+@JobScoped()
+@Profile('bullmq-scope-tenants')
+class Tenant implements OnDestroy {
+  static created = 0
+  static destroyed = 0
+
+  destroyed = false
+
+  constructor(private readonly job: Job<{ tenant: string }>) {
+    Tenant.created++
+  }
+
+  // Read when asked, not in the constructor, which runs before the job's data is checked.
+  get name(): string {
+    return this.job.data.tenant
+  }
+
+  onDestroy(): void {
+    Tenant.destroyed++
+    this.destroyed = true
+  }
+}
+
+@Injectable([Tenant])
+@JobScoped()
+@Profile('bullmq-scope-tenants')
+class TenantLedger {
+  constructor(readonly tenant: Tenant) {}
+}
+
+@Injectable([$i.provide(Tenant)])
+@Profile('bullmq-scope-tenants')
+class TenantAudit {
+  constructor(private readonly tenant: Provider<Tenant>) {}
+
+  current(): Tenant {
+    return this.tenant.get()
+  }
+}
+
+@QueueProcessor(Tenants, [Tenant, TenantLedger, TenantAudit, $job()], { worker: { concurrency: 16 } })
+@JobScoped()
+@Profile('bullmq-scope-tenants')
+class TenantProcessor {
+  static entered = 0
+  static wave = Promise.withResolvers<void>()
+
+  constructor(
+    private readonly tenant: Tenant,
+    private readonly ledger: TenantLedger,
+    private readonly audit: TenantAudit,
+    private readonly job: Job,
+  ) {}
+
+  @JobHandler(Tenants.jobs.charge)
+  async charge(job: Job): Promise<ChargeResult> {
+    TenantProcessor.entered++
+    if (TenantProcessor.entered === 16) {
+      TenantProcessor.wave.resolve()
+    }
+    // The first sixteen jobs are all inside before any goes on: with no overlap the test times out.
+    await TenantProcessor.wave.promise
+
+    await job.updateProgress(1)
+    const audited = this.audit.current()
+    await job.updateProgress(2)
+
+    return {
+      job: this.job.id,
+      tenant: this.tenant.name,
+      ledger: this.ledger.tenant === this.tenant,
+      audited: audited === this.tenant,
+      live: !this.tenant.destroyed,
+    }
+  }
+}
+
+const Attempts = queue('attempts', { call: job<unknown, number>() })
+
+@Injectable()
+@JobScoped()
+@Profile('bullmq-scope-attempts')
+class Attempt implements OnDestroy {
+  static created = 0
+  static readonly ended: number[] = []
+
+  readonly id = ++Attempt.created
+
+  onDestroy(): void {
+    Attempt.ended.push(this.id)
+  }
+}
+
+@QueueProcessor(Attempts, [Attempt])
+@JobScoped()
+@Profile('bullmq-scope-attempts')
+class AttemptProcessor {
+  constructor(private readonly attempt: Attempt) {}
+
+  @JobHandler(Attempts.jobs.call)
+  call(job: Job): number {
+    if (job.attemptsMade < 2) {
+      throw new Error('try again')
+    }
+
+    return this.attempt.id
+  }
+}
+
+const Holds = queue('holds', { hold: job<unknown, string>() })
+
+@Injectable()
+@JobScoped()
+@Profile('bullmq-scope-holds')
+class Hold implements OnDestroy {
+  static created = 0
+  static readonly ended: number[] = []
+
+  readonly id = ++Hold.created
+
+  onDestroy(): void {
+    Hold.ended.push(this.id)
+  }
+}
+
+@QueueProcessor(Holds, [Hold])
+@JobScoped()
+@Profile('bullmq-scope-holds')
+class HoldProcessor {
+  static started = Promise.withResolvers<void>()
+  static finish = false
+
+  constructor(readonly hold: Hold) {}
+
+  @JobHandler(Holds.jobs.hold)
+  wait(_job: Job, _token?: string, signal?: AbortSignal): string | Promise<string> {
+    if (HoldProcessor.finish) {
+      return 'done'
+    }
+
+    HoldProcessor.started.resolve()
+
+    return new Promise((_resolve, reject) => {
+      signal!.addEventListener('abort', () => reject(new Error('aborted')))
+    })
+  }
+}
+
+const Isolated = queue('isolated', { probe: job<unknown, { requestInJob: boolean; job: string | undefined }>() })
+
+@Injectable()
+@Lifetime(Scopes.REQUEST)
+@Profile('bullmq-scope-http')
+class Caller {}
+
+const Transfers = queue('transfers', { move: job<{ fail: boolean }, string>() })
+const TABLE = postgres.tableName()
+const kPool = token<Pool>(Symbol('pool'))
+
+class ErrDeclined extends Error {}
+
+@Injectable([kPool, $job()])
+@JobScoped()
+@Profile('bullmq-scope-transfers')
+class UnitOfWork implements OnDestroy {
+  static readonly ended: Record<string, 'commit' | 'rollback'> = {}
+  static released = 0
+
+  #client: PoolClient | undefined
+  #committed = false
+
+  constructor(
+    private readonly pool: Pool,
+    private readonly job: Job,
+  ) {}
+
+  async query(text: string, values: unknown[]): Promise<void> {
+    if (this.#client === undefined) {
+      this.#client = await this.pool.connect()
+      await this.#client.query('BEGIN')
+    }
+
+    await this.#client.query(text, values)
+  }
+
+  async commit(): Promise<void> {
+    await this.#client!.query('COMMIT')
+    this.#committed = true
+    UnitOfWork.ended[this.job.id!] = 'commit'
+  }
+
+  async onDestroy(): Promise<void> {
+    const client = this.#client
+    if (client === undefined) {
+      return
+    }
+
+    try {
+      if (!this.#committed) {
+        await client.query('ROLLBACK')
+        UnitOfWork.ended[this.job.id!] = 'rollback'
+      }
+    } finally {
+      client.release()
+      UnitOfWork.released++
+    }
+  }
+}
+
+@Injectable([UnitOfWork, $job()])
+@JobScoped()
+@Profile('bullmq-scope-transfers')
+class TransferLegs {
+  constructor(
+    private readonly work: UnitOfWork,
+    private readonly job: Job,
+  ) {}
+
+  add(leg: string): Promise<void> {
+    return this.work.query(`INSERT INTO ${TABLE} (job, leg) VALUES ($1, $2)`, [this.job.id, leg])
+  }
+}
+
+@QueueProcessor(Transfers, [UnitOfWork, TransferLegs], { worker: { concurrency: 8 } })
+@JobScoped()
+@Profile('bullmq-scope-transfers')
+class TransferProcessor {
+  constructor(
+    private readonly work: UnitOfWork,
+    private readonly legs: TransferLegs,
+  ) {}
+
+  @JobHandler(Transfers.jobs.move)
+  async move(job: Job<{ fail: boolean }>): Promise<string> {
+    await this.legs.add('debit')
+    if (job.data.fail) {
+      throw new ErrDeclined()
+    }
+
+    await this.legs.add('credit')
+    await this.work.commit()
+
+    return 'moved'
+  }
+}
+
+void [
+  ThrottledProcessor,
+  HeardEvents,
+  ReplayedEvents,
+  Tenant,
+  TenantLedger,
+  TenantAudit,
+  TenantProcessor,
+  Attempt,
+  AttemptProcessor,
+  Hold,
+  HoldProcessor,
+  Caller,
+  UnitOfWork,
+  TransferLegs,
+  TransferProcessor,
+]
 
 describe.skipIf(!redisUp)('BullMQ over Redis', () => {
   it('runs an added job and stores its result', async () => {
@@ -508,5 +802,151 @@ describe.skipIf(!postgresUp)('BullMQ over PostgreSQL', () => {
 
     expect((await emails.getJob(added.id!))!.returnvalue).toBe('sent to 1')
     await app.close()
+  })
+})
+
+describe.skipIf(!redisUp)('a job scope over Redis', () => {
+  it('gives each of many jobs running at once its own instances, shared by what the job resolves', async () => {
+    const app = await start(b => b.queue(Tenants), ['bullmq-scope-tenants'])
+
+    const added = await app.container
+      .get($queue(Tenants))
+      .addBulk(Array.from({ length: 200 }, (_, i) => ({ name: 'charge' as const, data: { tenant: `t-${i}` } })))
+    await settled(plainQueue('tenants'), { completed: 200, failed: 0 })
+
+    const plain = plainQueue('tenants')
+    const stored = await Promise.all(added.map(each => plain.getJob(each.id!)))
+    for (const [i, each] of stored.entries()) {
+      expect(each!.returnvalue).toEqual({
+        job: added[i]!.id,
+        tenant: `t-${i}`,
+        ledger: true,
+        audited: true,
+        live: true,
+      })
+    }
+    expect(Tenant.created).toBe(200)
+    expect(Tenant.destroyed).toBe(200)
+  })
+
+  it('gives each attempt of a retried job a scope of its own', async () => {
+    const app = await start(b => b.queue(Attempts), ['bullmq-scope-attempts'])
+
+    const added = await app.container.get($queue(Attempts)).add('call', {}, { attempts: 3 })
+    await finished(added)
+
+    expect((await plainQueue('attempts').getJob(added.id!))!.returnvalue).toBe(3)
+    expect(Attempt.ended).toEqual([1, 2, 3])
+  })
+
+  it('destroys what a running job built when the application closes under it, and the next application completes the job', async () => {
+    const first = await start(b => b.drainTimeout(200 * Millisecond).queue(Holds), ['bullmq-scope-holds'])
+    const added = await first.container.get($queue(Holds)).add('hold', {})
+    await HoldProcessor.started.promise
+
+    await first.close()
+
+    const left = await plainQueue('holds').getJob(added.id!)
+    expect(Hold.ended).toEqual([1])
+    expect(await left!.getState()).toBe('waiting')
+
+    HoldProcessor.finish = true
+    await start(b => b.queue(Holds), ['bullmq-scope-holds'])
+    await finished(left!)
+
+    expect((await plainQueue('holds').getJob(added.id!))!.returnvalue).toBe('done')
+    expect(Hold.ended).toEqual([1, 2])
+  })
+
+  it('keeps a request and the job it waits for apart', async () => {
+    const outOfScope = (read: () => unknown) => {
+      try {
+        read()
+        return false
+      } catch (err) {
+        return err instanceof ErrOutOfScope
+      }
+    }
+    const router = new Router('/')
+    router.get('/probe').handler(async () => {
+      const added = await app.container.get($queue(Isolated)).add('probe', {})
+
+      return {
+        caller: app.container.get(Caller) instanceof Caller,
+        jobInRequest: outOfScope(() => app.container.get($job())),
+        added: added.id,
+        ...(await added.waitUntilFinished(events, 10 * Second)),
+      }
+    })
+    const app = createWebApplication({ adapter: node(), logger: false, profiles: ['bullmq-scope-http'] })
+      .install(
+        BullMQ(b =>
+          b
+            .connection({ url: REDIS_URL })
+            .prefix(PREFIX)
+            .queue(Isolated)
+            .worker(Isolated, {
+              probe: () => ({
+                requestInJob: outOfScope(() => app.container.get(Caller)),
+                job: app.container.get($job()).id,
+              }),
+            }),
+        ),
+      )
+      .mount(router)
+    onTestFinished(() => app.close())
+    await app.run({ host: '127.0.0.1', port: 0 })
+    const events = app.container.get($queueEvents(Isolated))
+
+    const response = await app.request('/probe')
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { job: unknown }
+    expect(typeof body.job).toBe('string')
+    expect(body).toEqual({ caller: true, jobInRequest: true, added: body.job, requestInJob: true, job: body.job })
+  })
+})
+
+describe.skipIf(!redisUp || !postgresUp)('a job scope over Redis and PostgreSQL', () => {
+  it('rolls back the transaction of every failed job, commits the others, and returns every connection', async () => {
+    const admin = postgres.newPool(1)
+    // The application has fewer connections than the worker's concurrency.
+    const pool = postgres.newPool(4)
+    onTestFinished(async () => {
+      await admin.query(`DROP TABLE IF EXISTS ${TABLE}`)
+      await admin.end()
+      await pool.end()
+    })
+    await admin.query(`CREATE TABLE ${TABLE} (job text NOT NULL, leg text NOT NULL)`)
+    const app = await start(
+      (b, { container }) => {
+        container.bind(kPool, t => t.toValue(pool))
+        b.queue(Transfers)
+      },
+      ['bullmq-scope-transfers'],
+    )
+    const failures: Error[] = []
+    app.container.get($worker(Transfers)).on('failed', (_job, error) => failures.push(error))
+
+    const added = await app.container
+      .get($queue(Transfers))
+      .addBulk(Array.from({ length: 60 }, (_, i) => ({ name: 'move' as const, data: { fail: i % 3 === 0 } })))
+    await settled(plainQueue('transfers'), { completed: 40, failed: 20 })
+    await vi.waitFor(() => expect(failures).toHaveLength(20))
+
+    const rows = await admin.query<{ job: string; leg: string }>(`SELECT job, leg FROM ${TABLE}`)
+    const kept = added.filter((_, i) => i % 3 !== 0)
+    expect(rows.rows.map(({ job, leg }) => `${job} ${leg}`).toSorted()).toEqual(
+      kept.flatMap(({ id }) => [`${id} credit`, `${id} debit`]).toSorted(),
+    )
+    expect(UnitOfWork.ended).toEqual(
+      Object.fromEntries(added.map((each, i) => [each.id!, i % 3 === 0 ? 'rollback' : 'commit'])),
+    )
+    expect(UnitOfWork.released).toBe(60)
+    expect(pool.waitingCount).toBe(0)
+    expect(pool.idleCount).toBe(pool.totalCount)
+    for (const failure of failures) {
+      expect(failure).toBeInstanceOf(ErrDeclined)
+    }
   })
 })

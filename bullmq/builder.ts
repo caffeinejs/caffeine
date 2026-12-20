@@ -33,6 +33,7 @@ import {
   type InstanceSettings,
   type WorkerRegistration,
 } from './internal/index.js'
+import { kJobScope } from './job_scope.js'
 import { DEFAULT_INSTANCE, kProcessor, kQueueEvents, kRuntime } from './symbols.js'
 import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
 
@@ -183,7 +184,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
 
   /**
    * Wraps every job of this instance, its schema check and error methods included: for logging, metrics or a context.
-   * Each call adds one, and the first is the outermost.
+   * Each call adds one, and the first is the outermost. A wrapper runs inside the job's scope.
    *
    * @example
    * ```ts
@@ -325,7 +326,7 @@ export class BullMQBuilder<C = unknown> extends FeatureBuilder<C> {
     }
     container.bind(this.#runtime, t =>
       t
-        .toClass(BullMQRuntime, [kSettings, kPlan, kLog])
+        .toClass(BullMQRuntime, [kSettings, kPlan, kLog, kJobScope])
         .names(kRuntime)
         .lifetime(Scopes.SINGLETON)
         .preDestroy(runtime => runtime.stop()),

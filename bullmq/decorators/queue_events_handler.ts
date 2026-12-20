@@ -25,8 +25,9 @@ export type QueueEventsHandlerConfigurer<C = unknown> = (
  * Marks a class whose `@OnQueueEvent` methods listen to a queue's global events, whichever process ran the job.
  *
  * Every running instance of the application receives every event. Each class listens on a `QueueEvents` of its own, one
- * connection each, from the moment it has connected or from its `lastEventId`. Its scope works as a `@QueueProcessor`'s
- * does.
+ * connection each, from the moment it has connected or from its `lastEventId`. The class is a singleton unless
+ * `@Lifetime(Scopes.TRANSIENT)` gives each event an instance of its own; start-up refuses every other scope, the job
+ * scope included: a queue event has no job.
  *
  * @example
  * ```ts

@@ -155,8 +155,81 @@ export class InvoiceProcessor {
   methods instead.
 - Each `@OnWorkerEvent` call builds and destroys an instance of its own, and so opens a connection of its own; it never
   sees the job's instance. `@OnJobError` runs on the job's instance. Keep a processor with event methods a singleton.
-- A processor has no other scope: a request-scoped or a refreshable one fails start-up. A request-scoped service throws
-  `ErrOutOfScope` inside a handler, because a job has no HTTP request.
+- A request-scoped or a refreshable processor fails start-up. A request-scoped service throws `ErrOutOfScope` inside a
+  handler, because a job has no HTTP request. For one instance per job shared with other components, use the
+  [job scope](#share-one-instance-in-a-job).
+
+### Share one instance in a job
+
+A transient dependency gets a new instance at each injection point. For something the processor and the services it calls
+must share within one job, such as a transaction or the job's tenant, mark it `@JobScoped()`:
+
+```ts
+import { $job, JobHandler, type JobOf, JobScoped, QueueProcessor } from '@caffeinejs/bullmq'
+import { Injectable } from '@caffeinejs/di'
+import type { Job } from 'bullmq'
+
+@Injectable([$job(), Connection])
+@JobScoped()
+export class UnitOfWork {
+  constructor(
+    private readonly job: Job,
+    readonly connection: Connection,
+  ) {}
+
+  commit() {
+    return this.connection.commit(this.job.id)
+  }
+
+  async onDestroy() {
+    await this.connection.close()
+  }
+}
+
+@Injectable([UnitOfWork])
+@JobScoped()
+export class InvoiceRepository {
+  constructor(private readonly unit: UnitOfWork) {}
+
+  save(data: InvoiceData) {
+    return this.unit.connection.save(data)
+  }
+}
+
+@QueueProcessor(Invoices, [UnitOfWork, InvoiceRepository])
+@JobScoped()
+export class InvoiceProcessor {
+  constructor(
+    private readonly unit: UnitOfWork,
+    private readonly invoices: InvoiceRepository,
+  ) {}
+
+  @JobHandler(Invoices.jobs.issue)
+  async issue(job: JobOf<typeof Invoices.jobs.issue>) {
+    await this.invoices.save(job.data)
+    await this.unit.commit()
+  }
+}
+```
+
+The processor and the repository get the same `UnitOfWork`. `@JobScoped()` is the short form of `@Lifetime(JobScope)`, and a
+binding made by hand takes `.lifetime(JobScope)`.
+
+`$job()` injects the job being run. Resolving it outside a job throws `ErrOutOfScope`.
+
+- Read `job.data` in a method the handler calls, not in a constructor. The processor and what it injects are built before
+  the job's data is [checked](#check-a-jobs-data), so a constructor sees the data as it was stored, and runs for a job the
+  check then refuses.
+- The `onDestroy` of what the job built runs when the job ends, last built first, before the job's result is recorded. An
+  `onDestroy` that fails is logged, and the job keeps its outcome.
+- Each attempt of a retried job gets a scope of its own.
+- A singleton cannot inject a job-scoped component directly: start-up fails. It takes one with `$i.provide(...)` and calls
+  `.get()` inside the job.
+- A job-scoped processor cannot declare `@OnWorkerEvent` methods: start-up refuses it.
+- An event method cannot rely on a job. Keep a class with event methods a singleton, and do not inject a job-scoped
+  component into it directly.
+- The job scope needs a context storage, which Node.js has by default. Without one, a job-scoped component fails start-up.
+- A sandboxed file worker runs outside the scope.
 
 ## Check a job's data
 
