@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { instanceSettings } from '../bullmq.testkit.js'
 import type { JobProcessor, QueueSettings } from '../config.js'
-import { job, queue, type JobOf, type QueueRef } from '../contract.js'
+import { event, job, queue, type JobOf, type QueueRef } from '../contract.js'
 import {
   JobHandler,
   OnJobError,
@@ -339,6 +339,36 @@ describe('the listeners of each queue', () => {
     ])
   })
 
+  it('maps a method to the name of the contract event it listens to', () => {
+    const Mail = queue('mail', { welcome: job() }, { events: { sent: event<{ to: string }>() } })
+
+    @QueueEventsHandler(Mail)
+    class MailEvents {
+      @OnQueueEvent(Mail.events.sent)
+      onSent(): void {}
+    }
+
+    const plan = planOf({ queues: queuesOf(Mail), listeners: [MailEvents] })
+
+    expect(plan.queues.get(Mail)!.listeners[0]!.events).toEqual(new Map([['onSent', 'sent']]))
+  })
+
+  it('refuses an event of another contract, whose fields may differ under the same name', () => {
+    const Mail = queue('mail', { welcome: job() }, { events: { sent: event<{ to: string }>() } })
+    const Copy = queue('mail', { welcome: job() }, { events: { sent: event<{ to: string }>() } })
+
+    @QueueEventsHandler(Mail)
+    class CopyEvents {
+      @OnQueueEvent(Copy.events.sent)
+      sent(): void {}
+    }
+
+    const error = thrownBy(() => planOf({ queues: queuesOf(Mail), listeners: [CopyEvents] }))
+
+    expect(error).toBeInstanceOf(ErrBullMQConfiguration)
+    expect((error as ErrBullMQConfiguration).code).toBe('ERR_BULLMQ_CONFIGURATION')
+  })
+
   it("gives each class its own options over the queue's, key by key", () => {
     const Emails = queue('emails', { welcome: job() })
 
@@ -426,12 +456,14 @@ describe('what each BullMQ object is constructed with', () => {
       worker: plan.workerOptions(Emails),
       events: plan.eventsOptions(Emails),
       flow: plan.flowProducerOptions(),
+      producer: plan.producerOptions(),
     }
 
     expect(options.queue).toEqual({ connection, defaultJobOptions: {} })
     expect(options.worker).toEqual({ connection, settings: {}, autorun: false })
     expect(options.events).toEqual({ connection, autorun: false })
     expect(options.flow).toEqual({ connection })
+    expect(options.producer).toEqual({ connection })
     for (const opts of Object.values(options)) {
       expect(Object.values(opts)).not.toContain(undefined)
       expect(opts.connection).toBe(connection)
@@ -456,6 +488,7 @@ describe('what each BullMQ object is constructed with', () => {
       skipVersionCheck: true,
       autorun: false,
     })
+    expect(plan.producerOptions()).toEqual({ connection, prefix: 'staging', skipVersionCheck: true })
   })
 
   it('lets a queue, its events and its worker set their own connection flags', () => {

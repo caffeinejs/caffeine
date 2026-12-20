@@ -8,9 +8,11 @@ import {
   $job,
   $queue,
   $queueEvents,
+  $queueEventsProducer,
   $worker,
   BullMQ,
   type BullMQConfigurer,
+  event,
   flow,
   job,
   JobHandler,
@@ -156,6 +158,34 @@ class ReplayedEvents {
     ReplayedEvents.completed.push(jobId)
   }
 }
+
+const Announced = queue('announced', {}, { events: { noted: event<{ note: string }>() } })
+
+@QueueEventsHandler(Announced, { queueEvents: { lastEventId: '0-0' } })
+@Profile('bullmq-announced')
+class AnnouncedEvents {
+  static readonly noted: { note: string }[] = []
+
+  @OnQueueEvent(Announced.events.noted)
+  noted(fields: { note: string }): void {
+    AnnouncedEvents.noted.push(fields)
+  }
+}
+
+const Posted = queue('posted', {}, { events: { noted: event<{ note: string }>() } })
+
+// Postgres reads events with `id > cursor`, so '0' replays the stream from its start, as '0-0' does on Redis.
+@QueueEventsHandler(Posted, { queueEvents: { lastEventId: '0' } })
+@Profile('bullmq-posted')
+class PostedEvents {
+  static readonly noted: { note: string }[] = []
+
+  @OnQueueEvent(Posted.events.noted)
+  noted(fields: { note: string }): void {
+    PostedEvents.noted.push(fields)
+  }
+}
+
 interface ChargeResult {
   job: string | undefined
   tenant: string
@@ -417,6 +447,8 @@ void [
   ThrottledProcessor,
   HeardEvents,
   ReplayedEvents,
+  AnnouncedEvents,
+  PostedEvents,
   Tenant,
   TenantLedger,
   TenantAudit,
@@ -723,6 +755,14 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
     await vi.waitFor(() => expect(ReplayedEvents.completed).toEqual([added.id]), { timeout: 15_000 })
   })
 
+  it('delivers a custom event from the producer to a queue event handler', async () => {
+    const app = await start(b => b.queue(Announced), ['bullmq-announced'])
+
+    await app.container.get($queueEventsProducer(Announced)).publishEvent({ eventName: 'noted', note: 'hello' })
+
+    await vi.waitFor(() => expect(AnnouncedEvents.noted).toEqual([{ note: 'hello' }]), { timeout: 15_000 })
+  })
+
   it('uses a client bound in the container and leaves it open', async () => {
     const client = new Redis(REDIS_URL, { maxRetriesPerRequest: null })
     onTestFinished(() => void client.disconnect())
@@ -801,6 +841,28 @@ describe.skipIf(!postgresUp)('BullMQ over PostgreSQL', () => {
     await finished(added)
 
     expect((await emails.getJob(added.id!))!.returnvalue).toBe('sent to 1')
+    await app.close()
+  })
+
+  it('delivers a custom event over PostgreSQL', async () => {
+    const schema = `bullmq_${randomUUID().replaceAll('-', '')}`
+    const pool = postgres.newPool(1)
+    onTestFinished(async () => {
+      await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+      await pool.end()
+    })
+    const app = await start(
+      b =>
+        b
+          .backend(withBackend(createPostgresBackend))
+          .connection({ connectionString: postgres.POSTGRES_URL, schema, migrate: true })
+          .queue(Posted),
+      ['bullmq-posted'],
+    )
+
+    await app.container.get($queueEventsProducer(Posted)).publishEvent({ eventName: 'noted', note: 'hello' })
+
+    await vi.waitFor(() => expect(PostedEvents.noted).toEqual([{ note: 'hello' }]), { timeout: 15_000 })
     await app.close()
   })
 })

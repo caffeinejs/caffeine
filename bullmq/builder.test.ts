@@ -1,7 +1,7 @@
 import { createApplication } from '@caffeinejs/application'
 import { $i, ErrNoResolutionForKey, ErrScopeMismatch, Injectable, Profile, Scopes, token } from '@caffeinejs/di'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
-import { FlowProducer, Queue, type Telemetry, WaitingError, Worker } from 'bullmq'
+import { FlowProducer, Queue, QueueEventsProducer, type Telemetry, WaitingError, Worker } from 'bullmq'
 import type { Redis } from 'ioredis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -11,7 +11,7 @@ import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
 import { ErrBullMQConfiguration, ErrBullMQUnknownJob } from './errors.js'
 import { BullMQ, type BullMQConfigurer } from './feature.js'
 import { RecordingLogger } from './log.testkit.js'
-import { $flowProducer, $queue, $queueEvents, $worker } from './tokens.js'
+import { $flowProducer, $queue, $queueEvents, $queueEventsProducer, $worker } from './tokens.js'
 
 const Emails = queue('emails', { welcome: job<{ userID: string }>() })
 const connection = { host: 'redis.example.com' }
@@ -357,7 +357,7 @@ describe('settings', () => {
     await app.close()
   })
 
-  it('hand out the queue, the worker and the flow producer of BullMQ itself when no backend is given', async () => {
+  it('hand out the queue, the worker, the flow producer and the queue events producer of BullMQ itself when no backend is given', async () => {
     const app = createApplication({ logger: false }).install(
       // Nothing listens there, and it gives up at once: constructing the objects is all the test needs.
       BullMQ(b =>
@@ -373,6 +373,7 @@ describe('settings', () => {
     expect(container.get($queue(Emails))).toBeInstanceOf(Queue)
     expect(container.get($worker(Emails))).toBeInstanceOf(Worker)
     expect(container.get($flowProducer())).toBeInstanceOf(FlowProducer)
+    expect(container.get($queueEventsProducer(Emails))).toBeInstanceOf(QueueEventsProducer)
     await app.close()
   })
 
@@ -416,6 +417,19 @@ describe('bindings', () => {
       true,
       true,
     ])
+  })
+
+  it('hand out the events producer only when something injects it, and close it with the application', async () => {
+    const { app, queueEventsProducers } = await boot(b => b.connection(connection).queue(Emails))
+    await app.run()
+    expect(queueEventsProducers).toEqual([])
+
+    const producer = app.container.get($queueEventsProducer(Emails))
+
+    expect(app.container.get($queueEventsProducer(Emails))).toBe(producer)
+    expect(queueEventsProducers).toHaveLength(1)
+    await app.close()
+    expect(queueEventsProducers[0]!.closes).toBe(1)
   })
 
   it('hand out queue events that run by themselves, where no worker starts and before run()', async () => {

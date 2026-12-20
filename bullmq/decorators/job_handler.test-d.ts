@@ -1,14 +1,18 @@
 import type { Job } from 'bullmq'
 
-import { job, queue, type JobOf } from '../contract.js'
+import { event, job, queue, type JobOf } from '../contract.js'
 import { JobHandler } from './index.js'
 
 /** A handler takes its job's data and returns its result. Only the types check it: `npm run test:typecheck`. */
 
-const Emails = queue('emails', {
-  welcome: job<{ userID: string }>(),
-  digest: job<{ day: string }, number>(),
-})
+const Emails = queue(
+  'emails',
+  {
+    welcome: job<{ userID: string }>(),
+    digest: job<{ day: string }, number>(),
+  },
+  { events: { sent: event<{ to: string }>() } },
+)
 
 class Handlers {
   @JobHandler(Emails.jobs.welcome)
@@ -39,6 +43,10 @@ class Handlers {
   // @ts-expect-error — `digest` returns a number, not nothing.
   @JobHandler(Emails.jobs.digest)
   noResult(_job: JobOf<typeof Emails.jobs.digest>): void {}
+
+  // @ts-expect-error — an event is not a job.
+  @JobHandler(Emails.events.sent)
+  eventAsJob(_job: JobOf<typeof Emails.jobs.welcome>): void {}
 
   // @ts-expect-error — an instance handles a job, not its class.
   @JobHandler(Emails.jobs.welcome)

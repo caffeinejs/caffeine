@@ -3,7 +3,18 @@ import type { Job } from 'bullmq'
 import { expectTypeOf } from 'vitest'
 import { z } from 'zod'
 
-import { job, queue, type JobHandlers, type JobOf, type JobRef, type JobRefs, type TypedQueue } from './contract.js'
+import {
+  event,
+  job,
+  queue,
+  type EventRef,
+  type JobHandlers,
+  type JobOf,
+  type JobRef,
+  type JobRefs,
+  type TypedQueue,
+  type TypedQueueEventsProducer,
+} from './contract.js'
 
 /**
  * A wrong job name, another job's data and a type JSON does not carry are refused where they are written. Nothing at
@@ -170,3 +181,70 @@ job({ data: $t.Object({ ttl: $t.Duration() }) })
 
 // @ts-expect-error — the result of a job with a schema is stored as JSON too.
 job<typeof zodResize, Date>({ data: zodResize })
+
+// Custom events
+
+const Mail = queue(
+  'mail',
+  { welcome: job() },
+  { events: { sent: event<{ to: string }>(), bounced: event<{ reason: string }>() } },
+)
+
+declare const producer: TypedQueueEventsProducer<typeof Mail>
+
+event<{ to: string }>()
+event()
+void producer.publishEvent({ eventName: 'sent', to: 'a' })
+void producer.publishEvent({ eventName: 'sent', to: 'a' }, 50)
+expectTypeOf(Mail.events.sent).toEqualTypeOf<EventRef<'sent', { to: string }>>()
+
+// @ts-expect-error — the store keeps a field as text.
+event<{ count: number }>()
+
+// @ts-expect-error — an optional field written as undefined arrives as the text "undefined" or not at all.
+event<{ to?: string }>()
+
+// @ts-expect-error — BullMQ overwrites the event's name with it.
+event<{ event: string }>()
+
+// @ts-expect-error — BullMQ takes it as the event's name.
+event<{ eventName: string }>()
+
+// @ts-expect-error — BullMQ already emits `completed`.
+queue('q', {}, { events: { completed: event() } })
+
+// @ts-expect-error — BullMQ already emits `drained`.
+queue('q', {}, { events: { drained: event() } })
+
+// BullMQ gives a meaning to `drained` only, not to a name that starts with it.
+queue('q', {}, { events: { 'drained:daily': event() } })
+
+// @ts-expect-error — Node emits it when a listener is added.
+queue('q', {}, { events: { newListener: event() } })
+
+// @ts-expect-error — Node emits it when a listener is removed.
+queue('q', {}, { events: { removeListener: event() } })
+
+// @ts-expect-error — a method that returns the producer keeps its contract: `sent` carries `to`.
+void producer.on('error', () => undefined).publishEvent({ eventName: 'sent' })
+
+// @ts-expect-error — the contract has no such event.
+void producer.publishEvent({ eventName: 'opened', to: 'a' })
+
+// @ts-expect-error — `sent` carries `to`.
+void producer.publishEvent({ eventName: 'sent' })
+
+// @ts-expect-error — `reason` is a field of `bounced`.
+void producer.publishEvent({ eventName: 'sent', reason: 'x' })
+
+// @ts-expect-error — a field is a string.
+void producer.publishEvent({ eventName: 'sent', to: 1 })
+
+declare const stray: { eventName: 'sent'; to: string; event: string }
+// @ts-expect-error — BullMQ would publish it under the name in `event`.
+void producer.publishEvent(stray)
+
+const Notes = queue('notes', {}, { events: { note: event<Record<string, string>>() } })
+declare const loose: TypedQueueEventsProducer<typeof Notes>
+// @ts-expect-error — the same, for an event whose fields have any name.
+void loose.publishEvent({ eventName: 'note', event: 'other' })

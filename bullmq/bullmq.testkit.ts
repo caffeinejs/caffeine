@@ -49,6 +49,8 @@ class FakeObject extends EventEmitter {
 
 export class FakeQueue extends FakeObject {}
 
+export class FakeQueueEventsProducer extends FakeObject {}
+
 export class FakeFlowProducer extends FakeObject {
   /** What the producer was asked to add, in order. */
   readonly calls: { method: 'add' | 'addBulk'; flows: FlowJob[]; opts?: FlowOpts }[] = []
@@ -135,6 +137,7 @@ export interface FakeBullMQ {
   readonly workers: FakeWorker[]
   readonly queueEvents: FakeQueueEvents[]
   readonly flowProducers: FakeFlowProducer[]
+  readonly queueEventsProducers: FakeQueueEventsProducer[]
 }
 
 /** BullMQ's classes with no server behind them, and every object constructed from them, in order. */
@@ -143,6 +146,7 @@ export function fakeBullMQ({ closeGate }: { closeGate?: Promise<void> } = {}): F
   const workers: FakeWorker[] = []
   const queueEvents: FakeQueueEvents[] = []
   const flowProducers: FakeFlowProducer[] = []
+  const queueEventsProducers: FakeQueueEventsProducer[] = []
 
   const keep = <T>(list: T[], made: T): T => {
     list.push(made)
@@ -160,6 +164,9 @@ export function fakeBullMQ({ closeGate }: { closeGate?: Promise<void> } = {}): F
     QueueEvents: function (name: string, opts: object) {
       return keep(queueEvents, new FakeQueueEvents(name, opts, closeGate))
     },
+    QueueEventsProducer: function (name: string, opts: object) {
+      return keep(queueEventsProducers, new FakeQueueEventsProducer(name, opts, closeGate))
+    },
     FlowProducer: class extends FakeFlowProducer {
       constructor(opts: object) {
         super('flow', opts, closeGate)
@@ -168,7 +175,14 @@ export function fakeBullMQ({ closeGate }: { closeGate?: Promise<void> } = {}): F
     },
   }
 
-  return { classes: classes as unknown as BullMQClasses, queues, workers, queueEvents, flowProducers }
+  return {
+    classes: classes as unknown as BullMQClasses,
+    queues,
+    workers,
+    queueEvents,
+    flowProducers,
+    queueEventsProducers,
+  }
 }
 
 /** What the builder settles on for an instance with nothing set but the fake BullMQ classes. */

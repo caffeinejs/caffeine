@@ -5,7 +5,7 @@ import { Profile } from '@caffeinejs/di'
 import { Second } from '@caffeinejs/std/duration'
 import { describe, expect, it, vi } from 'vitest'
 
-import { FakeFlowProducer, FakeQueue, FakeWorker, fakeBullMQ } from './bullmq.testkit.js'
+import { FakeFlowProducer, FakeQueue, FakeQueueEventsProducer, FakeWorker, fakeBullMQ } from './bullmq.testkit.js'
 import { job, queue } from './contract.js'
 import { OnQueueEvent, QueueEventsHandler } from './decorators/index.js'
 import { BullMQ } from './feature.js'
@@ -41,12 +41,21 @@ interface Opened {
   workers?: FakeWorker[]
   queues?: FakeQueue[]
   flowProducers?: FakeFlowProducer[]
+  queueEventsProducers?: FakeQueueEventsProducer[]
 }
 
 /** What the readiness probe makes of an instance that opened these objects. */
-async function readiness({ workers = [], queues = [], flowProducers = [] }: Opened = {}, flowProducer = true) {
+async function readiness(
+  { workers = [], queues = [], flowProducers = [], queueEventsProducers = [] }: Opened = {},
+  flowProducer = true,
+) {
   const indicator = new BullMQHealthIndicator(
-    { startedWorkers: () => workers, queues: () => queues, flowProducers: () => flowProducers } as never,
+    {
+      startedWorkers: () => workers,
+      queues: () => queues,
+      flowProducers: () => flowProducers,
+      queueEventsProducers: () => queueEventsProducers,
+    } as never,
     { label: 'bullmq' },
     { flowProducer },
   )
@@ -63,28 +72,29 @@ async function readiness({ workers = [], queues = [], flowProducers = [] }: Open
 describe('BullMQHealthIndicator', () => {
   it('is up while every worker runs and reaches its store', async () => {
     await expect(readiness({ workers: [worker(), worker()] })).resolves.toEqual([
-      { name: 'bullmq', status: 'up', data: { workers: 2, queues: 0, flowProducers: 0 } },
+      { name: 'bullmq', status: 'up', data: { workers: 2, queues: 0, flowProducers: 0, queueEventsProducers: 0 } },
     ])
   })
 
   it('is up for an instance that opened nothing: nobody injected its objects', async () => {
     await expect(readiness()).resolves.toEqual([
-      { name: 'bullmq', status: 'up', data: { workers: 0, queues: 0, flowProducers: 0 } },
+      { name: 'bullmq', status: 'up', data: { workers: 0, queues: 0, flowProducers: 0, queueEventsProducers: 0 } },
     ])
   })
 
-  it('reads the store once through each worker, queue and flow producer, and counts them', async () => {
+  it('reads the store once through each worker, queue, flow producer and queue events producer, and counts them', async () => {
     const opened = { workers: [worker()], queues: [new FakeQueue('emails', {}), new FakeQueue('media', {})] }
     const flowProducers = [new FakeFlowProducer('flow', {})]
-    const fakes = [...opened.workers, ...opened.queues, ...flowProducers]
+    const queueEventsProducers = [new FakeQueueEventsProducer('emails', {})]
+    const fakes = [...opened.workers, ...opened.queues, ...flowProducers, ...queueEventsProducers]
     for (const fake of fakes) {
       fake.backendAnswer = vi.fn(async () => false)
     }
 
-    await expect(readiness({ ...opened, flowProducers })).resolves.toEqual([
-      { name: 'bullmq', status: 'up', data: { workers: 1, queues: 2, flowProducers: 1 } },
+    await expect(readiness({ ...opened, flowProducers, queueEventsProducers })).resolves.toEqual([
+      { name: 'bullmq', status: 'up', data: { workers: 1, queues: 2, flowProducers: 1, queueEventsProducers: 1 } },
     ])
-    expect(fakes.map(({ backendAnswer }) => vi.mocked(backendAnswer).mock.calls.length)).toEqual([1, 1, 1, 1])
+    expect(fakes.map(({ backendAnswer }) => vi.mocked(backendAnswer).mock.calls.length)).toEqual([1, 1, 1, 1, 1])
   })
 
   it('is down when a queue cannot reach its store, in a process that starts no worker', async () => {
@@ -99,6 +109,12 @@ describe('BullMQHealthIndicator', () => {
     ])
   })
 
+  it('is down when a queue events producer cannot reach its store', async () => {
+    await expect(
+      readiness({ queueEventsProducers: [unreachable(new FakeQueueEventsProducer('emails', {}))] }),
+    ).resolves.toMatchObject([{ status: 'down' }])
+  })
+
   it('leaves the flow producer out when asked, for a store whose access rules deny its key', async () => {
     const opened = { workers: [worker()], queues: [new FakeQueue('emails', {})] }
     for (const fake of [...opened.workers, ...opened.queues]) {
@@ -107,7 +123,7 @@ describe('BullMQHealthIndicator', () => {
     const denied = unreachable(new FakeFlowProducer('flow', {}))
 
     await expect(readiness({ ...opened, flowProducers: [denied] }, false)).resolves.toEqual([
-      { name: 'bullmq', status: 'up', data: { workers: 1, queues: 1, flowProducers: 0 } },
+      { name: 'bullmq', status: 'up', data: { workers: 1, queues: 1, flowProducers: 0, queueEventsProducers: 0 } },
     ])
     expect(
       [...opened.workers, ...opened.queues].map(({ backendAnswer }) => vi.mocked(backendAnswer).mock.calls.length),
@@ -141,7 +157,7 @@ describe('BullMQHealthIndicator', () => {
 
     await expect(indicator!.check(signal)).resolves.toEqual({
       status: 'up',
-      data: { workers: 0, queues: 0, flowProducers: 0 },
+      data: { workers: 0, queues: 0, flowProducers: 0, queueEventsProducers: 0 },
     })
 
     app.container.get($queue(Emails))
@@ -165,7 +181,7 @@ describe('BullMQHealthIndicator', () => {
 
     await expect(indicator!.check(new AbortController().signal)).resolves.toEqual({
       status: 'up',
-      data: { workers: 0, queues: 0, flowProducers: 0 },
+      data: { workers: 0, queues: 0, flowProducers: 0, queueEventsProducers: 0 },
     })
     await app.close()
   })
@@ -189,7 +205,7 @@ describe('BullMQHealthIndicator', () => {
 
       await expect(indicator!.check(signal)).resolves.toEqual({
         status: 'up',
-        data: { workers: 0, queues: 1, flowProducers: checked },
+        data: { workers: 0, queues: 1, flowProducers: checked, queueEventsProducers: 0 },
       })
 
       const failure = new Error('refused')
