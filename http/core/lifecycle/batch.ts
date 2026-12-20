@@ -26,6 +26,7 @@ export class HookBatch {
   readonly onRoute: ServerHooks['onRoute'][] = []
   readonly onReady: ServerHooks['onReady'][] = []
   readonly onListen: ServerHooks['onListen'][] = []
+  readonly onBeforeClose: ServerHooks['onBeforeClose'][] = []
   readonly onClose: ServerHooks['onClose'][] = []
 
   /** The body parser calls the entry made, in the order written. */

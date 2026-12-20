@@ -228,6 +228,7 @@ describe('ListenerBuilder on… methods', () => {
     const app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l
         .onClose(() => void trace.push('onClose'))
+        .onBeforeClose(() => void trace.push('onBeforeClose'))
         .onReady(() => void trace.push('onReady'))
         .onRoute(() => void trace.push('onRoute'))
         .onRequestEnd(() => {
@@ -275,6 +276,7 @@ describe('ListenerBuilder on… methods', () => {
       'onSend',
       'onRequestAborted',
       'onRequestEnd',
+      'onBeforeClose',
       'onClose',
     ])
   })

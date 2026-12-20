@@ -1475,6 +1475,109 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  it('lets onBeforeClose end a request in flight, refused new requests meanwhile, before onClose runs', async () => {
+    const started = latch()
+    const held = latch()
+    const trace: string[] = []
+    let status: number | undefined
+    const router = new Router('/s')
+    router.get('/slow').handler(async () => {
+      started.release()
+      await held.promise
+      return 'done'
+    })
+    router.get('/fast').handler(() => 'fast')
+    const served = await serve(router, a =>
+      a
+        .shutdown(s => s.drainDelay(0))
+        .onBeforeClose(async () => {
+          trace.push('before')
+          status = (await fetchOn(served, '/s/fast')).status
+          held.release()
+        })
+        .onClose(() => void trace.push('closed')),
+    )
+
+    const slow = fetchOn(served, '/s/slow')
+    await started.promise
+    await served.close()
+
+    expect(status).toBe(503)
+    expect(await (await slow).text()).toBe('done')
+    expect(trace).toEqual(['before', 'closed'])
+    app = undefined
+  })
+
+  it('runs the next onBeforeClose and every onClose when one fails, and close() reports the first failure', async () => {
+    const err = new Error('before')
+    const err2 = new Error('close')
+    const logger = capturing()
+    const trace: string[] = []
+    const served = await serve(new Router('/s'), a =>
+      a
+        .logger(b => b.use(logger))
+        // Ends a tick later: a hook started before it had ended would push first.
+        .onBeforeClose(async () => {
+          await Promise.resolve()
+          trace.push('first')
+          throw err
+        })
+        .onBeforeClose(() => void trace.push('second'))
+        .onClose(() => {
+          trace.push('closed')
+          throw err2
+        }),
+    )
+
+    const failure = await served.close().catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect((failure as AggregateError).errors).toHaveLength(1)
+    expect((failure as AggregateError).errors[0]).toBe(err)
+    expect(trace).toEqual(['first', 'second', 'closed'])
+    expect(logger.error.mock.calls.some(([o]) => o?.err === err)).toBe(true)
+    expect(logger.error.mock.calls.some(([o]) => o?.err === err2)).toBe(true)
+    app = undefined
+  })
+
+  it('serves a request that arrives during onBeforeClose when return503OnClosing is false, with nothing in flight', async () => {
+    let answer: Response | undefined
+    const served = await serve(
+      new Router('/s').get('/fast').handler(() => 'fast'),
+      a =>
+        a
+          .server(() => ({ return503OnClosing: false }))
+          .shutdown(s => s.drainDelay(0))
+          .onBeforeClose(async () => {
+            answer = await fetchOn(served, '/s/fast')
+          }),
+    )
+
+    await served.close()
+
+    expect(answer!.status).toBe(200)
+    expect(await answer!.text()).toBe('fast')
+    app = undefined
+  })
+
+  // The drain is held for the hooks even when none is registered: a request that arrives as the close begins is
+  // served as `return503OnClosing` says, not answered the plain 503 of a closed server.
+  it('serves a request that arrives as close() begins when return503OnClosing is false, with no onBeforeClose', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(() => 'ok'),
+      {
+        configure: a => a.server(() => ({ return503OnClosing: false })).shutdown(s => s.drainDelay(0)),
+      },
+    )
+
+    const closing = engine.close()
+    const res = await engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+    await closing
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+  })
+
   it('refuses a request whose path cannot be decoded with the closing 503', async () => {
     const held = latch()
     const router = new Router('/s')
@@ -1968,9 +2071,14 @@ describe('HTTPServer', () => {
       }
     }
 
-    async function served(): Promise<{ engine: HTTPServer; signal: AbortSignal }> {
+    async function served(
+      configure?: (app: FetchApp) => FetchApp,
+    ): Promise<{ engine: HTTPServer; signal: AbortSignal }> {
       const keeper = new KitKeeper()
-      const engine = await serveEngine(new Router('/k').get('/').handler(() => keeper))
+      const engine = await serveEngine(
+        new Router('/k').get('/').handler(() => keeper),
+        { configure },
+      )
       const response = await engine.serve(fetchPlatform, new Request('http://localhost/k'), [])
       expect(await response.text()).toBe('kept')
       return { engine, signal: keeper.kit!.closing }
@@ -1983,6 +2091,17 @@ describe('HTTPServer', () => {
       engine.forceClose()
 
       expect(signal.aborted).toBe(true)
+    })
+
+    it('runs onBeforeClose once the closing signal has aborted, and once for two close() calls', async () => {
+      const aborted: boolean[] = []
+      let signal: AbortSignal | undefined
+      const { engine, signal: closing } = await served(a => a.onBeforeClose(() => void aborted.push(signal!.aborted)))
+      signal = closing
+
+      await Promise.all([engine.close(), engine.close()])
+
+      expect(aborted).toEqual([true])
     })
 
     it('lets a closing listener call close() again', async () => {

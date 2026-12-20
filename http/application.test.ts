@@ -225,6 +225,7 @@ describe('WebApplication on… methods', () => {
     })
     const fetchApp = createWebApplication({ adapter: adapter() })
       .onClose(() => void trace.push('onClose'))
+      .onBeforeClose(() => void trace.push('onBeforeClose'))
       .onReady(() => void trace.push('onReady'))
       .onRoute(() => void trace.push('onRoute'))
       .onRequestEnd(() => {
@@ -271,12 +272,91 @@ describe('WebApplication on… methods', () => {
       'onSend',
       'onRequestAborted',
       'onRequestEnd',
+      'onBeforeClose',
       'onClose',
     ])
   })
 })
 
 describe('WebApplication.close()', () => {
+  it('lets onBeforeClose end a streamed answer over a real socket, so close() need not wait for the budget', async () => {
+    const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
+    const web = createWebApplication({ adapter: adapter() })
+      .logger(l => l.disable())
+      .server(() => ({ listen: { host: '127.0.0.1', port: 0 } }))
+      .shutdown(s =>
+        s
+          .drainDelay(0)
+          .shutdownTimeout(60 * Second)
+          .terminationGracePeriod(70 * Second),
+      )
+      .onBeforeClose(() => {
+        for (const stream of streams) {
+          stream.close()
+        }
+      })
+      .mount(
+        new Router('/s').get(
+          '/',
+          () =>
+            new ReadableStream<Uint8Array>({
+              start: c => {
+                streams.add(c)
+                c.enqueue(new TextEncoder().encode('a'))
+              },
+            }),
+        ),
+      )
+    // The suite's `afterEach` closes it when an assertion fails.
+    app = web as unknown as WebApplication
+    await web.run()
+    // A keep-alive connection left idle would hold the adapter's close until the budget, hook or not.
+    const res = await fetch(`http://127.0.0.1:${web.address!.port}/s`, { headers: { connection: 'close' } })
+    const closing = web.close()
+    expect(await res.text()).toBe('a')
+    await expect(closing).resolves.toBeUndefined()
+  })
+
+  it('resolves at the shutdown budget while an onBeforeClose hook hangs, and runs onClose once it ends', async () => {
+    const trace: string[] = []
+    const started = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    const hanging = createWebApplication({ adapter: adapter() })
+      .logger(l => l.disable())
+      .shutdown(s => s.drainDelay(0).shutdownTimeout(20 * Second))
+      .onBeforeClose(async () => {
+        started.resolve()
+        await held.promise
+      })
+      .onClose(() => {
+        trace.push('closed')
+        last.resolve()
+      })
+    await hanging.bootstrap()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let settled = false
+      const closing = hanging.close().finally(() => (settled = true))
+      await started.promise
+
+      await vi.advanceTimersByTimeAsync(20 * Second - 1)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(closing).resolves.toBeUndefined()
+      expect(trace).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      held.resolve()
+    }
+
+    await last.promise
+    expect(trace).toEqual(['closed'])
+  })
+
   // The hooks after it still get their turn: whatever it was waiting for may come once the budget is spent.
   it('resolves at the shutdown budget while an onClose hook hangs, and runs the next one once it ends', async () => {
     const trace: string[] = []

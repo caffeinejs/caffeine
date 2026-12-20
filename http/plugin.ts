@@ -15,7 +15,7 @@ import type { ServerAddress } from './server.js'
  * An `on…` method adds at this plugin's position: a request hook covers the scope's routes, and a server hook runs at
  * its point, handed the context the plugin ran with: `onContext` for every request to the scope's routes as soon as its
  * context exists (on the server, requests no route matched too), `onRoute` once for each route of the scope, `onReady`,
- * `onListen` and `onClose` once per server.
+ * `onListen`, `onBeforeClose` and `onClose` once per server.
  *
  * A body parser added here covers the scope's routes and what is nested in it, over the parsers of the scope above.
  *
