@@ -209,6 +209,33 @@ describe.each(targets)('a storefront on Bun, cached in $name', ({ name, url, up 
       },
     )
 
+    // Two views of one product are two keys under one tag, which nothing was stored under yet. Both writes must land, or
+    // the requests waiting behind the lost one would each ask the catalog.
+    it('asks the catalog once per view when crowds arrive for two views of a product never priced before', async () => {
+      const id = `unpriced-${randomUUID()}`
+      const answer = { status: 200, body: { price: 5 } }
+      // Each view's first read is held until both have asked, so both write under a tag that had no marker.
+      catalog.setDefault('hang')
+      const crowds = ['list', 'grid'].map(view =>
+        Promise.all(Array.from({ length: 25 }, () => read(a, `/products/${id}?view=${view}`))),
+      )
+      const settled = Promise.allSettled(crowds)
+      try {
+        await eventually(async () => expect(asked(`/prices/${id}`)).toBeGreaterThanOrEqual(2))
+      } finally {
+        catalog.setDefault(answer)
+        catalog.releaseHung(answer)
+        await settled
+      }
+
+      for (const pages of await Promise.all(crowds)) {
+        expect(pages.map(page => page.body)).toEqual(Array(25).fill({ id, price: 5 }))
+        expect(pages.filter(page => page.cache === 'MISS')).toHaveLength(1)
+        expect(pages.filter(page => page.cache === 'HIT')).toHaveLength(24)
+      }
+      expect(asked(`/prices/${id}`)).toBe(2)
+    })
+
     it('asks the catalog once per instance when a crowd arrives for a price that just changed', async () => {
       await changePrice(a, 'on-sale', 5)
       const answer = { status: 200, body: { price: 5 } }
@@ -568,9 +595,6 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       const id = `orphaned-${randomUUID()}`
       const path = `/prices/${id}`
       const others = [b, c, d]
-      // The product's tag gets its marker first: instances that write under a tag with none at the same moment lose all
-      // but one write, and the requests waiting behind a lost write run the handler, lock or not.
-      await changePrice(a, id, 7)
       const before = await countsOfAll(others)
       catalog.setDefault('hang')
       const rendering = Promise.allSettled([read(a, `/products/${id}`)])
@@ -641,9 +665,6 @@ describe.each(targets)('four storefronts on Bun sharing one lock in $name', ({ n
       const answer = { status: 200, body: { price: 5 } }
       const id = `unlocked-${randomUUID()}`
       const path = `/prices/${id}`
-      // The product's tag gets its marker first: instances that write under a tag with none at the same moment lose all
-      // but one write, and the requests waiting behind a lost write run the handler, lock or not.
-      await changePrice(a, id, 5)
       lockRelay.refuse()
       lockRelay.dropConnections()
       try {

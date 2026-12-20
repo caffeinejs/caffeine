@@ -568,7 +568,7 @@ const store = new BunRedisHTTPCacheStore(client, { prefix: 'myapp:cache:' })
 - An entry is one string: its metadata, then the payload as the bytes it was given. A tag is a marker: a random value under a
   key of its own, which an eviction replaces. A read is one round trip: the entry and the markers of the
   request's tags go out together. It is two when the entry carries a tag the request does not name. A write is one when it has no tags or every tag has a marker, and two when one is new: that marker is
-  created first. An eviction is one.
+  created first, and read back, a third, when another write created it meanwhile. An eviction is one.
 - It never sends `SCAN`, `KEYS`, `FLUSHDB`, `FLUSHALL`, `MULTI`, a script, or a command naming two keys, so it
   is safe on a cluster and on a shared server.
 - `tagTtl` is how long a tag marker is kept, and defaults to never expiring, as `0` does; anything but a
