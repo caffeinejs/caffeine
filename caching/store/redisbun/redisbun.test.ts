@@ -216,6 +216,31 @@ describe('BunRedisHTTPCacheStore and the commands it sends', () => {
     expect((await store.get('k', { tags: ['pets'] })).entry).toBeUndefined()
   })
 
+  // The marker that beat this put's own may have been an eviction's, and nothing is left to tell.
+  it('stores nothing when the marker another call wrote first is gone before it is read', async () => {
+    const server = fakeServer()
+    const store = new BunRedisHTTPCacheStore(server.client)
+    const versions = await versionsOf(store, 'pets')
+    await store.evictByTag('pets')
+    server.reset()
+
+    const { client } = server
+    const read = client.get.bind(client)
+    const dropped: boolean[] = []
+    client.get = key => {
+      dropped.push(server.drop(String(key)))
+      return read(key)
+    }
+    await store.put('k', httpEntry, { ttl: 60 * Second, tags: versions })
+
+    expect(dropped).toEqual([true])
+    expect(server.sent.map(item => `${item.command} ${item.key}`)).toEqual([
+      'set caffeinejs:cache:t:pets',
+      'get caffeinejs:cache:t:pets',
+    ])
+    expect((await store.get('k')).entry).toBeUndefined()
+  })
+
   it('refuses a brace in the prefix, and a tagTtl that is not a duration', () => {
     const { client } = fakeServer()
 

@@ -748,6 +748,42 @@ describe('a lock across replicas', () => {
     expect(ran.count).toBe(0)
   })
 
+  // The timeout fires right after the cache heard of the lease, before the request went on with it.
+  it('gives back the lease and leaves the store alone when a handler timeout answers as the lock grants it', async () => {
+    const attempts = counter()
+    const releases = counter()
+    let grant!: () => void
+    const granted = new Promise<HTTPCacheLease>(resolve => {
+      grant = () => resolve({ release: async () => releases.tick() })
+    })
+    const lock: HTTPCacheLock = {
+      acquire: () => {
+        attempts.tick()
+        return granted
+      },
+    }
+    const store = new LoggedStore([])
+    const { app, rec, ran } = await handlerTimeoutApp(lock, store)
+    fakeClock()
+
+    const request = app.request('/data')
+    await attempts.reached(1)
+    const timedOut = granted.then(() => {
+      vi.advanceTimersByTime(1 * Second)
+    })
+    grant()
+    await timedOut
+    const response = await request
+    await turn()
+
+    expect(response.status).toBe(503)
+    expect(releases.count).toBe(1)
+    expect(store.reads.count).toBe(1)
+    expect(store.writes.count).toBe(0)
+    expect(ran.count).toBe(0)
+    expect(rec.errors).toEqual([])
+  })
+
   it('reports the miss before the stale entry that replaced a handler timeout answered while waiting for the lock', async () => {
     const lock = new SharedLock()
     const store = new LoggedStore([])
