@@ -192,6 +192,27 @@ describe('non-blocking retry topics (end to end)', () => {
     await built.close()
   })
 
+  it('forwards a tombstone as null to its retry topic and to its dead-letter topic', async () => {
+    poisonSeen = deferred()
+    const broker = new FakeBroker()
+    const app = createApplication({}).install(
+      KafkaWithClients(broker.clients(), k => k.brokers('b').groupID(GROUP).deadLetter()),
+    )
+    await app.run()
+
+    try {
+      broker.produce({ topic: 'poison', key: 'k', value: undefined })
+      await broker.sentTo('poison-nb-group.DLT', 1)
+
+      expect(broker.sent.map(({ topic, value }) => [topic, value])).toEqual([
+        ['poison-nb-group-retry-0', null],
+        ['poison-nb-group.DLT', null],
+      ])
+    } finally {
+      await app.close()
+    }
+  })
+
   it("keeps one group's retry topic away from another group's retry consumer", async () => {
     sharedCalls.g1 = 0
     sharedCalls.g2 = 0

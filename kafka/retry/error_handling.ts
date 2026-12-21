@@ -144,7 +144,10 @@ export type KafkaRecoverer = (record: KafkaMessage, error: unknown, ctx: Recover
 
 /** Options for the built-in dead-letter recoverer. */
 export interface DeadLetterOptions {
-  /** Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. Naming a topic here does not have it created. */
+  /**
+   * Target topic; defaults to `${sourceTopic}-${groupID}.DLT`. Naming a topic here does not have it created at
+   * start-up.
+   */
   topic?: (record: KafkaMessage) => string
   /** Extra headers to add, merged over the default exception headers. */
   headers?: (record: KafkaMessage, error: unknown) => Record<string, KafkaHeaderValue>

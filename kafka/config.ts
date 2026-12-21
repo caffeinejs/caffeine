@@ -2,11 +2,13 @@ import type { AbstractCtor } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import { type Duration, MAX_TIMER_DELAY, Second } from '@caffeinejs/std/duration'
 import {
+  type BaseOptions,
   type BeforeDeserializationHook,
   type CompressionAlgorithmValue,
   type ConfluentSchemaRegistry,
   defaultConsumerOptions,
   type Deserializers,
+  idProperty,
   type Message,
   type MessageToProduce,
   ProduceAcks,
@@ -81,8 +83,8 @@ export type KafkaFallbackMode = 'earliest' | 'latest' | 'fail'
 
 /**
  * Controls auto-creation of the retry/dead-letter topics a non-blocking retry strategy declares. Blocking retry
- * declares none: its dead-letter topic is never created. A dead-letter topic is created only when `deadLetter` publishes
- * to the one the strategy names.
+ * declares none: its dead-letter topic is not created at start-up. A dead-letter topic is created there only when
+ * `deadLetter` publishes to the one the strategy names.
  */
 export interface TopicProvisioning {
   /**
@@ -160,6 +162,31 @@ export interface KafkaProducerConfig {
    * sent is not taken back, so a send that rejected this way may still be written.
    */
   sendTimeout?: Duration
+  /**
+   * Lets the broker create a topic a send names and that does not exist, when the broker allows it
+   * (`auto.create.topics.enable`), with the broker's own partition and replica defaults. Applies to every send of the
+   * instance, retry and dead-letter forwards included. Default `false`: such a send rejects.
+   */
+  autocreateTopics?: boolean
+  /** Sends a record again after refreshing the metadata when its partition moved to another broker. Default `true`. */
+  repeatOnStaleMetadata?: boolean
+  /**
+   * The most records a producer holds that are not written yet. A send that would pass it rejects. Unset: no limit. The
+   * records a consumer forwards to a retry or dead-letter topic go through a producer of their own with the same limit:
+   * one it refuses counts as a failed recovery.
+   */
+  maxBufferedMessages?: number
+  /**
+   * The same limit as {@link maxBufferedMessages}, on the size of the records: keys, values and headers. Keep it well
+   * above the largest record the instance consumes: a forward adds headers to it, and one over the limit is always
+   * refused. Unset: no limit.
+   */
+  maxBufferedSize?: ByteSize
+  /**
+   * Keeps the records of a partition in the order they were sent with `idempotent: false`. Default `false`. An
+   * idempotent producer always keeps it.
+   */
+  orderedSends?: boolean
 }
 
 /** Consumer settings, for every consumer of the instance. Each one left unset keeps `@platformatic/kafka`'s default. */
@@ -178,6 +205,76 @@ export interface KafkaConsumerConfig {
   fetchMaxPartitionSize?: ByteSize
   /** How long the broker may hold a fetch for `fetchMinSize`; 0 answers at once. Default 5 seconds. */
   fetchMaxWait?: Duration
+  /** The rack this application runs in, so that a broker can have it read from a replica nearby. */
+  clientRack?: string
+  /** Checks the checksum of every batch read. A batch that fails it fails the consumer. Default `false`. */
+  checkCrcs?: boolean
+}
+
+/** TCP keep-alive of a broker connection. The system counts in whole seconds: less than one keeps its own default. */
+export interface KafkaKeepAlive {
+  /** How long a connection is idle before the first probe. */
+  initialDelay?: Duration
+  /** How long between probes. */
+  interval?: Duration
+  /** How many probes go unanswered before the connection is dropped. */
+  count?: number
+}
+
+/**
+ * Settings of every client of the instance: the producer, each consumer and the admin client. Each one left unset keeps
+ * `@platformatic/kafka`'s default.
+ */
+export interface KafkaClientConfig {
+  /**
+   * How long a broker may take to complete a send or an admin request, such as waiting for its replicas. Keep it below
+   * `requestTimeout`. Default 5 seconds.
+   */
+  timeout?: Duration
+  /** How long a connection to a broker may take, its TLS and SASL handshakes included. Default 5 seconds. */
+  connectTimeout?: Duration
+  /**
+   * How long a client waits for a broker's answer. A fetch and a group join get the time the broker may hold them on
+   * top. Default 30 seconds.
+   */
+  requestTimeout?: Duration
+  /** Requests in flight on one connection. Default 5; an idempotent producer always uses 1. */
+  maxInflights?: number
+  /**
+   * The largest answer a client accepts. A larger one closes the connection and fails its requests, and does so again
+   * after a reconnect. Keep it well above `consumer.fetchMaxSize`. Unset: no limit.
+   */
+  maxResponseSize?: ByteSize
+  /** Unset: off. */
+  keepAlive?: KafkaKeepAlive
+  /** How long a connection stays idle before it is closed. Unset or 0: never closed for being idle. */
+  connectionsMaxIdle?: Duration
+  /** Waits for a socket's write buffer to drain before writing more. Default `false`. */
+  handleBackPressure?: boolean
+  /** How long topic metadata is reused before it is read again. Default 5 seconds. */
+  metadataMaxAge?: Duration
+  /** How long a broker no longer in the metadata is still tried when no other answers. Default 1 hour. */
+  knownBrokersMaxAge?: Duration
+  /** How many of those brokers are kept. Default 10. */
+  maxAbsentKnownBrokers?: number
+  /** How many errors of a retried operation its final error keeps. Default 10. */
+  maxRetryErrors?: number
+  /**
+   * Has `@platformatic/kafka` check the options of every call. It then refuses a send whose value is `undefined`; and
+   * start-up refuses a client or group id that is empty or holds whitespace, and a `keepAlive` span above 0 that is less
+   * than 1 second. Default `false`.
+   */
+  strict?: boolean
+}
+
+/** What `k.client(...)` takes: {@link KafkaClientConfig}, and what only code can give. */
+export interface KafkaClientOptions extends KafkaClientConfig {
+  /** Opens the connection to a broker, such as through a proxy. With `tls` it returns a plain socket. */
+  socketFactory?: BaseOptions['socketFactory']
+  /** Where `@platformatic/kafka` registers its own Prometheus metrics: a `prom-client` module and registry. */
+  metrics?: BaseOptions['metrics']
+  /** The version of a Kafka API to use, by API key, in place of the newest both sides support. */
+  apiVersions?: BaseOptions['apiVersions']
 }
 
 /**
@@ -194,10 +291,18 @@ export interface KafkaConfig {
   sasl?: KafkaSASLConfig
   /** TLS for the producer, every consumer and the admin client: `true` with the system's CAs, or the PEM settings. */
   tls?: boolean | KafkaTLSConfig
+  /**
+   * The server name sent to a broker over TLS and checked against its certificate, in place of the broker's host name.
+   * `false` sends none; the certificate is then checked against the host name. Default `true`: the host name, or none
+   * for an IP address. From the environment only a name can be written: there `false` is read as a name.
+   */
+  tlsServerName?: string | boolean
   /** Producer settings. */
   producer?: KafkaProducerConfig
   /** Consumer settings. */
   consumer?: KafkaConsumerConfig
+  /** Settings of every client of the instance. */
+  client?: KafkaClientConfig
   /** Default consumer group id, used by listeners that do not declare their own. */
   groupId?: string
   /** Commit strategy; defaults to `record`. */
@@ -221,8 +326,8 @@ export interface KafkaConfig {
   topicProvisioning?: TopicProvisioning
   /**
    * Enables dead-letter recovery (default `${topic}-${groupID}.DLT`). `true` enables the built-in dead-letter
-   * recoverer; its options are set with the builder's `deadLetter(...)`. The topic must exist, as the builder's
-   * `deadLetter(...)` says.
+   * recoverer; its options are set with the builder's `deadLetter(...)`. The builder's `deadLetter(...)` says when the
+   * topic must exist.
    */
   deadLetter?: boolean
   /**
@@ -256,7 +361,10 @@ export interface KafkaConfig {
 export interface ResolvedKafkaConfig {
   brokers: string[]
   clientId: string
-  /** The library's `sasl` and `tls` options, shared by every client, kept out of anything that prints this object. */
+  /**
+   * The library's `sasl`, `tls` and `tlsServerName` options, shared by every client, kept out of anything that prints
+   * this object.
+   */
   connection: KafkaConnection
   /** `acks` is the library's number (`-1`, `1` or `0`). */
   producer: {
@@ -268,8 +376,14 @@ export interface ResolvedKafkaConfig {
     retries: number | boolean
     retryDelay?: Duration
     sendTimeout?: Duration
+    autocreateTopics?: boolean
+    repeatOnStaleMetadata?: boolean
+    maxBufferedMessages?: number
+    maxBufferedSize?: ByteSize
+    orderedSends?: boolean
   }
   consumer: KafkaConsumerConfig
+  client: KafkaClientOptions
   groupId?: string
   serializers: KafkaSerializers
   deserializers: KafkaDeserializers
@@ -300,8 +414,9 @@ export interface ResolvedKafkaConfig {
 }
 
 /** Internal: what {@link resolveConfig} reads, the configuration's data and the values set in code on the builder. */
-export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls'> & {
+export type KafkaSettings = Omit<KafkaConfig, 'deadLetter' | 'tls' | 'client'> & {
   tls?: boolean | KafkaTLSOptions
+  client?: KafkaClientOptions
   schemaRegistry?: ConfluentSchemaRegistry<any, any, any, any>
 } & Partial<
     Pick<
@@ -451,6 +566,53 @@ function checkSize(option: string, value: ByteSize | undefined, min: 0 | 1, solu
   }
 }
 
+function checkCount(option: string, value: number | undefined, min: 0 | 1, solution: string): void {
+  if (value !== undefined && !isIntegerIn(value, min, Number.MAX_SAFE_INTEGER)) {
+    throw new ErrKafkaInvalidOption(option, value, `is not an integer of at least ${min}`, solution)
+  }
+}
+
+// An age is compared with a clock, not waited on: it has no upper bound.
+function checkAge(option: string, value: Duration | undefined, solution: string): void {
+  if (value !== undefined && !inRange(value, 0, Number.POSITIVE_INFINITY)) {
+    throw new ErrKafkaInvalidDuration(option, value, 'is not a finite duration of at least 0ms', solution)
+  }
+}
+
+// In strict mode the library refuses this when it creates a client, which for the producer is at the first send. It
+// sees whole milliseconds, rounded up.
+function checkStrictKeepAlive(option: string, value: Duration | undefined): void {
+  if (value !== undefined && value > 0 && Math.ceil(value) < Second) {
+    throw new ErrKafkaInvalidDuration(
+      option,
+      value,
+      'is under 1 second, which client.strict refuses',
+      `Set ${option} to at least 1 * Second, or to 0 for the system default`,
+      'Or remove client.strict',
+    )
+  }
+}
+
+const LIBRARY_ID = new RegExp(idProperty.pattern)
+
+/**
+ * Checks a client or group id against the rule the library applies in strict mode, which for the producer is only at
+ * the first send.
+ *
+ * @throws ErrKafkaInvalidOption when `client.strict` is on and the id is empty or holds whitespace.
+ */
+export function checkID(option: string, value: string, client: KafkaClientOptions, solution: string): void {
+  if (client.strict && !LIBRARY_ID.test(value)) {
+    throw new ErrKafkaInvalidOption(
+      option,
+      JSON.stringify(value),
+      'is empty or holds whitespace, which client.strict refuses',
+      solution,
+      'Or remove client.strict',
+    )
+  }
+}
+
 /**
  * Checks a partition count a topic is created with, which the wire carries as a 32-bit integer.
  *
@@ -528,6 +690,21 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
     'positive',
     'Set producer.sendTimeout to a positive duration, such as 2 * Minute',
   )
+  checkCount(
+    'producer.maxBufferedMessages',
+    producer.maxBufferedMessages,
+    1,
+    'Set producer.maxBufferedMessages to an integer such as 10000',
+  )
+  const { maxBufferedSize } = producer
+  if (maxBufferedSize !== undefined && !isPositiveInteger(maxBufferedSize)) {
+    throw new ErrKafkaInvalidSize(
+      'producer.maxBufferedSize',
+      maxBufferedSize,
+      'is not a size of at least 1 byte',
+      'Set producer.maxBufferedSize to a size such as 64 * MiB',
+    )
+  }
 
   return {
     acks: ACKS[acks],
@@ -538,6 +715,11 @@ function resolveProducer(producer: KafkaProducerConfig = {}): ResolvedKafkaConfi
     retries,
     retryDelay: producer.retryDelay,
     sendTimeout: producer.sendTimeout,
+    autocreateTopics: producer.autocreateTopics,
+    repeatOnStaleMetadata: producer.repeatOnStaleMetadata,
+    maxBufferedMessages: producer.maxBufferedMessages,
+    maxBufferedSize,
+    orderedSends: producer.orderedSends,
   }
 }
 
@@ -570,6 +752,62 @@ function resolveConsumer(consumer: KafkaConsumerConfig = {}): KafkaConsumerConfi
   )
 
   return { ...consumer }
+}
+
+function resolveClient(client: KafkaClientOptions = {}): KafkaClientOptions {
+  const positive = [
+    ['client.timeout', client.timeout],
+    ['client.connectTimeout', client.connectTimeout],
+    ['client.requestTimeout', client.requestTimeout],
+  ] as const
+  for (const [option, value] of positive) {
+    checkDuration(option, value, 'positive', `Set ${option} to a positive duration, such as 5 * Second`)
+  }
+
+  const durations = [
+    ['client.connectionsMaxIdle', client.connectionsMaxIdle],
+    ['client.keepAlive.initialDelay', client.keepAlive?.initialDelay],
+    ['client.keepAlive.interval', client.keepAlive?.interval],
+  ] as const
+  for (const [option, value] of durations) {
+    checkDuration(option, value, 0, `Set ${option} to a duration such as 30 * Second`)
+  }
+  if (client.strict) {
+    checkStrictKeepAlive('client.keepAlive.initialDelay', client.keepAlive?.initialDelay)
+    checkStrictKeepAlive('client.keepAlive.interval', client.keepAlive?.interval)
+  }
+
+  const ages = [
+    ['client.metadataMaxAge', client.metadataMaxAge],
+    ['client.knownBrokersMaxAge', client.knownBrokersMaxAge],
+  ] as const
+  for (const [option, value] of ages) {
+    checkAge(option, value, `Set ${option} to a duration such as 5 * Minute`)
+  }
+
+  const counts = [
+    ['client.maxInflights', client.maxInflights],
+    ['client.maxRetryErrors', client.maxRetryErrors],
+    ['client.keepAlive.count', client.keepAlive?.count],
+  ] as const
+  for (const [option, value] of counts) {
+    checkCount(option, value, 1, `Set ${option} to an integer such as 5`)
+  }
+  checkCount(
+    'client.maxAbsentKnownBrokers',
+    client.maxAbsentKnownBrokers,
+    0,
+    'Set client.maxAbsentKnownBrokers to an integer such as 10',
+  )
+
+  checkSize(
+    'client.maxResponseSize',
+    client.maxResponseSize,
+    1,
+    'Set client.maxResponseSize to a size such as 100 * MiB',
+  )
+
+  return { ...client }
 }
 
 function resolveTopicProvisioning(provisioning: TopicProvisioning = {}): ResolvedKafkaConfig['topicProvisioning'] {
@@ -681,16 +919,24 @@ export function resolveConfig(
 
   const producer = resolveProducer(config.producer)
   const consumer = resolveConsumer(config.consumer)
+  const client = resolveClient(config.client)
+  const clientId = config.clientId ?? 'caffeine-kafka'
+  checkID('clientId', clientId, client, 'Set the client id without whitespace, such as k.clientID("order-service")')
   const topicProvisioning = resolveTopicProvisioning(config.topicProvisioning)
-  const connection = resolveConnection({ sasl: config.sasl, tls: config.tls })
+  const connection = resolveConnection({
+    sasl: config.sasl,
+    tls: config.tls,
+    tlsServerName: config.tlsServerName,
+  })
   const registry = resolveRegistry(config)
 
   return {
     brokers,
-    clientId: config.clientId ?? 'caffeine-kafka',
+    clientId,
     connection,
     producer,
     consumer,
+    client,
     groupId: config.groupId,
     serializers: {
       ...defaults.serializers,

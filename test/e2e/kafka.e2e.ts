@@ -108,6 +108,8 @@ const LAG = `caffeine-e2e-lag-${RUN}`
 const READY = `caffeine-e2e-ready-${RUN}`
 const BATCH_SIZE = `caffeine-e2e-batch-size-${RUN}`
 const BATCH_PARTIAL = `caffeine-e2e-batch-partial-${RUN}`
+// Never created by the suite: the broker creates it for the send that names it.
+const AUTOCREATE = `caffeine-e2e-autocreate-${RUN}`
 const CODECS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const satisfies readonly KafkaCompression[]
 const codecTopic = (codec: KafkaCompression): string => `caffeine-e2e-codec-${codec}-${RUN}`
 // The codec id a record batch carries in the low three bits of its attributes.
@@ -1124,7 +1126,7 @@ describe.skipIf(!up)('kafka', () => {
       const a = `caffeine-e2e-isolation-a-${RUN}`
       const b = `caffeine-e2e-isolation-b-${RUN}`
       // `retryTopics({ attempts: 1 })` has no retry tier and names the group's dead-letter topic, so the engine creates
-      // it at start: the client never auto-creates the topic a send names.
+      // it at start: without `producer.autocreateTopics` no send creates a topic.
       const isolated = createApplication({ profiles: ['kafka-isolation'] })
         .install(Kafka('orders', k => k.brokers(KAFKA_BROKER).clientID('caffeine-e2e').groupID(a)))
         .install(
@@ -1240,6 +1242,40 @@ describe.skipIf(!up)('kafka', () => {
         .send(HEADERS, 'headers', { headers: { 'x-bin': bytes, 'x-text': 'héllo' } })
 
       expect(await recorder.received(handler, HEADERS, 1)).toEqual([`${bytes.toString('hex')}|héllo`])
+    })
+  })
+
+  // Each needs `auto.create.topics.enable`, which the compose broker sets and a custom KAFKA_BROKER may not.
+  describe.skipIf(process.env.KAFKA_BROKER !== undefined)('topics the broker creates', () => {
+    it('creates a topic a send names, with producer.autocreateTopics', async context => {
+      const producing = secureApp(context, 'kafka-producer', `caffeine-e2e-autocreate-${RUN}`, k =>
+        k.brokers(KAFKA_BROKER).producer({ autocreateTopics: true }),
+      )
+      await producing.run()
+
+      const result = await producing.container.get<KafkaTemplate>(KafkaTemplate).send(AUTOCREATE, 'first')
+
+      expect(result).toEqual({ topic: AUTOCREATE, partition: 0, offset: 0n })
+    })
+
+    it('creates the dead-letter topic of a blocking retry, which nothing creates at start', async context => {
+      const group = `caffeine-e2e-autocreate-dlt-${RUN}`
+      const value = `autocreate-${RUN}`
+      const { app: delivery } = await startDelivery(
+        context,
+        group,
+        k => k.producer({ autocreateTopics: true }).deadLetter().notRetryable(ErrFatal),
+        'kafka-fatal',
+      )
+
+      await send(FATAL, value)
+      await recorder.includes(delivery.container.get(FatalConsumer), FATAL, value)
+      // Waits for the dead letter of the record in flight.
+      await delivery.close()
+
+      // The new group also read what an earlier test left in the topic, so only the source is known.
+      const [record] = await readRecords(`${FATAL}-${group}.DLT`, 1, context)
+      expect(record!.headers.get('x-original-topic')).toBe(FATAL)
     })
   })
 

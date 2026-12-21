@@ -10,7 +10,8 @@ import { EnvConfigSource } from '@caffeinejs/application/config/env'
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t } from '@caffeinejs/application/schema'
 import { $i, type Container, Profile, type Provider } from '@caffeinejs/di'
-import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
+import { GiB, MiB } from '@caffeinejs/std/bytes'
+import { Day, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { ConfluentSchemaRegistry, UserError } from '@platformatic/kafka'
 import { describe, expect, it } from 'vitest'
 
@@ -607,8 +608,14 @@ describe('connection and producer options', () => {
       retries: 3,
       retryDelay: undefined,
       sendTimeout: undefined,
+      autocreateTopics: undefined,
+      repeatOnStaleMetadata: undefined,
+      maxBufferedMessages: undefined,
+      maxBufferedSize: undefined,
+      orderedSends: undefined,
     })
     expect(config.consumer).toEqual({})
+    expect(config.client).toEqual({})
     expect(config.connection.options()).toEqual({})
   })
 
@@ -624,20 +631,34 @@ describe('connection and producer options', () => {
         .brokers('b')
         .sasl({ mechanism: 'SCRAM-SHA-512', username: 'code', password: 'code-pw' })
         .tls({ ca: 'code-ca' })
+        .tlsServerName('code-name')
         .producer({ compression: 'zstd' })
         .consumer({ fetchMaxWait: 100 * Millisecond })
+        .client({ connectTimeout: 1 * Second })
         .config({
           sasl: { mechanism: 'PLAIN', username: 'cfg', password: 'cfg-pw' },
           tls: { ca: 'cfg-ca' },
+          tlsServerName: 'cfg-name',
           producer: { compression: 'gzip' },
           consumer: { fetchMaxWait: 900 * Millisecond },
+          client: { connectTimeout: 9 * Second, maxInflights: 4 },
         }),
     )
 
     expect(saslOf(config)).toEqual({ mechanism: 'SCRAM-SHA-512', username: 'code', password: 'code-pw' })
     expect(config.connection.options().tls).toEqual({ ca: 'code-ca' })
+    expect(config.connection.options().tlsServerName).toBe('code-name')
     expect(config.producer.compression).toBe('zstd')
     expect(config.consumer.fetchMaxWait).toBe(100 * Millisecond)
+    expect(config.client).toEqual({ connectTimeout: 1 * Second })
+  })
+
+  it('lets tlsServerName(false) in code turn off the name a block sets', async () => {
+    const config = await resolveWith(k =>
+      k.brokers('b').tlsServerName(false).config({ tls: true, tlsServerName: 'cfg' }),
+    )
+
+    expect(config.connection.options().tlsServerName).toBe(false)
   })
 
   it.each(['leader', 'none'] as const)('refuses acks %s on an idempotent producer', async acks => {
@@ -744,10 +765,120 @@ describe('connection and producer options', () => {
     ['consumer.heartbeatInterval', { consumer: { heartbeatInterval: -1 } }],
     ['consumer.rebalanceTimeout', { consumer: { rebalanceTimeout: MAX_TIMER_DELAY + 1 } }],
     ['consumer.fetchMaxWait', { consumer: { fetchMaxWait: MAX_TIMER_DELAY + 1 } }],
+    ['client.timeout', { client: { timeout: 0 } }],
+    ['client.connectTimeout', { client: { connectTimeout: 0 } }],
+    ['client.requestTimeout', { client: { requestTimeout: MAX_TIMER_DELAY + 1 } }],
+    ['client.connectionsMaxIdle', { client: { connectionsMaxIdle: -1 } }],
+    ['client.keepAlive.initialDelay', { client: { keepAlive: { initialDelay: -1 } } }],
+    ['client.keepAlive.interval', { client: { keepAlive: { interval: -1 } } }],
+    ['client.metadataMaxAge', { client: { metadataMaxAge: -1 } }],
+    ['client.knownBrokersMaxAge', { client: { knownBrokersMaxAge: Number.NaN } }],
+    ['client.knownBrokersMaxAge', { client: { knownBrokersMaxAge: Number.POSITIVE_INFINITY } }],
   ])('refuses %s out of range', async (_option, settings) => {
     const error = await refusalOf(k => k.brokers('b').config(settings))
 
     expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+  })
+
+  it.each([
+    ['client.maxInflights', 0, { client: { maxInflights: 0 } }],
+    ['client.maxInflights', 1.5, { client: { maxInflights: 1.5 } }],
+    ['client.maxRetryErrors', 0, { client: { maxRetryErrors: 0 } }],
+    ['client.maxAbsentKnownBrokers', -1, { client: { maxAbsentKnownBrokers: -1 } }],
+    ['client.keepAlive.count', 0, { client: { keepAlive: { count: 0 } } }],
+    ['producer.maxBufferedMessages', 0, { producer: { maxBufferedMessages: 0 } }],
+  ])('refuses %s of %s', async (_option, _value, settings) => {
+    const error = await refusalOf(k => k.brokers('b').config(settings))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+  })
+
+  it.each([
+    ['client.maxResponseSize', 0, { client: { maxResponseSize: 0 } }],
+    ['client.maxResponseSize', 2_147_483_648, { client: { maxResponseSize: 2_147_483_648 } }],
+    ['producer.maxBufferedSize', 0, { producer: { maxBufferedSize: 0 } }],
+    ['producer.maxBufferedSize', 1.5, { producer: { maxBufferedSize: 1.5 } }],
+  ])('refuses %s of %s bytes', async (_option, _value, settings) => {
+    const error = await refusalOf(k => k.brokers('b').config(settings))
+
+    expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_SIZE' })
+  })
+
+  it.each(['initialDelay', 'interval'] as const)(
+    'refuses a keepAlive %s under 1 second in strict mode, where the library would fail every send',
+    async option => {
+      const error = await refusalOf(k =>
+        k.brokers('b').client({ strict: true, keepAlive: { [option]: 500 * Millisecond } }),
+      )
+
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_DURATION' })
+    },
+  )
+
+  it.each([
+    ['0 in strict mode, which keeps the system default', true, 0],
+    ['1 second in strict mode', true, 1 * Second],
+    ['one that rounds up to 1 second in strict mode', true, 999.5 * Millisecond],
+    ['one under 1 second outside strict mode', false, 500 * Millisecond],
+  ])('accepts a keepAlive span of %s', async (_case, strict, span) => {
+    const client = { strict, keepAlive: { initialDelay: span, interval: span } }
+
+    expect((await resolveWith(k => k.brokers('b').client(client))).client).toEqual(client)
+  })
+
+  it.each(['order service', 'orders\n', ''])(
+    'refuses the client id %j in strict mode, where the library would fail every send',
+    async clientID => {
+      const error = await refusalOf(k => k.brokers('b').clientID(clientID).client({ strict: true }))
+
+      expect(error).toMatchObject({ code: 'ERR_KAFKA_INVALID_OPTION' })
+    },
+  )
+
+  it('accepts a client id with a space outside strict mode', async () => {
+    expect((await resolveWith(k => k.brokers('b').clientID('order service'))).clientId).toBe('order service')
+  })
+
+  it('accepts a known-broker age past the longest timer, and a buffer past 2 GiB', async () => {
+    const config = await resolveWith(k =>
+      k
+        .brokers('b')
+        .client({ knownBrokersMaxAge: 30 * Day })
+        .producer({ maxBufferedSize: 4 * GiB }),
+    )
+
+    expect(config.client.knownBrokersMaxAge).toBe(30 * Day)
+    expect(config.producer.maxBufferedSize).toBe(4 * GiB)
+  })
+
+  it('reads the client settings and the TLS server name from the environment', async () => {
+    const conf = newConfiguration(rootSchema)
+      .source(
+        env({
+          KAFKA__DEFAULT__BROKERS: 'b:9092',
+          KAFKA__DEFAULT__CLIENT__CONNECT_TIMEOUT: '2s',
+          KAFKA__DEFAULT__CLIENT__KEEP_ALIVE__INITIAL_DELAY: '30s',
+          KAFKA__DEFAULT__CLIENT__MAX_RESPONSE_SIZE: '100mb',
+          KAFKA__DEFAULT__TLS_SERVER_NAME: 'kafka.internal',
+          KAFKA__DEFAULT__PRODUCER__AUTOCREATE_TOPICS: 'true',
+        }),
+      )
+      .build().config
+    const app = createApplication({ config: conf }).install(
+      KafkaWithClients(noopClients(), (k, { config }) => k.config(config.kafka.default)),
+    )
+    await app.bootstrap()
+
+    const config = configOf(app.container, 'default')
+    expect(config.client).toEqual({
+      connectTimeout: 2 * Second,
+      keepAlive: { initialDelay: 30 * Second },
+      maxResponseSize: 100 * MiB,
+    })
+    expect(config.connection.options().tlsServerName).toBe('kafka.internal')
+    expect(config.producer.autocreateTopics).toBe(true)
+
+    await app.close()
   })
 
   it('refuses heartbeatInterval equal to sessionTimeout, which the library refuses too', async () => {

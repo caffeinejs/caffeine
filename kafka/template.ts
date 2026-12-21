@@ -180,7 +180,8 @@ export class KafkaTemplate {
       this.#runtime.name,
     )
     const producer = this.#bytesProducer
-    await this.#publish([message as unknown as KafkaOutboundMessage], messages =>
+    // A tombstone reaches here as undefined, which the library's strict mode refuses; null writes the same bytes.
+    await this.#publish([{ ...message, value: message.value ?? null } as unknown as KafkaOutboundMessage], messages =>
       producer.send({ messages, acks: config.producer.acks }),
     )
   }

@@ -1,3 +1,5 @@
+import { Socket } from 'node:net'
+
 import type { InferConfig } from '@caffeinejs/application/config'
 import { ConfluentSchemaRegistry, stringSerializer } from '@platformatic/kafka'
 import { expectTypeOf } from 'vitest'
@@ -36,8 +38,10 @@ expectTypeOf<keyof kafka.KafkaConfig>().toEqualTypeOf<
   | 'clientId'
   | 'sasl'
   | 'tls'
+  | 'tlsServerName'
   | 'producer'
   | 'consumer'
+  | 'client'
   | 'groupId'
   | 'ackMode'
   | 'fallbackMode'
@@ -103,6 +107,15 @@ kafka.Kafka(k => k.schemaRegistry({ url: 'http://localhost:8081' }))
 
 // What a configuration block carries is also what k.tls() takes.
 expectTypeOf<kafka.KafkaTLSConfig>().toExtend<kafka.KafkaTLSOptions>()
+
+// What a configuration block carries for the clients is also what k.client() takes, which adds what only code can give.
+expectTypeOf<kafka.KafkaClientConfig>().toExtend<kafka.KafkaClientOptions>()
+
+// @ts-expect-error — the server name is set with k.tlsServerName().
+kafka.Kafka(k => k.tls({ servername: 'x' }))
+
+// @ts-expect-error — a socket factory is code, which a configuration block cannot carry.
+kafka.Kafka(k => k.config({ client: { socketFactory: () => new Socket() } }))
 
 // Every codec the library writes is selectable, and the schema offers exactly those.
 expectTypeOf<kafka.KafkaCompression>().toEqualTypeOf<'none' | 'gzip' | 'snappy' | 'lz4' | 'zstd'>()

@@ -17,6 +17,7 @@ import {
   type KafkaConsumerConfig,
   type KafkaProducerConfig,
   type KafkaAckMode,
+  type KafkaClientOptions,
   type KafkaClients,
   type KafkaConfig,
   type KafkaDeserializers,
@@ -62,6 +63,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   #tls?: boolean | KafkaTLSOptions
   #producer?: KafkaProducerConfig
   #consumer?: KafkaConsumerConfig
+  #client?: KafkaClientOptions
+  #tlsServerName?: string | boolean
   #groupID?: string
   #serializers?: KafkaSerializers
   #deserializers?: KafkaDeserializers
@@ -129,8 +132,9 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * TLS for the producer, every consumer and the admin client: `true` with the system's CAs, `false` for none, or the
    * settings. Takes Node's own TLS options, such as a Buffer `key` or `pfx`, and also `caFile`, `certFile` and
-   * `keyFile`, read once at start-up. `rejectUnauthorized: false` turns certificate checks off, which only code can do:
-   * a configuration block keeps only the PEM fields of `KafkaTLSConfig`. Replaces any `tls` the block sets.
+   * `keyFile`, read once at start-up. The server name is set with {@link tlsServerName}. `rejectUnauthorized: false`
+   * turns certificate checks off, which only code can do: a configuration block keeps only the PEM fields of
+   * `KafkaTLSConfig`. Replaces any `tls` the block sets.
    *
    * @example
    * k.tls({ ca: readFileSync('ca.pem', 'utf8'), certFile: '/etc/kafka/client.pem', keyFile: '/etc/kafka/client.key' })
@@ -141,9 +145,17 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Producer settings: `acks`, idempotence, compression, linger, batch size, retries, the retry delay and the send
-   * timeout. The producer is idempotent with acks `all` by default; `acks` `leader` or `none` needs `idempotent: false`.
-   * Replaces any `producer` the block sets.
+   * The server name sent to a broker over TLS and checked against its certificate, in place of the broker's host name.
+   * `false` sends none. Without {@link tls} it does nothing. Replaces any `tlsServerName` the block sets.
+   */
+  tlsServerName(name: string | boolean): this {
+    this.#tlsServerName = name
+    return this
+  }
+
+  /**
+   * Producer settings, as {@link KafkaProducerConfig} says. The producer is idempotent with acks `all` by default;
+   * `acks` `leader` or `none` needs `idempotent: false`. Replaces any `producer` the block sets.
    */
   producer(options: KafkaProducerConfig): this {
     this.#producer = options
@@ -151,11 +163,25 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   }
 
   /**
-   * Consumer settings, for every consumer of this instance: group timeouts and fetch sizes. Replaces any `consumer` the
-   * block sets.
+   * Consumer settings, for every consumer of this instance. Replaces any `consumer` the block sets.
    */
   consumer(options: KafkaConsumerConfig): this {
     this.#consumer = options
+    return this
+  }
+
+  /**
+   * Settings of the producer, every consumer and the admin client: timeouts, connections and metadata, and what only
+   * code can give, such as `socketFactory` and `metrics`. Replaces any `client` the block sets: spread the block to
+   * keep it.
+   *
+   * @example
+   * Kafka((k, { config }) =>
+   *   k.config(config.kafka).client({ ...config.kafka.client, metrics: { client: prom, registry } }),
+   * )
+   */
+  client(options: KafkaClientOptions): this {
+    this.#client = options
     return this
   }
 
@@ -285,10 +311,10 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
    * Enables dead-letter recovery (default `${topic}-${groupID}.DLT`) once retries are exhausted, or when a record is
    * refused before the listener ran.
    *
-   * The topic must exist. It is created at start only when the retry strategy declares it, as `retryTopics` does;
-   * blocking retry declares none, naming a topic with `topic` does not have it created, and the producer never has the
-   * broker create one. While the topic is missing the publish fails, and what follows is what {@link recoverer} says of
-   * a recoverer that rejects.
+   * The topic must exist, unless `producer.autocreateTopics` has the broker create it. It is created at start only when
+   * the retry strategy declares it, as `retryTopics` does; blocking retry declares none, and naming a topic with
+   * `topic` does not have it created. While the topic is missing the publish fails, and what follows is what
+   * {@link recoverer} says of a recoverer that rejects.
    */
   deadLetter(options: DeadLetterOptions | boolean = true): this {
     this.#deadLetter = options
@@ -316,7 +342,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
   /**
    * Terminal recoverer invoked after retries are exhausted, and for a record refused before the listener ran
    * (`ErrKafkaDeserialization`, `ErrKafkaInvalidValue`, `ErrKafkaInvalidRetryAttempt`). Overrides the built-in
-   * dead-letter recoverer. No topic is created for it: one it publishes to must exist.
+   * dead-letter recoverer. No topic is created for it: one it publishes to must exist, unless
+   * `producer.autocreateTopics` has the broker create it for a send of this instance.
    *
    * Under the `record` and `manual` ack modes, when it rejects, until `maxRecoveryFailures` is reached, the record
    * stays uncommitted, the consume loop fails, and the reopened consumer reads again from the group's committed offset,
@@ -588,6 +615,8 @@ export class KafkaBuilder<C = unknown> extends FeatureBuilder<C> {
         tls: this.#tls ?? tlsFromConfig(this.#config?.tls),
         producer: this.#producer ?? this.#config?.producer,
         consumer: this.#consumer ?? this.#config?.consumer,
+        client: this.#client ?? this.#config?.client,
+        tlsServerName: this.#tlsServerName ?? this.#config?.tlsServerName,
         groupId: this.#groupID ?? this.#config?.groupId,
         ackMode: this.#ackMode ?? this.#config?.ackMode,
         drainTimeout: this.#drainTimeout ?? this.#config?.drainTimeout,

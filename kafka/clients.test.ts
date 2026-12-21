@@ -2,28 +2,33 @@ import { Console } from 'node:console'
 import { generateKeyPairSync } from 'node:crypto'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { type EventEmitter, once } from 'node:events'
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { PassThrough, type Readable } from 'node:stream'
-import { createSecureContext } from 'node:tls'
+import { createSecureContext, createServer as createTLSServer, type TLSSocket } from 'node:tls'
 import { inspect } from 'node:util'
 
 import { KiB, MiB } from '@caffeinejs/std/bytes'
 import { Millisecond, Second } from '@caffeinejs/std/duration'
-import { testTLS } from '@caffeinejs/testing/tls'
+import { testTLS, testTLSCertificate } from '@caffeinejs/testing/tls'
 import {
   Admin,
   AuthenticationError,
+  BufferFullError,
   ConfluentSchemaRegistry,
   Consumer,
+  findErrorBy,
   instancesChannel,
   MessagesStream,
   MultipleErrors,
   NetworkError,
+  noopSerializer,
   ProtocolError,
   stringDeserializer,
   stringSerializer,
+  TimeoutError,
   UserError,
 } from '@platformatic/kafka'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, type TestContext, vi } from 'vitest'
 
 import {
   authenticationFailure,
@@ -37,7 +42,7 @@ import {
   producerOptions,
   sendFailure,
 } from './clients.js'
-import { type KafkaSettings, resolveConfig } from './config.js'
+import { type KafkaClientOptions, type KafkaSettings, resolveConfig } from './config.js'
 import { ErrKafkaAuthentication, ErrKafkaSchemaFetch, ErrKafkaTopicProvisioning } from './errors.js'
 import { KafkaClientOwner } from './observability/observability.js'
 
@@ -445,6 +450,158 @@ describe('client options', () => {
     for (const key of ['sessionTimeout', 'rebalanceTimeout', 'heartbeatInterval', 'maxWaitTime', 'minBytes']) {
       expect(Object.keys(consumer)).not.toContain(key)
     }
+    for (const key of [
+      'autocreateTopics',
+      'repeatOnStaleMetadata',
+      'maxBufferedMessages',
+      'maxBufferedBytes',
+      'orderedSends',
+      'clientRack',
+      'checkCrcs',
+      'timeout',
+      'connectTimeout',
+      'requestTimeout',
+      'maxInflights',
+      'maxResponseBytes',
+      'keepAlive',
+      'connectionsMaxIdle',
+      'handleBackPressure',
+      'metadataMaxAge',
+      'knownBrokersMaxAge',
+      'maxAbsentKnownBrokers',
+      'maxRetryErrors',
+      'strict',
+      'socketFactory',
+      'metrics',
+      'apiVersions',
+      'tlsServerName',
+    ]) {
+      expect(Object.keys(producer)).not.toContain(key)
+      expect(Object.keys(consumer)).not.toContain(key)
+    }
+  })
+
+  it("hands every client the shared settings under the library's names, in whole milliseconds", () => {
+    const socketFactory: NonNullable<KafkaClientOptions['socketFactory']> = () => new PassThrough()
+    const metrics = {} as NonNullable<KafkaClientOptions['metrics']>
+    const apiVersions = { 0: 9 }
+    const tuned = resolve({
+      client: {
+        timeout: 100.5 * Millisecond,
+        connectTimeout: 200.5 * Millisecond,
+        requestTimeout: 300.5 * Millisecond,
+        maxInflights: 2,
+        maxResponseSize: 8 * MiB,
+        keepAlive: { initialDelay: 30 * Second, interval: 1700.5 * Millisecond, count: 3 },
+        connectionsMaxIdle: 400.5 * Millisecond,
+        handleBackPressure: true,
+        metadataMaxAge: 500.5 * Millisecond,
+        knownBrokersMaxAge: 600.5 * Millisecond,
+        maxAbsentKnownBrokers: 4,
+        maxRetryErrors: 6,
+        strict: true,
+        socketFactory,
+        metrics,
+        apiVersions,
+      },
+    })
+    const expected = {
+      timeout: 101,
+      connectTimeout: 201,
+      requestTimeout: 301,
+      maxInflights: 2,
+      maxResponseBytes: 8_388_608,
+      keepAlive: { initialDelay: 30_000, interval: 1701, count: 3 },
+      connectionsMaxIdle: 401,
+      handleBackPressure: true,
+      metadataMaxAge: 501,
+      knownBrokersMaxAge: 601,
+      maxAbsentKnownBrokers: 4,
+      maxRetryErrors: 6,
+      strict: true,
+    }
+
+    for (const options of [producerOptions(tuned), consumerOptions(tuned, 'g'), connectionOptions(tuned)]) {
+      expect(options).toMatchObject(expected)
+      expect(options.socketFactory).toBe(socketFactory)
+      expect(options.metrics).toBe(metrics)
+      expect(options.apiVersions).toBe(apiVersions)
+    }
+  })
+
+  it('hands the producer its topic creation, buffer and ordering settings', () => {
+    const tuned = resolve({
+      producer: {
+        autocreateTopics: true,
+        repeatOnStaleMetadata: false,
+        maxBufferedMessages: 100,
+        maxBufferedSize: 4 * MiB,
+        orderedSends: true,
+      },
+    })
+
+    expect(producerOptions(tuned)).toMatchObject({
+      autocreateTopics: true,
+      repeatOnStaleMetadata: false,
+      maxBufferedMessages: 100,
+      maxBufferedBytes: 4_194_304,
+      orderedSends: true,
+    })
+  })
+
+  it('hands a consumer its rack and its checksum check, and the producer neither', () => {
+    const tuned = resolve({ consumer: { clientRack: 'rack-1', checkCrcs: true } })
+
+    expect(consumerOptions(tuned, 'g')).toMatchObject({ clientRack: 'rack-1', checkCrcs: true })
+    expect(Object.keys(producerOptions(tuned))).not.toContain('clientRack')
+    expect(Object.keys(producerOptions(tuned))).not.toContain('checkCrcs')
+  })
+
+  it.each(['kafka.internal', false])('hands every client the TLS server name %s', tlsServerName => {
+    const named = resolve({ tls: true, tlsServerName })
+
+    for (const options of [producerOptions(named), consumerOptions(named, 'g'), connectionOptions(named)]) {
+      expect(options.tlsServerName).toBe(tlsServerName)
+    }
+  })
+
+  it('creates a consumer and an admin client in strict mode', async () => {
+    const strict = resolve({
+      client: { strict: true, keepAlive: { initialDelay: 30 * Second } },
+      consumer: { clientRack: 'rack-1', checkCrcs: true },
+    })
+    const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')
+    const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+    await consumer.close(true)
+    await admin.close()
+
+    // Past the start-up check, only the library's strict mode refuses a client id with a space.
+    const refused = { ...resolve({ client: { strict: true } }), clientId: 'two words' }
+    expect(() => defaultKafkaClients.createConsumer(refused, 'g', 'default')).toThrow(UserError)
+    expect(() => defaultKafkaClients.createAdmin!(refused, 'default')).toThrow(UserError)
+  })
+
+  it('sends a record in strict mode, which refuses only one without a value', async () => {
+    const strict = resolveConfig(
+      {
+        brokers: '127.0.0.1:1',
+        client: { strict: true, connectTimeout: 200 * Millisecond },
+        producer: { idempotent: false, retries: 0 },
+      },
+      { serializers: { key: stringSerializer, value: noopSerializer }, deserializers: defaultDeserializers },
+    )
+    const producer = defaultKafkaClients.createProducer(strict, 'default')
+    const send = (value: Buffer | undefined) =>
+      producer.send({ messages: [{ topic: 't', value, key: undefined, headers: undefined }], acks: 1 })
+    try {
+      const unreachable = await send(Buffer.from('v')).catch((error: unknown) => error)
+      expect(findErrorBy(unreachable as Error, 'code', 'PLT_KFK_NETWORK')).not.toBe(null)
+      expect(findErrorBy(unreachable as Error, 'code', 'PLT_KFK_USER')).toBe(null)
+
+      await expect(send(undefined)).rejects.toMatchObject({ code: 'PLT_KFK_USER' })
+    } finally {
+      await producer.close(true)
+    }
   })
 
   it('gives the idempotent producer three retries, so a send in an outage rejects', () => {
@@ -474,6 +631,327 @@ describe('client options', () => {
     const { serializers } = producerOptions(config)
 
     expect(serializers?.headerValue).toBe(headerValueSerializer)
+  })
+})
+
+// A broker that takes connections and never answers a request.
+async function silentBroker({ onTestFinished }: Pick<TestContext, 'onTestFinished'>) {
+  const sockets: Socket[] = []
+  const server = createServer(socket => sockets.push(socket.on('error', () => undefined)))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  onTestFinished(() => {
+    for (const socket of sockets) {
+      socket.destroy()
+    }
+    server.close()
+  })
+  return { server, port: (server.address() as AddressInfo).port }
+}
+
+// A TLS broker for `localhost` that closes every connection once its handshake is done, and the names it was asked for.
+async function tlsBroker({ onTestFinished }: Pick<TestContext, 'onTestFinished'>) {
+  const names: Array<string | false> = []
+  const server = createTLSServer(testTLS(), socket => {
+    names.push((socket as TLSSocket & { servername: string | false }).servername)
+    socket.on('error', () => undefined).destroy()
+  })
+  server.on('tlsClientError', () => undefined)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  onTestFinished(() => {
+    server.close()
+  })
+  return { server, names, port: (server.address() as AddressInfo).port }
+}
+
+describe('client settings on a connection', () => {
+  const unretried = { idempotent: false, retries: 0 }
+  const record = { topic: 't', value: { id: 1 }, key: undefined, headers: undefined }
+
+  // Resolves the error of one send, after the producer closed; `settled` gets it as soon as the send rejects.
+  const sendWith = async (
+    settings: Omit<KafkaSettings, 'brokers'>,
+    broker: string,
+    settled?: (error: unknown) => void,
+  ): Promise<unknown> => {
+    const producer = defaultKafkaClients.createProducer(
+      resolveConfig(
+        { producer: unretried, ...settings, brokers: broker },
+        { serializers: defaultSerializers, deserializers: defaultDeserializers },
+      ),
+      'default',
+    )
+    try {
+      return await producer.send({ messages: [record], acks: 1 }).catch((error: unknown) => {
+        settled?.(error)
+        return error
+      })
+    } finally {
+      await producer.close(true)
+    }
+  }
+
+  describe('with a driven clock', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('fails a send the broker never answers once client.requestTimeout has passed, not before', async context => {
+      const { server, port } = await silentBroker(context)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const asked = once(server, 'connection').then(([socket]) => once(socket as Socket, 'data'))
+      let outcome: unknown
+      const sending = sendWith({ client: { requestTimeout: 2 * Second } }, `127.0.0.1:${port}`, error => {
+        outcome = error
+      })
+      await asked
+
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(outcome).toBe(undefined)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toBeInstanceOf(TimeoutError)
+
+      await sending
+    })
+
+    it.each([
+      ['maxBufferedMessages', { maxBufferedMessages: 1 }],
+      // The record's value is 8 bytes.
+      ['maxBufferedSize', { maxBufferedSize: 15 }],
+    ])('refuses a send past producer.%s, and takes one again once the record held is gone', async (_option, limit) => {
+      const socketFactory = vi.fn(() => new PassThrough().resume())
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const producer = defaultKafkaClients.createProducer(
+        resolve({ producer: { ...unretried, ...limit }, client: { requestTimeout: 2 * Second, socketFactory } }),
+        'default',
+      )
+      const send = () => producer.send({ messages: [record], acks: 1 }).catch((error: unknown) => error)
+      try {
+        const held = send()
+
+        expect(await send()).toBeInstanceOf(BufferFullError)
+        await vi.advanceTimersByTimeAsync(2 * Second)
+        expect(await held).not.toBeInstanceOf(BufferFullError)
+
+        const next = send()
+        await vi.advanceTimersByTimeAsync(2 * Second)
+        expect(await next).not.toBeInstanceOf(BufferFullError)
+        expect(socketFactory).toHaveBeenCalledTimes(2)
+      } finally {
+        await producer.close(true)
+      }
+    })
+
+    it.for([
+      ['TLS', { tls: true }],
+      ['SASL', { sasl: { mechanism: 'PLAIN', username: 'u', password: PASSWORD } }],
+    ] as const)(
+      'counts the %s handshake in client.connectTimeout, so a stalled one fails the send',
+      async ([, security], context) => {
+        const { server, port } = await silentBroker(context)
+        // Already connected: Node puts a real timer of its own on a socket it connects itself.
+        const socketFactory = async () => {
+          const socket = connect(port, '127.0.0.1')
+          await once(socket, 'connect')
+          return socket
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const asked = once(server, 'connection').then(([socket]) => once(socket as Socket, 'data'))
+        let outcome: unknown
+        const sending = sendWith(
+          { ...security, client: { connectTimeout: 2 * Second, requestTimeout: 60 * Second, socketFactory } },
+          `127.0.0.1:${port}`,
+          error => {
+            outcome = error
+          },
+        )
+        await asked
+
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(outcome).toBe(undefined)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(findErrorBy(outcome as Error, 'code', 'PLT_KFK_NETWORK')).not.toBe(null)
+
+        await sending
+      },
+    )
+  })
+
+  it.for([
+    [
+      'sends the name set in place of the host, and accepts a certificate for it',
+      '127.0.0.1',
+      'localhost',
+      ['localhost'],
+    ],
+    ['sends none for false, and accepts a certificate for the host', 'localhost', false, [false]],
+  ] as const)('tlsServerName: %s', async ([, host, tlsServerName, expected], context) => {
+    const { names, port } = await tlsBroker(context)
+
+    const error = await sendWith({ tls: { ca: testTLSCertificate() }, tlsServerName }, `${host}:${port}`)
+
+    expect(names).toEqual(expected)
+    // The broker hangs up after the handshake, so the send fails, but not for the certificate.
+    expect(error).toBeInstanceOf(Error)
+    expect(findErrorBy(error as Error, 'code', 'ERR_TLS_CERT_ALTNAME_INVALID')).toBe(null)
+  })
+
+  it.for([
+    ['the name set', 'localhost', 'other.internal'],
+    ['the host when no name is sent', '127.0.0.2', false],
+  ] as const)('refuses a broker whose certificate does not cover %s', async ([, host, tlsServerName], context) => {
+    const { port } = await tlsBroker(context)
+
+    const error = await sendWith(
+      {
+        tls: { ca: testTLSCertificate() },
+        tlsServerName,
+        client: { socketFactory: () => connect(port, '127.0.0.1') },
+      },
+      `${host}:${port}`,
+    )
+
+    expect(findErrorBy(error as Error, 'code', 'ERR_TLS_CERT_ALTNAME_INVALID')).not.toBe(null)
+  })
+
+  it('registers the metrics of producers and consumers in one registry, and counts a closed one out', async () => {
+    const values = new Map<string, number>()
+    const names = new Map<string, object>()
+    class Metric {
+      readonly labelNames: string[] = []
+      readonly #name: string
+      constructor({ name }: { name: string }) {
+        if (names.has(name)) {
+          throw new Error(`metric ${name} is already registered`)
+        }
+        names.set(name, this)
+        this.#name = name
+      }
+      labels() {
+        const add = (by: number) => values.set(this.#name, (values.get(this.#name) ?? 0) + by)
+        return { inc: (by = 1) => add(by), dec: (by = 1) => add(-by), observe: () => undefined }
+      }
+    }
+    const metrics = {
+      client: { Gauge: Metric, Counter: Metric, Histogram: Metric },
+      registry: { getSingleMetric: (name: string) => names.get(name) },
+    } as unknown as NonNullable<KafkaClientOptions['metrics']>
+    const measured = resolve({ client: { metrics, strict: true } })
+    const producers = [1, 2].map(() => defaultKafkaClients.createProducer(measured, 'default'))
+    const consumer = defaultKafkaClients.createConsumer(measured, 'g', 'default')
+
+    expect(values.get('kafka_producers')).toBe(2)
+    expect(values.get('kafka_consumers')).toBe(1)
+
+    await Promise.all([...producers.map(producer => producer.close(true)), consumer.close(true)])
+    expect(values.get('kafka_producers')).toBe(0)
+    expect(values.get('kafka_consumers')).toBe(0)
+  })
+
+  it('opens the connections of every client through socketFactory, TLS on top', async context => {
+    const { server, names, port } = await tlsBroker(context)
+    const asked: string[] = []
+    const proxied = resolveConfig(
+      {
+        brokers: 'kafka.internal:9093',
+        producer: unretried,
+        tls: { ca: testTLSCertificate() },
+        tlsServerName: 'localhost',
+        client: {
+          socketFactory: ({ host, port: wanted }) => {
+            asked.push(`${host}:${wanted}`)
+            return connect(port, '127.0.0.1')
+          },
+        },
+      },
+      { serializers: defaultSerializers, deserializers: defaultDeserializers },
+    )
+    const producer = defaultKafkaClients.createProducer(proxied, 'default')
+    const consumer = defaultKafkaClients.createConsumer(proxied, 'g', 'default')
+    const admin = defaultKafkaClients.createAdmin!(proxied, 'default')
+
+    for (const [use, close] of [
+      [() => producer.send({ messages: [record], acks: 1 }), () => producer.close(true)],
+      [() => consumer.consume({ topics: ['t'], fallbackMode: 'earliest' }), () => consumer.close(true)],
+      [() => admin.partitionCounts!(['t']), () => admin.close()],
+    ] as const) {
+      const secured = once(server, 'secureConnection').then(() => 'secured')
+      const used = use().then(
+        () => 'done',
+        (error: unknown) => error,
+      )
+      try {
+        // The broker hangs up after the handshake, so a use that settles first never got there.
+        expect(await Promise.race([secured, used])).toBe('secured')
+      } finally {
+        await close()
+      }
+    }
+
+    expect(names).toEqual(['localhost', 'localhost', 'localhost'])
+    expect(asked).toEqual(['kafka.internal:9093', 'kafka.internal:9093', 'kafka.internal:9093'])
+  })
+
+  it('strict mode takes every call the container makes, up to opening a connection', async () => {
+    let reached: () => void = () => undefined
+    const strict = resolve({
+      schemaRegistry: new ConfluentSchemaRegistry({ url: 'http://127.0.0.1:1' }),
+      client: {
+        strict: true,
+        socketFactory: () => {
+          reached()
+          return new PassThrough()
+        },
+      },
+    })
+    const reach = async (use: () => Promise<unknown>, close: () => Promise<unknown>) => {
+      const connected = new Promise<'connected'>(resolve => {
+        reached = () => resolve('connected')
+      })
+      const used = use().then(
+        () => 'done',
+        (error: unknown) => error,
+      )
+      expect(await Promise.race([connected, used])).toBe('connected')
+      await close()
+    }
+
+    for (const autocommit of [undefined, true, false, 100 * Millisecond]) {
+      for (const fallbackMode of ['earliest', 'latest', 'fail'] as const) {
+        const consumer = defaultKafkaClients.createConsumer(strict, 'g', 'default')
+        consumer.startLagMonitoring?.(['t'], 5 * Second)
+        await reach(
+          () =>
+            consumer.consume({
+              topics: ['t'],
+              autocommit,
+              fallbackMode,
+              deserializers: strict.deserializers,
+              beforeDeserialization: strict.registry!.beforeDeserialization,
+            }),
+          () => consumer.close(true),
+        )
+      }
+    }
+    for (const replicas of [undefined, 1]) {
+      const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+      await reach(
+        () => admin.createTopics([{ topic: 't', partitions: 1, replicas }]),
+        () => admin.close(),
+      )
+    }
+    const admin = defaultKafkaClients.createAdmin!(strict, 'default')
+    await reach(
+      () => admin.partitionCounts!(['t']),
+      () => admin.close(),
+    )
+    // An idempotent producer asks for its id first, with the options of the send.
+    const producer = defaultKafkaClients.createProducer(resolve({ client: strict.client }), 'default')
+    await reach(
+      () => producer.send({ messages: [{ ...record, headers: new Map([['h', undefined]]) }], acks: -1 }),
+      () => producer.close(true),
+    )
   })
 })
 
@@ -528,6 +1006,7 @@ describe('sendFailure', () => {
   it.each([
     ['a broker error', new MultipleErrors('produce failed 4 times.', [new ProtocolError(6)]), 'NOT_LEADER_OR_FOLLOWER'],
     ['an unreachable broker', new NetworkError('Connection to 127.0.0.1:9092 failed.'), 'the broker cannot be reached'],
+    ['a full producer buffer', new BufferFullError('full'), 'the send would exceed the producer buffer limit'],
     ['any other error', new UserError('cannot write secret-value'), 'the producer rejected the records'],
   ])('names %s without its message', (_case, error, expected) => {
     expect(sendFailure(error)).toBe(expected)

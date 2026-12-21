@@ -30,6 +30,7 @@ interface Sent {
 }
 
 interface FakeRuntimeOptions {
+  client?: ResolvedKafkaConfig['client']
   serializers?: KafkaSerializers
   producer?: ResolvedKafkaConfig['producer']
   /** The 0-based creation order of the producers whose `close()` rejects with `Error('close <order>')`. */
@@ -79,6 +80,7 @@ function fakeRuntime(options: FakeRuntimeOptions = {}): {
     connection: resolveConnection({}),
     producer: options.producer ?? { acks: -1, idempotent: true, compression: 'none', retries: 3 },
     consumer: {},
+    client: options.client ?? {},
     ackMode: 'auto',
     fallbackMode: 'earliest',
     drainTimeout: 20 * Second,
@@ -365,6 +367,15 @@ describe('KafkaTemplate', () => {
       ])
     })
 
+    it("sends a tombstone as null, which the library's strict mode takes", async () => {
+      const { runtime, sent } = fakeRuntime()
+      const template = new KafkaTemplate(runtime)
+
+      await template[kSendBytes]({ topic: 'dlt', key: null, value: undefined, headers: {} })
+
+      expect(sent[0].messages).toEqual([{ topic: 'dlt', key: null, value: null, headers: {} }])
+    })
+
     it('keeps the instance serializers on the producer of send', async () => {
       const serializers: KafkaSerializers = { key: () => undefined, value: () => undefined }
       const { runtime, configs } = fakeRuntime({ serializers })
@@ -375,6 +386,32 @@ describe('KafkaTemplate', () => {
 
       expect(configs).toHaveLength(2)
       expect(configs[1].serializers).toBe(serializers)
+    })
+
+    it('gives a forward the producer and client settings of a send, topic creation included', async () => {
+      const { runtime, configs } = fakeRuntime({
+        producer: {
+          acks: 1,
+          idempotent: false,
+          compression: 'none',
+          retries: 3,
+          autocreateTopics: true,
+          maxBufferedMessages: 5,
+        },
+        client: { requestTimeout: 2 * Second },
+      })
+      const template = new KafkaTemplate(runtime)
+
+      await template.send('t', 1)
+      await template[kSendBytes]({ topic: 't', key: null, value: null, headers: {} })
+
+      expect(configs).toHaveLength(2)
+      expect(configs[1].producer).toEqual(configs[0].producer)
+      expect(configs[1].producer.autocreateTopics).toBe(true)
+      expect(configs.map(({ client }) => client)).toEqual([
+        { requestTimeout: 2 * Second },
+        { requestTimeout: 2 * Second },
+      ])
     })
 
     it('closes both producers', async () => {
