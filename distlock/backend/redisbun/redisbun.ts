@@ -65,7 +65,13 @@ export class BunRedisLockBackend implements DistLockBackend {
       return undefined
     }
 
-    return { key: lease.key, holderID: lease.holderID, fencingToken: lease.fencingToken, expiresAt: start + px }
+    // The script never shortens the key's validity, so the lease keeps a later deadline it already had.
+    return {
+      key: lease.key,
+      holderID: lease.holderID,
+      fencingToken: lease.fencingToken,
+      expiresAt: Math.max(lease.expiresAt, start + px),
+    }
   }
 
   async release(lease: LockLease): Promise<void> {

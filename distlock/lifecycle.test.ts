@@ -1,10 +1,12 @@
 import { createApplication } from '@caffeinejs/application'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Minute, type Duration } from '@caffeinejs/std/duration'
-import { afterEach, describe, expect, it } from 'vitest'
+import { Millisecond, Minute, type Duration } from '@caffeinejs/std/duration'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend, LockLease } from './backend.js'
+import { StalledBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
+import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
 import { DistributedLock } from './plugin.js'
 
@@ -45,14 +47,22 @@ class CountingBackend implements DistLockBackend {
 const opened: Array<() => Promise<unknown>> = []
 
 afterEach(async () => {
+  vi.useRealTimers()
+
   for (const close of opened.splice(0)) {
     await close().catch(() => undefined)
   }
 })
 
-async function newApp(backend: DistLockBackend): Promise<{ lock: DistLock; close: () => Promise<void> }> {
+async function newApp(
+  backend: DistLockBackend,
+  configure: (d: DistLockBuilder) => void = () => undefined,
+): Promise<{ lock: DistLock; close: () => Promise<void> }> {
   const app = createApplication({ container: new CaffeineIoC({ decorators: false }) }).install(
-    DistributedLock(d => d.backend(backend)),
+    DistributedLock(d => {
+      d.backend(backend)
+      configure(d)
+    }),
   )
 
   await app.bootstrap()
@@ -91,6 +101,37 @@ describe('distlock lifecycle', () => {
     await sleep(400)
 
     expect(backend.extensions).toBe(renewed)
+  })
+
+  it('disposes while a renewal never answers, once the backend timeout passes (ISS-96)', async () => {
+    const T = 60 * Millisecond
+    const backend = new StalledBackend()
+    backend.stalled.add('extend')
+    const { lock, close } = await newApp(backend, d => d.backendTimeout(T))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const start = Date.now()
+
+    try {
+      await lock.acquire('k', { ttl: 300 * Millisecond })
+      const reached = backend.nextCall('extend')
+      await vi.advanceTimersByTimeAsync(100)
+      await reached
+
+      let closed = false
+      void close().then(() => {
+        closed = true
+      })
+      await vi.advanceTimersByTimeAsync(start + 100 + T - 1 - Date.now())
+
+      expect(closed).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(closed).toBe(true)
+    } finally {
+      backend.answer('extend')
+    }
   })
 
   // Shutdown must not hand the window back: the whole point is that the next replica to come up, or the next

@@ -11,9 +11,11 @@ export {
 export {
   ErrDistLock,
   ErrDistLockConfiguration,
+  ErrLockBackendTimeout,
   ErrLockFencingToken,
   ErrLockLost,
   ErrLockNotAcquired,
+  type LockBackendOperation,
 } from './errors.js'
 export { DEFAULT_DIST_LOCK_OPTIONS, type DistLockConfig, type DistLockOptions } from './options.js'
 export { DistributedLock, type DistLockConfigurer } from './plugin.js'

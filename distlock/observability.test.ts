@@ -6,11 +6,11 @@ import { MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/du
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend } from './backend.js'
-import { FaultyBackend } from './backend.testkit.js'
+import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockNotAcquired } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockBackendTimeout, ErrLockNotAcquired } from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import {
   DIST_LOCK_CHANNELS,
@@ -319,6 +319,59 @@ describe('distlock diagnostics channels', () => {
       renewal: false,
     })
     expect(log.at('warn').map(r => r.fields.operation ?? r.fields.reason)).toEqual(['extend', 'extend', 'lapsed'])
+  })
+
+  it.each([
+    ['landed', false, 60],
+    ['found the key taken', true, 0],
+  ])('ends a timed-out extend once, as an error, when its late answer says it %s', async (_answer, stolen, moved) => {
+    const backend = new StalledBackend()
+    backend.stalled.add('extend')
+    backend.stolen = stolen
+    const { lock } = await newApp(backend, d => d.backendTimeout(60 * Millisecond))
+    const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const held = await lock.acquire('a', { ttl: 1 * Minute, renew: false })
+    const expiresAt = held.expiresAt
+
+    const extending = track(held.extend())
+    await vi.advanceTimersByTimeAsync(60)
+    backend.answer('extend')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(extending.error).toBeInstanceOf(ErrLockBackendTimeout)
+    // The late answer reached the lock: the context below was left alone, not still waiting for it.
+    expect([held.lost, held.expiresAt - expiresAt]).toEqual([stolen, moved])
+    expect(ended<ExtendContext>(published, 'extend').map(ctx => [ctx.outcome, ctx.expiresAt])).toEqual([
+      ['error', undefined],
+    ])
+  })
+
+  it('ends an extend queued behind a renewal with outcome lost when the lock is released meanwhile', async () => {
+    const backend = new StalledBackend()
+    backend.stalled.add('extend')
+    const { lock } = await newApp(backend)
+    const published = record(lock)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    try {
+      const held = await lock.acquire('a', { ttl: 300 * Millisecond })
+      const reached = backend.nextCall('extend')
+      await vi.advanceTimersByTimeAsync(100)
+      await reached
+
+      const extending = held.extend()
+      const releasing = held.release()
+      backend.answer('extend')
+
+      expect(await extending).toBe(false)
+      await releasing
+      expect(ended<ExtendContext>(published, 'extend').filter(ctx => !ctx.renewal)).toEqual([
+        expect.objectContaining({ renewal: false, outcome: 'lost' }),
+      ])
+    } finally {
+      backend.answer('extend')
+    }
   })
 
   // `once` leaves the key standing on success, so a release event there would describe something that did not

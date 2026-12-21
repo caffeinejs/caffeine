@@ -1,4 +1,4 @@
-import type { Duration } from '@caffeinejs/std/duration'
+import { formatDuration, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import type { LostReason } from './observability/channels.js'
@@ -87,5 +87,39 @@ export class ErrLockLost extends ErrDistLock {
     this.key = key
     this.fencingToken = fencingToken
     this.reason = reason
+  }
+}
+
+/** Which backend call an {@link ErrLockBackendTimeout} gave up on. */
+export type LockBackendOperation = 'acquire' | 'extend' | 'release'
+
+/**
+ * Thrown when a backend call takes longer than `backendTimeout`. For an extension that includes the wait for the one
+ * before it, so it may never have been sent.
+ *
+ * A call that was sent may still take effect. A key granted after the timeout is handed back, or left to its lease
+ * once the lock service is disposed. An extension that answers late is applied.
+ */
+export class ErrLockBackendTimeout extends ErrDistLock {
+  readonly key: string
+  readonly operation: LockBackendOperation
+  readonly timeout: Duration
+
+  constructor(operation: LockBackendOperation, key: string, timeout: Duration) {
+    super(
+      errMessage(
+        `Cannot ${operation} lock ${JSON.stringify(key)}: the backend call took longer than ${formatDuration(timeout)}`,
+      )
+        .solutions(
+          'Raise the limit with .backendTimeout(...) on the distlock feature, such as .backendTimeout(8 * Second), keeping it below a third of the lease',
+        )
+        .reference('@caffeinejs/distlock', ErrLockBackendTimeout)
+        .build(),
+      'ERR_LOCK_BACKEND_TIMEOUT',
+    )
+    this.name = 'ErrLockBackendTimeout'
+    this.key = key
+    this.operation = operation
+    this.timeout = timeout
   }
 }

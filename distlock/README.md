@@ -47,7 +47,8 @@ lock call fails, even once the server is back, until something calls `connect()`
 With either client:
 
 - Turn the offline queue off, as above. By default the client queues commands while the server is away, so a lock call
-  waits instead of failing.
+  waits until `backendTimeout` (5 seconds by default) and then fails with `ErrLockBackendTimeout`, instead of failing
+  at once.
 - Do not wait for `connect()`: it does not return while the server is down, so an application that awaits it does not
   start. Until the server answers, a lock call fails at once.
 - Both backends use the same keys and scripts, so instances on Node.js and on Bun exclude each other.

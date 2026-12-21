@@ -1,6 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { describeFencingTokenContract } from '../../backend.testkit.js'
+import { describeExtendContract, describeFencingTokenContract } from '../../backend.testkit.js'
 import { MemoryLockBackend } from './index.js'
 
 function sleep(ms: number): Promise<void> {
@@ -101,3 +101,4 @@ describe('MemoryLockBackend', () => {
 })
 
 describeFencingTokenContract('MemoryLockBackend', () => new MemoryLockBackend(), elapseDate)
+describeExtendContract('MemoryLockBackend', () => new MemoryLockBackend(), elapseDate)

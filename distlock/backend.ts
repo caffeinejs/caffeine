@@ -51,18 +51,21 @@ export interface LockLease {
  * {@link tryAcquire} and reports the outcome through {@link LockLease.expiresAt}.
  */
 export interface DistLockBackend {
-  /** One attempt, no waiting: the lease, or `undefined` when the key is already held. */
+  /**
+   * One attempt, no waiting: the lease, or `undefined` when the key is already held. `signal` aborts when the caller
+   * gives up or when the lock service's `backendTimeout` passes.
+   */
   tryAcquire(key: string, ttl: Duration, signal?: AbortSignal): Promise<LockLease | undefined>
 
   /**
-   * Sets the key's validity to `ttl` from now, only while its holder id still matches. `undefined` means the
-   * lease was lost.
+   * Sets the key's validity to at least `ttl` from now, only while its holder id still matches: a key with more time
+   * left keeps it. `undefined` means the lease was lost.
    *
    * It is compare-and-expire, never a write that could put the key back: a key that lapsed or was released
    * stays gone, and this reports the loss instead. A renewal can be in flight when its holder releases, and
    * one that recreated the key would leave it taken for a whole further lease with nobody holding it.
    *
-   * A smaller `ttl` than the lease has left shortens it — this sets the validity rather than adding to it.
+   * It never shortens a lease: the returned `expiresAt` is never earlier than the one passed in.
    *
    * The returned lease supersedes the one passed in. A backend may rotate the holder id here; the holder carries
    * the new one from then on, release included. The fencing token stays the one the lease was acquired with.

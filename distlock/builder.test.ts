@@ -68,6 +68,21 @@ describe('distlock builder', () => {
   })
 })
 
+describe('distlock builder backendTimeout', () => {
+  it.each([0, -1, Number.NaN, MAX_TIMER_DELAY + 1])('refuses a backendTimeout of %s', async timeout => {
+    const booting = newApp(d => d.backendTimeout(timeout)).bootstrap()
+
+    await expect(booting).rejects.toBeInstanceOf(ErrDistLockConfiguration)
+  })
+
+  it('accepts a backendTimeout of exactly what a timer can wait', async () => {
+    const app = newApp(d => d.backendTimeout(MAX_TIMER_DELAY))
+
+    await expect(app.bootstrap()).resolves.toBeUndefined()
+    opened.push(() => app.close())
+  })
+})
+
 describe('DistLockBuilder.backend given a key', () => {
   // The backend is a declared dependency of the lock, so start-up orders it whatever the order of the bindings.
   it('starts an async component that needs the lock when the backend is async and bound after it', async () => {

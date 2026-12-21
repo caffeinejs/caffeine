@@ -31,6 +31,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   #wait: Duration | undefined
   #retryDelay: Duration | undefined
   #retryJitter: number | undefined
+  #backendTimeout: Duration | undefined
   #logger: Logger | false | undefined
   readonly #listeners: Array<[event: keyof LockEventMap, listener: Listener]> = []
 
@@ -66,6 +67,12 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
   /** The fraction of the retry delay added at random to each pause, between `0` and `1`. */
   retryJitter(fraction: number): this {
     this.#retryJitter = fraction
+    return this
+  }
+
+  /** The longest one backend call may take before it rejects with `ErrLockBackendTimeout`. Defaults to 5 seconds. */
+  backendTimeout(timeout: Duration): this {
+    this.#backendTimeout = timeout
     return this
   }
 
@@ -122,6 +129,7 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
       wait: this.#wait ?? this.#config?.wait ?? DEFAULT_DIST_LOCK_OPTIONS.wait,
       retryDelay: this.#retryDelay ?? this.#config?.retryDelay ?? DEFAULT_DIST_LOCK_OPTIONS.retryDelay,
       retryJitter: this.#retryJitter ?? this.#config?.retryJitter ?? DEFAULT_DIST_LOCK_OPTIONS.retryJitter,
+      backendTimeout: this.#backendTimeout ?? this.#config?.backendTimeout ?? DEFAULT_DIST_LOCK_OPTIONS.backendTimeout,
     }
 
     // The schema bounds what the tree may carry; the fluent setter has nothing in front of it.
@@ -140,6 +148,17 @@ export class DistLockBuilder<C = unknown> extends FeatureBuilder<C> {
           `Cannot install distributed locking: retry delay "${formatDuration(options.retryDelay)}" is longer than a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
         )
           .solutions('Pass a shorter delay, for example .retryDelay(100 * Millisecond)')
+          .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+          .build(),
+      )
+    }
+
+    if (!(options.backendTimeout > 0 && options.backendTimeout <= MAX_TIMER_DELAY)) {
+      throw new ErrDistLockConfiguration(
+        errMessage(
+          `Cannot install distributed locking: backend timeout "${formatDuration(options.backendTimeout)}" is not greater than 0 and at most what a timer can wait ("${formatDuration(MAX_TIMER_DELAY)}")`,
+        )
+          .solutions('Pass a positive duration, for example .backendTimeout(5 * Second)')
           .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
           .build(),
       )

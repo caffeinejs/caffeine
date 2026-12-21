@@ -3,6 +3,7 @@ import { token, type OnDestroy } from '@caffeinejs/di'
 import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
+import { backendCall } from './_backend_call.js'
 import { acquireChannel, onceChannel, publishContended, traced, withLockChannel, type Writable } from './_channels.js'
 import { HeldLock } from './_lock.js'
 import { type DistLockBackend, type LockLease } from './backend.js'
@@ -58,10 +59,17 @@ export interface Lock {
   get lost(): boolean
 
   /**
-   * Extends the lease by `ttl`, or by the lock service's default when omitted.
+   * Extends the lease to at least `ttl` from now; a lease with more time left keeps it. Without `ttl`, the lease's
+   * duration when the extension is sent: the one it was acquired with, or the last an explicit extend asked for. To
+   * give the key up early, `release()` it.
+   *
+   * Waits for an extension already on the wire before it sends.
    *
    * `false` means the lock was already `lost`, so whatever the critical section is doing is no longer
    * protected.
+   *
+   * @throws ErrLockBackendTimeout when no answer comes within `backendTimeout`, waiting included. The extension may
+   *   still land; when it does, the lock applies it.
    */
   extend(ttl?: Duration): Promise<boolean>
 
@@ -69,6 +77,9 @@ export interface Lock {
    * Releases the key while this holder still has it. After a lost lease the backend decides: a key another holder
    * took is left alone. Does nothing once the `once` action this lock was handed to has ended. Releasing twice is
    * harmless.
+   *
+   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`. The key may or may not
+   *   have been released.
    */
   release(): Promise<void>
 
@@ -141,21 +152,36 @@ export interface DistLock {
    * One attempt. `undefined` when the key is held by someone else, or when the backend granted it only after its
    * lease had run out: the service then tries to hand the key back.
    *
+   * It takes at most one `backendTimeout`, and one more when the backend grants a key the service hands back: one
+   * whose lease had run out, or with an invalid fencing token.
+   *
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
    *   integer.
+   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
    */
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
    * Retries until the key is taken.
    *
+   * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
+   * back: one whose lease had run out, or with an invalid fencing token.
+   *
    * @throws ErrLockNotAcquired when the `wait` budget runs out, and whatever `signal` aborted with when it aborts.
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
    *   integer.
+   * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
+   *   times out or fails is not retried.
    */
   acquire(key: string, options?: AcquireOptions): Promise<Lock>
 
-  /** Acquires the key, runs the action, and releases in a `finally` — on success and on throw alike. */
+  /**
+   * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
+   * fails is logged and does not change what the call resolves or rejects with.
+   *
+   * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
+   *   times out or fails is not retried.
+   */
   withLock<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: AcquireOptions): Promise<T>
 
   /**
@@ -168,6 +194,8 @@ export interface DistLock {
    * The action receives the lock it runs under. An action that calls `lock.release()` gives the window up. When the
    * action ends, so does its hold on the lock: `lock.signal` aborts, and `lock.release()` and `lock.extend()` do
    * nothing from then on, so a window still standing stays.
+   *
+   * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
    */
   once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options?: OnceOptions): Promise<OnceResult<T>>
 }
@@ -200,6 +228,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly log: Logger
 
   readonly #renewing = new Set<HeldLock>()
+  // The hand-backs on the wire: disposal waits for them.
+  readonly #handBacks = new Set<Promise<unknown>>()
   #disposed = false
   #events: LockEvents | undefined
 
@@ -215,10 +245,12 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   }
 
   /**
-   * Stops every renewal timer when the container is disposed, and waits for the renewals already in flight.
+   * Stops every renewal timer when the container is disposed, and waits for the renewals and hand-backs already in
+   * flight, each for at most `backendTimeout`.
    *
-   * Once this resolves nothing here writes to the backend again, which is what makes disposal a point an
-   * adapter can be torn down after. The listeners on {@link events} are removed last, so they still hear
+   * Once this resolves the service starts no write of its own: no renewal, and no hand-back of a key granted after
+   * its caller gave up. That is what makes disposal a point an adapter can be torn down after. A call a caller makes
+   * still goes out: an acquisition (with the hand-back of a grant it refuses), a holder's `extend()` or `release()`. The listeners on {@link events} are removed last, so they still hear
    * about those renewals.
    *
    * Held keys are left alone: `withLock` releases on its own path, and a `once` window has to outlive the
@@ -235,7 +267,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       lock.stopRenewal()
     }
 
-    await Promise.all(locks.map(lock => lock.settled()))
+    await Promise.all([...locks.map(lock => lock.settled()), ...this.#handBacks])
 
     this.#events?.removeAllListeners()
   }
@@ -397,19 +429,19 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   ): Promise<LockLease | undefined> {
     let lease: LockLease | undefined
     try {
-      lease = await this.backend.tryAcquire(key, ttl, signal)
+      lease = await backendCall(
+        'acquire',
+        key,
+        this.options.backendTimeout,
+        signal,
+        attemptSignal => this.backend.tryAcquire(key, ttl, attemptSignal),
+        late => this.#lateGrant(key, late),
+      )
 
       if (lease !== undefined && !(Number.isSafeInteger(lease.fencingToken) && lease.fencingToken >= 1)) {
-        // Granted all the same: handed back, or the key stays taken for a whole lease with nobody holding it.
-        let released: ErrorOptions | undefined
-        try {
-          await this.backend.release(lease)
-        } catch (error) {
-          // The refusal is what the caller sees; why the key could not be handed back travels as its cause.
-          this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
-          released = { cause: error }
-        }
-        throw new ErrLockFencingToken(key, lease.fencingToken, released)
+        // Granted all the same: handed back, or the key stays taken for a whole lease with nobody holding it. The
+        // refusal is what the caller sees; why the key could not be handed back travels as its cause.
+        throw new ErrLockFencingToken(key, lease.fencingToken, await this.#handBack(key, lease))
       }
     } catch (error) {
       // A backend that gave up because the caller aborted did nothing wrong.
@@ -424,13 +456,7 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       // Granted after its lease ran out here: another holder may already have the key, so the caller must not start
       // on it. Handed back, and counted as an attempt that found the key held.
       this.log.warn({ key, ttlMs: ttl, operation: 'acquire' }, 'lock granted after its lease ran out')
-
-      try {
-        await this.backend.release(lease)
-      } catch (error) {
-        this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
-      }
-
+      await this.#handBack(key, lease)
       lease = undefined
     }
 
@@ -440,6 +466,39 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     }
 
     return lease
+  }
+
+  // Granted after this attempt gave up: nobody holds it. After disposal the backend may be gone, so it is left to its
+  // lease.
+  #lateGrant(key: string, lease: LockLease | undefined): void {
+    if (lease === undefined) {
+      return
+    }
+
+    if (this.#disposed) {
+      this.log.warn({ key, operation: 'acquire' }, 'lock granted after the lock service was disposed')
+      return
+    }
+
+    void this.#handBack(key, lease)
+  }
+
+  // Gives back a key nobody will hold, bounded by `backendTimeout`. Resolves the failure as `{ cause }` after logging
+  // it; never rejects.
+  #handBack(key: string, lease: LockLease): Promise<ErrorOptions | undefined> {
+    const call = backendCall('release', key, this.options.backendTimeout, undefined, () =>
+      this.backend.release(lease),
+    ).then(
+      () => undefined,
+      (error: unknown) => {
+        this.log.warn({ err: error, key, operation: 'release' }, 'lock backend failed')
+        return { cause: error }
+      },
+    )
+    this.#handBacks.add(call)
+    void call.then(() => this.#handBacks.delete(call))
+
+    return call
   }
 
   async #withLock<T>(
@@ -454,21 +513,13 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       ctx.leaseID = lock.leaseID
     }
 
-    let result: T
-
     try {
-      result = await fn(lock)
-    } catch (error) {
+      return await fn(lock)
+    } finally {
       settleHold(ctx, lock)
-      // The action's failure is what the caller asked about, so a release that also fails stays quiet here.
+      // What the action did is what the caller asked about, its result or its failure. A release that fails was logged.
       await lock.release().catch(() => undefined)
-      throw error
     }
-
-    settleHold(ctx, lock)
-    await lock.release()
-
-    return result
   }
 
   async #once<T>(
