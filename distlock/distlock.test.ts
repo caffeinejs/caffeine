@@ -135,6 +135,21 @@ function stalledService(stalled: LockBackendOperation[], backendTimeout: Duratio
   return { backend, service, log, to }
 }
 
+/**
+ * A {@link stalledService} with no jitter and disposed after the test, recording when each attempt found the key held,
+ * in milliseconds after the service was made.
+ */
+function waitingService() {
+  const made = stalledService([])
+  const start = Date.now()
+  close = () => made.service.onDestroy()
+  vi.spyOn(Math, 'random').mockReturnValue(0)
+  const attempts: number[] = []
+  made.service.events.on('contended', () => attempts.push(Date.now() - start))
+
+  return { ...made, attempts }
+}
+
 // Every stalled backend a test made, answered once it ends so no call is left hanging.
 const answered: StalledBackend[] = []
 
@@ -433,6 +448,190 @@ describe('distributed lock', () => {
     await lock.acquire('orders:rebuild', { ttl: 1 * Minute })
 
     await expect(lock.acquire('orders:rebuild', { wait: 0 })).rejects.toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  // A caller waiting in this process need not sit out its pause once the key is free: the service knows when it is.
+  it("wakes a caller waiting for a key as soon as its holder's release lands", async () => {
+    const { service, to } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    await holder.release()
+    await to(50)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  // Woken any earlier, the caller would find the key still held and start a longer pause.
+  it('does not wake the caller before the backend has answered the release', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    backend.stalled.add('release')
+    const releasing = track(holder.release())
+    await to(80)
+
+    expect(waiting.settled).toBe(false)
+    expect(attempts).toEqual([0])
+
+    backend.stalled.delete('release')
+    backend.answer('release')
+    await to(80)
+
+    expect(releasing.settled).toBe(true)
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it("wakes a caller waiting for a key when its holder's lease runs out", async () => {
+    const { service, to } = waitingService()
+    await service.tryAcquire('k', { ttl: 300 * Millisecond, renew: false })
+    const waiting = track(service.acquire('k', { retryDelay: 1 * Second }))
+
+    await to(300)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  // The window keeps the key, so a caller woken by it would only find it held.
+  it('wakes nobody when a once window ends', async () => {
+    const { service, to, attempts } = waitingService()
+    const ran = track(
+      service.once('k', () => new Promise<void>(resolve => setTimeout(resolve, 50)), { ttl: 1 * Minute }),
+    )
+    await to(0)
+    const waiting = track(service.acquire('k', { wait: 1 * Second }))
+
+    await to(1000)
+
+    expect(ran.value).toEqual({ executed: true, result: undefined })
+    expect(attempts).toEqual([0, 100, 300, 700, 1000])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('wakes nobody when the release fails', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k', { wait: 300 * Millisecond }))
+    backend.failRelease = true
+
+    await to(50)
+    await holder.release().catch(() => undefined)
+    await to(300)
+
+    expect(attempts).toEqual([0, 100, 300])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it('wakes nobody when the release times out, even once its answer comes late', async () => {
+    const { backend, service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(service.acquire('k'))
+
+    await to(50)
+    backend.stalled.add('release')
+    const releasing = track(holder.release())
+    await to(50 + T)
+
+    expect(releasing.error).toBeInstanceOf(ErrLockBackendTimeout)
+
+    backend.stalled.delete('release')
+    backend.answer('release')
+    await to(299)
+
+    expect(attempts).toEqual([0, 100])
+    expect(waiting.settled).toBe(false)
+
+    await to(300)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it('wakes once when a lock that lost its lease is released', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k', { ttl: 300 * Millisecond, renew: false }))!
+    const waiters = [
+      track(service.acquire('k', { retryDelay: 1 * Second })),
+      track(service.acquire('k', { retryDelay: 1 * Second })),
+    ]
+
+    await to(300)
+
+    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
+
+    await holder.release()
+    await to(301)
+
+    // Both at 0, and the one that lost the race at 300.
+    expect(attempts).toEqual([0, 0, 300])
+  })
+
+  // Woken, the caller still backs off: a key taken again at once is not tried again at the shortest pause.
+  it('keeps the doubled pause of a woken caller that finds the key taken again', async () => {
+    const { service, to, attempts } = waitingService()
+    const holder = (await service.tryAcquire('k'))!
+    const waiters = [track(service.acquire('k')), track(service.acquire('k'))]
+
+    await to(50)
+    await holder.release()
+    await to(260)
+
+    expect(waiters.filter(waiter => waiter.value !== undefined)).toHaveLength(1)
+    expect(attempts).toEqual([0, 0, 50, 250])
+  })
+
+  it('does not wake a caller of another lock service on the same backend', async () => {
+    const { backend, service, to } = waitingService()
+    const other = new CaffeineDistLock(
+      backend,
+      { ...DEFAULT_DIST_LOCK_OPTIONS, backendTimeout: T },
+      new RecordingLogger(),
+    )
+    close = () => Promise.all([service.onDestroy(), other.onDestroy()])
+    const start = Date.now()
+    const seen: number[] = []
+    other.events.on('contended', () => seen.push(Date.now() - start))
+    const holder = (await service.tryAcquire('k'))!
+    const waiting = track(other.acquire('k'))
+
+    await to(50)
+    await holder.release()
+    await to(99)
+
+    expect(waiting.settled).toBe(false)
+    expect(seen).toEqual([0])
+
+    await to(100)
+
+    expect(waiting.value?.key).toBe('k')
+  })
+
+  it('does not wake a caller waiting for another key', async () => {
+    const { service, to, attempts } = waitingService()
+    await service.tryAcquire('k')
+    const other = (await service.tryAcquire('other'))!
+    const waiting = track(service.acquire('k', { wait: 300 * Millisecond }))
+
+    await to(50)
+    await other.release()
+    await to(300)
+
+    expect(attempts).toEqual([0, 100, 300])
+    expect(waiting.error).toBeInstanceOf(ErrLockNotAcquired)
+  })
+
+  it("wakes a caller waiting for a key when a renewal finds its holder's key taken", async () => {
+    const { backend, service, to, attempts } = waitingService()
+    await service.tryAcquire('k', { ttl: 300 * Millisecond })
+    const waiting = track(service.acquire('k', { retryDelay: 1 * Second, wait: 2 * Second }))
+    backend.stolen = true
+
+    await to(100)
+
+    expect(attempts).toEqual([0, 100])
+    expect(waiting.settled).toBe(false)
   })
 
   // The correctness rule a distributed lock lives or dies on: a holder whose lease already lapsed must not be

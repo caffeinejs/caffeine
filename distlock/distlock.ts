@@ -173,7 +173,8 @@ export interface DistLock {
   tryAcquire(key: string, options?: AcquireOptions): Promise<Lock | undefined>
 
   /**
-   * Retries until the key is taken.
+   * Retries until the key is taken. A lock on the same key that this service releases, or whose lease it loses, ends the
+   * pause at once, once the backend has answered the release.
    *
    * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
    * back: one whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
@@ -250,6 +251,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   readonly #windows = new Set<HeldLock>()
   // The hand-backs on the wire: disposal waits for them.
   readonly #handBacks = new Set<Promise<unknown>>()
+  // The pauses of the callers waiting for each key, so that a lock on it that ends here wakes them.
+  readonly #pauses = new Map<string, Set<AbortController>>()
   // Aborts when disposal begins: nothing is granted from then on, and the callers waiting to try again wake.
   readonly #disposal = new AbortController()
   #events: LockEvents | undefined
@@ -466,11 +469,23 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
         return 'taken'
       }
 
-      await sleep(
-        Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
-        this.#disposal.signal,
-        signal,
-      )
+      const woken = new AbortController()
+      const pauses = this.#pauses.get(key) ?? new Set<AbortController>()
+      this.#pauses.set(key, pauses)
+      pauses.add(woken)
+      try {
+        await sleep(
+          Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
+          this.#disposal.signal,
+          signal,
+          woken.signal,
+        )
+      } finally {
+        pauses.delete(woken)
+        if (pauses.size === 0) {
+          this.#pauses.delete(key)
+        }
+      }
       pause = Math.min(pause * 2, longest)
     }
 
@@ -532,7 +547,14 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     }
 
     // Made here, with nothing awaited since the disposal check: a lock made any later could miss it.
-    return new HeldLock(this, lease, ttl, renew, live)
+    return new HeldLock(this, lease, ttl, renew, live, () => this.#wake(key))
+  }
+
+  // Ends the pauses of the callers waiting for `key`: a lock on it was released here, or its lease was lost.
+  #wake(key: string): void {
+    for (const woken of this.#pauses.get(key) ?? []) {
+      woken.abort()
+    }
   }
 
   // Granted after this attempt gave up: nobody holds it. After disposal the backend may be gone, so it is left to its
