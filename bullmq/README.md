@@ -350,10 +350,11 @@ have it, so add it before the deployment that needs it.
 **On a queue another system also adds jobs to**, take the other names before they reach the processor:
 
 ```ts
-b.around(next => async (job, token, signal) =>
-  job.queueName !== Emails.name || Object.hasOwn(Emails.jobs, job.name)
-    ? next(job, token, signal)
-    : handleForeign(job),
+b.around(
+  next => async (job, token, signal) =>
+    job.queueName !== Emails.name || Object.hasOwn(Emails.jobs, job.name)
+      ? next(job, token, signal)
+      : handleForeign(job),
 )
 ```
 
