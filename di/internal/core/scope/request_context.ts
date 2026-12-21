@@ -1,4 +1,5 @@
 interface RegisteredDestroy {
+  id: number
   instance: unknown
   destroy: (value: never) => void | Promise<void>
 }
@@ -26,8 +27,14 @@ export class RequestScopeContext {
     ;(this._cachedInstances ??= new Map()).set(id, instance)
   }
 
-  registerDestroy<T>(instance: T, destroy: (value: T) => void | Promise<void>): void {
-    ;(this._destroys ??= []).push({ instance, destroy: destroy as (value: never) => void | Promise<void> })
+  registerDestroy<T>(id: number, instance: T, destroy: (value: T) => void | Promise<void>): void {
+    ;(this._destroys ??= []).push({ id, instance, destroy: destroy as (value: never) => void | Promise<void> })
+  }
+
+  /** Forgets the binding's instance and its destroy hook: the next resolution builds another. */
+  remove(id: number): void {
+    this._cachedInstances?.delete(id)
+    this._destroys = this._destroys?.filter(entry => entry.id !== id)
   }
 
   /**

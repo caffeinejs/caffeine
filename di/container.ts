@@ -1150,9 +1150,7 @@ export class CaffeineIoC implements Container {
     const asyncBindings = bindings.filter(b => b.async)
 
     if (asyncBindings.length === 0) {
-      await Promise.all(
-        bindings.map((b: Binding) => this.preDestroyBinding(b).finally(() => this.scopes.get(b.scopeID)?.reset(b))),
-      )
+      await Promise.all(bindings.map(b => this.dropAndDestroy(b)))
 
       return
     }
@@ -1162,11 +1160,7 @@ export class CaffeineIoC implements Container {
       await this.preDestroyBinding(b).finally(() => this.resolveAsyncBinding(k, b))
     }
 
-    await Promise.all(
-      bindings
-        .filter(b => !b.async)
-        .map((b: Binding) => this.preDestroyBinding(b).finally(() => this.scopes.get(b.scopeID)?.reset(b))),
-    )
+    await Promise.all(bindings.filter(b => !b.async).map(b => this.dropAndDestroy(b)))
 
     return
   }
@@ -1181,7 +1175,7 @@ export class CaffeineIoC implements Container {
       return this.preDestroyBinding(binding).finally(() => this.resolveAsyncBinding(binding.ctx!.key, binding))
     }
 
-    return this.preDestroyBinding(binding).finally(() => this.scopes.get(binding.scopeID)?.reset(binding))
+    return this.dropAndDestroy(binding)
   }
 
   /**
@@ -1564,6 +1558,26 @@ export class CaffeineIoC implements Container {
     }
     if (list.length === 0) {
       this.bindings.delete(key)
+    }
+  }
+
+  // Drops the instance of a synchronous binding, then runs its hook: a resolution meanwhile builds a new one.
+  private async dropAndDestroy(binding: Binding): Promise<void> {
+    const scope = this.scopes.get(binding.scopeID)
+    if (scope === undefined) {
+      return this.preDestroyBinding(binding)
+    }
+
+    const dropped = scope.cachedInstance<any>(binding)
+    await scope.reset(binding)
+
+    if (binding.preDestroy === undefined) {
+      return
+    }
+
+    const instance = await dropped
+    if (instance !== undefined) {
+      await binding.preDestroy(instance)
     }
   }
 
