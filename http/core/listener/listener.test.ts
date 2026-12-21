@@ -228,6 +228,7 @@ describe('ListenerBuilder on… methods', () => {
     const app = createWebApplication({ adapter: adapter() }).listener('admin', l =>
       l
         .onClose(() => void trace.push('onClose'))
+        .onBeforeClose(() => void trace.push('onBeforeClose'))
         .onReady(() => void trace.push('onReady'))
         .onRoute(() => void trace.push('onRoute'))
         .onRequestEnd(() => {
@@ -275,7 +276,69 @@ describe('ListenerBuilder on… methods', () => {
       'onSend',
       'onRequestAborted',
       'onRequestEnd',
+      'onBeforeClose',
       'onClose',
     ])
+  })
+
+  it("keeps a listener's body parsers to its own server", async () => {
+    const echo = () => new Router('/e').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+    const init = (type: string) => ({
+      method: 'POST',
+      body: new TextEncoder().encode('x'),
+      headers: { 'content-type': type },
+    })
+    const app = createWebApplication({ adapter: adapter() })
+      .listener('admin', l =>
+        l
+          .bodyParser('application/xml', () => 'xml')
+          .removeBodyParser('text/plain')
+          .mount(echo()),
+      )
+      .mount(echo())
+
+    try {
+      await app.bootstrap()
+      const admin = app.listeners.get('admin')!
+
+      const adminXML = await admin.request('/e', init('application/xml'))
+      expect({ status: adminXML.status, body: await adminXML.json() }).toEqual({ status: 200, body: { body: 'xml' } })
+      expect((await admin.request('/e', init('text/plain'))).status).toBe(415)
+
+      expect((await app.request('/e', init('application/xml'))).status).toBe(415)
+      const own = await app.request('/e', init('text/plain'))
+      expect({ status: own.status, body: await own.json() }).toEqual({ status: 200, body: { body: 'x' } })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it("removes every body parser of a listener's own server, and hands one added with { body: 'stream' } the stream", async () => {
+    const echo = () => new Router('/e').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+    const init = (type: string) => ({
+      method: 'POST',
+      body: new TextEncoder().encode('x'),
+      headers: { 'content-type': type },
+    })
+    const app = createWebApplication({ adapter: adapter() })
+      .listener('admin', l =>
+        l
+          .removeAllBodyParsers()
+          .bodyParser('application/x-s', (_ctx, body) => body instanceof ReadableStream, { body: 'stream' })
+          .mount(echo()),
+      )
+      .mount(echo())
+
+    try {
+      await app.bootstrap()
+      const admin = app.listeners.get('admin')!
+
+      expect((await admin.request('/e', init('text/plain'))).status).toBe(415)
+      const streamed = await admin.request('/e', init('application/x-s'))
+      expect({ status: streamed.status, body: await streamed.json() }).toEqual({ status: 200, body: { body: true } })
+      expect((await app.request('/e', init('text/plain'))).status).toBe(200)
+    } finally {
+      await app.close()
+    }
   })
 })

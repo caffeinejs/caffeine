@@ -2,6 +2,7 @@ import { type AnySchema, hasFileSchema, isStandardSchema, isTypeBoxSchema } from
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { StandardSchemaV1 } from '@standard-schema/spec'
 
+import type { IContext } from '../../context.js'
 import { ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType } from '../error/http.js'
 import { mediaTypeEssence } from '../error/serializer.js'
 import { ErrRequestValidation, type ValidationSlot } from '../error/validation.js'
@@ -10,7 +11,8 @@ import type { MultipartLimits } from '../multipart/body.js'
 import type { IRoute } from '../routing/route.js'
 import type { BodyMode } from '../routing/spec.js'
 import { applySlotPolicy, lowerCaseHeaders } from '../validation/slots.js'
-import { BODY_METHODS, isBodyLimit, parseBody, parsedMediaType } from './body.js'
+import { BODY_METHODS, isBodyLimit } from './body.js'
+import type { BodyParserEntry, BodyParserTable } from './body_parser.js'
 import { kDecodeBody, kMultipartBody, type Context, type ContextRequest } from './context.js'
 import { configurationError } from './error.js'
 import type { ResolvedServerSettings } from './settings.js'
@@ -24,6 +26,8 @@ export interface RouteInput {
   readonly body: 'parse' | BodyMode
   /** The route's `bodyLimit`, else the server's. */
   readonly limit: ByteSize
+  /** The parsers of the route's scope: what a parsed body's Content-Type picks one from. */
+  readonly parsers: BodyParserTable
   /** Each slot to validate, in validation order: params, body, querystring, headers. */
   readonly validators: readonly (readonly [ValidationSlot, StandardSchemaV1])[]
   /** The route in failures, e.g. `POST /pets`. */
@@ -44,7 +48,7 @@ declare module '../routing/options.js' {
 
 /**
  * Compiles what `route` reads of its request: how its body is read, the limit it is held to, and a validator for each
- * slot its schema declares.
+ * slot its schema declares. `parsers` is the table of the route's scope.
  *
  * @param name - The route in failures, e.g. `POST /pets`.
  *
@@ -52,7 +56,12 @@ declare module '../routing/options.js' {
  *   that carries no body or on a route that reads its body with `@Body(...)` or `.body(...)`, a slot that is
  *   neither a TypeBox schema nor a Standard Schema, or one the server's schema compiler refuses.
  */
-export function compileRouteInput(route: IRoute<Context>, name: string, settings: ResolvedServerSettings): RouteInput {
+export function compileRouteInput(
+  route: IRoute<Context>,
+  name: string,
+  settings: ResolvedServerSettings,
+  parsers: BodyParserTable,
+): RouteInput {
   if (route.bodyLimit !== undefined && !isBodyLimit(route.bodyLimit)) {
     throw configurationError(
       `Cannot serve "${name}": a bodyLimit of "${String(route.bodyLimit)}" is not a whole number of bytes above 0`,
@@ -94,7 +103,13 @@ export function compileRouteInput(route: IRoute<Context>, name: string, settings
     validators.push([slot, slotValidator(authored, slot, name, settings)])
   }
 
-  return { body: route.bodyAs ?? 'parse', limit: route.bodyLimit ?? settings.bodyLimit, validators, route: name }
+  return {
+    body: route.bodyAs ?? 'parse',
+    limit: route.bodyLimit ?? settings.bodyLimit,
+    parsers,
+    validators,
+    route: name,
+  }
 }
 
 function slotValidator(
@@ -122,7 +137,8 @@ function slotValidator(
  * Reads the body of a request whose method carries one onto the request, as the route reads it. Whether the body is
  * still to come: `done` is then called once it is stored, or with why it was not. Not called otherwise.
  *
- * No `Content-Type` and no body is no body; a `Content-Type` decides the parser before a byte is read.
+ * No `Content-Type` and no body is no body; a `Content-Type` picks the parser from the route's table before a byte is
+ * read, and a parser may answer with a promise.
  *
  * @throws ErrHTTPBadRequest, ErrHTTPUnsupportedMediaType, ErrHTTPContentTooLarge, ErrRequestBodyConsumed for a body
  *   refused before it is read; `done` is called with the same.
@@ -142,11 +158,15 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
       // A Content-Length or a Transfer-Encoding says the request has a body (RFC 9112 §6.3), and a coding says it carries
       // bytes. With neither, as over HTTP/2, which may end an empty stream with a DATA frame, it is told from none by
       // reading it.
-      if (
+      const declared =
         req.header('content-length') !== undefined ||
         req.header('transfer-encoding') !== undefined ||
         req[kDecodeBody] !== undefined
-      ) {
+      const any = input.parsers.any
+      if (any !== undefined) {
+        return parseWith(ctx, any, done, !declared)
+      }
+      if (declared) {
         throw new ErrHTTPUnsupportedMediaType('The request has a body but no Content-Type')
       }
       return readBytes(req, done, bytes => {
@@ -173,29 +193,75 @@ export function readBody(ctx: Context, input: RouteInput, done: (err?: Error) =>
         return false
       }
 
-      const parsed = parsedMediaType(essence)
-      return readBytes(req, done, bytes => req.setSlot('body', parseBody(parsed, bytes)))
+      const entry = input.parsers.match(type!, essence)
+      if (entry === undefined) {
+        throw new ErrHTTPUnsupportedMediaType(`Unsupported media type "${essence}"`)
+      }
+      return parseWith(ctx, entry, done, false)
     }
   }
 }
 
-// Reads the body whole and hands it to `store`, whose throw is a failure of the body too.
-function readBytes(req: ContextRequest, done: (err?: Error) => void, store: (bytes: Uint8Array) => void): true {
+// Reads the body whole and hands it to `store`, whose throw or rejection is a failure of the body too.
+function readBytes(
+  req: ContextRequest,
+  done: (err?: Error) => void,
+  store: (bytes: Uint8Array) => void | PromiseLike<void>,
+): true {
   req.readBodyBytes((err, bytes) => {
     if (err !== undefined) {
       done(err)
       return
     }
 
+    let stored: void | PromiseLike<void>
     try {
-      store(bytes)
+      stored = store(bytes)
     } catch (failure) {
       done(asError(failure))
       return
     }
-    done()
+    whenStored(stored, done)
   })
   return true
+}
+
+// Calls `done` once `stored` has settled: at once when it is no promise.
+function whenStored(stored: void | PromiseLike<void>, done: (err?: Error) => void): void {
+  if (isThenable(stored)) {
+    Promise.resolve(stored).then(
+      () => done(),
+      (failure: unknown) => done(asError(failure)),
+    )
+  } else {
+    done()
+  }
+}
+
+// Hands `entry` the body as it asked for it and stores what it answers with. Whether the request waits for
+// `done`. With `unlessEmpty`, a body of no bytes is left unparsed: nothing declared it. No parser starts on a
+// body that arrives once the first pass is over, and what one settles with after that pass is dropped.
+function parseWith(ctx: Context, entry: BodyParserEntry, done: (err?: Error) => void, unlessEmpty: boolean): boolean {
+  const req = ctx.req
+  const api = ctx as unknown as IContext
+  const keep = (value: unknown): void => {
+    if (!ctx.expired) {
+      req.setSlot('body', value)
+    }
+  }
+
+  if (entry.body === 'stream') {
+    const kept = andThen(entry.parse(api, req.bodyStream()), keep)
+    if (!isThenable(kept)) {
+      return false
+    }
+    whenStored(kept, done)
+    return true
+  }
+
+  return readBytes(req, done, bytes =>
+    ctx.expired || (unlessEmpty && bytes.byteLength === 0) ? undefined : andThen(entry.parse(api, bytes), keep),
+  )
 }
 
 /**

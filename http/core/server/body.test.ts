@@ -2,15 +2,13 @@ import { Byte } from '@caffeinejs/std/bytes'
 import sjson from 'secure-json-parse'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ErrHTTPBadRequest, ErrHTTPContentTooLarge, ErrHTTPUnsupportedMediaType } from '../error/http.js'
-import { mediaTypeEssence } from '../error/serializer.js'
+import { ErrHTTPBadRequest, ErrHTTPContentTooLarge } from '../error/http.js'
 import {
   declaredOver,
   ErrRequestBodyConsumed,
   ErrRequestBodyDiscarded,
   isBodyLimit,
   limitStream,
-  parsedMediaType,
   parseBody,
   readLimited,
   refusableBody,
@@ -37,28 +35,6 @@ function streamOf(chunks: Uint8Array[], onCancel?: () => void): ReadableStream<U
 async function drain(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   return readLimited(stream, Number.MAX_SAFE_INTEGER)
 }
-
-describe('parsedMediaType', () => {
-  it('takes the essence mediaTypeEssence reads, parameters and case aside', () => {
-    expect(parsedMediaType(mediaTypeEssence('Application/JSON; charset=utf-8'))).toBe('application/json')
-  })
-
-  it.each(['text/plain', 'application/x-www-form-urlencoded'])('parses %s', type => {
-    expect(parsedMediaType(type)).toBe(type)
-  })
-
-  it.each(['application/xml', 'nonsense', 'application/jsonp'])('answers 415 for %s', type => {
-    let caught: unknown
-    try {
-      parsedMediaType(type)
-    } catch (err) {
-      caught = err
-    }
-
-    expect(caught).toBeInstanceOf(ErrHTTPUnsupportedMediaType)
-    expect((caught as ErrHTTPUnsupportedMediaType).statusCode).toBe(415)
-  })
-})
 
 describe('parseBody', () => {
   const json = (text: string) => () => parseBody('application/json', encode(text))

@@ -4,14 +4,15 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from './context.js'
 import { ErrConfiguration } from './core/error/common.js'
 import { HookBatch } from './core/lifecycle/batch.js'
-import { HookAdder, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
+import { HookAdder, kAddBodyParser, kAddHook, type HookFn, type HookName } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
+import type { BodyParserMethods, BodyParserOp } from './core/server/body_parser.js'
 import { configurationError } from './core/server/error.js'
 import type { HTTPPlugin, HTTPSetupContext, ScopedServer } from './plugin.js'
 import type { ServerAddress } from './server.js'
 
-type Operation = 'mount' | 'use' | HookName
+type Operation = 'mount' | 'use' | keyof BodyParserMethods | HookName
 
 /** How many `context.server.use(...)` calls one entry may be nested in. */
 const MAX_NESTING = 16
@@ -213,6 +214,16 @@ export class PluginSlot extends HookAdder<any> implements ScopedServer<any> {
 
     this.#running.hook(name, fn as HookFn<HookName>)
   }
+
+  // Public so that an entry's own server hands its calls on.
+  override [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void {
+    // Set only while an entry of an open slot runs.
+    if (this.#running === undefined) {
+      throw slotClosed(name)
+    }
+
+    this.#running.parser(op)
+  }
 }
 
 /**
@@ -282,6 +293,11 @@ class EntryServer extends HookAdder<any> implements ScopedServer<any> {
     assertOpen(this.#open, name)
     this.#slot[name](fn as never)
   }
+
+  protected override [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void {
+    assertOpen(this.#open, name)
+    this.#slot[kAddBodyParser](name, op)
+  }
 }
 
 function slotClosed(operation: Operation): ErrConfiguration {
@@ -310,17 +326,26 @@ class EntryRun {
 
   /** Adds to the current batch, starting one when there is none. */
   hook<K extends HookName>(name: K, fn: HookFn<K>): void {
-    if (this.#batch === undefined) {
-      this.#batch = new HookBatch(this.#context)
-      this.segments.push(this.#batch)
-    }
+    this.#current().add(name, fn)
+  }
 
-    this.#batch.add(name, fn)
+  /** Adds a body parser call to the current batch, starting one when there is none. */
+  parser(op: BodyParserOp): void {
+    this.#current().parsers.push(op)
   }
 
   /** Records a nested `use` and ends the current batch, so a later hook starts a new one after it. */
   use(target: PluginTarget): void {
     this.segments.push(target)
     this.#batch = undefined
+  }
+
+  // The current batch, started and placed among the segments when there is none.
+  #current(): HookBatch {
+    if (this.#batch === undefined) {
+      this.#batch = new HookBatch(this.#context)
+      this.segments.push(this.#batch)
+    }
+    return this.#batch
   }
 }

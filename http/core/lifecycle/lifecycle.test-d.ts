@@ -22,6 +22,7 @@ expectTypeOf<Parameters<HookFn<'onError'>>[1]>().toEqualTypeOf<Error>()
 expectTypeOf<Parameters<HookFn<'onRoute'>>>().toEqualTypeOf<[RouteDefinition, HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onReady'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 expectTypeOf<Parameters<HookFn<'onListen'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
+expectTypeOf<Parameters<HookFn<'onBeforeClose'>>>().toEqualTypeOf<[HTTPSetupContext<unknown>]>()
 
 /** `onContext` carries the application's configuration type on its context as on its kit, and returns nothing. */
 interface AppConfig {

@@ -5,6 +5,7 @@ import type { IContext } from './context.js'
 import type { RequestHookMethods, ServerHookMethods } from './core/lifecycle/lifecycle.js'
 import type { RouteMatcherFactory } from './core/matcher/matcher.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
+import type { BodyParserMethods } from './core/server/body_parser.js'
 import type { ServerAddress } from './server.js'
 
 /**
@@ -14,13 +15,16 @@ import type { ServerAddress } from './server.js'
  * An `on…` method adds at this plugin's position: a request hook covers the scope's routes, and a server hook runs at
  * its point, handed the context the plugin ran with: `onContext` for every request to the scope's routes as soon as its
  * context exists (on the server, requests no route matched too), `onRoute` once for each route of the scope, `onReady`,
- * `onListen` and `onClose` once per server.
+ * `onListen`, `onBeforeClose` and `onClose` once per server.
+ *
+ * A body parser added here covers the scope's routes and what is nested in it, over the parsers of the scope above.
  *
  * Its operations work only while that plugin runs, and are refused after; its identity stays readable.
  *
  * @throws ErrConfiguration from every operation called outside that registration, a context kept past it included.
  */
-export interface ScopedServer<C = unknown> extends RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C> {
+export interface ScopedServer<C = unknown>
+  extends RequestHookMethods<Record<never, never>, C>, ServerHookMethods<C>, BodyParserMethods {
   /** The listener's name, as `.listener(name, ...)` added it; `undefined` for the application's own server. */
   readonly name: string | undefined
 

@@ -56,3 +56,16 @@ server.use('/a', probed)
 
 // The slot of the request frame, typed on what hooks receive.
 expectTypeOf(server.contextKey).toEqualTypeOf<ContextKey<IContext>>()
+
+// A body parser added through a plugin's server is typed as the application's is.
+server.bodyParser('a/b', (_ctx, body) => {
+  expectTypeOf(body).toEqualTypeOf<Uint8Array>()
+})
+server.bodyParser(
+  'a/b',
+  (_ctx, body) => {
+    expectTypeOf(body).toEqualTypeOf<ReadableStream<Uint8Array>>()
+  },
+  { body: 'stream' },
+)
+expectTypeOf(server.removeBodyParser('a/b')).toEqualTypeOf<ScopedServer<AppConfig>>()

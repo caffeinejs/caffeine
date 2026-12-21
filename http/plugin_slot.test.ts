@@ -67,6 +67,7 @@ describe('PluginSlot', () => {
       onRoute: () => undefined,
       onReady: () => undefined,
       onListen: () => undefined,
+      onBeforeClose: () => undefined,
       onClose: () => undefined,
     }
 
@@ -87,6 +88,7 @@ describe('PluginSlot', () => {
             .onRoute(hooks.onRoute)
             .onReady(hooks.onReady)
             .onListen(hooks.onListen)
+            .onBeforeClose(hooks.onBeforeClose)
             .onClose(hooks.onClose)
         },
       ],
@@ -101,6 +103,7 @@ describe('PluginSlot', () => {
       onRoute: batches[0]!.onRoute,
       onReady: batches[0]!.onReady,
       onListen: batches[0]!.onListen,
+      onBeforeClose: batches[0]!.onBeforeClose,
       onClose: batches[0]!.onClose,
     }).toEqual({
       request: {
@@ -117,6 +120,7 @@ describe('PluginSlot', () => {
       onRoute: [hooks.onRoute],
       onReady: [hooks.onReady],
       onListen: [hooks.onListen],
+      onBeforeClose: [hooks.onBeforeClose],
       onClose: [hooks.onClose],
     })
   })
@@ -134,6 +138,61 @@ describe('PluginSlot', () => {
             kept = server
           },
           () => void kept!.mount(),
+        ],
+        { ...kit, server: slot },
+        'here',
+        noop,
+      )
+      .catch((err: unknown) => err)
+
+    expect(outcome).toBeInstanceOf(ErrConfiguration)
+    expect((outcome as ErrConfiguration).code).toBe('ERR_CONFIGURATION')
+  })
+
+  it.each<[string, (slot: PluginSlot) => unknown]>([
+    ['bodyParser', slot => slot.bodyParser('a/b', noop)],
+    ['removeBodyParser', slot => slot.removeBodyParser('a/b')],
+    ['removeAllBodyParsers', slot => slot.removeAllBodyParsers()],
+  ])('refuses %s outside the slot', (_name, call) => {
+    expect(() => call(new PluginSlot())).toThrow(ErrConfiguration)
+  })
+
+  it('records a body parser call in the batch of the entry that is running', async () => {
+    const slot = new PluginSlot()
+
+    const batches: HookBatch[] = []
+    await slot.resolve(
+      [
+        ({ server }: HTTPSetupContext) => {
+          server.bodyParser('a/b', noop, { body: 'stream' })
+          server.removeAllBodyParsers()
+        },
+      ],
+      { ...kit, server: slot },
+      'here',
+      batch => batches.push(batch),
+    )
+
+    expect(batches.map(batch => batch.parsers)).toEqual([
+      [{ kind: 'add', type: 'a/b', parser: noop, body: 'stream' }, { kind: 'removeAll' }],
+    ])
+  })
+
+  it.each<[string, (server: HTTPSetupContext['server']) => unknown]>([
+    ['bodyParser', server => server.bodyParser('a/b', noop)],
+    ['removeBodyParser', server => server.removeBodyParser('a/b')],
+    ['removeAllBodyParsers', server => server.removeAllBodyParsers()],
+  ])("refuses %s on an earlier plugin's server while a later plugin registers", async (_name, call) => {
+    const slot = new PluginSlot()
+    let kept: HTTPSetupContext['server'] | undefined
+
+    const outcome = await slot
+      .resolve(
+        [
+          ({ server }: HTTPSetupContext) => {
+            kept = server
+          },
+          () => void call(kept!),
         ],
         { ...kit, server: slot },
         'here',

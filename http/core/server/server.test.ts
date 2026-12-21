@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createWebApplication, type WebApplication } from '../../application.js'
 import { ErrWaitUntilClosed, IContext } from '../../context.js'
 import { Catch, Controller, Get, Prefix } from '../../decorators/index.js'
+import type { HTTPPlugin } from '../../plugin.js'
 import { Responder, type ActionResult, type ResponderKit } from '../../response.js'
 import { CookieSigner, type CookieUnsignResult } from '../cookie/signer.js'
 import { ErrConfiguration } from '../error/common.js'
@@ -1474,6 +1475,109 @@ describe('HTTPServer', () => {
     app = undefined
   })
 
+  it('lets onBeforeClose end a request in flight, refused new requests meanwhile, before onClose runs', async () => {
+    const started = latch()
+    const held = latch()
+    const trace: string[] = []
+    let status: number | undefined
+    const router = new Router('/s')
+    router.get('/slow').handler(async () => {
+      started.release()
+      await held.promise
+      return 'done'
+    })
+    router.get('/fast').handler(() => 'fast')
+    const served = await serve(router, a =>
+      a
+        .shutdown(s => s.drainDelay(0))
+        .onBeforeClose(async () => {
+          trace.push('before')
+          status = (await fetchOn(served, '/s/fast')).status
+          held.release()
+        })
+        .onClose(() => void trace.push('closed')),
+    )
+
+    const slow = fetchOn(served, '/s/slow')
+    await started.promise
+    await served.close()
+
+    expect(status).toBe(503)
+    expect(await (await slow).text()).toBe('done')
+    expect(trace).toEqual(['before', 'closed'])
+    app = undefined
+  })
+
+  it('runs the next onBeforeClose and every onClose when one fails, and close() reports the first failure', async () => {
+    const err = new Error('before')
+    const err2 = new Error('close')
+    const logger = capturing()
+    const trace: string[] = []
+    const served = await serve(new Router('/s'), a =>
+      a
+        .logger(b => b.use(logger))
+        // Ends a tick later: a hook started before it had ended would push first.
+        .onBeforeClose(async () => {
+          await Promise.resolve()
+          trace.push('first')
+          throw err
+        })
+        .onBeforeClose(() => void trace.push('second'))
+        .onClose(() => {
+          trace.push('closed')
+          throw err2
+        }),
+    )
+
+    const failure = await served.close().catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect((failure as AggregateError).errors).toHaveLength(1)
+    expect((failure as AggregateError).errors[0]).toBe(err)
+    expect(trace).toEqual(['first', 'second', 'closed'])
+    expect(logger.error.mock.calls.some(([o]) => o?.err === err)).toBe(true)
+    expect(logger.error.mock.calls.some(([o]) => o?.err === err2)).toBe(true)
+    app = undefined
+  })
+
+  it('serves a request that arrives during onBeforeClose when return503OnClosing is false, with nothing in flight', async () => {
+    let answer: Response | undefined
+    const served = await serve(
+      new Router('/s').get('/fast').handler(() => 'fast'),
+      a =>
+        a
+          .server(() => ({ return503OnClosing: false }))
+          .shutdown(s => s.drainDelay(0))
+          .onBeforeClose(async () => {
+            answer = await fetchOn(served, '/s/fast')
+          }),
+    )
+
+    await served.close()
+
+    expect(answer!.status).toBe(200)
+    expect(await answer!.text()).toBe('fast')
+    app = undefined
+  })
+
+  // The drain is held for the hooks even when none is registered: a request that arrives as the close begins is
+  // served as `return503OnClosing` says, not answered the plain 503 of a closed server.
+  it('serves a request that arrives as close() begins when return503OnClosing is false, with no onBeforeClose', async () => {
+    const engine = await serveEngine(
+      new Router('/s').get('/').handler(() => 'ok'),
+      {
+        configure: a => a.server(() => ({ return503OnClosing: false })).shutdown(s => s.drainDelay(0)),
+      },
+    )
+
+    const closing = engine.close()
+    const res = await engine.serve(fetchPlatform, new Request('http://localhost/s'), [])
+    await closing
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+  })
+
   it('refuses a request whose path cannot be decoded with the closing 503', async () => {
     const held = latch()
     const router = new Router('/s')
@@ -1967,9 +2071,14 @@ describe('HTTPServer', () => {
       }
     }
 
-    async function served(): Promise<{ engine: HTTPServer; signal: AbortSignal }> {
+    async function served(
+      configure?: (app: FetchApp) => FetchApp,
+    ): Promise<{ engine: HTTPServer; signal: AbortSignal }> {
       const keeper = new KitKeeper()
-      const engine = await serveEngine(new Router('/k').get('/').handler(() => keeper))
+      const engine = await serveEngine(
+        new Router('/k').get('/').handler(() => keeper),
+        { configure },
+      )
       const response = await engine.serve(fetchPlatform, new Request('http://localhost/k'), [])
       expect(await response.text()).toBe('kept')
       return { engine, signal: keeper.kit!.closing }
@@ -1982,6 +2091,17 @@ describe('HTTPServer', () => {
       engine.forceClose()
 
       expect(signal.aborted).toBe(true)
+    })
+
+    it('runs onBeforeClose once the closing signal has aborted, and once for two close() calls', async () => {
+      const aborted: boolean[] = []
+      let signal: AbortSignal | undefined
+      const { engine, signal: closing } = await served(a => a.onBeforeClose(() => void aborted.push(signal!.aborted)))
+      signal = closing
+
+      await Promise.all([engine.close(), engine.close()])
+
+      expect(aborted).toEqual([true])
     })
 
     it('lets a closing listener call close() again', async () => {
@@ -3041,6 +3161,110 @@ describe('onAfterHandler', () => {
 
     expect(res.status).toBe(503)
     expect(cancel).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('body parsers by scope', () => {
+  const xml: HTTPPlugin = ({ server }) => {
+    server.bodyParser('application/xml', () => 'xml')
+  }
+  const inside = () => new Router('/in').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+  const outside = () => new Router('/out').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+
+  function send(served: FetchApp, path: string, type: string) {
+    return fetchOn(served, path, {
+      method: 'POST',
+      body: new TextEncoder().encode('x'),
+      headers: { 'content-type': type },
+    })
+  }
+
+  async function expectAnswer(res: Response, body: unknown): Promise<void> {
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ body })
+  }
+
+  it('covers every route with a parser a plugin adds on the application', async () => {
+    const served = await serve(inside(), a => a.mount(outside()).use(xml))
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'xml')
+  })
+
+  it("keeps a parser a router's plugin adds to that router's routes", async () => {
+    const served = await serve(inside().use(xml), a => a.mount(outside()))
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+    expect((await send(served, '/out', 'application/xml')).status).toBe(415)
+  })
+
+  it("starts a scope from its parent's parsers", async () => {
+    const served = await serve(inside().use(xml), a => a.mount(outside()).bodyParser('application/yaml', () => 'yaml'))
+
+    await expectAnswer(await send(served, '/in', 'application/yaml'), 'yaml')
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+  })
+
+  it("keeps a scope's removal inside it", async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.removeBodyParser('text/plain')
+      }),
+      a => a.mount(outside()),
+    )
+
+    expect((await send(served, '/in', 'text/plain')).status).toBe(415)
+    await expectAnswer(await send(served, '/out', 'text/plain'), 'x')
+  })
+
+  it("keeps its parent's RegExps and strings with parameters in a scope that adds its own", async () => {
+    const served = await serve(inside().use(xml), a =>
+      a
+        .mount(outside())
+        .bodyParser(/^text\/x-/, () => 're')
+        .bodyParser('a/b; x=1', () => 'param'),
+    )
+
+    await expectAnswer(await send(served, '/in', 'text/x-y'), 're')
+    await expectAnswer(await send(served, '/in', 'a/b; x=1'), 'param')
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'xml')
+  })
+
+  it("reads a router's parsers from the routers it is nested in", async () => {
+    const deep = new Router('/deep').post('/').handler(ctx => ({ body: ctx.req.body() ?? null }))
+    const served = await serve(inside().use(xml).mount(deep), a => a.mount(outside()))
+
+    await expectAnswer(await send(served, '/in/deep', 'application/xml'), 'xml')
+  })
+
+  it('refuses in a scope a type the scope above added', async () => {
+    await expect(serve(inside().use(xml), a => a.mount(outside()).use(xml))).rejects.toMatchObject({
+      code: 'ERR_CONFIGURATION',
+    })
+  })
+
+  it('lets a scope replace "*"', async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.bodyParser('*', () => 'inner')
+      }),
+      a => a.mount(outside()).bodyParser('*', () => 'outer'),
+    )
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'inner')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'outer')
+  })
+
+  it('lets a scope add again a type it removed', async () => {
+    const served = await serve(
+      inside().use(({ server }) => {
+        server.removeBodyParser('application/xml').bodyParser('application/xml', () => 'inner')
+      }),
+      a => a.mount(outside()).use(xml),
+    )
+
+    await expectAnswer(await send(served, '/in', 'application/xml'), 'inner')
+    await expectAnswer(await send(served, '/out', 'application/xml'), 'xml')
   })
 })
 

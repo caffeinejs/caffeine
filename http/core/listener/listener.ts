@@ -7,8 +7,9 @@ import type { ServerConfigurer } from '../../server.js'
 import { ServerDefinition } from '../../server_definition.js'
 import { ErrConfiguration } from '../error/common.js'
 import { hookPlugin } from '../lifecycle/batch.js'
-import { HookAdder, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
+import { HookAdder, kAddBodyParser, kAddHook, type HookFn, type HookName } from '../lifecycle/lifecycle.js'
 import type { AnyRouter } from '../routing/programmatic/programmatic.js'
+import { applyBodyParserOp, type BodyParserOp } from '../server/body_parser.js'
 import type { ServerSettings } from '../server/settings.js'
 
 /**
@@ -27,9 +28,9 @@ import type { ServerSettings } from '../server/settings.js'
  * `@Authorize(...)`, exactly as on the application's own server. Authenticating takes a gate registered here,
  * `use(authentication())`.
  *
- * Its `on…` methods add to this listener's server, at their place among the `.use(...)` calls, as the application's
- * `on…` methods add to its own: nothing the application adds there reaches this server. They throw `ErrPipelineSealed`
- * once this server is built.
+ * Its `on…` and body parser methods add to this listener's server, at their place among the `.use(...)` calls, as the
+ * application's add to its own: nothing the application adds there reaches this server. They throw
+ * `ErrPipelineSealed` once this server is built.
  */
 export class ListenerBuilder<C = unknown, S extends object = ServerSettings> extends HookAdder<C> {
   readonly #definition: ServerDefinition<C>
@@ -88,6 +89,12 @@ export class ListenerBuilder<C = unknown, S extends object = ServerSettings> ext
 
   protected override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void {
     this.#definition.uses.add(hookPlugin(name, fn as HookFn<HookName>))
+  }
+
+  protected override [kAddBodyParser](_name: string, op: BodyParserOp): void {
+    this.#definition.uses.add(({ server }) => {
+      applyBodyParserOp(server, op)
+    })
   }
 }
 

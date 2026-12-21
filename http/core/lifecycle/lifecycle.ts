@@ -3,6 +3,15 @@ import { errMessage } from '@caffeinejs/std/err'
 import type { IContext } from '../../context.js'
 import type { HTTPSetupContext } from '../../plugin.js'
 import { ErrConfiguration } from '../error/common.js'
+import type { BodyMode } from '../routing/spec.js'
+import type {
+  BodyOf,
+  BodyParserArgs,
+  BodyParserMethods,
+  BodyParserOp,
+  BodyParserSource,
+  BodyParserType,
+} from '../server/body_parser.js'
 import type { RouteDefinition } from './route_definition.js'
 
 /** What goes out as a body: text, bytes, a stream, or none. */
@@ -128,7 +137,20 @@ export interface ServerHooks<C = unknown> {
    * listening.
    */
   onListen: (kit: HTTPSetupContext<C>) => void | Promise<void>
-  /** Runs once the server has stopped serving and every request in flight has been answered. */
+  /**
+   * Runs once when the server begins to close, one hook after another, while the requests in flight still run. Until
+   * the last one ends, a new request is answered as `return503OnClosing` says. That is where a plugin ends the
+   * answers it holds open, such as a stream or a long poll, so the close does not wait for them until the shutdown
+   * budget cuts them. `onClose` runs once every `onBeforeClose` has ended and every request in flight has been
+   * answered.
+   *
+   * A failure is logged, the next hook still runs, and `close()` reports it as it does a failing `onClose`.
+   */
+  onBeforeClose: (kit: HTTPSetupContext<C>) => void | Promise<void>
+  /**
+   * Runs once every `onBeforeClose` has ended, the server has stopped serving and every request in flight has been
+   * answered.
+   */
   onClose: (kit: HTTPSetupContext<C>) => void | Promise<void>
 }
 
@@ -189,11 +211,17 @@ export interface ServerHookMethods<C = unknown> {
   onReady(fn: ServerHooks<C>['onReady']): this
   /** Adds a hook that runs in the background once the servers listen: see {@link ServerHooks.onListen}. */
   onListen(fn: ServerHooks<C>['onListen']): this
+  /**
+   * Adds a hook that runs once when the server begins to close, while requests in flight still run: see
+   * {@link ServerHooks.onBeforeClose}.
+   */
+  onBeforeClose(fn: ServerHooks<C>['onBeforeClose']): this
   /** Adds a hook that runs once the server has stopped serving and answered every request in flight. */
   onClose(fn: ServerHooks<C>['onClose']): this
 }
 
 export const kAddHook = Symbol('@caffeinejs/http:addHook')
+export const kAddBodyParser = Symbol('@caffeinejs/http:addBodyParser')
 
 export abstract class RequestHookAdder<
   V = Record<never, never>,
@@ -250,7 +278,7 @@ export abstract class RequestHookAdder<
 
 export abstract class HookAdder<C = unknown>
   extends RequestHookAdder<Record<never, never>, C>
-  implements ServerHookMethods<C>
+  implements ServerHookMethods<C>, BodyParserMethods
 {
   onContext(fn: ServerHooks<C>['onContext']): this {
     this[kAddHook]('onContext', fn)
@@ -272,12 +300,57 @@ export abstract class HookAdder<C = unknown>
     return this
   }
 
+  onBeforeClose(fn: ServerHooks<C>['onBeforeClose']): this {
+    this[kAddHook]('onBeforeClose', fn)
+    return this
+  }
+
   onClose(fn: ServerHooks<C>['onClose']): this {
     this[kAddHook]('onClose', fn)
     return this
   }
 
+  /**
+   * Adds a parser for request bodies of `type` to this server: see {@link BodyParserMethods.bodyParser}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  bodyParser<M extends BodyMode = 'buffer'>(
+    type: BodyParserType,
+    parser: BodyParserSource<BodyOf<M>>,
+    ...[options]: BodyParserArgs<M>
+  ): this {
+    this[kAddBodyParser]('bodyParser', { kind: 'add', type, parser, body: options?.body ?? 'buffer' })
+    return this
+  }
+
+  /**
+   * Removes the parser this server has for each `type`: see {@link BodyParserMethods.removeBodyParser}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  removeBodyParser(type: BodyParserType): this {
+    this[kAddBodyParser]('removeBodyParser', { kind: 'remove', type })
+    return this
+  }
+
+  /**
+   * Removes every parser of this server: see {@link BodyParserMethods.removeAllBodyParsers}.
+   *
+   * @throws ErrPipelineSealed on a listener once its server is built, and ErrConfiguration on a plugin's
+   *   `context.server` once the plugin has returned.
+   */
+  removeAllBodyParsers(): this {
+    this[kAddBodyParser]('removeAllBodyParsers', { kind: 'removeAll' })
+    return this
+  }
+
   protected abstract override [kAddHook](name: HookName, fn: HookFn<HookName, C>): void
+
+  /** Adds `op`, the call the method `name` made. */
+  protected abstract [kAddBodyParser](name: keyof BodyParserMethods, op: BodyParserOp): void
 }
 
 /** The request points, in the order a request meets them. */
