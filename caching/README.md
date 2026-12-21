@@ -153,7 +153,7 @@ are the exception: `noStore` always writes `no-store`, and `@CacheControl(false)
 
 An error, a status outside `statusCodes`, or a method outside `methods` gets nothing permissive from the policy:
 no `Cache-Control`, no `ETag`, no `Last-Modified`. A `noStore` route still says `no-store` on those responses.
-`Vary` goes on every response of the route.
+`Vary` goes on every response of the route, and the `tagHeader` on every one of a method it caches.
 
 ## Requests
 
@@ -177,7 +177,7 @@ the handler wrote. The one the cache stamps is as old as the response itself, an
 in the same second whatever had changed.
 
 Of the stored headers, a `304` answered from the store carries only `Cache-Control`, `Content-Location`, `ETag`,
-`Expires`, `Last-Modified` and `Vary`, next to its own `Age` and status header. A `304` on a miss is the handler's
+`Expires`, `Last-Modified`, `Vary` and the `tagHeader` the entry holds, next to its own `Age` and status header. A `304` on a miss is the handler's
 own response with the body and `Content-Length` taken off, so it keeps that response's other headers,
 `Content-Type` included. A `HEAD` hit carries the length of the body its handler returned or, when that is empty, the
 `Content-Length` the handler declared, if any.
@@ -345,6 +345,28 @@ entry or a million. An entry that recorded the old version is gone the next time
 `ttl` at the latest. A response whose handler began before an eviction is not served after it; see "Limits" for the
 narrow case that stays.
 
+### Tags for a CDN
+
+A CDN or Varnish in front of the application purges by the same idea, under the name cache tags or surrogate keys.
+`tagHeader` sends each response's tags in the header the CDN reads, written by a function of your own:
+
+```ts
+HTTPCaching(b => b.store(store).tagHeader({ name: 'Surrogate-Key', format: tags => tags.join(' ') })) // Fastly
+HTTPCaching(b => b.store(store).tagHeader({ name: 'Cache-Tag', format: tags => tags.join(',') })) // Cloudflare
+```
+
+- It goes on every response the route gives to a method it caches, whatever its status, the `304`s included. An answer
+  a hook gives before the cache runs, such as a rate limiter's `429`, carries none. A response that is private or
+  `no-store`, by the route or by a `Cache-Control` the handler or a hook wrote, carries none either, and so does a
+  request that named no tag. It replaces a header of that name the handler or a hook wrote.
+- A hit carries the header of the entry it serves: the tags of the request that stored it, which its eviction goes by.
+  An entry stored before `tagHeader` was set or changed keeps the header it holds until it expires.
+- `format` answers for the CDN's separator and limits, and for encoding a tag read from the request. A value that is not
+  a valid header field value, or a `format` that throws, leaves the header out of the response and of its entry, and
+  `onError` is told with the operation `tag-header`.
+- The tags reach every client the CDN does not remove the header for.
+- An eviction does not purge the CDN.
+
 ## One handler run per miss
 
 Concurrent requests that miss on one key run the handler once. The first to miss leads and runs the handler; the
@@ -476,6 +498,7 @@ context, with the `container` and the application `logger`.
       .statusHeader('X-Cache')
       .varyByQuery(['page', 'q'])
       .maxEntrySize(1 * MiB)
+      .tagHeader({ name: 'Surrogate-Key', format: tags => tags.join(' ') })
       .storeTimeout(250 * Millisecond)
       .lockTimeout(5 * Second)
       .observer(loggingCacheObserver(logger)),
@@ -494,6 +517,7 @@ context, with the `container` and the application `logger`.
 | `storeTimeout`  | How long one store call may take. Default two seconds. See "When the store fails".                                                                                            |
 | `lockTimeout`   | How long a request waits for another's handler run. Default ten seconds. With `lock`, also the longest the cache waits for it.                                                |
 | `lock`          | A lock the replicas share, or a token. See "One handler run per miss, across replicas".                                                                                       |
+| `tagHeader`     | The header that names each response's tags to a CDN, and the function that writes its value. Off by default. See "Tags for a CDN".                                            |
 
 `store`, `etagGenerator`, `observer` and `lock` each take the value or a container token. A token bound to nothing fails
 at `app.bootstrap()`, and so does a missing `store`. Nothing is bound into the container for you.
@@ -767,7 +791,7 @@ HTTPCaching((b, { logger }) => b.store(store).observer(composeObservers(metrics,
 | `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream` (cut, not of its `Content-Length`, never read, or the request had waited on another's run), `empty` (no body at all, a `HEAD` excepted), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
 | `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                                                                                                                                    |
 | `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                                                                                                                                             |
-| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                                                                                                                                |
+| `onError`        | A store or lock call rejected or timed out, `get`, `put`, `evict` or `lock`, with its tags for an `evict`; or a `tagHeader` value was left out of a response, as `tag-header`. A failed `lock` release is told when it settles, which may be after the response.                                                                                                            |
 
 `event.key` holds the query string and the value of every `vary` header, credentials included when a route
 varies on one. Do not use it as a metric attribute. `loggingCacheObserver` leaves keys out unless

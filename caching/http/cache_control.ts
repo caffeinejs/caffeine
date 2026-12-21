@@ -2,6 +2,7 @@ import { token } from '@caffeinejs/di'
 import {
   acceptsEncoding,
   appendVary,
+  ErrConfiguration,
   withholdValidators,
   type IContext,
   type Principal,
@@ -10,6 +11,7 @@ import {
 } from '@caffeinejs/http'
 import { type ByteSize, MiB } from '@caffeinejs/std/bytes'
 import { type Duration, Second } from '@caffeinejs/std/duration'
+import { errMessage } from '@caffeinejs/std/err'
 
 import { copyStream } from './_copy_stream.js'
 import { cacheRouteResolver } from './_observe.js'
@@ -23,6 +25,7 @@ import {
   isNotModified,
   parseRequestCacheControl,
   pragmaNoCache,
+  routeMethods,
   storedHeadersOf,
   tagsResolver,
   type RequestCacheControl,
@@ -67,6 +70,12 @@ const REPRESENTATION_HEADERS: readonly string[] = [
   'content-md5',
 ]
 
+// RFC 9110 §5.5 — what a field value may hold; the server refuses to write anything else.
+const FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
+
+// A `Cache-Control` that keeps a response from every shared cache, a CDN included.
+const RESTRICTIVE = /(?:^|,)\s*(?:private|no-store)\b/i
+
 export type ETagGenerator = (payload: Uint8Array) => string | Promise<string>
 
 /**
@@ -79,6 +88,19 @@ export const ETagGenerator = token<ETagGenerator>(Symbol.for('@caffeinejs/cachin
 
 /** The tags themselves, or a function that reads them off the request. */
 export type CacheTags = string[] | ((req: IContext['req']) => readonly string[])
+
+/**
+ * The response header that names a response's tags to a CDN, such as Fastly's `Surrogate-Key` or Cloudflare's
+ * `Cache-Tag`, and how its value is written from the tags one request named.
+ */
+export interface CacheTagHeader {
+  name: string
+  /**
+   * The value, such as `tags => tags.join(' ')` for Fastly. It answers for the CDN's separator and limits, and for
+   * encoding a tag read from the request.
+   */
+  format: (tags: readonly string[]) => string
+}
 
 export interface CacheControlOptions {
   /**
@@ -169,6 +191,8 @@ export interface CacheControlOptions {
    * request. An empty list stores the response under no tag.
    *
    * A tag is kept in the store, some for good: name them from a bounded set, and never from personal data or a secret.
+   * With the install's `tagHeader`, it also runs for a request the store takes no part in, unless the route is private or
+   * `noStore`, and the tags go out in that header.
    *
    * A response with tags whose versions the store did not answer before the handler ran is not stored: the read failed,
    * or the request carried `Range`, `If-Match` or `If-Unmodified-Since`.
@@ -244,6 +268,14 @@ export interface CacheDeps {
    * and `lockTimeout`.
    */
   lock?: HTTPCacheLock
+  /**
+   * The response header that names each response's tags to a CDN. Unset, none is sent. Written on every response the
+   * route gives to a method it caches, whatever its status, `304`s included, over one the handler wrote, unless the route
+   * or a `Cache-Control` the handler or a hook wrote makes it private or no-store, or the request named no tag; a hit
+   * carries the one its entry holds. An answer a hook gives before the cache runs carries none. A value that is not a
+   * valid field value, or a `format` that throws, leaves it out, told to `observer.onError` as `tag-header`.
+   */
+  tagHeader?: CacheTagHeader
 }
 
 /** What the read hook leaves for the store hook of the same request. */
@@ -317,7 +349,8 @@ interface CacheRequestState {
  * answers it runs no handler. This relies on a store that returns the latest write it acknowledged.
  *
  * A conditional request is answered `304` in two shapes. From the store, the `304` carries only what guides a
- * cache update: `Cache-Control`, `Content-Location`, `ETag`, `Expires`, `Last-Modified` and `Vary`. When the
+ * cache update: `Cache-Control`, `Content-Location`, `ETag`, `Expires`, `Last-Modified`, `Vary`, and the `tagHeader`
+ * when the entry holds one. When the
  * handler ran and its response matches, that response goes out as the `304`, with its own headers and without
  * its body or `Content-Length`; a streamed body is closed unread, and so is a streamed `5xx` a stale entry
  * replaces. On a `HEAD` the server drops the body after these hooks run, keeping its length.
@@ -332,6 +365,8 @@ interface CacheRequestState {
 export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptions | false, deps: CacheDeps): void {
   const { store, etagGenerator, statusHeader, observer, storeTimeout, flights, lockTimeout, lock } = deps
   const maxEntrySize = deps.maxEntrySize ?? DEFAULT_MAX_ENTRY_SIZE
+  const tagHeader = deps.tagHeader
+  const tagHeaderName = tagHeader?.name.toLowerCase()
 
   // Resolved here, once per route. Every call site below is `observer?.onX?.({...})`: the optional call
   // short-circuits before its argument is built, so an unobserved route allocates no event.
@@ -398,6 +433,9 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     read.privacy === undefined && read.storeIdentified === true ? 'private' : undefined,
   )
   const privateCacheControl = buildCacheControl(read, 'private')
+  // A response no CDN may keep has no use for the tag header, whoever the client is.
+  const tagsPrivate =
+    read.noStore === true || read.privacy === 'private' || (read.privacy === undefined && read.storeIdentified === true)
   const vary = read.vary?.length ? read.vary : undefined
   const varyAny = vary?.includes('*') === true
   // Whether the default key tells one content coding of a response from another.
@@ -485,6 +523,63 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     return user?.authenticated === true ? 'authenticated' : undefined
   }
 
+  // Names the request's tags to a CDN. The header is the cache's: one the handler wrote goes. A value the server would
+  // refuse is left out and reported: the response goes out without it, and is stored without it.
+  function writeTagHeader(ctx: IContext, state: CacheRequestState | undefined): void {
+    ctx.removeHeader(tagHeaderName!)
+
+    const tags = state?.tags
+    if (tags === undefined || tags.length === 0 || tagsPrivate) {
+      return
+    }
+
+    // Unless the handler decided, the cache answers an identified client as `private` on a route that does not say.
+    const own = ctx.getHeader('cache-control')
+    if (own === undefined ? read.privacy === undefined && withheldOf(ctx) !== undefined : RESTRICTIVE.test(own)) {
+      return
+    }
+
+    let value: string
+    try {
+      value = tagHeader!.format(tags)
+    } catch (error) {
+      observer?.onError?.({ route: routeOf(ctx), operation: 'tag-header', error })
+      return
+    }
+
+    if (typeof value !== 'string' || !FIELD_VALUE.test(value)) {
+      // The value is left out of the message: it can come from the request.
+      const error = new ErrConfiguration(
+        errMessage(
+          `Cannot send the "${tagHeader!.name}" header on "${routeMethods(route)} ${route.url}": format returned a value that is not a valid header field value`,
+        )
+          .solutions('Encode a tag read from the request in format, such as with encodeURIComponent')
+          .reference('@caffeinejs/http', ErrConfiguration)
+          .build(),
+      )
+      observer?.onError?.({ route: routeOf(ctx), operation: 'tag-header', error })
+      return
+    }
+
+    ctx.header(tagHeaderName!, value)
+  }
+
+  // A stored entry's tag header goes out as the entry holds it, or not at all, and never on a response another hook
+  // made private or no-store.
+  function replayTagHeader(ctx: IContext, apply: () => void): void {
+    if (tagHeaderName === undefined) {
+      apply()
+      return
+    }
+
+    ctx.removeHeader(tagHeaderName)
+    apply()
+    const own = ctx.getHeader('cache-control')
+    if (own !== undefined && RESTRICTIVE.test(own)) {
+      ctx.removeHeader(tagHeaderName)
+    }
+  }
+
   // OnRequest phase: check if the request is cacheable and return the cached response if it is
   async function onRequest(ctx: IContext): Promise<void> {
     if (!methods.includes(ctx.req.method)) {
@@ -492,6 +587,13 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       // every hit ratio computed off the events.
       observer?.onBypass?.({ route: routeOf(ctx), reason: 'method' })
       return
+    }
+
+    // The tag header names the tags of every response the route caches, those the store takes no part in too: they are
+    // read here, before validation, as the store read reads them.
+    if (tagHeader !== undefined && tagsOf !== undefined && !tagsPrivate) {
+      const state = stateOf(ctx)
+      state.tags ??= tagsOf(ctx.req)
     }
 
     const withheld = withheldOf(ctx)
@@ -825,7 +927,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         coalesced,
         stale,
       })
-      applyStoredHeaders(ctx, cached.headers, 'revalidation')
+      replayTagHeader(ctx, () => applyStoredHeaders(ctx, cached.headers, 'revalidation', tagHeaderName))
       ctx.status(304).header(statusHeader, status).header('Age', String(age)).body()
       return
     }
@@ -838,7 +940,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       coalesced,
       stale,
     })
-    applyStoredHeaders(ctx, cached.headers, 'hit')
+    replayTagHeader(ctx, () => applyStoredHeaders(ctx, cached.headers, 'hit'))
 
     // The payload goes out on a HEAD too: the server drops the body and keeps its length, which is the
     // Content-Length a GET would have carried (RFC 9110 §8.6). A HEAD's own empty body goes out as none, so that
@@ -875,6 +977,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     // already said the response varies on.
     if (vary !== undefined) {
       appendVary(ctx, vary)
+    }
+
+    // Before the response is stored, so that the entry replays it.
+    if (tagHeader !== undefined && methods.includes(ctx.req.method)) {
+      writeTagHeader(ctx, state)
     }
 
     // A handler that wrote its own Cache-Control has decided for this response: it is left as written, and the
@@ -914,7 +1021,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     for (const name of REPRESENTATION_HEADERS) {
       ctx.removeHeader(name)
     }
-    applyStoredHeaders(ctx, stale.headers, 'replacement')
+    replayTagHeader(ctx, () => applyStoredHeaders(ctx, stale.headers, 'replacement'))
     ctx.header(statusHeader, CACHE_STALE).header('Age', String(age))
     finish(ctx, state, 'rescued')
     reportMiss(ctx, state)

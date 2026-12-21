@@ -2,7 +2,7 @@ import type { InjectionToken } from '@caffeinejs/di'
 import type { ByteSize } from '@caffeinejs/std/bytes'
 import type { Duration } from '@caffeinejs/std/duration'
 
-import type { ETagGenerator } from './cache_control.js'
+import type { CacheTagHeader, ETagGenerator } from './cache_control.js'
 import type { HTTPCacheLock } from './lock.js'
 import type { CacheObserver } from './observer.js'
 import type { HTTPCachingOptions } from './options.js'
@@ -32,6 +32,7 @@ export class HTTPCachingOptionsBuilder {
   #lock: HTTPCacheLock | InjectionToken<HTTPCacheLock> | undefined
   #varyByQuery: readonly string[] | undefined
   #maxEntrySize: ByteSize | undefined
+  #tagHeader: CacheTagHeader | undefined
 
   /**
    * Reads the settings from a node of the configuration tree, e.g. `config.app.caching`.
@@ -60,6 +61,12 @@ export class HTTPCachingOptionsBuilder {
 
   statusHeader(name: string): this {
     this.#statusHeader = name
+    return this
+  }
+
+  /** The response header that names each response's tags to a CDN. Off by default. */
+  tagHeader(header: CacheTagHeader): this {
+    this.#tagHeader = header
     return this
   }
 
@@ -115,6 +122,7 @@ export class HTTPCachingOptionsBuilder {
       lock: this.#lock ?? this.#config?.lock,
       varyByQuery: this.#varyByQuery ?? this.#config?.varyByQuery,
       maxEntrySize: this.#maxEntrySize ?? this.#config?.maxEntrySize,
+      tagHeader: this.#tagHeader ?? this.#config?.tagHeader,
     }
   }
 }

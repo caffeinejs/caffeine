@@ -170,6 +170,15 @@ describe('the headers kept with an entry', () => {
 
     expect(set.link).toEqual(['</a>; rel=next', '</b>; rel=prev'])
   })
+
+  // The CDN's tag header guides its update as much as the validators do, so a 304 carries it too.
+  it('copies the header it is also given on a revalidation, and no other', () => {
+    const { reply, set } = replyWith({})
+
+    applyStoredHeaders(reply, { etag: '"a"', 'surrogate-key': 'pets', 'x-other': '1' }, 'revalidation', 'surrogate-key')
+
+    expect(set).toEqual({ etag: '"a"', 'surrogate-key': 'pets' })
+  })
 })
 
 describe('assertConstraintsKeyed', () => {

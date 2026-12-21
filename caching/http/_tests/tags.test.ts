@@ -22,8 +22,11 @@ import {
   type CacheObserver,
   type CacheSkipEvent,
   type CacheStoreEvent,
+  type CacheTagHeader,
   type CacheTags,
   type HTTPCacheStore,
+  type HTTPCachingConfigurer,
+  type HTTPCachingOptions,
 } from '../index.js'
 import { WatchedStore, gate, turn } from '../latch.testkit.js'
 
@@ -44,6 +47,9 @@ interface StartOptions {
   onFailure?: (error: Error) => void
   /** What a route that names `kGuard` is guarded by. */
   guard?: Guard
+  tagHeader?: CacheTagHeader
+  /** Installs the cache with these instead, `store`, `observer` and `tagHeader` left out. */
+  caching?: HTTPCachingOptions | HTTPCachingConfigurer
 }
 
 const kGuard = token<Guard>(Symbol('guard of a tags test'))
@@ -51,7 +57,7 @@ const kGuard = token<Guard>(Symbol('guard of a tags test'))
 // Programmatic routes on a container that reads no decorators, so no other test's controller is served here.
 async function start(
   define: (router: Router) => void,
-  { store, observer, before, onFailure, guard }: StartOptions = {},
+  { store, observer, before, onFailure, guard, tagHeader, caching }: StartOptions = {},
 ) {
   const router = new Router('/')
   define(router)
@@ -67,7 +73,7 @@ async function start(
   if (onFailure !== undefined) {
     app.onError((_ctx, error) => onFailure(error))
   }
-  app.use(HTTPCaching({ store: store ?? new WatchedStore(), observer })).mount(router)
+  app.use(HTTPCaching(caching ?? { store: store ?? new WatchedStore(), observer, tagHeader })).mount(router)
   await app.bootstrap()
 
   return app
@@ -905,5 +911,535 @@ describe('a tagged route whose versions are read before the handler', () => {
     expect(await seen(res)).toEqual({ cache: 'BYPASS', body: 'pets v1' })
     expect(get).not.toHaveBeenCalled()
     expect(put).not.toHaveBeenCalled()
+  })
+})
+
+describe('the tag header', () => {
+  const fastly: CacheTagHeader = { name: 'Surrogate-Key', format: tags => tags.join(' ') }
+  const tagOf = (res: Response) => res.headers.get('surrogate-key')
+
+  // A route with two tags, stored for a minute, whose handler can be told to fail or to answer with its own headers.
+  function catalog(policy: Record<string, unknown> = {}) {
+    let runs = 0
+    const state = { status: 200, headers: {} as Record<string, string> }
+    const define = (router: Router) => {
+      router
+        .get('/catalog')
+        .config({ cache: { ttl: 60 * Second, tags: ['catalog', 'pets'], ...policy } })
+        .handler(ctx => {
+          runs++
+          ctx.status(state.status)
+          for (const [name, value] of Object.entries(state.headers)) {
+            ctx.header(name, value)
+          }
+          return `catalog v${runs}`
+        })
+    }
+
+    return { define, state }
+  }
+
+  it("names the route's tags on a miss, a hit and a 304 the store answers", async () => {
+    const app = await start(catalog().define, { tagHeader: fastly })
+
+    const miss = await app.request('/catalog')
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(tagOf(miss)).toBe('catalog pets')
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(hit)).toBe('catalog pets')
+
+    const revalidated = await app.request('/catalog', { headers: { 'if-none-match': hit.headers.get('etag')! } })
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(revalidated)).toBe('catalog pets')
+  })
+
+  it('names the tags a function reads off the request', async () => {
+    const app = await start(
+      router => {
+        router
+          .get('/p/:id')
+          .config({ cache: { ttl: 60 * Second, tags: req => [`product:${req.param('id')}`] } })
+          .handler(ctx => `${ctx.req.param('id')}`)
+      },
+      { tagHeader: fastly },
+    )
+
+    expect(tagOf(await app.request('/p/1'))).toBe('product:1')
+    expect(tagOf(await app.request('/p/2'))).toBe('product:2')
+  })
+
+  it("carries them on the 304 the handler's response becomes", async () => {
+    const route = catalog()
+    route.state.headers = { etag: '"v1"' }
+    const app = await start(route.define, { tagHeader: fastly })
+
+    const res = await app.request('/catalog', { headers: { 'if-none-match': '"v1"' } })
+
+    expect(res.status).toBe(304)
+    expect(res.headers.get('x-cache')).toBe('MISS')
+    expect(tagOf(res)).toBe('catalog pets')
+  })
+
+  it('carries them on a stale entry that stands in for a 5xx, and on its 304', async () => {
+    const route = catalog({ staleIfError: 300 * Second })
+    const app = await start(route.define, { store: new MemoryHTTPCacheStore(), tagHeader: fastly })
+
+    const stored = await app.request('/catalog')
+    age(100)
+    route.state.status = 503
+
+    const stale = await app.request('/catalog')
+    expect(stale.status).toBe(200)
+    expect(stale.headers.get('x-cache')).toBe('STALE')
+    expect(tagOf(stale)).toBe('catalog pets')
+
+    const revalidated = await app.request('/catalog', { headers: { 'if-none-match': stored.headers.get('etag')! } })
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('x-cache')).toBe('STALE')
+    expect(tagOf(revalidated)).toBe('catalog pets')
+  })
+
+  it('sends none when unset', async () => {
+    const app = await start(catalog().define)
+
+    const res = await app.request('/catalog')
+
+    expect(res.headers.get('x-cache')).toBe('MISS')
+    expect(tagOf(res)).toBe(null)
+  })
+
+  it.each([
+    ['private', { privacy: 'private' }, {}],
+    ['no-store', { noStore: true }, {}],
+    ['storeIdentified without privacy', { storeIdentified: true }, {}],
+    ['an identified client without privacy', {}, { authorization: 'Bearer x' }],
+  ] as [string, Record<string, unknown>, Record<string, string>][])(
+    'sends none on a response that is %s',
+    async (_name, policy, headers) => {
+      const format = vi.fn((tags: readonly string[]) => tags.join(' '))
+      const app = await start(catalog(policy).define, { tagHeader: { name: 'Surrogate-Key', format } })
+
+      const res = await app.request('/catalog', { headers })
+
+      expect(res.status).toBe(200)
+      expect(tagOf(res)).toBe(null)
+      expect(format).toHaveBeenCalledTimes(0)
+    },
+  )
+
+  // The route answers every client as public, and stores no identified client's response: a CDN still keeps it.
+  it('names them on a public response to an identified client that is not stored', async () => {
+    const tags = vi.fn(() => ['catalog'])
+    const app = await start(
+      router => {
+        router
+          .get('/catalog')
+          .config({ cache: { ttl: 60 * Second, privacy: 'public', storeIdentified: false, tags } })
+          .handler(() => 'catalog')
+      },
+      { tagHeader: fastly },
+    )
+
+    const res = await app.request('/catalog', { headers: { authorization: 'Bearer x' } })
+
+    expect(res.headers.get('x-cache')).toBe('BYPASS')
+    expect(tagOf(res)).toBe('catalog')
+    expect(tags).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['private', 'max-age=0, No-Store'])(
+    'sends none when the handler wrote Cache-Control: %s',
+    async cacheControl => {
+      const route = catalog()
+      route.state.headers = { 'cache-control': cacheControl }
+      const format = vi.fn((tags: readonly string[]) => tags.join(' '))
+      const app = await start(route.define, { tagHeader: { name: 'Surrogate-Key', format } })
+
+      const res = await app.request('/catalog')
+
+      expect(res.headers.get('cache-control')).toBe(cacheControl)
+      expect(tagOf(res)).toBe(null)
+      expect(format).toHaveBeenCalledTimes(0)
+    },
+  )
+
+  // The entry is stored under the tags of the request that stored it, and its eviction goes by them.
+  it('carries on a hit the tags of the request that stored the entry', async () => {
+    const app = await start(
+      router => {
+        router
+          .get('/shelf')
+          .config({ cache: { ttl: 60 * Second, tags: req => [`shelf:${req.header('x-shelf') ?? 'none'}`] } })
+          .handler(() => 'shelf')
+      },
+      { tagHeader: fastly },
+    )
+
+    expect(tagOf(await app.request('/shelf', { headers: { 'x-shelf': 'a' } }))).toBe('shelf:a')
+
+    const hit = await app.request('/shelf', { headers: { 'x-shelf': 'b' } })
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(hit)).toBe('shelf:a')
+  })
+
+  it('names them on a status the route does not store', async () => {
+    const route = catalog()
+    route.state.status = 404
+    const app = await start(route.define, { tagHeader: fastly })
+
+    const res = await app.request('/catalog')
+
+    expect(res.status).toBe(404)
+    expect(tagOf(res)).toBe('catalog pets')
+  })
+
+  it('formats nothing when the request names no tag', async () => {
+    const format = vi.fn((tags: readonly string[]) => tags.join(' '))
+    const app = await start(
+      router => {
+        router
+          .get('/none')
+          .config({ cache: { ttl: 60 * Second, tags: () => [] } })
+          .handler(() => 'none')
+      },
+      { tagHeader: { name: 'Surrogate-Key', format } },
+    )
+
+    const res = await app.request('/none')
+
+    expect(res.status).toBe(200)
+    expect(tagOf(res)).toBe(null)
+    expect(format).toHaveBeenCalledTimes(0)
+  })
+
+  it('names them on a response that is not stored', async () => {
+    const app = await start(catalog().define, { tagHeader: fastly })
+
+    const res = await app.request('/catalog', { headers: { 'cache-control': 'no-store' } })
+
+    expect(res.headers.get('x-cache')).toBe('BYPASS')
+    expect(tagOf(res)).toBe('catalog pets')
+  })
+
+  // A request with a precondition is the handler's alone, so the store takes no part in it; its tags are read as sent.
+  it('reads the tags before validation on a request the store takes no part in', async () => {
+    const handed: unknown[] = []
+    const app = await start(
+      router => {
+        router
+          .get('/products/:id')
+          .schema({ params: $t.Object({ id: $t.Integer() }) })
+          .config({
+            cache: {
+              ttl: 60 * Second,
+              tags: req => {
+                handed.push(req.param('id'))
+                return [`product:${req.param('id')}`]
+              },
+            },
+          })
+          .handler(() => 'page')
+      },
+      { tagHeader: fastly },
+    )
+
+    const res = await app.request('/products/042', { headers: { 'if-match': '"x"' } })
+
+    expect(res.headers.get('x-cache')).toBe('BYPASS')
+    expect(tagOf(res)).toBe('product:042')
+    expect(handed).toStrictEqual(['042'])
+  })
+
+  it('leaves out a value the server would refuse, and stores the response without it', async () => {
+    const recording = recorder()
+    const app = await start(
+      router => {
+        router
+          .get('/search')
+          .config({ cache: { ttl: 60 * Second, tags: req => [`q:${req.query('q')}`] } })
+          .handler(() => 'results')
+      },
+      { tagHeader: fastly, observer: recording.observer },
+    )
+
+    const first = await app.request('/search?q=%C4%80')
+    expect(first.status).toBe(200)
+    expect(await first.text()).toBe('results')
+    expect(tagOf(first)).toBe(null)
+    expect(recording.errors).toHaveLength(1)
+    expect(recording.errors[0]!.operation).toBe('tag-header')
+    expect(recording.errors[0]!.error).toBeInstanceOf(ErrConfiguration)
+
+    const second = await app.request('/search?q=%C4%80')
+    expect(second.status).toBe(200)
+    expect(second.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(second)).toBe(null)
+  })
+
+  it('leaves the header out when format throws', async () => {
+    const boom = new Error('boom')
+    const recording = recorder()
+    const app = await start(catalog().define, {
+      tagHeader: {
+        name: 'Surrogate-Key',
+        format: () => {
+          throw boom
+        },
+      },
+      observer: recording.observer,
+    })
+
+    const res = await app.request('/catalog')
+
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('catalog v1')
+    expect(tagOf(res)).toBe(null)
+    expect(recording.errors).toHaveLength(1)
+    expect(recording.errors[0]!.operation).toBe('tag-header')
+    expect(recording.errors[0]!.error).toBe(boom)
+  })
+
+  it.each([
+    ['the builder', (b => b.store(new WatchedStore()).tagHeader(fastly)) as HTTPCachingConfigurer],
+    ['config()', (b => b.config({ store: new WatchedStore(), tagHeader: fastly })) as HTTPCachingConfigurer],
+    [
+      'the builder over config()',
+      (b =>
+        b
+          .config({ store: new WatchedStore(), tagHeader: { name: 'Surrogate-Key', format: () => 'from-config' } })
+          .tagHeader(fastly)) as HTTPCachingConfigurer,
+    ],
+  ])('is set through %s', async (_name, caching) => {
+    const app = await start(catalog().define, { caching })
+
+    expect(tagOf(await app.request('/catalog'))).toBe('catalog pets')
+  })
+
+  it('names them whatever Cache-Control the handler wrote', async () => {
+    const route = catalog()
+    route.state.headers = { 'cache-control': 'public, max-age=1' }
+    const app = await start(route.define, { tagHeader: fastly })
+
+    const res = await app.request('/catalog')
+
+    expect(res.headers.get('cache-control')).toBe('public, max-age=1')
+    expect(tagOf(res)).toBe('catalog pets')
+  })
+
+  it('names them over a tag header the handler wrote', async () => {
+    const route = catalog()
+    route.state.headers = { 'surrogate-key': 'mine' }
+    const app = await start(route.define, { tagHeader: fastly })
+
+    expect(tagOf(await app.request('/catalog'))).toBe('catalog pets')
+  })
+
+  it('names them on the 500 a thrown error becomes', async () => {
+    const app = await start(
+      router => {
+        router
+          .get('/catalog')
+          .config({ cache: { ttl: 60 * Second, tags: ['catalog'] } })
+          .handler(() => {
+            throw new Error('down')
+          })
+      },
+      { tagHeader: fastly },
+    )
+
+    const res = await app.request('/catalog')
+
+    expect(res.status).toBe(500)
+    expect(tagOf(res)).toBe('catalog')
+  })
+
+  it('names them on a HEAD, a miss and a hit', async () => {
+    const app = await start(catalog().define, { tagHeader: fastly })
+
+    const miss = await app.request('/catalog', { method: 'HEAD' })
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(tagOf(miss)).toBe('catalog pets')
+
+    const hit = await app.request('/catalog', { method: 'HEAD' })
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(hit)).toBe('catalog pets')
+  })
+
+  it('writes the name and the value it is given, on a miss, a hit and a 304', async () => {
+    const app = await start(catalog().define, { tagHeader: { name: 'Cache-Tag', format: tags => tags.join(',') } })
+
+    const miss = await app.request('/catalog')
+    expect(miss.headers.get('cache-tag')).toBe('catalog,pets')
+    expect(tagOf(miss)).toBe(null)
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get('cache-tag')).toBe('catalog,pets')
+
+    const revalidated = await app.request('/catalog', { headers: { 'if-none-match': hit.headers.get('etag')! } })
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('cache-tag')).toBe('catalog,pets')
+  })
+
+  it('leaves out the tag header the handler wrote when format throws, on the miss and the hit', async () => {
+    const boom = new Error('boom')
+    const recording = recorder()
+    const route = catalog()
+    route.state.headers = { 'surrogate-key': 'legacy' }
+    const app = await start(route.define, {
+      tagHeader: {
+        name: 'Surrogate-Key',
+        format: () => {
+          throw boom
+        },
+      },
+      observer: recording.observer,
+    })
+
+    const miss = await app.request('/catalog')
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(tagOf(miss)).toBe(null)
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(await hit.text()).toBe('catalog v1')
+    expect(tagOf(hit)).toBe(null)
+    expect(recording.errors).toHaveLength(1)
+    expect(recording.errors[0]!.error).toBe(boom)
+  })
+
+  it('leaves out the tag header the handler wrote on a response it makes private', async () => {
+    const route = catalog()
+    route.state.headers = { 'cache-control': 'private', 'surrogate-key': 'legacy' }
+    const app = await start(route.define, { tagHeader: fastly })
+
+    expect(tagOf(await app.request('/catalog'))).toBe(null)
+  })
+
+  it('names them on a public Cache-Control the handler writes for an identified client', async () => {
+    const route = catalog()
+    route.state.headers = { 'cache-control': 'public, max-age=60' }
+    const app = await start(route.define, { tagHeader: fastly })
+
+    const res = await app.request('/catalog', { headers: { authorization: 'Bearer x' } })
+
+    expect(res.headers.get('cache-control')).toBe('public, max-age=60')
+    expect(tagOf(res)).toBe('catalog pets')
+  })
+
+  it("carries the entry's tags on a hit over the tag header an earlier hook wrote", async () => {
+    const app = await start(catalog().define, {
+      tagHeader: fastly,
+      before: ctx => void ctx.header('surrogate-key', 'hook'),
+    })
+
+    expect(tagOf(await app.request('/catalog'))).toBe('catalog pets')
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(tagOf(hit)).toBe('catalog pets')
+  })
+
+  it('leaves them off a hit and a 304 an earlier hook makes private', async () => {
+    let requests = 0
+    const app = await start(catalog().define, {
+      tagHeader: fastly,
+      before: ctx => {
+        if (++requests > 1) {
+          ctx.header('cache-control', 'private')
+        }
+      },
+    })
+
+    const miss = await app.request('/catalog')
+    expect(tagOf(miss)).toBe('catalog pets')
+
+    const hit = await app.request('/catalog')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get('cache-control')).toBe('private')
+    expect(tagOf(hit)).toBe(null)
+
+    const revalidated = await app.request('/catalog', { headers: { 'if-none-match': miss.headers.get('etag')! } })
+    expect(revalidated.status).toBe(304)
+    expect(tagOf(revalidated)).toBe(null)
+  })
+
+  // The entry stands in for the error whole: it carries its own tags, or none.
+  it('carries the tags of the stale entry, not those of the error it replaces', async () => {
+    let failing = false
+    const app = await start(
+      router => {
+        router
+          .get('/shelf')
+          .config({
+            cache: {
+              ttl: 60 * Second,
+              staleIfError: 300 * Second,
+              tags: req => {
+                const shelf = req.header('x-shelf')
+                return shelf === undefined ? [] : [`shelf:${shelf}`]
+              },
+            },
+          })
+          .handler(ctx => {
+            if (failing) {
+              ctx.status(503)
+              ctx.header('surrogate-key', 'down')
+              return 'down'
+            }
+            return 'shelf'
+          })
+      },
+      { store: new MemoryHTTPCacheStore(), tagHeader: fastly },
+    )
+
+    expect(tagOf(await app.request('/shelf'))).toBe(null)
+    age(100)
+    failing = true
+
+    const stale = await app.request('/shelf', { headers: { 'x-shelf': 'b' } })
+    expect(stale.headers.get('x-cache')).toBe('STALE')
+    expect(await stale.text()).toBe('shelf')
+    expect(tagOf(stale)).toBe(null)
+  })
+
+  it('carries the tags of the stale entry on its 304, not those of the request', async () => {
+    let failing = false
+    const app = await start(
+      router => {
+        router
+          .get('/shelf')
+          .config({
+            cache: { ttl: 60 * Second, staleIfError: 300 * Second, tags: req => [`shelf:${req.header('x-shelf')}`] },
+          })
+          .handler(ctx => {
+            if (failing) {
+              ctx.status(503)
+              return 'down'
+            }
+            return 'shelf'
+          })
+      },
+      { store: new MemoryHTTPCacheStore(), tagHeader: fastly },
+    )
+
+    const stored = await app.request('/shelf', { headers: { 'x-shelf': 'a' } })
+    expect(tagOf(stored)).toBe('shelf:a')
+    age(100)
+    failing = true
+
+    const stale = await app.request('/shelf', { headers: { 'x-shelf': 'b' } })
+    expect(stale.headers.get('x-cache')).toBe('STALE')
+    expect(tagOf(stale)).toBe('shelf:a')
+
+    const revalidated = await app.request('/shelf', {
+      headers: { 'x-shelf': 'b', 'if-none-match': stored.headers.get('etag')! },
+    })
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('x-cache')).toBe('STALE')
+    expect(tagOf(revalidated)).toBe('shelf:a')
   })
 })
