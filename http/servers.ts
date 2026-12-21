@@ -10,11 +10,11 @@ import { ErrConfiguration } from './core/error/common.js'
 import type { HookBatch } from './core/lifecycle/batch.js'
 import type { RouteGroupCompiler } from './core/routing/compile.js'
 import { controllerSetup } from './core/routing/decorated.js'
-import { kCompleteInventory, kRecordServer, type RouteInventory } from './core/routing/inventory.js'
 import type { FlatParent } from './core/routing/programmatic/flatten.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import { ScopedPlugins } from './core/routing/programmatic/scoped_plugins.js'
 import { FluentRouteSource, type FluentRouteOptions } from './core/routing/programmatic/source.js'
+import { kCompleteRegistry, kRecordServer, type RouteRegistry } from './core/routing/registry.js'
 import type { IRouteGroup, RouteGroupScope } from './core/routing/route.js'
 import type { Routing } from './core/routing/routing.js'
 import type { Context } from './core/server/context.js'
@@ -46,7 +46,7 @@ export interface ServerSetupInput {
   /** The compiler every group went through, for a group `$route` adds. */
   readonly compileRouteGroup: RouteGroupCompiler
   /** Where each server's routes are recorded, complete once every server is built. */
-  readonly inventory: RouteInventory
+  readonly registry: RouteRegistry
   /** The slot every engine sets in each request's frame. */
   readonly contextKey: ContextKey<Context>
   /** The application's correlation ID provider, the same for every server. */
@@ -118,7 +118,7 @@ export class ServerSet {
       entry.server = await this.#build(entry, input)
     }
 
-    input.inventory[kCompleteInventory]()
+    input.registry[kCompleteRegistry]()
   }
 
   async #build(entry: Entry, input: ServerSetupInput): Promise<HostedServer> {
@@ -194,7 +194,7 @@ export class ServerSet {
         basePath,
         settings: hosting.settings,
         recordRoutes: routes =>
-          input.inventory[kRecordServer]({ server: definition.name, basePath: basePath ?? '', routes }),
+          input.registry[kRecordServer]({ server: definition.name, basePath: basePath ?? '', routes }),
       })
     })
     entry.engine = engine

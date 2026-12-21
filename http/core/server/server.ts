@@ -12,7 +12,6 @@ import { compileConstraints, type CompiledConstraints } from '../constraints/der
 import { kCookieSettings } from '../cookie/keys.js'
 import { kCookieFlush, kPendingCookies, ServerCookies, type CookieWriter } from '../cookie/server_cookies.js'
 import type { CorrelationIDProvider } from '../correlation/correlation.js'
-import { csrfCoversOf } from '../csrf/csrf.js'
 import { problemEncoder } from '../error/encode.js'
 import { ErrorHandlerProvider } from '../error/handler.js'
 import { ErrHTTPNotFound, ErrHTTPServiceUnavailable } from '../error/http.js'
@@ -32,12 +31,12 @@ import {
 } from '../lifecycle/lifecycle.js'
 import { callOnRoute, openDefinition, type RouteDefinition } from '../lifecycle/route_definition.js'
 import { ErrRouteConflict, type DerivedConstraints, type RouteMatch, type RouteMatcher } from '../matcher/matcher.js'
-import { routeRecord, type RouteRecord } from '../routing/inventory.js'
 import { joinRoutePath } from '../routing/paths.js'
+import type { RegisteredRoute } from '../routing/registry.js'
 import { assertRequirements, kRouteRequirements } from '../routing/requirement.js'
 import type { IRoute, IRouteGroup, RouteGroupScope } from '../routing/route.js'
 import { ScopeChains } from '../routing/scope_chain.js'
-import { assertGated, gateOf } from '../security/gate.js'
+import { assertGated } from '../security/gate.js'
 import {
   answer,
   compileSerializers,
@@ -126,8 +125,8 @@ const TRAILER_VALUE = /^(?:[\x21-\x7e\x80-\xff](?:[\t\x20-\x7e\x80-\xff]*[\x21-\
 
 /** One server of the engine: its routes, and the pipeline every request of every platform goes through. */
 export class HTTPServer {
-  /** Every route as it registered, for the inventory. */
-  readonly routes: readonly RouteRecord[]
+  /** Every route as it registered, for the registry. */
+  readonly routes: readonly RegisteredRoute[]
 
   readonly #shared: ServerShared
   readonly #matcher: RouteMatcher<RouteStore>
@@ -475,10 +474,8 @@ export class HTTPServer {
     }
   }
 
-  #register(groups: readonly IRouteGroup<Context>[], settings: ResolvedServerSettings): RouteRecord[] {
+  #register(groups: readonly IRouteGroup<Context>[], settings: ResolvedServerSettings): RegisteredRoute[] {
     const registered: Array<{
-      readonly route: IRoute<Context>
-      readonly group: IRouteGroup<Context>
       readonly definition: RouteDefinition
       readonly methods: string[]
       readonly url: string
@@ -506,7 +503,7 @@ export class HTTPServer {
           this.#matcher.add(method, path, declared, store)
         }
 
-        registered.push({ route, group, definition: store.definition!, methods, url: path })
+        registered.push({ definition: store.definition!, methods, url: path })
 
         if (methods.includes('GET')) {
           twins.push({ store: { ...store, twin: true }, path, methods, declared })
@@ -525,9 +522,13 @@ export class HTTPServer {
     assertGated(registered)
     assertRequirements(registered, this.#container.getManyOptional(kRouteRequirements))
 
-    return registered.map(({ route, group, definition, methods, url }) =>
-      routeRecord(route, group, methods, url, { gate: gateOf(definition)?.label, csrf: csrfCoversOf(definition) }),
-    )
+    return registered.map(({ definition, methods, url }) => ({
+      methods,
+      url,
+      route: definition.route,
+      group: definition.group,
+      options: definition.options,
+    }))
   }
 
   /**

@@ -18,7 +18,7 @@ import type { HookFn, HookName, RequestHookMethods, ServerHookMethods } from './
 import { Listeners, type HTTPFeatureConfigureKit, type ListenerConfigurer } from './core/listener/listener.js'
 import { listenerServers } from './core/listener/servers.js'
 import { ControllerRouteSource } from './core/routing/decorated.js'
-import { buildRouting, RouteInventory, type RouteSource } from './core/routing/index.js'
+import { buildRouting, RouteRegistry, type RouteSource } from './core/routing/index.js'
 import type { AnyRouter } from './core/routing/programmatic/programmatic.js'
 import { FluentRouteSource } from './core/routing/programmatic/source.js'
 import type { RoutesOf } from './core/routing/programmatic/types.js'
@@ -131,7 +131,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
   #routeGroups: IRouteGroup<Context>[] = []
   #built = false
   /** Every server's routes, filled as each is built. */
-  readonly #inventory = new RouteInventory()
+  readonly #registry = new RouteRegistry()
 
   // Held as fields: `.errorHandling(...)` and `.cookie(...)` hand their callbacks to the instances installed below.
   readonly #errorHandling = new ErrorHandlingBuilder<C>()
@@ -163,7 +163,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     // Graceful shutdown is `Application`'s own unconditional feature — inherited, not duplicated here.
 
     this.#contextKey = bindContext(this.container)
-    this.container.bind(RouteInventory, t => t.toValue(this.#inventory).internal())
+    this.container.bind(RouteRegistry, t => t.toValue(this.#registry).internal())
   }
 
   /**
@@ -777,7 +777,7 @@ export class WebApplication<ROUTES = never, DEPS = never, C = unknown, A extends
     await servers.setup({
       context,
       compileRouteGroup: routing.compileRouteGroup,
-      inventory: this.#inventory,
+      registry: this.#registry,
       contextKey: this.#contextKey,
       correlationID: resolveCorrelationIDProvider(this.#correlationID, this.container),
       hosting: settings => this.#adapter[kHosting](settings),

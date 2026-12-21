@@ -574,7 +574,8 @@ describe.skipIf(!redisUp)('BullMQ over Redis', () => {
           b
             .connection({ url: REDIS_URL })
             .prefix(PREFIX)
-            .queue(Reports)
+            // From the stream's start, so the job's end is heard however late the events object's first read comes.
+            .queue(Reports, { queueEvents: { lastEventId: '0' } })
             .worker(Reports, { build: ({ data }) => `report ${data.id}` }),
         ),
       )
@@ -984,7 +985,8 @@ describe.skipIf(!redisUp)('a job scope over Redis', () => {
           b
             .connection({ url: REDIS_URL })
             .prefix(PREFIX)
-            .queue(Isolated)
+            // From the stream's start, so the job's end is heard however late the events object's first read comes.
+            .queue(Isolated, { queueEvents: { lastEventId: '0' } })
             .worker(Isolated, {
               probe: () => ({
                 requestInJob: outOfScope(() => app.container.get(Caller)),

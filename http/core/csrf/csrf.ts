@@ -1,6 +1,5 @@
 import type { HTTPPlugin, HTTPPluginConfigurer } from '../../plugin.js'
 import type { RouteDefinition } from '../lifecycle/route_definition.js'
-import type { LiteralPrefix } from '../routing/paths.js'
 import { ErrCSRFCrossOrigin } from './errors.js'
 import {
   isExcluded,
@@ -168,21 +167,6 @@ export function csrf<C = unknown>(configure?: HTTPPluginConfigurer<CSRFBuilder, 
   }
 }
 
-/** Where a route keeps the `exclude(...)` list of every enabled `csrf()` covering it, outermost first. */
-const kCSRFCovers: unique symbol = Symbol('caffeine.http.csrf.covers')
-
-declare module '../routing/options.js' {
-  interface RouteOptions {
-    /** Written by every enabled `csrf()` covering the route in `onRoute`, for the route inventory. */
-    [kCSRFCovers]?: ReadonlyArray<readonly LiteralPrefix[]>
-  }
-}
-
-/** The `exclude(...)` list of every enabled `csrf()` covering `route`, outermost first; empty when none does. */
-export function csrfCoversOf(route: RouteDefinition): ReadonlyArray<readonly LiteralPrefix[]> {
-  return route.options[kCSRFCovers] ?? []
-}
-
 function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
   return context => {
     if (!options.enabled) {
@@ -194,8 +178,6 @@ function csrfProtection(name: string, options: CSRFOptions): HTTPPlugin {
     const exempt = new WeakSet<RouteDefinition>()
 
     context.server.onRoute(route => {
-      route.options[kCSRFCovers] = [...(route.options[kCSRFCovers] ?? []), options.exclude]
-
       // A route's own mark is the more specific word: `csrf: { exempt: false }` keeps it under an excluded prefix.
       const mark = route.options.csrf?.exempt
       if (mark === true || (mark === undefined && isExcluded(route.url, options.exclude))) {

@@ -534,6 +534,7 @@ describe('devtools UI over devtools that require credentials', () => {
   beforeAll(async () => {
     target = createWebApplication({ adapter: node(), logger: false })
       .server(() => ({ listen: listener }))
+      .basePath('/shop')
       .install(Authentication(a => a.addStrategy('Bearer', new BearerScheme())))
       .install(DevTools(d => d.port(0).authorize({ roles: ['ops'] })))
       .use(authentication())
@@ -545,6 +546,9 @@ describe('devtools UI over devtools that require credentials', () => {
           .authorize({ roles: ['keeper'] })
           .get('/', () => [])
           .post('/', () => ({})),
+        new Router('/bearer').authorize({ schemes: ['Bearer'] }).delete('/', () => ({})),
+        new Router('/signup').authorize({ allowAnonymous: true }).post('/', () => ({})),
+        new Router('/hooks').config({ csrf: { exempt: true } }).post('/', () => ({})),
       ) as WebApplication<never, never, unknown, NodeAdapter>
     await target.run()
   })
@@ -585,11 +589,30 @@ describe('devtools UI over devtools that require credentials', () => {
     expect(res.status).toBe(200)
     expect(page).toContain('role keeper')
     expect(page).toContain('<code>/livez</code>')
-    expect(page).not.toMatch(/<code>\/livez<\/code> <span class="badge badge-muted">raw/)
-    expect(page).toContain('exempt')
-    expect(page).toContain('default: Bearer')
-    expect(page).toMatch(/protected/)
+    expect(page).toContain('<span class="badge badge-good">safe</span>')
+    expect(page).not.toContain('Gates:')
     expect(page).toContain('Schemes: Bearer')
+  })
+
+  it("shows a route's declared schemes, that it allows anonymous callers and each exemption in its own column, and a dash for what it declares none of", async () => {
+    await using client = ui('Bearer ann:ops')
+
+    const page = await (await client.routes.get({ query: { server: '' } })).text()
+    /** The text of each cell of the row of `method` at `url`. */
+    const row = (method: string, url: string) =>
+      page
+        .split('<tr>')
+        .find(tr => tr.includes(`<td>${method}</td>`) && tr.includes(`<code>${url}</code>`))!
+        .split('</td>')
+        .map(cell => cell.replace(/<[^>]*>/g, '').trim())
+
+    expect(row('POST', '/pets')).toEqual(['POST', '/pets', 'Pets.post_index', '—', 'role keeper', '—', '—', ''])
+    expect(row('DELETE', '/bearer').slice(3, 7)).toEqual(['Bearer', 'default policy', '—', '—'])
+    expect(row('POST', '/signup').slice(3, 7)).toEqual(['— (anonymous allowed)', 'open', '—', '—'])
+    expect(row('POST', '/hooks').slice(3, 7)).toEqual(['—', 'open', '—', 'exempt'])
+    // Outside access control, which is not an exemption from the cross-origin check.
+    expect(row('GET HEAD', '/livez').slice(3, 7)).toEqual(['exempt', 'open', '—', 'safe'])
+    expect(page).toContain('Base path /shop')
   })
 
   it('names the path to check when the devtools are not where it looks', async () => {

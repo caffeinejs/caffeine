@@ -19,7 +19,7 @@ import {
   findMyWayMatcher,
   Guards,
   Router,
-  RouteInventory,
+  RouteRegistry,
   type ActionResult,
   type ErrorHandler,
   type IContext,
@@ -1458,10 +1458,10 @@ describe('staticFiles', () => {
     it('names its routes after their URLs', async () => {
       const root = await tree('named', ['app.js', 'index.html', 'docs/index.html', 'a.b.txt', 'a_b.txt'], false)
       await start(s => s.serve(root, { mode: 'scan' })).bootstrap()
-      const handlers = app!.container.get(RouteInventory).servers[0]!.routes.map(route => route.handler)
+      const handlers = app!.container.get(RouteRegistry).servers[0]!.routes.map(entry => String(entry.route.name))
 
       expect(handlers).toEqual(expect.arrayContaining(['app_js', 'index', 'index_html', 'docs', 'docs_all']))
-      expect(handlers.filter(name => /^a_b_txt_[0-9a-f]{8}$/.test(name ?? ''))).toHaveLength(2)
+      expect(handlers.filter(name => /^a_b_txt_[0-9a-f]{8}$/.test(name))).toHaveLength(2)
     })
 
     // Documenting a route adds no answer of its own: what the answer is does not depend on `openapi`.

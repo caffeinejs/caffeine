@@ -86,7 +86,7 @@ function cookieSchemeOf(container: Container): string | undefined {
 }
 
 /** What a gate reads off a compiled route; `skip` for one outside access control. */
-export function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boolean; readonly gated: GatedRoute } {
+function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boolean; readonly gated: GatedRoute } {
   const options = route.authorization.options
 
   return {
@@ -102,7 +102,6 @@ export function gatedRouteOf(route: Readonly<IRoute<any>>): { readonly skip: boo
 export interface GateEntry {
   /** The innermost gate: the one that authenticates the route. */
   readonly id: symbol
-  readonly label: string
   readonly skip: boolean
   readonly gated: GatedRoute
   /** Every gate that covered the route, by label. */
@@ -145,7 +144,7 @@ export function ownRoute(route: RouteDefinition, id: symbol, label: string): voi
   labels.set(label, id)
   // What the route declares does not change from one covering gate to the next.
   const { skip, gated } = previous ?? gatedRouteOf(route.route)
-  route.options[kGateEntry] = { id, label, labels, skip, gated }
+  route.options[kGateEntry] = { id, labels, skip, gated }
 }
 
 /** The gate that owns `route`, or `undefined` when no gate covers it. */

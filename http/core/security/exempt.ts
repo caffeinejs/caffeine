@@ -18,8 +18,7 @@ export function isAccessControlExempt(options: Readonly<Partial<RouteOptions>>):
 /**
  * Puts a route, or every route of a group, outside the application's access control: no authentication gate, no
  * global guard, no authorization, whatever a group above it declares. What the framework serves on the application's
- * behalf carries it: the health probes, the OIDC routes, a static mount marked `anonymous`. Inventories report the
- * route `skipped`.
+ * behalf carries it: the health probes, the OIDC routes, a static mount marked `anonymous`.
  *
  * @throws ErrConfiguration at start-up for a route that declares `authorize(...)` itself.
  */
