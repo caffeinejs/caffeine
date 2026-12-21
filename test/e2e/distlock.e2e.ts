@@ -160,14 +160,14 @@ describe.each(targets)('distlock over $name', ({ name, url, up }) => {
         expect(await admin.exists(stored(k))).toBe(0)
       })
 
-      it('sets the remaining validity rather than adding to it', async () => {
+      it('does not shorten the remaining validity, and lengthens it when asked for more', async () => {
         const backend = newBackend(clients[0])
         const k = key('extend-sets')
 
         const lease = await backend.tryAcquire(k, 10_000)
 
         expect(await backend.extend(lease!, 500)).toBeDefined()
-        expect(await admin.pTTL(stored(k))).toBeLessThanOrEqual(500)
+        expect(await admin.pTTL(stored(k))).toBeGreaterThan(9_000)
 
         expect(await backend.extend(lease!, 20_000)).toBeDefined()
         expect(await admin.pTTL(stored(k))).toBeGreaterThan(10_000)

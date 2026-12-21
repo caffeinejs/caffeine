@@ -41,7 +41,7 @@ export class MemoryLockBackend implements DistLockBackend {
       return Promise.resolve(undefined)
     }
 
-    held.expiresAt = Date.now() + ttl
+    held.expiresAt = Math.max(held.expiresAt, Date.now() + ttl)
 
     return Promise.resolve({
       key: lease.key,

@@ -3,15 +3,16 @@ import { ErrConfigValidation, type InferConfig } from '@caffeinejs/application/c
 import { InlineConfigSource } from '@caffeinejs/application/config/inline'
 import { $t, type InferSchema } from '@caffeinejs/application/schema'
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Second, type Duration } from '@caffeinejs/std/duration'
+import { Millisecond, Second, type Duration } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DistLockConfigSchema } from './_spectypes/index.js'
 import { DistLockBackend, type LockLease } from './backend.js'
+import { StalledBackend } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import type { DistLockBuilder } from './builder.js'
 import { DistLock } from './distlock.js'
-import { ErrDistLockConfiguration } from './errors.js'
+import { ErrDistLockConfiguration, ErrLockBackendTimeout } from './errors.js'
 import { DistributedLock } from './plugin.js'
 
 /**
@@ -58,6 +59,7 @@ interface DistLockTree {
   wait?: string
   retryDelay?: string
   retryJitter?: number
+  backendTimeout?: string
 }
 
 /** Boots an application whose configuration tree carries the given distlock slice. */
@@ -157,6 +159,37 @@ describe('distlock configuration', () => {
     await lock.acquire('k').catch(() => undefined)
 
     expect(backend.ttls.length - before).toBeGreaterThan(5)
+  })
+
+  // The timeout ends up in the error a caller has to read, so a deployment that retunes it is visible right there.
+  it('reads the backend timeout out of the configuration tree', async () => {
+    const backend = new StalledBackend()
+    backend.stalled.add('acquire')
+    const lock = await newLock(backend, { backendTimeout: '40ms' })
+
+    try {
+      const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrLockBackendTimeout)
+      expect((error as ErrLockBackendTimeout).timeout).toBe(40)
+    } finally {
+      backend.answer('acquire')
+    }
+  })
+
+  it('lets a fluent backendTimeout win over the same setting in the tree', async () => {
+    const backend = new StalledBackend()
+    backend.stalled.add('acquire')
+    const lock = await newLock(backend, { backendTimeout: '40ms' }, d => d.backendTimeout(20 * Millisecond))
+
+    try {
+      const error = await lock.tryAcquire('k').catch((e: unknown) => e)
+
+      expect(error).toBeInstanceOf(ErrLockBackendTimeout)
+      expect((error as ErrLockBackendTimeout).timeout).toBe(20)
+    } finally {
+      backend.answer('acquire')
+    }
   })
 
   // The schema bounds the tree. Nothing bounded the setter, and a jitter above 1 silently stretches every

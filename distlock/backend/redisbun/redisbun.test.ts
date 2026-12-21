@@ -61,6 +61,16 @@ describe('BunRedisLockBackend', () => {
     expect(extended).toEqual({ key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start + 1001 })
   })
 
+  it('keeps the deadline of a lease with more time left than asked', async () => {
+    const { client } = stubClient()
+    const start = Date.now()
+    const lease = { key: 'k', holderID: 'h', fencingToken: 3, expiresAt: start + 10_000 }
+
+    const extended = await new BunRedisLockBackend(client).extend(lease, TTL)
+
+    expect(extended?.expiresAt).toBe(start + 10_000)
+  })
+
   it('extends nothing once another holder has the key', async () => {
     const { client } = stubClient({ eval: 0 })
     const lease = { key: 'k', holderID: 'h', fencingToken: 3, expiresAt: 0 }

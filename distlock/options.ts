@@ -18,6 +18,15 @@ export interface DistLockOptions {
    * jitter they all attempt again on the same tick.
    */
   retryJitter: number
+
+  /**
+   * The longest the lock service waits on one backend call: an acquisition attempt, an extension or a release. A
+   * call that takes longer rejects with `ErrLockBackendTimeout`; a renewal that does is logged and tried again once
+   * the backend answers.
+   *
+   * Keep it below a third of `ttl`, so a renewal that times out leaves room for another before the lease runs out.
+   */
+  backendTimeout: Duration
 }
 
 export const DEFAULT_DIST_LOCK_OPTIONS: DistLockOptions = {
@@ -25,6 +34,7 @@ export const DEFAULT_DIST_LOCK_OPTIONS: DistLockOptions = {
   wait: 5 * Second,
   retryDelay: 100 * Millisecond,
   retryJitter: 0.5,
+  backendTimeout: 5 * Second,
 }
 
 /**
@@ -39,4 +49,5 @@ export interface DistLockConfig {
   wait?: Duration
   retryDelay?: Duration
   retryJitter?: number
+  backendTimeout?: Duration
 }

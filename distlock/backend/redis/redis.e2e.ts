@@ -19,7 +19,7 @@ import { createClient } from '@redis/client'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import type { DistLockBackend } from '../../backend.js'
-import { describeFencingTokenContract } from '../../backend.testkit.js'
+import { describeExtendContract, describeFencingTokenContract } from '../../backend.testkit.js'
 import { BunRedisLockBackend } from '../redisbun/index.js'
 import { RedisLockBackend, type RedisLockBackendOptions, type RedisLockClient } from './index.js'
 
@@ -101,6 +101,12 @@ describe.each(targets)('distlock backend over $name', ({ name, url, up }) => {
     })
 
     describeFencingTokenContract(
+      name,
+      () => backendOn(client),
+      ms => sleep(ms),
+    )
+
+    describeExtendContract(
       name,
       () => backendOn(client),
       ms => sleep(ms),

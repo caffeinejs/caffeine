@@ -4,10 +4,17 @@ import { MAX_TIMER_DELAY, Millisecond, Minute, Second, type Duration } from '@ca
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DistLockBackend, LockLease } from './backend.js'
-import { FaultyBackend } from './backend.testkit.js'
+import { FaultyBackend, StalledBackend, track } from './backend.testkit.js'
 import { MemoryLockBackend } from './backend/memory/index.js'
 import { CaffeineDistLock, DistLock, type Lock } from './distlock.js'
-import { ErrDistLockConfiguration, ErrLockFencingToken, ErrLockLost, ErrLockNotAcquired } from './errors.js'
+import {
+  ErrDistLockConfiguration,
+  ErrLockBackendTimeout,
+  ErrLockFencingToken,
+  ErrLockLost,
+  ErrLockNotAcquired,
+  type LockBackendOperation,
+} from './errors.js'
 import { RecordingLogger } from './log.testkit.js'
 import type { ExtendContext, LostMessage } from './observability/channels.js'
 import { DEFAULT_DIST_LOCK_OPTIONS } from './options.js'
@@ -103,6 +110,41 @@ afterEach(async () => {
   vi.restoreAllMocks()
   await close?.()
   close = undefined
+})
+
+/**
+ * A lock service over a {@link StalledBackend} holding `stalled`, on a fake clock. `to(ms)` drives the clock to `ms`
+ * after the service was made, then lets the promises that woke up run.
+ */
+function stalledService(stalled: LockBackendOperation[], backendTimeout: Duration = T) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const backend = new StalledBackend()
+  for (const operation of stalled) {
+    backend.stalled.add(operation)
+  }
+  const log = new RecordingLogger()
+  const service = new CaffeineDistLock(backend, { ...DEFAULT_DIST_LOCK_OPTIONS, backendTimeout }, log)
+  const start = Date.now()
+  answered.push(backend)
+
+  const to = async (ms: number): Promise<void> => {
+    await vi.advanceTimersByTimeAsync(Math.max(0, start + ms - Date.now()))
+    await vi.advanceTimersByTimeAsync(0)
+  }
+
+  return { backend, service, log, to }
+}
+
+// Every stalled backend a test made, answered once it ends so no call is left hanging.
+const answered: StalledBackend[] = []
+
+afterEach(() => {
+  for (const backend of answered.splice(0)) {
+    for (const operation of ['acquire', 'extend', 'release'] as const) {
+      backend.stalled.delete(operation)
+      backend.answer(operation)
+    }
+  }
 })
 
 async function newLock(backend: DistLockBackend = new MemoryLockBackend()): Promise<DistLock> {
@@ -630,19 +672,19 @@ describe('distributed lock', () => {
     expect(held.signal.aborted).toBe(true)
   })
 
-  it('watches the deadline an explicit extend moved sooner', async () => {
+  it('keeps the deadline when an extend asks for less than the lease has left', async () => {
     const lock = await newLock()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     const held = await lock.acquire('k', { ttl: 1 * Minute, renew: false })
-    await held.extend(50 * Millisecond)
-    await vi.advanceTimersByTimeAsync(49)
+    const expiresAt = held.expiresAt
+
+    expect(await held.extend(50 * Millisecond)).toBe(true)
+    expect(held.expiresAt).toBe(expiresAt)
+
+    await vi.advanceTimersByTimeAsync(50)
 
     expect(held.signal.aborted).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(1)
-
-    expect(held.signal.aborted).toBe(true)
   })
 
   it('does not call a lease longer than a timer can wait lost before its deadline', async () => {
@@ -774,16 +816,19 @@ describe('distributed lock', () => {
     expect(held.expiresAt).toBe(extendedUntil + 1_000)
   })
 
-  it('hands the caller signal to the backend', async () => {
-    const backend = new RecordingBackend()
-    const lock = await newLock(backend)
+  it('aborts the signal the backend was handed when the caller aborts', async () => {
+    const { backend, service, to } = stalledService(['acquire'])
     const controller = new AbortController()
+    const reason = new Error('caller went away')
 
-    await lock.tryAcquire('orders:rebuild', { signal: controller.signal })
+    const attempt = track(service.tryAcquire('orders:rebuild', { signal: controller.signal }))
+    await to(T / 2)
+    controller.abort(reason)
+    await to(T / 2)
 
-    // Identity, not equality: two distinct unaborted signals compare equal structurally.
+    expect(attempt.error).toBe(reason)
     expect(backend.signals).toHaveLength(1)
-    expect(backend.signals[0]).toBe(controller.signal)
+    expect(backend.signals[0]?.reason).toBe(reason)
   })
 
   it('stops waiting when the caller aborts', async () => {
@@ -879,5 +924,474 @@ describe('DistLock', () => {
 
     expect(copy.CaffeineDistLock).not.toBe(CaffeineDistLock)
     expect(copy.DistLock).toBe(DistLock)
+  })
+})
+
+describe('backend timeout', () => {
+  it('rejects tryAcquire with ErrLockBackendTimeout when the backend does not answer in time (ISS-94)', async () => {
+    const { service, log, to } = stalledService(['acquire'])
+
+    const attempt = track(service.tryAcquire('k'))
+    await to(T - 1)
+
+    expect(attempt.settled).toBe(false)
+
+    await to(T)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(attempt.error).toMatchObject({
+      code: 'ERR_LOCK_BACKEND_TIMEOUT',
+      key: 'k',
+      operation: 'acquire',
+      timeout: T,
+    })
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'acquire' })
+    expect(log.at('warn')[0].fields.err).toBe(attempt.error)
+  })
+
+  it('gives a backend call five seconds by default', async () => {
+    const { backend, log, to } = stalledService(['acquire'])
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+
+    const attempt = track(service.tryAcquire('k'))
+    await to(4_999)
+
+    expect(attempt.settled).toBe(false)
+
+    await to(5_000)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockBackendTimeout)
+  })
+
+  it('aborts the signal the backend was handed when the call times out', async () => {
+    const { backend, service, to } = stalledService(['acquire'])
+
+    const attempt = track(service.tryAcquire('k'))
+    await to(T)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(backend.signals[0]?.reason).toBe(attempt.error)
+  })
+
+  it('fails acquire at the first timed-out attempt, with wait budget left', async () => {
+    const { backend, service, to } = stalledService(['acquire'])
+
+    const attempt = track(service.acquire('k', { wait: 10 * Second }))
+    await to(T - 1)
+
+    expect(attempt.settled).toBe(false)
+
+    await to(T)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(backend.sent.acquire).toBe(1)
+  })
+
+  it('hands back a key the backend granted after the caller gave up', async () => {
+    const { backend, service, to } = stalledService(['acquire'])
+
+    const attempt = track(service.tryAcquire('k'))
+    await to(T)
+
+    expect(attempt.error).toBeInstanceOf(ErrLockBackendTimeout)
+
+    backend.stalled.delete('acquire')
+    const released = backend.nextCall('release')
+    backend.answer('acquire')
+    await released
+    await to(T)
+
+    expect(await service.tryAcquire('k')).toBeDefined()
+  })
+
+  it('logs a failed hand-back of a key granted after the caller gave up', async () => {
+    const { backend, service, log, to } = stalledService(['acquire'])
+    backend.failRelease = true
+
+    track(service.tryAcquire('k'))
+    await to(T)
+    const released = backend.nextCall('release')
+    backend.answer('acquire')
+    await released
+    await to(T)
+
+    expect(log.at('warn').map(r => r.fields.operation)).toEqual(['acquire', 'release'])
+  })
+
+  it('stops an attempt when the caller aborts, and hands back a late grant', async () => {
+    const { backend, service, log, to } = stalledService(['acquire'])
+    const controller = new AbortController()
+    const reason = new Error('caller went away')
+
+    const attempt = track(service.tryAcquire('k', { signal: controller.signal }))
+    await to(T / 2)
+    controller.abort(reason)
+    await to(T / 2)
+
+    expect(attempt.error).toBe(reason)
+    expect(log.at('warn')).toEqual([])
+    expect(backend.signals[0]?.aborted).toBe(true)
+
+    const released = backend.nextCall('release')
+    backend.answer('acquire')
+    await released
+
+    expect(backend.sent.release).toBe(1)
+  })
+
+  it('does not hand back a key granted after the service was disposed', async () => {
+    const { backend, service, log, to } = stalledService(['acquire'])
+
+    track(service.tryAcquire('k'))
+    await to(T)
+    await service.onDestroy()
+    backend.answer('acquire')
+    await to(T)
+
+    expect(backend.sent.release).toBe(0)
+    expect(log.at('warn').map(r => r.fields.operation)).toEqual(['acquire', 'acquire'])
+  })
+
+  it('waits at disposal for a hand-back on the wire, for at most the backend timeout', async () => {
+    const { backend, service, to } = stalledService(['acquire', 'release'])
+
+    track(service.tryAcquire('k'))
+    await to(T)
+    backend.answer('acquire')
+    await to(T)
+
+    expect(backend.sent.release).toBe(1)
+
+    const disposal = track(service.onDestroy())
+    await to(2 * T - 1)
+
+    expect(disposal.settled).toBe(false)
+
+    await to(2 * T)
+
+    expect(disposal).toEqual({ settled: true, value: undefined })
+  })
+
+  it('rejects extend with ErrLockBackendTimeout and keeps the lease', async () => {
+    const { backend, service, log, to } = stalledService([])
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    backend.stalled.add('extend')
+
+    const extending = track(held.extend())
+    await to(T - 1)
+
+    expect(extending.settled).toBe(false)
+
+    await to(T)
+
+    expect(extending.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(extending.error).toMatchObject({ operation: 'extend' })
+    expect(held.lost).toBe(false)
+    expect(held.signal.aborted).toBe(false)
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'extend' })
+    expect(log.at('warn')[0].fields.err).toBe(extending.error)
+  })
+
+  it('applies an extension that answers after its timeout', async () => {
+    const { backend, service, to } = stalledService([])
+    const start = Date.now()
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    const holderID = held.holderID
+    backend.rotate = true
+    backend.stalled.add('extend')
+
+    const extending = track(held.extend(2 * Minute))
+    await to(T)
+
+    expect(extending.error).toBeInstanceOf(ErrLockBackendTimeout)
+
+    backend.answer('extend')
+    await to(T)
+
+    expect(held.expiresAt).toBe(start + T + 2 * Minute)
+
+    await held.release()
+
+    expect(backend.holderIDs.release).toEqual([`${holderID}#1`])
+  })
+
+  it('reports a loss that answers after the extension timed out', async () => {
+    const { backend, service, to } = stalledService([])
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+    backend.stalled.add('extend')
+    backend.stolen = true
+
+    track(held.extend())
+    await to(T)
+    backend.answer('extend')
+    await to(T)
+
+    expect(held.signal.reason).toBeInstanceOf(ErrLockLost)
+    expect((held.signal.reason as ErrLockLost).reason).toBe('taken')
+  })
+
+  it('sends no renewal while a timed-out one is on the wire, and renews once it answers', async () => {
+    const { backend, service, log, to } = stalledService(['extend'])
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+
+    await to(100 + T)
+
+    expect(log.at('warn').map(r => r.fields.operation)).toEqual(['extend'])
+
+    await to(299)
+
+    expect(backend.sent.extend).toBe(1)
+
+    backend.stalled.delete('extend')
+    backend.answer('extend')
+    await to(400)
+
+    expect(held.lost).toBe(false)
+    expect(backend.sent.extend).toBe(2)
+  })
+
+  it('releases a lock whose renewal never answers, after the backend timeout (ISS-96)', async () => {
+    const { backend, service, to } = stalledService(['extend'])
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+    const reached = backend.nextCall('extend')
+    await to(100)
+    await reached
+
+    const releasing = track(held.release())
+    await to(100 + T - 1)
+
+    expect(releasing.settled).toBe(false)
+    expect(backend.sent.release).toBe(0)
+
+    await to(100 + T)
+
+    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(backend.sent.release).toBe(1)
+  })
+
+  it('rejects release with ErrLockBackendTimeout', async () => {
+    const { service, log, to } = stalledService(['release'])
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+
+    const releasing = track(held.release())
+    await to(T)
+
+    expect(releasing.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(releasing.error).toMatchObject({ operation: 'release' })
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
+  })
+
+  it('releases within twice the backend timeout when the renewal and the release both stall', async () => {
+    const { backend, service, to } = stalledService(['extend', 'release'])
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+    const reached = backend.nextCall('extend')
+    await to(100)
+    await reached
+
+    const releasing = track(held.release())
+    await to(100 + 2 * T - 1)
+
+    expect(releasing.settled).toBe(false)
+
+    await to(100 + 2 * T)
+
+    expect(releasing.error).toBeInstanceOf(ErrLockBackendTimeout)
+    expect(releasing.error).toMatchObject({ operation: 'release' })
+  })
+
+  it('does not wait at disposal for an extension that a released lock already waited for', async () => {
+    const { backend, service, to } = stalledService(['extend'])
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+    const reached = backend.nextCall('extend')
+    await to(100)
+    await reached
+
+    const releasing = track(held.release())
+    await to(100 + T)
+
+    expect(releasing).toEqual({ settled: true, value: undefined })
+
+    const disposal = track(service.onDestroy())
+    await to(100 + T)
+
+    expect(disposal).toEqual({ settled: true, value: undefined })
+  })
+
+  it('reports no loss when the key is gone because this lock released it before a late extension answered', async () => {
+    const { backend, service, log, to } = stalledService(['extend'])
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+    const reached = backend.nextCall('extend')
+    await to(100)
+    await reached
+
+    const releasing = track(held.release())
+    await to(100 + T)
+
+    expect(releasing).toEqual({ settled: true, value: undefined })
+
+    backend.answer('extend')
+    await to(100 + T)
+
+    expect(log.at('warn').filter(r => r.fields.reason === 'taken')).toEqual([])
+    expect(held.signal.reason).not.toBeInstanceOf(ErrLockLost)
+  })
+})
+
+describe('withLock release', () => {
+  it("returns the action's result when the release after it fails", async () => {
+    const backend = new FaultyBackend()
+    const log = new RecordingLogger()
+    const service = new CaffeineDistLock(backend, DEFAULT_DIST_LOCK_OPTIONS, log)
+    backend.failRelease = true
+
+    await expect(service.withLock('k', () => 'done')).resolves.toBe('done')
+    expect(log.at('warn')).toHaveLength(1)
+    expect(log.at('warn')[0].fields).toMatchObject({ operation: 'release' })
+  })
+
+  it("returns the action's result when the release after it times out", async () => {
+    const { service, to } = stalledService(['release'])
+
+    const running = track(service.withLock('k', () => 'done'))
+    await to(T - 1)
+
+    expect(running.settled).toBe(false)
+
+    await to(T)
+
+    expect(running.value).toBe('done')
+  })
+})
+
+describe('one extension at a time', () => {
+  // A backend timeout longer than every scenario here, so no call is cut short by it.
+  async function renewalOnTheWire() {
+    const ctx = stalledService(['extend'], 1 * Second)
+    const held = (await ctx.service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+    const reached = ctx.backend.nextCall('extend')
+    await ctx.to(100)
+    await reached
+
+    return { ...ctx, held }
+  }
+
+  it('sends an explicit extend only after the renewal on the wire answers', async () => {
+    const { backend, held, to } = await renewalOnTheWire()
+
+    const extending = track(held.extend(1 * Minute))
+    await to(100)
+
+    expect(backend.sent.extend).toBe(1)
+
+    backend.stalled.delete('extend')
+    backend.answer('extend')
+    await to(100)
+
+    expect(backend.sent.extend).toBe(2)
+    expect(extending.value).toBe(true)
+  })
+
+  it('skips renewal beats while an explicit extend is on the wire', async () => {
+    const { backend, service, to } = stalledService(['extend'], 1 * Second)
+    const held = (await service.tryAcquire('k', { ttl: 300 * Millisecond }))!
+
+    const extending = track(held.extend(1 * Second))
+    await to(250)
+
+    expect(backend.sent.extend).toBe(1)
+
+    backend.answer('extend')
+    await to(250)
+
+    expect(extending.value).toBe(true)
+  })
+
+  it('resolves false from an extend queued behind a renewal when the lock is released meanwhile', async () => {
+    const { backend, held, to } = await renewalOnTheWire()
+
+    const extending = track(held.extend())
+    track(held.release())
+    backend.answer('extend')
+    await to(100)
+
+    expect(extending.value).toBe(false)
+    expect(backend.sent.extend).toBe(1)
+    expect(backend.sent.release).toBe(1)
+  })
+
+  it('waits at release for an explicit extend on the wire', async () => {
+    const { backend, service, to } = stalledService(['extend'], 1 * Second)
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+
+    track(held.extend(1 * Minute))
+    const releasing = track(held.release())
+    await to(0)
+
+    expect(releasing.settled).toBe(false)
+    expect(backend.sent.release).toBe(0)
+
+    backend.answer('extend')
+    await to(0)
+
+    expect(releasing).toEqual({ settled: true, value: undefined })
+    expect(backend.sent.release).toBe(1)
+  })
+
+  it('renews on the duration an extend queued without one finds when it is sent', async () => {
+    const { backend, held, to } = await renewalOnTheWire()
+
+    track(held.extend(1 * Minute))
+    track(held.extend())
+    backend.stalled.delete('extend')
+    backend.answer('extend')
+    await to(100)
+
+    expect(backend.ttls).toEqual([300, 60_000, 60_000])
+  })
+
+  it('sends each queued extension and the release with the holder id the one before returned', async () => {
+    const { backend, service, held, to } = await renewalOnTheWire()
+    const holderID = backend.holderIDs.extend[0]
+    backend.rotate = true
+
+    const extending = track(held.extend())
+    backend.stalled.delete('extend')
+    backend.answer('extend')
+    await to(100)
+
+    expect(extending.value).toBe(true)
+
+    await held.release()
+
+    expect(backend.holderIDs.extend).toEqual([holderID, `${holderID}#1`])
+    expect(backend.holderIDs.release).toEqual([`${holderID}#2`])
+    expect(await service.tryAcquire('k')).toBeDefined()
+  })
+
+  it('rejects an extend queued behind a stuck one at its own timeout, without sending it', async () => {
+    const { backend, service, to } = stalledService(['extend'], 1 * Second)
+    const held = (await service.tryAcquire('k', { ttl: 1 * Minute, renew: false }))!
+
+    const first = track(held.extend(1 * Minute))
+    await to(500)
+    const second = track(held.extend(1 * Minute))
+    await to(1000)
+
+    expect(first.error).toBeInstanceOf(ErrLockBackendTimeout)
+    await to(1499)
+
+    expect(second.settled).toBe(false)
+
+    await to(1500)
+
+    expect(second.error).toBeInstanceOf(ErrLockBackendTimeout)
+
+    backend.answer('extend')
+    await to(1500)
+
+    expect(backend.sent.extend).toBe(1)
   })
 })
