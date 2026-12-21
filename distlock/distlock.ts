@@ -1,6 +1,6 @@
 import type { Logger } from '@caffeinejs/application/logger'
 import { token, type OnDestroy } from '@caffeinejs/di'
-import { formatDuration, MAX_TIMER_DELAY, type Duration } from '@caffeinejs/std/duration'
+import { formatDuration, MAX_TIMER_DELAY, Second, type Duration } from '@caffeinejs/std/duration'
 import { errMessage } from '@caffeinejs/std/err'
 
 import { backendCall } from './_backend_call.js'
@@ -21,6 +21,9 @@ import { type DistLockOptions } from './options.js'
 
 // Why an acquisition ended without a lock.
 type NotAcquired = ErrLockNotAcquired['reason']
+
+// The longest the pause between two attempts grows to, before jitter. A longer `retryDelay` is kept as it is.
+const MAX_RETRY_DELAY: Duration = 1 * Second
 
 /** A lease this process currently holds. */
 export interface Lock {
@@ -101,7 +104,10 @@ export interface AcquireOptions {
   /** How long `acquire` keeps retrying before it gives up. `0` makes it a single attempt. */
   wait?: Duration
 
-  /** How long to pause between attempts, before jitter. */
+  /**
+   * How long to pause before the second attempt, before jitter. The pause doubles after each attempt that finds the key
+   * held, up to 1 second; a longer `retryDelay` is the pause throughout.
+   */
   retryDelay?: Duration
 
   /**
@@ -159,6 +165,7 @@ export interface DistLock {
    * It takes at most one `backendTimeout`, and one more when the backend grants a key the service hands back: one
    * whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
    *
+   * @throws ErrDistLockConfiguration when the key is empty.
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
    *   integer.
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
@@ -171,6 +178,7 @@ export interface DistLock {
    * It takes at most `wait` and one `backendTimeout`, and one more when the backend grants a key the service hands
    * back: one whose lease had run out, with an invalid fencing token, or granted while the service was being disposed.
    *
+   * @throws ErrDistLockConfiguration when the key is empty, or `retryDelay` is longer than a timer can wait.
    * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
    *   which. When `signal` aborts, it rejects with whatever `signal` aborted with.
    * @throws ErrLockFencingToken when the backend grants the key with a fencing token that is not a positive safe
@@ -184,6 +192,7 @@ export interface DistLock {
    * Acquires the key, runs the action, and releases in a `finally`, on success and on throw alike. A release that
    * fails is logged and does not change what the call resolves or rejects with.
    *
+   * @throws ErrDistLockConfiguration when the key is empty, or `retryDelay` is longer than a timer can wait.
    * @throws ErrLockNotAcquired when the `wait` budget runs out, or once the lock service is disposed: its `reason` says
    *   which.
    * @throws ErrLockBackendTimeout when the backend does not answer an attempt within `backendTimeout`. An attempt that
@@ -202,6 +211,7 @@ export interface DistLock {
    * action ends, so does its hold on the lock: `lock.signal` aborts, and `lock.release()` and `lock.extend()` do
    * nothing from then on, so a window still standing stays.
    *
+   * @throws ErrDistLockConfiguration when the key is empty.
    * @throws ErrLockNotAcquired once the lock service is disposed, without running the action.
    * @throws ErrLockBackendTimeout when the backend does not answer within `backendTimeout`.
    */
@@ -294,6 +304,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   }
 
   async tryAcquire(key: string, options: AcquireOptions = {}): Promise<Lock | undefined> {
+    requireKey(key)
+
     const ttl = options.ttl ?? this.options.ttl
 
     return traced(
@@ -308,10 +320,14 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   }
 
   async acquire(key: string, options: AcquireOptions = {}): Promise<Lock> {
+    requireKey(key)
+
     return this.#acquireTraced(key, options)
   }
 
   async withLock<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options: AcquireOptions = {}): Promise<T> {
+    requireKey(key)
+
     return traced(
       withLockChannel,
       (): Writable<WithLockContext> => ({ service: this, key }),
@@ -320,6 +336,8 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
   }
 
   async once<T>(key: string, fn: (lock: Lock) => T | Promise<T>, options: OnceOptions = {}): Promise<OnceResult<T>> {
+    requireKey(key)
+
     const ttl = options.ttl ?? this.options.ttl
 
     return traced(
@@ -431,6 +449,9 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     signal: AbortSignal | undefined,
     tally: { attempts: number },
   ): Promise<HeldLock | NotAcquired> {
+    const longest = Math.max(retryDelay, MAX_RETRY_DELAY)
+    let pause = retryDelay
+
     while (!this.#disposed) {
       signal?.throwIfAborted()
 
@@ -446,10 +467,11 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
       }
 
       await sleep(
-        Math.min(jittered(retryDelay, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
+        Math.min(jittered(pause, this.options.retryJitter), deadline - now, MAX_TIMER_DELAY),
         this.#disposal.signal,
         signal,
       )
+      pause = Math.min(pause * 2, longest)
     }
 
     return 'shutdown'
@@ -698,6 +720,17 @@ export class CaffeineDistLock implements DistLock, OnDestroy {
     } else {
       this.log.debug(fields, 'lock once settled')
     }
+  }
+}
+
+function requireKey(key: string): void {
+  if (key === '') {
+    throw new ErrDistLockConfiguration(
+      errMessage('Cannot acquire a lock: the key is empty')
+        .solutions('Pass a key that names what the lock protects, such as "orders:rebuild"')
+        .reference('@caffeinejs/distlock', ErrDistLockConfiguration)
+        .build(),
+    )
   }
 }
 
