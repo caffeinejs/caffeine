@@ -273,7 +273,9 @@ export const Media = queue('media', {
 ```
 
 - `add()` does not run the schema.
-- Data the schema refuses fails the job with `ErrBullMQInvalidJobData`. It uses its attempts like any other failure.
+- Data the schema refuses fails the job with `ErrBullMQInvalidJobData`. It uses its attempts like any other failure, because
+  a retry can reach a worker of a newer version, whose schema accepts the data. When no retry can help, fail the job at
+  once with `b.notRetryable(ErrBullMQInvalidJobData)`.
 - The handler gets what the schema returned. It may have dropped a key it does not declare or trimmed a text, and a `$t`
   schema reads `'12'` as the number its type asks for.
 - The type may not change. A transform, a codec or a default that gives the result another type does not compile.
@@ -319,6 +321,44 @@ b.around(next => async (job, token, signal) => {
   }
 })
 ```
+
+### Jobs the contract does not declare
+
+A worker takes every job of its queue, whatever its name. One the contract does not declare fails with
+`ErrBullMQUnknownJob`, and with BullMQ's default of one attempt it fails for good. A sandboxed file is not checked: it
+receives the job.
+
+**During a deployment**, a worker of the old version can take a job that only the new one knows. Deploy the workers before
+the code that adds the job. Or put such jobs back for a newer worker, for a limited number of times:
+
+```ts
+import { ErrBullMQUnknownJob, OnJobError } from '@caffeinejs/bullmq'
+import { DelayedError, type Job } from 'bullmq'
+
+@OnJobError(ErrBullMQUnknownJob)
+async unknown(job: Job, _error: ErrBullMQUnknownJob, token?: string) {
+  if (job.attemptsStarted <= 20) {
+    await job.moveToDelayed(Date.now() + 30_000, token)
+    throw new DelayedError()
+  }
+}
+```
+
+This uses no attempt. After 20 times, 10 minutes here, the job fails. The method helps only once the workers being replaced
+have it, so add it before the deployment that needs it.
+
+**On a queue another system also adds jobs to**, take the other names before they reach the processor:
+
+```ts
+b.around(next => async (job, token, signal) =>
+  job.queueName !== Emails.name || Object.hasOwn(Emails.jobs, job.name)
+    ? next(job, token, signal)
+    : handleForeign(job),
+)
+```
+
+The job completes with what `handleForeign` returns. `around` wraps every queue of the instance, hence the check on
+`queueName`.
 
 ## Listen to queue events
 
@@ -461,7 +501,8 @@ A builder method wins over the block. There is no default server: without a `url
 - **Use your own client** with its container key, `b.connection(kRedis)`. It stays yours to close, and BullMQ needs
   `maxRetriesPerRequest: null` on it.
 - **Separate environments** on one Redis server with `prefix`. PostgreSQL ignores it: use one `schema` per environment.
-- **Start no worker** in a process that only adds jobs with `b.workers(false)`.
+- **Start no worker** in a process that only adds jobs with `b.workers(false)`. A `@QueueEventsHandler` class still listens
+  there: import it only in the processes that should hear the events.
 - **Use a second server** for one queue with [a connection of its own](#give-a-component-its-own-connection), or for a
   separate set of queues and settings with a named instance, `BullMQ('reports', b => …)`. Each contract belongs to one
   instance.
