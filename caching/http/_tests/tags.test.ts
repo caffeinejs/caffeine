@@ -1096,6 +1096,34 @@ describe('the tag header', () => {
     expect(tagOf(res)).toBe('catalog pets')
   })
 
+  // The header changes nothing of what is stored: a request the store takes no part in still stores nothing.
+  it.each([
+    ['If-Match', { 'if-match': '*' }],
+    ['If-Unmodified-Since', { 'if-unmodified-since': 'Wed, 21 Oct 2099 07:28:00 GMT' }],
+  ] as [string, Record<string, string>][])(
+    'stores nothing for a request with %s when the route names no tag',
+    async (_name, headers) => {
+      const store = new MemoryHTTPCacheStore()
+      const put = vi.spyOn(store, 'put')
+      const recording = recorder()
+      const app = await start(
+        router => {
+          router
+            .get('/none')
+            .config({ cache: { ttl: 60 * Second, tags: () => [] } })
+            .handler(() => 'none')
+        },
+        { store, observer: recording.observer, tagHeader: fastly },
+      )
+
+      const res = await app.request('/none', { headers })
+
+      expect(res.status).toBe(200)
+      expect(put).not.toHaveBeenCalled()
+      expect(recording.skips.map(event => event.reason)).toEqual(['unknown-tag-versions'])
+    },
+  )
+
   it('formats nothing when the request names no tag', async () => {
     const format = vi.fn((tags: readonly string[]) => tags.join(' '))
     const app = await start(
@@ -1319,15 +1347,28 @@ describe('the tag header', () => {
     expect(tagOf(await app.request('/catalog'))).toBe(null)
   })
 
-  it('names them on a public Cache-Control the handler writes for an identified client', async () => {
-    const route = catalog()
-    route.state.headers = { 'cache-control': 'public, max-age=60' }
-    const app = await start(route.define, { tagHeader: fastly })
+  // The cache answers an identified client as private on a route that does not say: its tags are not even read, so a
+  // handler's own public answer to it carries none.
+  it('reads no tags for an identified client on a route without privacy', async () => {
+    const tags = vi.fn(() => ['catalog'])
+    const app = await start(
+      router => {
+        router
+          .get('/catalog')
+          .config({ cache: { ttl: 60 * Second, tags } })
+          .handler(ctx => {
+            ctx.header('cache-control', 'public, max-age=60')
+            return 'catalog'
+          })
+      },
+      { tagHeader: fastly },
+    )
 
     const res = await app.request('/catalog', { headers: { authorization: 'Bearer x' } })
 
     expect(res.headers.get('cache-control')).toBe('public, max-age=60')
-    expect(tagOf(res)).toBe('catalog pets')
+    expect(tagOf(res)).toBe(null)
+    expect(tags).toHaveBeenCalledTimes(0)
   })
 
   it("carries the entry's tags on a hit over the tag header an earlier hook wrote", async () => {

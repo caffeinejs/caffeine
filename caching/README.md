@@ -357,8 +357,9 @@ HTTPCaching(b => b.store(store).tagHeader({ name: 'Cache-Tag', format: tags => t
 
 - It goes on every response the route gives to a method it caches, whatever its status, the `304`s included. An answer
   a hook gives before the cache runs, such as a rate limiter's `429`, carries none. A response that is private or
-  `no-store`, by the route or by a `Cache-Control` the handler or a hook wrote, carries none either, and so does a
-  request that named no tag. It replaces a header of that name the handler or a hook wrote.
+  `no-store`, by the route or by a `Cache-Control` the handler or a hook wrote, carries none either, and so do a
+  request that named no tag and one from an identified client on a route without `privacy`, whatever the handler writes:
+  set `privacy: 'public'` to tag those. It replaces a header of that name the handler or a hook wrote.
 - A hit carries the header of the entry it serves: the tags of the request that stored it, which its eviction goes by.
   An entry stored before `tagHeader` was set or changed keeps the header it holds until it expires.
 - `format` answers for the CDN's separator and limits, and for encoding a tag read from the request. A value that is not

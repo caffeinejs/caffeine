@@ -191,8 +191,8 @@ export interface CacheControlOptions {
    * request. An empty list stores the response under no tag.
    *
    * A tag is kept in the store, some for good: name them from a bounded set, and never from personal data or a secret.
-   * With the install's `tagHeader`, it also runs for a request the store takes no part in, unless the route is private or
-   * `noStore`, and the tags go out in that header.
+   * With the install's `tagHeader`, it also runs for a request the store takes no part in, unless the cache answers it as
+   * private or the route is `noStore`, and the tags go out in that header.
    *
    * A response with tags whose versions the store did not answer before the handler ran is not stored: the read failed,
    * or the request carried `Range`, `If-Match` or `If-Unmodified-Since`.
@@ -271,9 +271,10 @@ export interface CacheDeps {
   /**
    * The response header that names each response's tags to a CDN. Unset, none is sent. Written on every response the
    * route gives to a method it caches, whatever its status, `304`s included, over one the handler wrote, unless the route
-   * or a `Cache-Control` the handler or a hook wrote makes it private or no-store, or the request named no tag; a hit
-   * carries the one its entry holds. An answer a hook gives before the cache runs carries none. A value that is not a
-   * valid field value, or a `format` that throws, leaves it out, told to `observer.onError` as `tag-header`.
+   * or a `Cache-Control` the handler or a hook wrote makes it private or no-store, the client is identified on a route
+   * without `privacy`, or the request named no tag; a hit carries the one its entry holds. An answer a hook gives before
+   * the cache runs carries none. A value that is not a valid field value, or a `format` that throws, leaves it out, told
+   * to `observer.onError` as `tag-header`.
    */
   tagHeader?: CacheTagHeader
 }
@@ -533,9 +534,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return
     }
 
-    // Unless the handler decided, the cache answers an identified client as `private` on a route that does not say.
     const own = ctx.getHeader('cache-control')
-    if (own === undefined ? read.privacy === undefined && withheldOf(ctx) !== undefined : RESTRICTIVE.test(own)) {
+    if (own !== undefined && RESTRICTIVE.test(own)) {
       return
     }
 
@@ -589,14 +589,20 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return
     }
 
+    const withheld = withheldOf(ctx)
+
     // The tag header names the tags of every response the route caches, those the store takes no part in too: they are
-    // read here, before validation, as the store read reads them.
-    if (tagHeader !== undefined && tagsOf !== undefined && !tagsPrivate) {
+    // read here, before validation, as the store read reads them. Not for a response the cache answers as private.
+    if (
+      tagHeader !== undefined &&
+      tagsOf !== undefined &&
+      !tagsPrivate &&
+      (read.privacy !== undefined || withheld === undefined)
+    ) {
       const state = stateOf(ctx)
       state.tags ??= tagsOf(ctx.req)
     }
 
-    const withheld = withheldOf(ctx)
     if (withheld !== undefined) {
       ctx.header(statusHeader, CACHE_BYPASS)
       observer?.onBypass?.({ route: routeOf(ctx), reason: withheld })
@@ -1120,8 +1126,13 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         skip('uncovered-vary')
       } else if ((size ?? Number(declared ?? 0)) > maxEntrySize) {
         skip('entry-too-large')
-      } else if (tagsOf !== undefined && versions === undefined && state?.tags?.length !== 0) {
-        // An eviction while the handler ran could not be told from one before it.
+      } else if (
+        tagsOf !== undefined &&
+        versions === undefined &&
+        ((state?.key ?? null) === null || state!.tags?.length !== 0)
+      ) {
+        // An eviction while the handler ran could not be told from one before it. A request the store was not read for
+        // is not stored, whatever tags the tag header read for it.
         skip('unknown-tag-versions')
       } else if (streamed && (head || notModified || state?.followed === true)) {
         // The server never reads a HEAD's stream, nor this hook one it answers with a 304. The requests a run let go

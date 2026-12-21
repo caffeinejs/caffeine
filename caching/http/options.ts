@@ -84,10 +84,10 @@ export interface HTTPCachingOptions {
    *
    * Written on every response the route gives to a method it caches, whatever its status, the `304`s included, over a
    * header of that name the handler wrote. Not on an answer a hook gives before the cache runs, nor on a response that
-   * the route or a `Cache-Control` the handler or a hook wrote makes private or no-store, nor when the request named no
-   * tag. A hit carries the header of the entry it serves. A value that is
-   * not a valid field value, or a `format` that throws, leaves the header out, and `observer.onError` is told with the
-   * operation `tag-header`.
+   * the route or a `Cache-Control` the handler or a hook wrote makes private or no-store, nor to an identified client on a
+   * route without `privacy`, whatever the handler writes, nor when the request named no tag. A hit carries the header of
+   * the entry it serves. A value that is not a valid field value, or a `format` that throws, leaves the header out, and
+   * `observer.onError` is told with the operation `tag-header`.
    *
    * The tags reach every client the CDN does not remove the header for. An eviction does not purge the CDN.
    */
