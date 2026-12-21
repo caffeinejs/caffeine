@@ -182,7 +182,7 @@ export interface CacheControlOptions {
    */
   lock?: boolean
   /**
-   * The request methods whose responses are cached. Defaults to `GET` and `HEAD`.
+   * The request methods whose responses are cached, each with its own entries. Defaults to `GET` and `HEAD`.
    *
    * The default key is built from the method, the URL with its query and the `vary` headers, never the body: a `POST` listed
 
@@ -199,6 +199,9 @@ export interface CacheControlOptions {
    *
    * It answers for every header the response varies on: a response carrying a `Content-Encoding` is stored whatever
    * the key reads, and served only to a request whose `Accept-Encoding` accepts that coding.
+   *
+   * It also answers for the method. A key that does not read `req.method` gives a `GET` and a `HEAD` one entry, and a
+   * route with its own `HEAD` handler then answers a `GET` with it.
    */
   key?: (req: IContext['req']) => string
   /**
@@ -275,9 +278,9 @@ interface CacheRequestState {
  * A handler that writes its own `Cache-Control` has decided for that response: the header is left as written
  * and the response is not stored. `noStore` and `@CacheControl(false)` are the exceptions, and overwrite it.
  *
- * Not stored either: the response to a `HEAD`, one larger than `maxEntrySize`, one that sets a cookie unless
- * the route is `public`, a stream, one with no body at all, and one on a route with tags whose versions the store did
- * not answer before the handler ran; the last five are reported to `observer.onSkip`.
+ * Not stored either, and reported to `observer.onSkip`: a response larger than `maxEntrySize`, one that sets a cookie
+ * unless the route is `public`, a stream, one with no body at all unless it answers a `HEAD`, and one on a route with
+ * tags whose versions the store did not answer before the handler ran.
  *
  * A store read is bounded by the request's own signal and by `storeTimeout`; a write is bounded by
  * `storeTimeout` alone, since the entry is for the requests that follow.
@@ -285,9 +288,8 @@ interface CacheRequestState {
  * Concurrent misses for one key run the handler once. The first leads and the rest wait on its flight; when
  * it stored, they are served the entry (`coalesced` on the hit event), otherwise they run the handler themselves
  * (`not-coalesced` on the miss event, or `unacceptable-coding` when it stored a coding the request does not
- * accept). A `HEAD` never leads, since its response is never stored, but it does wait. The leader settles the
- * flight from its store hook, and a flight settles itself at `lockTimeout` for a leader whose store hook never
- * runs. A follower whose own request ends first stops waiting.
+ * accept). The leader settles the flight from its store hook, and a flight settles itself at `lockTimeout` for a
+ * leader whose store hook never runs. A follower whose own request ends first stops waiting.
  *
  * With `lock`, the first miss on each replica also takes the lock, under `http-cache:` and a hash of the store key,
  * then reads the store once more: it is served an entry another replica stored meanwhile, or runs the handler and
@@ -504,7 +506,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
       // The handler's response refreshes the store, so the versions of its tags are read before it runs. The entry is
       // left alone.
-      if (tagsOf !== undefined && storable && !directives.noStore && ctx.req.method !== 'HEAD' && !partial(ctx)) {
+      if (tagsOf !== undefined && storable && !directives.noStore && !partial(ctx)) {
         const key = keyOf(ctx)
         stateOf(ctx).key = key
         await readStore(ctx, key)
@@ -642,26 +644,22 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
         return follow(ctx, key, directives, flight)
       }
 
-      // A HEAD never leads: its response is never stored, so it would release its followers to nothing.
-      if (ctx.req.method !== 'HEAD') {
-        const state = stateOf(ctx)
-        state.flight = new Flight(flights!, key, lockTimeout!)
-        if (lock !== undefined && contend) {
-          // Owed until the wait ends: a stale entry that replaces a handler timeout's answer may come first.
-          state.pendingMiss = reason
-          if (await takeLock(ctx, key, directives)) {
-            reportMiss(ctx, state)
-            return
-          }
-          state.pendingMiss = undefined
+      const state = stateOf(ctx)
+      state.flight = new Flight(flights!, key, lockTimeout!)
+      if (lock !== undefined && contend) {
+        // Owed until the wait ends: a stale entry that replaces a handler timeout's answer may come first.
+        state.pendingMiss = reason
+        if (await takeLock(ctx, key, directives)) {
+          reportMiss(ctx, state)
+          return
         }
+        state.pendingMiss = undefined
       }
     }
 
     // RFC 9111 §4.3.1 — a miss that may be stored asks the handler for the whole response, not a 304 of its own,
     // which would leave nothing to store: the store hook answers the client's validators from that response.
     if (
-      ctx.req.method !== 'HEAD' &&
       ttlSeconds !== undefined &&
       !read.noStore &&
       (ctx.req.hasHeader('if-none-match') || ctx.req.hasHeader('if-modified-since'))
@@ -823,8 +821,13 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     applyStoredHeaders(ctx, cached.headers, 'hit')
 
     // The payload goes out on a HEAD too: the server drops the body and keeps its length, which is the
-    // Content-Length a GET would have carried (RFC 9110 §8.6).
-    ctx.status(cached.statusCode).header(statusHeader, status).header('Age', String(age)).body(cached.payload)
+    // Content-Length a GET would have carried (RFC 9110 §8.6). A HEAD's own empty body goes out as none, so that
+    // it claims no length of zero: it carries the one its handler declared, if any.
+    ctx
+      .status(cached.statusCode)
+      .header(statusHeader, status)
+      .header('Age', String(age))
+      .body(emptyHead(ctx, cached.payload) ? undefined : cached.payload)
   }
 
   // The store hook: emits the cache headers and stores the response. A leader settles its flight here, whatever
@@ -903,7 +906,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       return null
     }
 
-    return stale.payload
+    return emptyHead(ctx, stale.payload) ? null : stale.payload
   }
 
   async function send(
@@ -921,12 +924,16 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       }
     }
 
-    const isBody = typeof payload === 'string' || payload instanceof Uint8Array
+    const head = ctx.req.method === 'HEAD'
+
+    // A HEAD handler that returned nothing has an empty body to store.
+    const body = head && payload === null ? '' : payload
+    const isBody = typeof body === 'string' || body instanceof Uint8Array
 
     // The handler's validators are the better ones — it knows the resource's version and when it changed.
     let etag = ctx.getHeader('etag')
-    if (etag === undefined && read.etag !== false && !read.noStore && isBody) {
-      etag = await generateETag(payload, read.etagGenerator ?? etagGenerator)
+    if (etag === undefined && read.etag !== false && !read.noStore && isBody && !emptyHead(ctx, body)) {
+      etag = await generateETag(body, read.etagGenerator ?? etagGenerator)
       ctx.header('ETag', etag)
     }
 
@@ -936,10 +943,8 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
     // A response that belongs to one client is not stored, unless the route says it is every client's
     // RFC 9111 §4.1 — Vary: * means the response must never be cached
     // RFC 9111 §5.2.1.5 — nor is the response to a request that said no-store
-    // RFC 9111 §4 — nor the response to a HEAD, which shares the GET's key and may have no body to offer it
     const wanted =
       ttlSeconds !== undefined &&
-      ctx.req.method !== 'HEAD' &&
       !read.noStore &&
       !withheld &&
       !varyAny &&
@@ -954,7 +959,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 
     // A handler that returned nothing: the server sends an empty body, and there is nothing to hash or replay.
     // Reported, since the route asked for the response to be stored and it will be a miss again next time.
-    if (wanted && payload === null) {
+    if (wanted && body === null) {
       observer?.onSkip?.({ route: routeOf(ctx), key: state?.key ?? keyOf(ctx), reason: 'empty', size: 0 })
     }
 
@@ -962,7 +967,7 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
       // The read hook derived it unless it returned before getting that far.
       const key = state?.key ?? keyOf(ctx)
       const versions = state?.versions ?? undefined
-      const size = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.byteLength
+      const size = typeof body === 'string' ? Buffer.byteLength(body) : body.byteLength
 
       if (read.privacy !== 'public' && ctx.hasHeader('set-cookie')) {
         // A response that sets a cookie is taken for one client's, unless the route said `public`.
@@ -982,18 +987,24 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
           ctx.header('Last-Modified', lastModified)
         }
 
+        const headers = storedHeadersOf(ctx, statusHeaderName)
+        const contentLength = ctx.getHeader('content-length')
+        if (head && contentLength !== undefined) {
+          headers['content-length'] = contentLength
+        }
+
         // Bounded by `storeTimeout` alone: the entry is for the requests that follow, whatever became of this one.
         try {
           await withStoreSignal('put', undefined, storeTimeout, signal =>
             store.put(
               key,
               {
-                payload,
+                payload: body,
                 statusCode: ctx.statusCode,
                 etag,
                 lastModified,
                 storedAt: Date.now(),
-                headers: storedHeadersOf(ctx, statusHeaderName),
+                headers,
               },
               { ttl: retentionSeconds! * Second, tags: versions, signal },
             ),
@@ -1041,6 +1052,11 @@ export function attachCacheHooks(route: RouteDefinition, opts: CacheControlOptio
 // Whether the request asks for a part, or carries a precondition only the handler evaluates.
 function partial(ctx: IContext): boolean {
   return ctx.req.hasHeader('range') || ctx.req.hasHeader('if-match') || ctx.req.hasHeader('if-unmodified-since')
+}
+
+// Whether the payload is the empty body of a HEAD, which says nothing of the representation: not its hash, nor its length.
+function emptyHead(ctx: IContext, payload: string | Uint8Array): boolean {
+  return ctx.req.method === 'HEAD' && payload.length === 0
 }
 
 // The server closes only the stream it sends. A stream the cache answers in place of would keep the file, socket

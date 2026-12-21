@@ -577,4 +577,15 @@ describe('RedisHTTPCacheClient', () => {
     expectTypeOf<RedisClientType<Modules>>().toExtend<RedisHTTPCacheClient>()
     expectTypeOf<RedisClusterType<Modules>>().toExtend<RedisHTTPCacheClient>()
   })
+
+  // An application can resolve another version of `@redis/client` than this package does. TypeScript then compares
+  // the two clients member by member, down to these replies.
+  it('takes the replies of withCommandOptions as node-redis types them, so a second copy of the client fits', () => {
+    type Reply<C extends { withCommandOptions(...args: never[]): { get(...args: never[]): unknown } }> = ReturnType<
+      ReturnType<C['withCommandOptions']>['get']
+    >
+
+    expectTypeOf<Reply<ReturnType<typeof createClient>>>().toExtend<Reply<RedisHTTPCacheClient>>()
+    expectTypeOf<Reply<ReturnType<typeof createCluster>>>().toExtend<Reply<RedisHTTPCacheClient>>()
+  })
 })

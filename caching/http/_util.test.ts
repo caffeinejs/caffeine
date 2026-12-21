@@ -94,6 +94,12 @@ describe('buildCacheKey', () => {
     )
   })
 
+  it('names the method in every key', () => {
+    expect(buildCacheKey('GET', '/pets', undefined, noHeader)).toBe('GET%3A%2Fpets')
+    expect(buildCacheKey('HEAD', '/pets', undefined, noHeader)).toBe('HEAD%3A%2Fpets')
+    expect(buildCacheKey('POST', '/pets', undefined, noHeader)).toBe('POST%3A%2Fpets')
+  })
+
   // A tracking parameter must not give every visitor an entry of their own.
   it('keeps only the query parameters named in varyByQuery', () => {
     const named = new Set(['page', 'q'])

@@ -38,9 +38,9 @@ export function canonicalizeURL(url: string, varyByQuery?: ReadonlySet<string>):
 
 // The one derivation of a store key.
 //
-// GET and HEAD have equivalent representations — they share the same cache entry. Other methods include the
-// method in the key to avoid cross-method collisions. When vary headers are configured, their request values are
-// appended to the key so that different header combinations produce separate cache entries (RFC 9111 §4.1).
+// The method is part of every key, so each method has its own entry. When vary headers are configured, their
+// request values are appended to the key so that different header combinations produce separate cache entries
+// (RFC 9111 §4.1).
 export function buildCacheKey(
   method: string,
   url: string,
@@ -49,7 +49,7 @@ export function buildCacheKey(
   varyByQuery?: ReadonlySet<string>,
 ): string {
   const canonical = canonicalizeURL(url, varyByQuery)
-  const base = method === 'GET' || method === 'HEAD' ? canonical : `${method}:${canonical}`
+  const base = `${method}:${canonical}`
   if (!vary?.length) {
     return encodeURIComponent(base)
   }
@@ -65,7 +65,7 @@ export function defaultCacheKey(
   varyByQuery?: ReadonlySet<string>,
 ): string {
   // Keyed by the URL as the browser asked for it, base path included: a page answering `/api/x` may link under
-  // `/api`, and must not be replayed to `/x`. Without a base path the key is the URL alone, as it always was.
+  // `/api`, and must not be replayed to `/x`.
   return buildCacheKey(req.method, req.basePath + req.url, vary, name => req.header(name), varyByQuery)
 }
 

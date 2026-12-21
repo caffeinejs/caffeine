@@ -38,7 +38,11 @@ export interface RedisHTTPCacheView extends RedisHTTPCacheCommands {
  */
 export interface RedisHTTPCacheClient {
   withTypeMapping(typeMapping: BufferMapping): RedisHTTPCacheView
-  withCommandOptions(options: { typeMapping: BufferMapping; abortSignal: AbortSignal }): RedisHTTPCacheCommands
+  // node-redis answers Buffers here too, but its types leave the mapping out of what this method returns.
+  withCommandOptions(options: {
+    typeMapping: BufferMapping
+    abortSignal: AbortSignal
+  }): RedisHTTPCacheCommands | Pick<RedisClientType<{}, {}, {}, 3, {}>, 'get' | 'set'>
 }
 
 /**

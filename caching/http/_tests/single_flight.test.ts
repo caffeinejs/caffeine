@@ -2,7 +2,7 @@ import { connect } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
 import { CaffeineIoC } from '@caffeinejs/di'
-import { Controller, ErrConfiguration, Get, Head, Header, Router, createWebApplication } from '@caffeinejs/http'
+import { Controller, ErrConfiguration, Get, Header, Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { type Duration, MAX_TIMER_DELAY, Millisecond, Minute, Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -542,8 +542,7 @@ describe('a HEAD and the flight', () => {
     close = undefined
   })
 
-  // A HEAD's response is never stored: leading would only release its followers to nothing.
-  it('never leads: a GET behind a HEAD runs the handler itself', async () => {
+  it('leads like a GET: a HEAD behind a HEAD runs the handler once, and is served what it stored', async () => {
     const runs = counter()
     const g = gate()
 
@@ -559,39 +558,6 @@ describe('a HEAD and the flight', () => {
     }
     void [HeadLeadsController]
 
-    const recording = new Recording()
-    const app = createWebApplication({ adapter: node() }).use(
-      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
-    )
-    close = () => app.close()
-    await app.bootstrap()
-
-    const head = app.request('/sf-head-leads/data', { method: 'HEAD' })
-    await g.seen
-    const get = app.request('/sf-head-leads/data')
-    // The GET is in the handler while the HEAD is still held there.
-    await runs.reached(2)
-    g.open()
-    await Promise.all([head, get])
-
-    expect(runs.count).toBe(2)
-    expect(recording.reasons()).toEqual(['absent', 'absent'])
-  })
-
-  it('does follow a GET, and is answered with the GET length and no body', async () => {
-    const g = gate()
-
-    @Controller('/sf-head-follows')
-    class HeadFollowsController {
-      @CacheControl({ ttl: 60 * Second })
-      @Get('/data')
-      async data() {
-        await g.hold()
-        return { value: 'x'.repeat(50) }
-      }
-    }
-    void [HeadFollowsController]
-
     const store = new WatchedStore()
     const recording = new Recording()
     const app = createWebApplication({ adapter: node() }).use(
@@ -600,47 +566,54 @@ describe('a HEAD and the flight', () => {
     close = () => app.close()
     await app.bootstrap()
 
-    const leader = app.request('/sf-head-follows/data')
+    const leader = app.request('/sf-head-leads/data', { method: 'HEAD' })
     await g.seen
-    const head = app.request('/sf-head-follows/data', { method: 'HEAD' })
+    const follower = app.request('/sf-head-leads/data', { method: 'HEAD' })
     await store.reads.reached(2)
     await turn()
     g.open()
-    const [get, headRes] = await Promise.all([leader, head])
+    const [led, followed] = await Promise.all([leader, follower])
 
-    expect(headRes.headers.get('x-cache')).toBe('HIT')
-    expect(headRes.headers.get('content-length')).toBe(get.headers.get('content-length'))
-    expect(await headRes.text()).toBe('')
+    expect(runs.count).toBe(1)
+    expect(led.headers.get('x-cache')).toBe('MISS')
+    expect(followed.headers.get('x-cache')).toBe('HIT')
     expect(recording.coalesced).toBe(1)
   })
 
-  it('leaves a route with its own HEAD handler to the HEAD handler', async () => {
-    let heads = 0
+  it('does not wait on a GET: a HEAD sent while a GET is held runs the handler itself', async () => {
+    const runs = counter()
+    const g = gate()
 
-    @CacheControl({ ttl: 60 * Second })
-    @Controller('/sf-own-head')
-    class OwnHeadController {
-      @Head('/data')
-      head() {
-        heads++
-        return ''
-      }
-
+    @Controller('/sf-head-follows')
+    class HeadFollowsController {
+      @CacheControl({ ttl: 60 * Second })
       @Get('/data')
-      data() {
-        return { ok: true }
+      async data() {
+        runs.tick()
+        await g.hold()
+        return { value: 'x'.repeat(50) }
       }
     }
-    void [OwnHeadController]
+    void [HeadFollowsController]
 
-    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    const recording = new Recording()
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b => b.store(new MemoryHTTPCacheStore()).observer(recording.observer)),
+    )
     close = () => app.close()
     await app.bootstrap()
 
-    await app.request('/sf-own-head/data', { method: 'HEAD' })
-    await app.request('/sf-own-head/data', { method: 'HEAD' })
+    const get = app.request('/sf-head-follows/data')
+    await g.seen
+    const head = app.request('/sf-head-follows/data', { method: 'HEAD' })
+    // The HEAD is in the handler while the GET is still held there.
+    await runs.reached(2)
+    g.open()
+    await Promise.all([get, head])
 
-    expect(heads).toBe(2)
+    expect(runs.count).toBe(2)
+    expect(recording.reasons()).toEqual(['absent', 'absent'])
+    expect(recording.coalesced).toBe(0)
   })
 })
 

@@ -51,8 +51,12 @@ describe('a route that declares hooks of its own', () => {
     expect(miss.headers.get('x-cache')).toBe('MISS')
     expect([misses.length, hits.length]).toEqual([1, 0])
 
+    const headMiss = await app.request('/data', { method: 'HEAD' })
+    expect(headMiss.headers.get('x-cache')).toBe('MISS')
+    expect([misses.length, hits.length]).toEqual([2, 0])
+
     const head = await app.request('/data', { method: 'HEAD' })
     expect(head.headers.get('x-cache')).toBe('HIT')
-    expect([misses.length, hits.length]).toEqual([1, 1])
+    expect([misses.length, hits.length]).toEqual([2, 1])
   })
 })
