@@ -29,14 +29,19 @@ const client = new RedisClient(redisURL, clientOptions)
 await client.connect()
 
 // The lock, when given one: the cache's own `DistLock`, over a connection of its own, counting what the spec reads.
+// Its `backendTimeout` is past `lockTimeout`, so a lock server that does not answer is given up on by the cache.
 const counts = { refused: 0, lockTimeouts: 0, arrived: 0 }
 const lockClient = lockURL === undefined ? undefined : new RedisClient(lockURL, clientOptions)
 await lockClient?.connect()
 const distLock =
-  lockClient !== undefined && lockWait !== undefined
+  lockClient !== undefined && lockTimeout !== undefined && lockWait !== undefined
     ? new CaffeineDistLock(
         new BunRedisLockBackend(lockClient),
-        { ...DEFAULT_DIST_LOCK_OPTIONS, wait: parseDuration(lockWait) },
+        {
+          ...DEFAULT_DIST_LOCK_OPTIONS,
+          wait: parseDuration(lockWait),
+          backendTimeout: parseDuration(lockTimeout) + 1 * Second,
+        },
         newNoopLogger(),
       )
     : undefined
