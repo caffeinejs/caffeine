@@ -1,4 +1,4 @@
-import { $p, Args, Controller, Get, Header, type IContext, Router, createWebApplication } from '@caffeinejs/http'
+import { $p, Args, Controller, Get, Head, Header, type IContext, Router, createWebApplication } from '@caffeinejs/http'
 import { node } from '@caffeinejs/http-node'
 import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -649,6 +649,17 @@ describe('stale-if-error, served by the store', () => {
       return { ok: true }
     }
 
+    @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second })
+    @Head('/existence')
+    @Args([$p.context()])
+    existence(ctx: IContext) {
+      if (failing) {
+        ctx.status(503)
+        return 'down'
+      }
+      return undefined
+    }
+
     @CacheControl({ ttl: 60 * Second, staleIfError: 300 * Second, etag: false })
     @Get('/described')
     @Args([$p.context()])
@@ -837,7 +848,7 @@ describe('stale-if-error, served by the store', () => {
   it('answers the HEAD twin from the entry, with its length and no body', async () => {
     const { app } = await start()
 
-    const stored = await app.request('/sie/data')
+    const stored = await app.request('/sie/data', { method: 'HEAD' })
     age(100)
     failing = true
 
@@ -849,10 +860,38 @@ describe('stale-if-error, served by the store', () => {
     expect(await head.text()).toBe('')
   })
 
+  it('claims no length for a stale HEAD with no body, neither zero nor that of the error', async () => {
+    const { app } = await start()
+
+    await app.request('/sie/existence', { method: 'HEAD' })
+    age(100)
+    failing = true
+
+    const head = await app.request('/sie/existence', { method: 'HEAD' })
+
+    expect(head.status).toBe(200)
+    expect(head.headers.get('x-cache')).toBe('STALE')
+    expect(head.headers.get('content-length')).toBeNull()
+  })
+
+  it('answers a failing HEAD the 500 when only the GET has an entry', async () => {
+    const { app } = await start()
+
+    await app.request('/sie/data')
+    age(100)
+    failing = true
+
+    const head = await app.request('/sie/data', { method: 'HEAD' })
+
+    expect(head.status).toBe(500)
+    expect(head.headers.get('x-cache')).toBe('MISS')
+  })
+
   it('answers 304 to a client that already holds the entry', async () => {
     const { app } = await start()
 
     const stored = await app.request('/sie/data')
+    await app.request('/sie/data', { method: 'HEAD' })
     age(100)
     failing = true
 

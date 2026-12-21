@@ -81,20 +81,20 @@ A response is stored when all of these hold:
 
 - the route has a `ttl`, and does not say `noStore`
 - the request method is in `methods` (default `GET` and `HEAD`) and the status is in `statusCodes` (default `200`)
-- the request is not a `HEAD`: a `HEAD` is answered from what a `GET` stored, and never fills the store itself
 - the request is not private (see below), and did not say `Cache-Control: no-store`
 - the route does not vary on `*`
 - the handler did not write its own `Cache-Control` header
 - the response sets no cookie, unless the route says `privacy: 'public'`
-- the payload is a string or a `Buffer`, not a stream, and no larger than `maxEntrySize`
+- the payload is a string or a `Buffer`, not a stream, and no larger than `maxEntrySize`; a response with no body at all is
+  stored for a `HEAD` only
 - on a route with tags, the store gave the tags' versions before the handler ran. A read that failed, or a request with
   `Range`, `If-Match` or `If-Unmodified-Since`, leaves them unknown: the response is not stored, and `onSkip` hears
   `unknown-tag-versions`
 
 A hit replays the stored status code and headers. Connection-specific headers (the ones the response's own
-`Connection` names included), `Set-Cookie`, `Content-Length`, `Date`, `Age`, `traceresponse`, `Access-Control-*` and
-the cache status header are never stored, so each response gets its own. A header that an earlier hook already set for
-the current request is kept over the stored one, and `Vary` is merged, never replaced.
+`Connection` names included), `Set-Cookie`, `Content-Length` (a `HEAD`'s is kept), `Date`, `Age`, `traceresponse`,
+`Access-Control-*` and the cache status header are never stored, so each response gets its own. A header that an
+earlier hook already set for the current request is kept over the stored one, and `Vary` is merged, never replaced.
 
 A route with no `ttl` stores nothing. It still sends an `ETag`, so clients can revalidate, and whatever policy it
 declared: `@CacheControl({ noCache: true })` sends `Cache-Control: no-cache`, while `@CacheControl()` alone has no
@@ -160,7 +160,8 @@ in the same second whatever had changed.
 Of the stored headers, a `304` answered from the store carries only `Cache-Control`, `Content-Location`, `ETag`,
 `Expires`, `Last-Modified` and `Vary`, next to its own `Age` and status header. A `304` on a miss is the handler's
 own response with the body and `Content-Length` taken off, so it keeps that response's other headers,
-`Content-Type` included. A `HEAD` hit carries the `Content-Length` the `GET` would have.
+`Content-Type` included. A `HEAD` hit carries the length of the body its handler returned or, when that is empty, the
+`Content-Length` the handler declared, if any.
 
 The status header is `X-Cache` by default, renamed with `.statusHeader(...)`:
 
@@ -193,7 +194,7 @@ An observer still hears of it, as `onBypass` with `reason: 'method'`.
 | `etag`                                                                     | `false` sends no generated `ETag`. Storing does not depend on it.                                                                                                                                                                  |
 | `methods`                                                                  | Methods whose responses are cached. Default `GET`, `HEAD`. Case-insensitive.                                                                                                                                                       |
 | `statusCodes`                                                              | Statuses that are cached, and replayed as they were. Default `200`.                                                                                                                                                                |
-| `key`                                                                      | Derives the store key instead of the default.                                                                                                                                                                                      |
+| `key`                                                                      | Derives the store key instead of the default, and is used as given: it tells the methods apart itself. See "Keys".                                                                                                                 |
 | `etagGenerator`                                                            | Hashes the payload for this route, instead of the one given to `HTTPCaching`.                                                                                                                                                      |
 
 `@CacheControl(false)` turns caching off for a route under a class-level `@CacheControl`, and sends
@@ -206,11 +207,14 @@ the requests apart.
 
 ## Keys
 
-The default key is the URL with its query parameters sorted, so `?a=1&b=2` and `?b=2&a=1` share an entry. With
-`varyByQuery`, only the parameters named count: `@CacheControl({ ttl: 1 * Minute, varyByQuery: ['page', 'q'] })` gives
-`/pets?page=2&utm_source=mail` and `/pets?page=2` one entry. `GET` and `HEAD` share a key; any other method is
-part of it. With `vary`, the value of each listed request header is appended, which gives one entry per
+The default key is the method and the URL with its query parameters sorted, so `?a=1&b=2` and `?b=2&a=1` share an
+entry, and a `GET` and a `HEAD` have one each. With `varyByQuery`, only the parameters named count:
+`@CacheControl({ ttl: 1 * Minute, varyByQuery: ['page', 'q'] })` gives `/pets?page=2&utm_source=mail` and
+`/pets?page=2` one entry. With `vary`, the value of each listed request header is appended, which gives one entry per
 combination.
+
+A `key` function is used as given, and the method is part of the key only if it puts it there. One that does not read
+`req.method` gives a `GET` and a `HEAD` one entry, and a route with its own `HEAD` handler then answers a `GET` with it.
 
 Routes selected by a constraint, a version or a host, share their URL with the routes selected otherwise, and so
 would share a key. Such a route with a `ttl` must list the constraint's header in `vary`, or have its own `key`.
@@ -327,9 +331,8 @@ narrow case that stays.
 Concurrent requests that miss on one key run the handler once. The first to miss leads and runs the handler; the
 requests behind it wait for what it stores, up to `lockTimeout` (default ten seconds), and are served that. When the
 leader stored nothing — a private response, an error, a cookie, a write that failed — they run the handler
-themselves. A `HEAD` never leads, since its response is never stored, but it does wait. The wait is in this
-process: with several replicas, each runs the handler once, unless `lock` is given: see "One handler run per miss,
-across replicas".
+themselves. The wait is in this process: with several replicas, each runs the handler once, unless `lock` is given:
+see "One handler run per miss, across replicas".
 
 `@CacheControl({ lock: false })` takes a route out of it. A route whose handler streams
 should: such a response is never stored, so its followers wait until the handler returns the stream, and then
@@ -492,7 +495,7 @@ A response that carries a `Content-Encoding` other than `identity` is stored onl
 `Accept-Encoding` accepts that coding; any other request is a miss.
 
 The default `ETag` is a strong tag hashed from the payload before any content-coding. Behind `compression()`, the one
-tag goes out with every coding.
+tag goes out with every coding. A `HEAD` with an empty body gets none.
 
 ## Stores
 
@@ -735,16 +738,16 @@ const metrics: CacheObserver = {
 HTTPCaching((b, { logger }) => b.store(store).observer(composeObservers(metrics, loggingCacheObserver(logger))))
 ```
 
-| Method           | When                                                                                                                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onHit`          | Answered from the store. `revalidated` for a `304`, `stale` for an entry past its `ttl`, `coalesced` for a request served what another's handler run stored.                                                                                                  |
-| `onMiss`         | Nothing to serve: `absent`, `expired`, `stale-for-request`, `only-if-cached` (answered `504`), `not-coalesced` (waited on a handler run that stored nothing it could use), or `unacceptable-coding` (stored in a content coding the request does not accept). |
-| `onBypass`       | Not answered from the store: `method`, `disabled`, `private`, `authorization`, `authenticated`, `vary-any`, `range`, `precondition`, `no-cache`, `no-store`, `max-age-0`, `pragma-no-cache`.                                                                  |
-| `onStore`        | The store took a response, with its `size` in bytes and its tags. An eviction since the request began may already hide it.                                                                                                                                    |
-| `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream`, `empty` (no body at all), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
-| `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                      |
-| `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                               |
-| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                  |
+| Method           | When                                                                                                                                                                                                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onHit`          | Answered from the store. `revalidated` for a `304`, `stale` for an entry past its `ttl`, `coalesced` for a request served what another's handler run stored.                                                                                                                     |
+| `onMiss`         | Nothing to serve: `absent`, `expired`, `stale-for-request`, `only-if-cached` (answered `504`), `not-coalesced` (waited on a handler run that stored nothing it could use), or `unacceptable-coding` (stored in a content coding the request does not accept).                    |
+| `onBypass`       | Not answered from the store: `method`, `disabled`, `private`, `authorization`, `authenticated`, `vary-any`, `range`, `precondition`, `no-cache`, `no-store`, `max-age-0`, `pragma-no-cache`.                                                                                     |
+| `onStore`        | The store took a response, with its `size` in bytes and its tags. An eviction since the request began may already hide it.                                                                                                                                                       |
+| `onSkip`         | A response the policy would have stored, left out: `set-cookie`, `uncovered-vary`, `entry-too-large`, `stream`, `empty` (no body at all, a `HEAD` excepted), or `unknown-tag-versions` (the route has tags, and the store did not answer their versions before the handler ran). |
+| `onInvalidate`   | An eviction went through, with its tags.                                                                                                                                                                                                                                         |
+| `onStaleIfError` | A `5xx` was replaced by a stale entry. The miss was already reported; this is not a second hit.                                                                                                                                                                                  |
+| `onError`        | A store or lock call rejected or timed out: `get`, `put`, `evict` or `lock`, with its tags for an `evict`. A failed `lock` release is told when it settles, which may be after the response.                                                                                     |
 
 `event.key` holds the query string and the value of every `vary` header, credentials included when a route
 varies on one. Do not use it as a metric attribute. `loggingCacheObserver` leaves keys out unless
@@ -782,7 +785,4 @@ uncached.
     with `throwOnErrors: true` reports the failure instead, and nothing is stored.
 - A stale entry is served only while a handler run is under way for it (`staleWhileRevalidate`) or once one
   failed (`staleIfError`). Nothing refreshes an entry in the background.
-- A `HEAD` that misses stores nothing, and carries no `ETag` when the server dropped its body before the cache saw
-  it. A `HEAD` is answered from what a `GET` stored, so a route that only ever receives `HEAD` never fills the
-  cache.
 - `max-stale` reaches only what the route keeps: a route without a stale window has nothing past `ttl` to serve.

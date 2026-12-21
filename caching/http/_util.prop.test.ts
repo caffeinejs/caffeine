@@ -120,10 +120,13 @@ describe('defaultCacheKey (property)', () => {
     >
 
   it.prop([pathWithQuery, fc.constantFrom('GET', 'HEAD')])(
-    'gives a GET and a HEAD one key, whatever order the query arrived in',
+    'gives a request one key whatever order the query arrived in, and a GET and a HEAD two',
     ([path, params, shuffled], method) => {
       expect(defaultCacheKey(asRequest(method, withQuery(path, shuffled)))).toBe(
-        defaultCacheKey(asRequest('GET', withQuery(path, params))),
+        defaultCacheKey(asRequest(method, withQuery(path, params))),
+      )
+      expect(defaultCacheKey(asRequest('GET', withQuery(path, params)))).not.toBe(
+        defaultCacheKey(asRequest('HEAD', withQuery(path, params))),
       )
     },
   )

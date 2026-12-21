@@ -67,7 +67,7 @@ export type CacheSkipReason =
   | 'entry-too-large'
   /** The payload is a stream, which is neither hashed nor stored. */
   | 'stream'
-  /** The response has no body: nothing to hash, nothing to replay. */
+  /** The response has no body: nothing to hash, nothing to replay. Not reported for a `HEAD`. */
   | 'empty'
   /** The route has tags, and the store did not answer their versions before the handler ran. */
   | 'unknown-tag-versions'

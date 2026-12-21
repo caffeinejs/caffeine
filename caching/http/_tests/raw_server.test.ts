@@ -169,7 +169,7 @@ describe('cachePlugin given its dependencies, with nobody observing', () => {
     )
     vi.useFakeTimers({ toFake: ['Date'] })
 
-    await app.request('/blob')
+    await app.request('/blob', { method: 'HEAD' })
     vi.setSystemTime(Date.now() + 100_000)
     const res = await app.request('/blob', { method: 'HEAD' })
 

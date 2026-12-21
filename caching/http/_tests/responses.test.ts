@@ -16,7 +16,14 @@ import { Second } from '@caffeinejs/std/duration'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { MemoryHTTPCacheStore } from '../../store/memory/index.js'
-import { CacheControl, HTTPCaching, type CacheBypassEvent, type CacheObserver } from '../index.js'
+import {
+  CacheControl,
+  HTTPCaching,
+  type CacheBypassEvent,
+  type CacheObserver,
+  type CacheSkipEvent,
+  type CacheStoreEvent,
+} from '../index.js'
 
 /**
  * What a client, or a cache between it and the server, is told about a response — and what a hit replays. Each
@@ -430,8 +437,10 @@ describe('what the cache says about a response', () => {
     await app.bootstrap()
 
     const get = await app.request('/resp-head/data')
+    const miss = await app.request('/resp-head/data', { method: 'HEAD' })
     const head = await app.request('/resp-head/data', { method: 'HEAD' })
 
+    expect(miss.headers.get('x-cache')).toBe('MISS')
     expect(head.headers.get('x-cache')).toBe('HIT')
     expect(head.headers.get('content-length')).toBe(get.headers.get('content-length'))
     expect(Number(head.headers.get('content-length'))).toBeGreaterThan(100)
@@ -463,9 +472,8 @@ describe('what the cache says about a response', () => {
     expect(head.headers.get('etag')).toBe(get.headers.get('etag'))
   })
 
-  // RFC 9111 §4: a response to a HEAD never answers a GET. GET and HEAD share a key, and a route's own HEAD
-  // handler has no body to offer.
-  it('does not store the response to a HEAD, so a GET is never answered with it', async () => {
+  // A HEAD is stored apart from the GET: the response of a route's own HEAD handler never answers a GET.
+  it('stores the response to a HEAD apart from the GET, so a GET is never answered with it', async () => {
     @CacheControl({ ttl: 60 * Second })
     @Controller('/resp-head-own')
     class OwnHeadController {
@@ -485,13 +493,192 @@ describe('what the cache says about a response', () => {
     close = () => app.close()
     await app.bootstrap()
 
-    const head = await app.request('/resp-head-own/data', { method: 'HEAD' })
-    const get = await app.request('/resp-head-own/data')
+    const miss = await app.request('/resp-head-own/data', { method: 'HEAD' })
+    const hit = await app.request('/resp-head-own/data', { method: 'HEAD' })
+    const getMiss = await app.request('/resp-head-own/data')
+    const getHit = await app.request('/resp-head-own/data')
+    const headHit = await app.request('/resp-head-own/data', { method: 'HEAD' })
 
-    expect(head.headers.get('x-cache')).toBe('MISS')
-    expect(head.headers.get('cache-control')).toBe('public, max-age=60')
-    expect(get.headers.get('x-cache')).toBe('MISS')
-    expect(await get.text()).toBe('the body')
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(miss.headers.get('cache-control')).toBe('public, max-age=60')
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(getMiss.headers.get('x-cache')).toBe('MISS')
+    expect(await getMiss.text()).toBe('the body')
+    expect(getHit.headers.get('x-cache')).toBe('HIT')
+    expect(await getHit.text()).toBe('the body')
+    expect(headHit.headers.get('x-cache')).toBe('HIT')
+    expect(await headHit.text()).toBe('')
+  })
+
+  // The length and the headers a HEAD handler declares are what its hit repeats, whether it returns an empty body or
+  // nothing.
+  it('replays the length and the headers of a HEAD handler that returns no body', async () => {
+    const runs = { empty: 0, nothing: 0 }
+
+    @CacheControl({ ttl: 60 * Second })
+    @Controller('/resp-head-declared')
+    class DeclaredHeadController {
+      @Header('Content-Length', '1234')
+      @Header('X-Custom', 'declared')
+      @Head('/empty')
+      empty() {
+        runs.empty++
+        return ''
+      }
+
+      @Header('Content-Length', '1234')
+      @Header('X-Custom', 'declared')
+      @Head('/nothing')
+      nothing() {
+        runs.nothing++
+      }
+    }
+    void [DeclaredHeadController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    for (const name of ['empty', 'nothing'] as const) {
+      const miss = await app.request(`/resp-head-declared/${name}`, { method: 'HEAD' })
+      const hit = await app.request(`/resp-head-declared/${name}`, { method: 'HEAD' })
+
+      expect(miss.headers.get('x-cache')).toBe('MISS')
+      expect(hit.headers.get('x-cache')).toBe('HIT')
+      expect(hit.status).toBe(200)
+      expect(hit.headers.get('content-length')).toBe('1234')
+      expect(hit.headers.get('x-custom')).toBe('declared')
+      expect(runs[name]).toBe(1)
+    }
+  })
+
+  it('stores a HEAD with no body, reports no skip, and replays no length when the handler declares none', async () => {
+    const skips: CacheSkipEvent[] = []
+    const stores: CacheStoreEvent[] = []
+
+    @CacheControl({ ttl: 60 * Second })
+    @Controller('/resp-head-no-length')
+    class NoLengthHeadController {
+      @Head('/data')
+      head() {}
+    }
+    void [NoLengthHeadController]
+
+    const app = createWebApplication({ adapter: node() }).use(
+      HTTPCaching(b =>
+        b.store(new MemoryHTTPCacheStore()).observer({ onSkip: e => skips.push(e), onStore: e => stores.push(e) }),
+      ),
+    )
+    close = () => app.close()
+    await app.bootstrap()
+
+    await app.request('/resp-head-no-length/data', { method: 'HEAD' })
+    const hit = await app.request('/resp-head-no-length/data', { method: 'HEAD' })
+
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get('content-length')).toBeNull()
+    expect(skips).toEqual([])
+    expect(stores.map(event => event.size)).toEqual([0])
+  })
+
+  // The hooks that run after the cache are handed what the handler returned, on a hit as on a miss.
+  it('replays the empty body of a GET as an empty body, not as none', async () => {
+    const payloads: unknown[] = []
+
+    @Controller('/resp-blank')
+    class BlankController {
+      @CacheControl({ ttl: 60 * Second })
+      @Get('/data')
+      data() {
+        return ''
+      }
+    }
+    void [BlankController]
+
+    const app = createWebApplication({ adapter: node() })
+      .use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+      .onSend((_ctx, payload) => {
+        payloads.push(payload)
+      })
+    close = () => app.close()
+    await app.bootstrap()
+
+    await app.request('/resp-blank/data')
+    const hit = await app.request('/resp-blank/data')
+
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(payloads).toEqual(['', ''])
+  })
+
+  it('generates no ETag for a HEAD handler with an empty body, and keeps the one the handler sets', async () => {
+    @CacheControl({ ttl: 60 * Second })
+    @Controller('/resp-head-etag-none')
+    class EmptyHeadController {
+      @Head('/plain')
+      plain() {
+        return ''
+      }
+
+      @Header('ETag', '"own"')
+      @Head('/tagged')
+      tagged() {
+        return ''
+      }
+    }
+    void [EmptyHeadController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    const miss = await app.request('/resp-head-etag-none/plain', { method: 'HEAD' })
+    const hit = await app.request('/resp-head-etag-none/plain', { method: 'HEAD' })
+    expect(miss.headers.get('etag')).toBeNull()
+    expect(hit.headers.get('x-cache')).toBe('HIT')
+    expect(hit.headers.get('etag')).toBeNull()
+
+    const taggedMiss = await app.request('/resp-head-etag-none/tagged', { method: 'HEAD' })
+    const taggedHit = await app.request('/resp-head-etag-none/tagged', { method: 'HEAD' })
+    const revalidated = await app.request('/resp-head-etag-none/tagged', {
+      method: 'HEAD',
+      headers: { 'if-none-match': '"own"' },
+    })
+    expect(taggedMiss.headers.get('etag')).toBe('"own"')
+    expect(taggedHit.headers.get('etag')).toBe('"own"')
+    expect(revalidated.status).toBe(304)
+    expect(revalidated.headers.get('x-cache')).toBe('HIT')
+  })
+
+  // A miss that may be stored asks the handler for the whole response, so the validators are withheld from it until the
+  // cache answers them.
+  it('withholds the validators of a HEAD that misses from the handler, and stores the response', async () => {
+    const seenByHandler: (string | undefined)[] = []
+
+    @Controller('/resp-head-validators')
+    class HeadValidatorsController {
+      @CacheControl({ ttl: 60 * Second })
+      @Get('/data')
+      @Args([$p.context()])
+      data(ctx: IContext) {
+        seenByHandler.push(ctx.req.header('if-none-match'))
+        return { value: 'x' }
+      }
+    }
+    void [HeadValidatorsController]
+
+    const app = createWebApplication({ adapter: node() }).use(HTTPCaching(b => b.store(new MemoryHTTPCacheStore())))
+    close = () => app.close()
+    await app.bootstrap()
+
+    const miss = await app.request('/resp-head-validators/data', {
+      method: 'HEAD',
+      headers: { 'if-none-match': '"other"' },
+    })
+    const hit = await app.request('/resp-head-validators/data', { method: 'HEAD' })
+
+    expect(miss.headers.get('x-cache')).toBe('MISS')
+    expect(seenByHandler).toEqual([undefined])
+    expect(hit.headers.get('x-cache')).toBe('HIT')
   })
 
   // RFC 9110 §15.4.5: a 304 carries what guides a cache update, not the representation's other metadata.

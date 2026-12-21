@@ -252,6 +252,18 @@ describe('tags that are a function of the request', () => {
     expect(recording.invalidations.map(event => event.tags)).toEqual([['product:42']])
   })
 
+  it('hides both the GET and the HEAD entry of the page that changed', async () => {
+    const app = await start(products().define)
+
+    expect(await seen(app.request('/products/42'))).toEqual({ cache: 'MISS', body: '42 v0' })
+    expect((await app.request('/products/42', { method: 'HEAD' })).headers.get('x-cache')).toBe('MISS')
+    expect((await app.request('/products/42', { method: 'HEAD' })).headers.get('x-cache')).toBe('HIT')
+    expect((await app.request('/products/42', { method: 'PUT' })).status).toBe(200)
+
+    expect((await app.request('/products/42', { method: 'HEAD' })).headers.get('x-cache')).toBe('MISS')
+    expect(await seen(app.request('/products/42'))).toEqual({ cache: 'MISS', body: '42 v1' })
+  })
+
   it('lets the evicting route name its tags from the request body', async () => {
     const app = await start(router => {
       router
@@ -773,6 +785,20 @@ describe('a tagged route whose versions are read before the handler', () => {
     expect(await seen(app.request('/pets', { headers }))).toEqual({ cache: 'BYPASS', body: 'pets v2' })
 
     expect(await seen(app.request('/pets'))).toEqual({ cache: 'HIT', body: 'pets v2' })
+  })
+
+  it('refreshes the entry of a HEAD that says no-cache', async () => {
+    const app = await pets(new MemoryHTTPCacheStore()).start()
+
+    const first = await app.request('/pets', { method: 'HEAD' })
+    const refresh = await app.request('/pets', { method: 'HEAD', headers: { 'cache-control': 'no-cache' } })
+    const next = await app.request('/pets', { method: 'HEAD' })
+
+    expect(first.headers.get('x-cache')).toBe('MISS')
+    expect(refresh.headers.get('x-cache')).toBe('BYPASS')
+    expect(refresh.headers.get('etag')).not.toBe(first.headers.get('etag'))
+    expect(next.headers.get('x-cache')).toBe('HIT')
+    expect(next.headers.get('etag')).toBe(refresh.headers.get('etag'))
   })
 
   it('is not stored when the store could not answer the versions, and a response with no tag is', async () => {

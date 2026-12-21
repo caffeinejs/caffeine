@@ -500,7 +500,7 @@ describe('route identity', () => {
     expect(Object.isFrozen(first)).toBe(true)
   })
 
-  // The HEAD route of a GET shares its hooks, and reports its own method — while serving the entry the GET stored.
+  // The HEAD route of a GET shares its hooks, and reports its own method, with a key of its own.
   it('reports a HEAD request under the HEAD twin of the route', async () => {
     @Controller('/obs-head')
     class HeadController {
@@ -517,9 +517,12 @@ describe('route identity', () => {
 
     await app.request('/obs-head/data')
     await app.request('/obs-head/data', { method: 'HEAD' })
+    await app.request('/obs-head/data', { method: 'HEAD' })
 
     expect(observer.misses[0].route).toMatchObject({ method: 'GET', url: '/obs-head/data' })
+    expect(observer.misses[1].route).toMatchObject({ method: 'HEAD', url: '/obs-head/data' })
     expect(observer.hits[0].route).toMatchObject({ method: 'HEAD', url: '/obs-head/data' })
+    expect(observer.misses[1].key).not.toBe(observer.misses[0].key)
   })
 })
 
